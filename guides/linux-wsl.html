@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WSL — Windows で Linux を使う</title>
+  <meta name="description" content="WSL1 と WSL2 の違い、wsl コマンド、VS Code と WSL 拡張での開発、ファイルの置き場所、.wslconfig と wsl.conf、改行コードなどのハマりどころ" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。WSL2 + Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "WSL — Windows で Linux を使う",
+        badge: "Linux · WSL",
+        storageKey: "tg_linux_wsl_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#818cf8",
+        sidebarNote: "ターミナルの出力は WSL2 + Ubuntu 24.04 での実行例（サンプル出力）です。カーネルのバージョンなどは時期により異なります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgw)"/>
+          <rect x="7" y="7" width="8" height="8" fill="#0b0d12"/><rect x="17" y="7" width="8" height="8" fill="#0b0d12"/><rect x="7" y="17" width="8" height="8" fill="#0b0d12"/>
+          <path d="M18 19l3 2-3 2M22 24h3" stroke="#0b0d12" stroke-width="1.8" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgw" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "WSL とは",
+          titleHtml: "WSL — Windows の中で本物の Linux を動かす",
+          leadHtml: "<strong>WSL（Windows Subsystem for Linux）</strong> は、Windows 上で Linux のディストリビューションをそのまま動かす仕組みです。今の標準の <strong>WSL2</strong> は、軽量な仮想マシンの中で <strong>本物の Linux カーネル</strong> を動かしています。VS Code と組み合わせると、Windows の画面のまま Linux で開発できます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "WSL1 と WSL2",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "WSL1", "WSL2（既定）"],
+              rows: [
+                ["<strong>仕組み</strong>", "Linux のシステムコールを Windows の仕組みに翻訳", "軽量 VM で本物の Linux カーネルを動かす"],
+                ["<strong>互換性</strong>", "動かない物がある（Docker など）", "ほぼ完全（Docker・systemd も動く）"],
+                ["<strong>Linux 側のファイル（~/）</strong>", "遅め", "速い"],
+                ["<strong>Windows 側のファイル（/mnt/c）</strong>", "速め", "遅い（ファイル共有経由）"],
+                ["<strong>使い分け</strong>", "Windows 側のファイルを大量に触る時だけ", "基本はこちら"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "WSL で覚える 4 つのこと",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "cmd", title: "wsl コマンド", sub: "Windows 側の管理ツール",
+                  detailTitle: "PowerShell から操作する", badge: "wsl.exe",
+                  descHtml: "ディストリの導入・一覧・停止・バックアップはすべて Windows 側の <code>wsl</code> コマンドで行います。",
+                  lang: "bash",
+                  code: `wsl --install          # WSL と Ubuntu を入れる\nwsl -l -v              # 入っているディストリと状態\nwsl --shutdown         # 全部止める`
+                },
+                {
+                  id: "fs", title: "2 つのファイルシステム", sub: "/mnt/c と ~/",
+                  detailTitle: "置き場所で速さが大きく違う", badge: "プロジェクトは ~/ に",
+                  descHtml: "Linux から見ると Windows の C ドライブは <code>/mnt/c</code>、Windows から見ると Linux のホームは <code>\\\\wsl.localhost\\Ubuntu\\home\\dev</code> です。開発するプロジェクトは Linux 側（<code>~/</code>）に置きます。",
+                  lang: "bash",
+                  code: `cd ~/projects        # ← ここで開発\nls /mnt/c/Users       # Windows のファイル`
+                },
+                {
+                  id: "vscode", title: "VS Code + WSL 拡張", sub: "code . で開く",
+                  detailTitle: "画面は Windows、処理は Linux", badge: "WSL 拡張",
+                  descHtml: "WSL の中で <code>code .</code> と打つと、VS Code が WSL に接続した状態で開き、統合ターミナルも拡張機能も Linux 側で動きます。",
+                  lang: "bash",
+                  code: `cd ~/projects/myapp\ncode .`
+                },
+                {
+                  id: "interop", title: "相互運用", sub: "Windows の exe を呼べる",
+                  detailTitle: "Linux から Windows のコマンドを呼ぶ", badge: ".exe を付ける",
+                  descHtml: "<code>explorer.exe .</code> で今のディレクトリをエクスプローラーで開けます。<code>clip.exe</code> でクリップボードへコピーもできます。",
+                  lang: "bash",
+                  code: `explorer.exe .\ncat id_ed25519.pub | clip.exe`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "インストールと wsl コマンド",
+          titleHtml: "インストールと <code>wsl</code> コマンド",
+          leadHtml: "Windows 10（2004 以降）/ Windows 11 なら、管理者の PowerShell で <code>wsl --install</code> を実行して再起動するだけで、WSL2 と Ubuntu が入ります。初回起動で Linux 側のユーザー名とパスワードを決めます（Windows のアカウントとは別）。",
+          blocks: [
+            {
+              type: "install",
+              heading: "インストール（管理者の PowerShell）",
+              tabs: [
+                { id: "default", label: "Ubuntu（既定）", cmd: "wsl --install" },
+                { id: "pick", label: "ディストリを選ぶ", cmd: "wsl --list --online; wsl --install -d Debian" },
+                { id: "update", label: "WSL を更新", cmd: "wsl --update" }
+              ]
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "Users\\dev",
+              runtimeLabel: "サンプル出力 · PowerShell",
+              initialFiles: {},
+              welcomeCommand: "wsl -l -v",
+              welcomeButtonLabel: "▶ wsl -l -v",
+              commands: [
+                { cmd: "wsl -l -v", step: "STEP 1", stepLabel: "一覧", desc: "入っているディストリ・状態・WSL のバージョン（* が既定）", output: lines("  NAME            STATE           VERSION\n* Ubuntu          Running         2\n  Debian          Stopped         2") },
+                { cmd: "wsl", step: "STEP 2", stepLabel: "入る", desc: "既定のディストリのシェルに入る（exit で戻る）", output: lines("dev@DESKTOP-ABC123:/mnt/c/Users/dev$") },
+                { cmd: "wsl ~", desc: "Linux 側のホームから始める", output: lines("dev@DESKTOP-ABC123:~$") },
+                { cmd: "wsl -d Debian -- uname -r", step: "STEP 3", stepLabel: "1 コマンド", desc: "ディストリを指定してコマンドを 1 つだけ実行", output: lines("6.6.87.2-microsoft-standard-WSL2\n\n（カーネルは WSL が配る Microsoft ビルド。版は時期により異なる）") },
+                { cmd: "wsl --export Ubuntu D:\\backup\\ubuntu.tar", step: "STEP 4", stepLabel: "バックアップ", desc: "ディストリ丸ごと tar に書き出す（--import で別名で戻せる）", output: [`<span class="tok-com">（数分かかり、完了メッセージが出る）</span>`] },
+                { cmd: "wsl --shutdown", step: "STEP 5", stepLabel: "shutdown", desc: "全ディストリと WSL の VM を止める（.wslconfig を変えた後など）", output: [] },
+                { cmd: "wsl --unregister Debian", desc: "ディストリを削除（中のファイルも消える！）", output: [`<span class="tok-com">（完了メッセージが出る。元に戻せないので先に --export を）</span>`] }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "VS Code と WSL",
+          titleHtml: "VS Code の統合ターミナルから WSL で開発する",
+          leadHtml: "VS Code に <strong>WSL 拡張機能</strong> を入れておくと、WSL のターミナルで <code>code .</code> と打つだけで「WSL: Ubuntu」に接続したウィンドウが開きます。左下に接続先が表示され、統合ターミナルは Linux の bash になります。※ 出力はシミュレーション（サンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "myapp",
+              runtimeLabel: "WSL: Ubuntu · サンプル出力",
+              initialFiles: {},
+              welcomeCommand: "pwd",
+              welcomeButtonLabel: "▶ pwd",
+              commands: [
+                { cmd: "pwd", step: "STEP 1", stepLabel: "pwd", desc: "Linux 側のホームの下にいることを確認", output: lines("/home/dev/projects/myapp") },
+                {
+                  cmd: "git clone https://github.com/example/myapp.git .", step: "STEP 2", stepLabel: "clone",
+                  desc: "プロジェクトは Linux 側に置く（/mnt/c の下だと遅い）",
+                  output: lines("Cloning into '.'...\nremote: Enumerating objects: 42, done.\nReceiving objects: 100% (42/42), done."),
+                  mutate: (files) => { files.set("package.json", "{\n  \"name\": \"myapp\",\n  \"scripts\": { \"dev\": \"node server.js\" }\n}"); files.set("server.js", "require('http').createServer((q, s) => s.end('hello from WSL')).listen(3000);\n"); }
+                },
+                { cmd: "code .", step: "STEP 3", stepLabel: "code .", desc: "VS Code を WSL 接続で開く（初回は VS Code Server を自動で導入）", output: [`<span class="tok-com">（初回は VS Code Server が自動でダウンロード・インストールされ、左下に「WSL: Ubuntu」と出た新しいウィンドウが開く）</span>`] },
+                { cmd: "npm run dev", step: "STEP 4", stepLabel: "起動", desc: "Linux 側でサーバーを起動", output: lines("> myapp@ dev\n> node server.js") },
+                { cmd: "curl -s localhost:3000", step: "STEP 5", stepLabel: "確認", desc: "Windows のブラウザから http://localhost:3000 でも開ける（localhost 転送）", output: [okL("hello from WSL")] },
+                { cmd: "explorer.exe .", desc: "今のディレクトリを Windows のエクスプローラーで開く", output: [] },
+                { cmd: "wslpath -w .", desc: "Windows から見たパスに変換", output: lines("\\\\wsl.localhost\\Ubuntu\\home\\dev\\projects\\myapp") },
+                { cmd: "wslpath 'C:\\Users\\dev\\Downloads'", desc: "Windows のパスを Linux のパスに変換", output: lines("/mnt/c/Users/dev/Downloads") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ファイルの置き場所",
+          titleHtml: "ファイルの置き場所 — /mnt/c と ~/ の違い",
+          leadHtml: "WSL2 では Linux のファイルは仮想ディスク（ext4）の中、Windows のファイルは 9P というファイル共有でつながっています。<strong>大量の小さなファイルを扱う作業（npm install・git・ビルド）は、Linux 側に置かないと遅くなります</strong>。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "どこに何を置くか",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["場所", "Linux から", "Windows から", "向いている物"],
+              rows: [
+                ["<strong>Linux 側</strong>", "<code>~/projects/myapp</code>", "<code>\\\\wsl.localhost\\Ubuntu\\home\\dev\\projects\\myapp</code>", "ソースコード・node_modules・Docker のボリューム"],
+                ["<strong>Windows 側</strong>", "<code>/mnt/c/Users/dev/Documents</code>", "<code>C:\\Users\\dev\\Documents</code>", "Office の文書・ダウンロードしたファイル"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "パスの書き方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Windows（PowerShell）",
+              rightTitle: "WSL（bash）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "path", label: "同じ場所",
+                  summary: "区切りと先頭が違う",
+                  left: [
+                    { t: "C:\\Users\\dev\\Downloads\\data.csv", d: "del" },
+                    { t: "\\\\wsl.localhost\\Ubuntu\\home\\dev\\app", d: "del" }
+                  ],
+                  right: [
+                    { t: "/mnt/c/Users/dev/Downloads/data.csv", d: "add" },
+                    { t: "/home/dev/app", d: "add" }
+                  ]
+                },
+                {
+                  id: "move", label: "プロジェクトを移す",
+                  summary: "Windows 側にあるプロジェクトは Linux 側へコピー",
+                  left: [
+                    { t: "cd /mnt/c/Users/dev/myapp", d: "del" },
+                    { t: "npm install   # 遅い", d: "del" }
+                  ],
+                  right: [
+                    { t: "cp -r /mnt/c/Users/dev/myapp ~/projects/", d: "add" },
+                    { t: "cd ~/projects/myapp && npm install", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: ".wslconfig と wsl.conf",
+          titleHtml: "設定 — <code>.wslconfig</code>（VM 全体）と <code>/etc/wsl.conf</code>（ディストリごと）",
+          leadHtml: "WSL2 の VM が使うメモリや CPU は Windows 側の <code>%UserProfile%\\.wslconfig</code>、各ディストリの起動時の動き（systemd・自動マウント・既定ユーザー）は Linux 側の <code>/etc/wsl.conf</code> に書きます。どちらも反映には <code>wsl --shutdown</code> が必要です。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: ".wslconfig ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "mem", label: "memory", options: [{ value: "", label: "指定なし（既定: Windows のメモリの 50%）" }, { value: "8GB", label: "8GB" }, { value: "16GB", label: "16GB" }] },
+                { id: "cpu", label: "processors", options: [{ value: "", label: "指定なし（全論理プロセッサ）" }, { value: "4", label: "4" }] }
+              ],
+              flags: [
+                { id: "mirror", flag: "networkingMode=mirrored", desc: "Windows と同じネットワークに見せる（Windows 11 22H2 以降。VPN と相性が良い）", checked: false },
+                { id: "swap", flag: "swap=0", desc: "スワップを使わない", checked: false },
+                { id: "gui", flag: "guiApplications=false", desc: "Linux の GUI アプリ（WSLg）を無効にする", checked: false }
+              ],
+              build: (st) => {
+                const L = ["[wsl2]"];
+                if (st.mem) L.push(`memory=${st.mem}`);
+                if (st.cpu) L.push(`processors=${st.cpu}`);
+                if (st.swap) L.push("swap=0");
+                if (st.mirror) L.push("networkingMode=mirrored");
+                if (st.gui) L.push("guiApplications=false");
+                const text = L.join("\n");
+                return {
+                  tokens: ["%UserProfile%\\.wslconfig"],
+                  plain: text,
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.8rem;">${escH(L.length > 1 ? text : "[wsl2]\n# 何も書かなければ既定値")}</pre><div style="font-size:0.8rem; color:var(--text-muted); margin-top:6px;">保存したら PowerShell で <code>wsl --shutdown</code> → もう一度 WSL を開くと反映されます。</div>`
+                };
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "/etc/wsl.conf の例",
+              tag: { text: "設定", kind: "diff" },
+              leftTitle: "既定のまま",
+              rightTitle: "よく使う設定",
+              lang: "ini",
+              tabs: [
+                {
+                  id: "conf", label: "wsl.conf",
+                  summary: "Linux 側で sudo で編集",
+                  left: [
+                    { t: "# （ファイルが無い / [boot] systemd=true だけ）", d: "" }
+                  ],
+                  right: [
+                    { t: "[boot]", d: "add" },
+                    { t: "systemd=true            # systemctl を使えるように", d: "add" },
+                    { t: "[user]", d: "add" },
+                    { t: "default=dev             # 既定でログインするユーザー", d: "add" },
+                    { t: "[automount]", d: "add" },
+                    { t: "options=\"metadata\"      # /mnt/c でも chmod を保存できる", d: "add" },
+                    { t: "[interop]", d: "add" },
+                    { t: "appendWindowsPath=false # Windows の PATH を混ぜない", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ハマりどころ",
+          titleHtml: "よくあるハマりどころ",
+          leadHtml: "Windows と Linux の境目で起きる問題がほとんどです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "crlf", label: "改行コード", code: "# Windows のエディタで保存したスクリプトを実行すると…\n./deploy.sh" },
+                { id: "fix", label: "直す", code: "file deploy.sh\nsed -i 's/\\r$//' deploy.sh\nfile deploy.sh\n./deploy.sh" },
+                { id: "mem", label: "メモリ", code: "# VM が使っているメモリ（Linux 側から見た値）\nfree -h" },
+                { id: "which", label: "PATH の混在", code: "# Windows 側の node が先に見つかってしまう例\nwhich -a node" }
+              ],
+              run: sampleRun([
+                ["sed -i", "deploy.sh: Bourne-Again shell script, ASCII text executable, with CRLF line terminators\ndeploy.sh: Bourne-Again shell script, ASCII text executable\ndeploy started\n\n→ 予防: git config --global core.autocrlf input（Linux 側）/ .gitattributes に * text=auto eol=lf"],
+                ["./deploy.sh", "bash: ./deploy.sh: /bin/bash^M: bad interpreter: No such file or directory\n\n→ ^M は CR（\\r）。Windows の改行 CRLF のせいで、1 行目が \"/bin/bash\\r\" と読まれています。"],
+                ["free -h", "               total        used        free      shared  buff/cache   available\nMem:            15Gi       1.2Gi        13Gi       3.1Mi       812Mi        14Gi\nSwap:          4.0Gi          0B       4.0Gi\n\n→ total は .wslconfig の memory（既定は Windows の半分）。"],
+                ["which -a node", "/mnt/c/Program Files/nodejs/node\n/home/dev/.nvm/versions/node/v22.11.0/bin/node\n\n→ Windows の PATH が後ろに足されているため。Linux 側の PATH を先にするか、\n  /etc/wsl.conf の [interop] appendWindowsPath=false で混ぜないようにする。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "checklist",
+              heading: "チェックリスト",
+              cards: [
+                {
+                  title: "遅い・重い",
+                  items: [
+                    "プロジェクトが <code>/mnt/c</code> の下にないか → <code>~/</code> へ移す",
+                    "VM のメモリが足りない / 使いすぎ → <code>.wslconfig</code> の <code>memory</code>",
+                    "Windows Defender のスキャン対象に大量のファイル → 開発ディレクトリの除外を検討",
+                    "使い終わったら <code>wsl --shutdown</code> でメモリを返す"
+                  ]
+                },
+                {
+                  title: "つながらない・動かない",
+                  items: [
+                    "社内 VPN で名前解決できない → <code>networkingMode=mirrored</code> や DNS の設定を見直す",
+                    "<code>systemctl</code> が使えない → <code>/etc/wsl.conf</code> に <code>[boot] systemd=true</code>",
+                    "スリープ後に時刻がずれる → <code>sudo hwclock -s</code> か WSL の再起動",
+                    "改行コード CRLF → <code>.gitattributes</code> で LF に揃える"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; WSL チートシート",
+          leadHtml: "WSL の仕組みと使い方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "WSL クイズ",
+              questions: [
+                {
+                  q: "Q1. WSL2 の仕組みとして正しいのは？",
+                  options: ["Linux のコマンドを Windows 用に翻訳", "軽量 VM で本物の Linux カーネルを動かす", "Docker コンテナとして動く", "クラウドに接続する"],
+                  ans: 1,
+                  exp: "WSL2 は Microsoft がビルドした Linux カーネルを軽量 VM で動かします。"
+                },
+                {
+                  q: "Q2. Node.js のプロジェクトを置くのに向いているのは？",
+                  options: ["<code>/mnt/c/Users/dev/myapp</code>", "<code>~/projects/myapp</code>", "どちらでも同じ", "<code>C:\\Windows</code>"],
+                  ans: 1,
+                  exp: "WSL2 では Linux 側のファイルシステムの方が圧倒的に速く、ファイル監視も確実です。"
+                },
+                {
+                  q: "Q3. <code>.wslconfig</code> を変えた後にすることは？",
+                  options: ["Windows を再インストール", "<code>wsl --shutdown</code> してから開き直す", "何もしなくてよい", "<code>sudo reboot</code>"],
+                  ans: 1,
+                  exp: "VM を止めて起動し直すと読み込まれます。"
+                },
+                {
+                  q: "Q4. <code>/bin/bash^M: bad interpreter</code> の原因は？",
+                  options: ["bash が無い", "改行コードが CRLF", "権限が無い", "WSL1 だから"],
+                  ans: 1,
+                  exp: "Windows の改行 CRLF の CR が残っています。LF に変換します。"
+                },
+                {
+                  q: "Q5. WSL のターミナルで今のディレクトリを VS Code で開くには？",
+                  options: ["<code>code .</code>", "<code>vscode open</code>", "<code>explorer.exe</code>", "<code>wsl --code</code>"],
+                  ans: 0,
+                  exp: "WSL 拡張機能があれば、WSL に接続した VS Code が開きます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "WSL チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["インストール", "PowerShell（管理者）", "wsl --install"],
+                ["使えるディストリ", "", "wsl --list --online"],
+                ["一覧と状態", "", "wsl -l -v"],
+                ["既定を変える", "", "wsl --set-default Debian"],
+                ["入る", "ホームから", "wsl ~"],
+                ["全部止める", "", "wsl --shutdown"],
+                ["更新", "", "wsl --update"],
+                ["バックアップ", "", "wsl --export Ubuntu ubuntu.tar"],
+                ["復元", "", "wsl --import Ubuntu2 D:\\wsl\\Ubuntu2 ubuntu.tar"],
+                ["VS Code で開く", "WSL の中で", "code ."],
+                ["エクスプローラーで開く", "", "explorer.exe ."],
+                ["パス変換", "Linux → Windows", "wslpath -w ."],
+                ["パス変換", "Windows → Linux", "wslpath 'C:\\Users'"],
+                ["クリップボードへ", "", "cat file | clip.exe"],
+                ["改行を LF に", "", "sed -i 's/\\r$//' file"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
