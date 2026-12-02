@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPU の仕組み（SIMT・ワープ・VRAM・CUDA と Metal）</title>
+  <meta name="description" content="CPU との違い・スレッド階層・ワープとダイバージェンス・合体アクセス・CUDA と Metal の対応を、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "GPU の仕組み 実践ガイド",
+    badge: "Computer · GPU",
+    storageKey: "tg_hw_gpu_v1",
+    defaultTheme: "dark",
+    accent: "#a3e635",
+    accentWarm: "#34d399",
+    sidebarNote: "ワープの分岐・メモリの合体アクセス・レイテンシ隠蔽はページ内の JavaScript シミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gg)"/>
+      <path d="M8 9h16M8 13h16M8 17h16M8 21h16M11 7v18M15 7v18M19 7v18M23 7v18" stroke="#0b0d12" stroke-width="1.4"/>
+      <defs><linearGradient id="gg" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a3e635"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CPU との違い",
+      titleHtml: "GPU とは — 「1 本を速く」ではなく「大量を同時に」",
+      leadHtml: "CPU は少数の強力なコアで <strong>1 つの処理を早く終わらせる（レイテンシ重視）</strong>設計です。GPU は単純な演算器を数千個並べ、<strong>同じ処理を大量のデータに同時にかける（スループット重視）</strong>設計です。画像の全画素・行列の全要素・ニューラルネットの全ニューロンのように「1 個ずつは単純で、数がとにかく多い」計算で力を発揮します。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "CPU と GPU の設計の違い",
+          tag: { text: "比較", kind: "diff" },
+          highlightCol: 2,
+          headers: ["項目", "CPU", "GPU"],
+          rows: [
+            ["<strong>目標</strong>", "1 スレッドの待ち時間を短く", "全体の処理量を多く"],
+            ["<strong>コア</strong>", "数個〜数十個の大きなコア", "数千個の小さな演算レーン（SM / Compute Unit / GPU コアにまとまる）"],
+            ["<strong>チップ面積の使い方</strong>", "分岐予測・アウトオブオーダ・大きなキャッシュ", "演算器そのもの"],
+            ["<strong>待ち時間の隠し方</strong>", "キャッシュと投機実行で待たない", "待っている間に別のスレッド群に切り替える"],
+            ["<strong>メモリ</strong>", "DDR / LPDDR（大容量）", "GDDR / HBM（高帯域）。Apple シリコンは CPU と同じメモリを共有"],
+            ["<strong>得意</strong>", "分岐の多い処理・逐次処理・OS", "行列演算・画像処理・機械学習・物理シミュレーション"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "向き・不向きを数字で感じる（単純化したモデル）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "throughput.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "model",
+              label: "要素数で比べる",
+              code: `// 単純化したモデル（値はすべて仮定）。N 個の要素に同じ計算を OPS 回ずつする
+const CPU = { lanes: 8 * 8, nsPerOp: 0.3, launchUs: 0 };      // 8 コア × SIMD 8 レーン
+const GPU = { lanes: 4096, nsPerOp: 1.0, launchUs: 10 };       // 1 レーンは遅いが数が多い
+const TRANSFER_GBps = 25;   // CPU → GPU のデータ転送（PCIe を想定）。統合メモリなら転送はほぼ不要
+
+function timeUs(dev, n, ops, transfer) {
+  const compute = Math.ceil(n / dev.lanes) * ops * dev.nsPerOp / 1000;
+  const copy = transfer ? ((n * 4 * 3) / (TRANSFER_GBps * 1e9)) * 1e6 : 0;  // float の a, b, c
+  return dev.launchUs + compute + copy;
+}
+
+for (const ops of [1, 1000]) {
+  console.log(ops === 1 ? "■ 1 要素あたり 1 演算（足し算だけ）" : "■ 1 要素あたり 1000 演算（重い計算）");
+  for (const n of [1_000, 100_000, 10_000_000]) {
+    const c = timeUs(CPU, n, ops, false);
+    const g = timeUs(GPU, n, ops, true);
+    console.log(\`  N=\${n.toLocaleString().padStart(10)}  CPU \${c.toFixed(1).padStart(9)} µs  GPU \${g.toFixed(1).padStart(9)} µs  → \${c < g ? "CPU" : "GPU"} の勝ち\`);
+  }
+}
+console.log("\\n軽い計算は転送と起動のコストで GPU が負ける。要素が多く計算が重いほど GPU が有利");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "スレッド階層",
+      titleHtml: "グリッド・ブロック・スレッド — 「自分は何番目か」で担当を決める",
+      leadHtml: "GPU プログラムでは、1 要素分の処理を書いた関数（<strong>カーネル</strong>）を何千・何百万個のスレッドで同時に動かします。スレッドは <strong>ブロック</strong>（Metal ではスレッドグループ）にまとめられ、ブロックが集まって <strong>グリッド</strong>になります。各スレッドは <code>blockIdx.x * blockDim.x + threadIdx.x</code> のように <strong>自分の番号</strong>を計算し、その番号の要素だけを担当します。for ループの「i」を、スレッドの番号が置き換えるイメージです。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: "CPU のループと CUDA カーネル",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "CPU（C）: 1 本のスレッドが全要素を回る",
+          rightTitle: "GPU（CUDA C++）: 1 スレッド = 1 要素",
+          lang: "cpp",
+          tabs: [
+            {
+              id: "add", label: "ベクトル加算", summary: "for の i がスレッド番号になる",
+              left: [
+                { t: "void add(const float* a, const float* b, float* c, int n) {", d: "" },
+                { t: "  for (int i = 0; i < n; i++)", d: "del" },
+                { t: "    c[i] = a[i] + b[i];", d: "" },
+                { t: "}", d: "" },
+                { t: "", d: "" },
+                { t: "add(a, b, c, n);", d: "" }
+              ],
+              right: [
+                { t: "__global__ void add(const float* a, const float* b, float* c, int n) {", d: "" },
+                { t: "  int i = blockIdx.x * blockDim.x + threadIdx.x;", d: "add" },
+                { t: "  if (i < n)                     // 端数のスレッドは何もしない", d: "add" },
+                { t: "    c[i] = a[i] + b[i];", d: "" },
+                { t: "}", d: "" },
+                { t: "", d: "" },
+                { t: "add<<<(n + 255) / 256, 256>>>(d_a, d_b, d_c, n);  // 256 スレッドのブロックを必要数", d: "add" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "カーネル起動を JavaScript で真似る",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "launch-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "index",
+              label: "番号の割り当て",
+              code: `// CUDA の add<<<gridDim, blockDim>>>(...) を逐次ループで真似る（本物は同時に動く）
+const n = 10;
+const blockDim = 4;
+const gridDim = Math.ceil(n / blockDim);   // = (n + blockDim - 1) / blockDim
+
+const a = Array.from({ length: n }, (_, i) => i);
+const b = Array.from({ length: n }, (_, i) => i * 10);
+const c = new Array(n).fill(0);
+
+function kernel(blockIdx, threadIdx) {
+  const i = blockIdx * blockDim + threadIdx;
+  if (i < n) { c[i] = a[i] + b[i]; return \`i=\${i} → c[\${i}] = \${c[i]}\`; }
+  return \`i=\${i} → 範囲外なので何もしない\`;
+}
+
+for (let blockIdx = 0; blockIdx < gridDim; blockIdx++)
+  for (let threadIdx = 0; threadIdx < blockDim; threadIdx++)
+    console.log(\`block \${blockIdx} / thread \${threadIdx}: \${kernel(blockIdx, threadIdx)}\`);
+
+console.log(\`\\ngrid = \${gridDim} ブロック × \${blockDim} スレッド = \${gridDim * blockDim} スレッド（n = \${n}）\`);`
+            },
+            {
+              id: "image",
+              label: "2 次元（画像）",
+              code: `// 画像は 2 次元のグリッドで起動する。各スレッドが 1 画素を担当
+const W = 8, H = 4;                 // 画像サイズ
+const block = { x: 4, y: 2 };       // 4×2 = 8 スレッドのブロック
+const grid = { x: Math.ceil(W / block.x), y: Math.ceil(H / block.y) };
+
+const owner = Array.from({ length: H }, () => new Array(W).fill("?"));
+for (let by = 0; by < grid.y; by++)
+  for (let bx = 0; bx < grid.x; bx++)
+    for (let ty = 0; ty < block.y; ty++)
+      for (let tx = 0; tx < block.x; tx++) {
+        const x = bx * block.x + tx;   // blockIdx.x * blockDim.x + threadIdx.x
+        const y = by * block.y + ty;   // blockIdx.y * blockDim.y + threadIdx.y
+        if (x < W && y < H) owner[y][x] = String(by * grid.x + bx);
+      }
+console.log("各画素を担当するブロック番号:");
+for (const row of owner) console.log("  " + row.join(" "));
+console.log(\`grid = \${grid.x}×\${grid.y} ブロック、block = \${block.x}×\${block.y} スレッド\`);`
+            }
+          ]
+        },
+        {
+          type: "flag-builder",
+          heading: "起動構成の計算機",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "n", label: "要素数 n", options: [
+              { value: "1000000", label: "1,000,000" }, { value: "1000", label: "1,000" }, { value: "100", label: "100" }, { value: "4096", label: "4,096" }
+            ] },
+            { id: "bs", label: "ブロックサイズ", options: [
+              { value: "256", label: "256" }, { value: "32", label: "32" }, { value: "128", label: "128" }, { value: "1000", label: "1000" }, { value: "1024", label: "1024" }
+            ] }
+          ],
+          flags: [
+            { id: "check", flag: "if (i < n)", desc: "カーネル内で範囲チェックをする", checked: true }
+          ],
+          build: (st) => {
+            const n = Number(st.n), bs = Number(st.bs);
+            const grid = Math.ceil(n / bs);
+            const total = grid * bs, idle = total - n;
+            const warps = Math.ceil(bs / 32);
+            const tokens = ["add", `<<<${grid},`, `${bs}>>>`, "(d_a, d_b, d_c, n)"];
+            const notes = [];
+            if (bs % 32) notes.push(`ブロックサイズ ${bs} は 32 の倍数でないため、最後のワープは ${32 - (bs % 32)} レーンが常に空く`);
+            if (bs > 1024) notes.push("CUDA の 1 ブロックは最大 1024 スレッド");
+            if (idle && !st.check) notes.push(`<span style="color:#f87171;">範囲チェックが無いと、余分な ${idle} スレッドが配列の外に書き込む（メモリ破壊）</span>`);
+            return {
+              tokens,
+              plain: `add<<<${grid}, ${bs}>>>(d_a, d_b, d_c, n);`,
+              previewHtml: `<strong>グリッド:</strong> ${grid.toLocaleString()} ブロック &nbsp;|&nbsp; <strong>総スレッド:</strong> ${total.toLocaleString()} &nbsp;|&nbsp; <strong>余り:</strong> ${idle} スレッド &nbsp;|&nbsp; <strong>1 ブロックのワープ数:</strong> ${warps}<br><span style="color:var(--text-muted); font-size:0.8rem;">${notes.join("<br>") || "32 の倍数で、範囲チェックもあり。問題なし"}</span>`
+            };
+          }
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ワープと分岐",
+      titleHtml: "SIMT とワープ — 32 スレッドは同じ命令を一緒に実行する",
+      leadHtml: "GPU はスレッドを 1 本ずつ動かすのではなく、<strong>32 本ずつ（NVIDIA ではワープ、Apple では SIMD グループ、AMD ではウェーブフロント = 32 または 64）</strong>まとめて同じ命令を同時に実行します。これを <strong>SIMT（Single Instruction, Multiple Threads）</strong>と呼びます。ワープ内で if の行き先が分かれると（<strong>ダイバージェンス</strong>）、両方の道を順番に実行し、該当しないレーンはその間休みます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ワープの分岐シミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "warp-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "odd",
+              label: "偶奇で分岐",
+              code: `// 1 ワープ = 32 レーン。cond を書き換えて、何回に分けて実行されるかを見る
+const WARP = 32;
+const cond = (tid) => tid % 2 === 1;   // 奇数スレッドだけ if の中へ
+
+const COST_IF = 10, COST_ELSE = 10;    // 各分岐の命令数（仮定）
+function runWarp(warpId) {
+  const lanes = Array.from({ length: WARP }, (_, l) => warpId * WARP + l);
+  const takeIf = lanes.map(cond);
+  const nIf = takeIf.filter(Boolean).length;
+  let cycles = 0;
+  const mask = (want) => takeIf.map((t) => (t === want ? "■" : "·")).join("");
+  if (nIf > 0)        { cycles += COST_IF;   console.log(\`warp \${warpId} if   \${mask(true)}\`); }
+  if (nIf < WARP)     { cycles += COST_ELSE; console.log(\`warp \${warpId} else \${mask(false)}\`); }
+  return cycles;
+}
+let total = 0;
+for (let w = 0; w < 2; w++) total += runWarp(w);
+console.log(\`\\n2 ワープの実行サイクル: \${total}（分岐が揃っていれば \${2 * Math.max(COST_IF, COST_ELSE)}）\`);
+console.log("■ = 動いているレーン、· = 休んでいるレーン");`
+            },
+            {
+              id: "warp-aligned",
+              label: "ワープ単位で揃える",
+              code: `// 条件をワープ単位（32 スレッドごと）で揃えると、ダイバージェンスが起きない
+const WARP = 32;
+const conds = {
+  "tid % 2 == 1  （偶奇）": (tid) => tid % 2 === 1,
+  "tid < 16      （前半）": (tid) => tid < 16,
+  "(tid / 32) % 2 == 1   ": (tid) => Math.floor(tid / WARP) % 2 === 1,
+};
+for (const [name, cond] of Object.entries(conds)) {
+  let passes = 0;
+  for (let w = 0; w < 4; w++) {
+    const t = Array.from({ length: WARP }, (_, l) => cond(w * WARP + l));
+    const n = t.filter(Boolean).length;
+    passes += (n > 0 ? 1 : 0) + (n < WARP ? 1 : 0);
+  }
+  console.log(\`\${name} → 4 ワープで \${passes} 回分の実行（最小 4）\`);
+}
+console.log("どちらの道も同じ量の仕事を、ワープごとにまとめて割り振るのがコツ");`
+            },
+            {
+              id: "loop",
+              label: "ループ回数のばらつき",
+              code: `// while ループの回数がレーンごとに違うと、一番長いレーンにワープ全体が付き合う
+const WARP = 32;
+const iters = Array.from({ length: WARP }, (_, l) => (l === 7 ? 100 : 5)); // 1 レーンだけ 100 回
+
+const warpCycles = Math.max(...iters);
+const useful = iters.reduce((s, x) => s + x, 0);
+console.log("各レーンの回数:", iters.join(" "));
+console.log(\`ワープの実行回数: \${warpCycles}  有効に働いたレーン率: \${(useful / (warpCycles * WARP) * 100).toFixed(1)}%\`);
+console.log("マンデルブロ集合の描画などで、隣り合う画素の計算量が違うと起きる");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "ワープの要点",
+          cards: [
+            { title: "覚えておくこと", items: [
+              "ワープの幅は NVIDIA と Apple が 32、AMD は世代により 64（GCN）または 32/64（RDNA）",
+              "ブロックサイズは 32 の倍数にする（端数のワープはレーンが余る）",
+              "ダイバージェンスは <strong>ワープの中</strong>だけの問題。ワープ同士が別の道を行くのは問題ない",
+              "NVIDIA の Volta 以降はスレッドごとにプログラムカウンタを持つが、分かれた道を同時には実行できないのは同じ"
+            ] },
+            { title: "分岐を減らす工夫", items: [
+              "データを並べ替えて、同じ処理をするものを同じワープに集める",
+              "短い if は三項演算子などで両方計算して選ぶ（コンパイラも述語実行に変える）",
+              "仕事量のばらつきが大きい処理は、細かく分けてキューから取る"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "VRAM とメモリ階層",
+      titleHtml: "VRAM とメモリ階層 — 帯域を使い切る並べ方",
+      leadHtml: "GPU 専用のメモリ（<strong>VRAM</strong>、GDDR や HBM）は帯域が非常に広い代わりに、1 回の読み出しは数百サイクル待ちます。速さを出す鍵は 2 つ。① ワープの 32 スレッドが <strong>連続したアドレス</strong>を読むと、ハードウェアが少数のまとまった転送にまとめる（<strong>コアレッシング＝合体アクセス</strong>）。② 何度も使うデータは <strong>共有メモリ</strong>（Metal ではスレッドグループメモリ）に置いてブロック内で使い回す。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "GPU のメモリの種類（CUDA の呼び名 / Metal の呼び名）",
+          tag: { text: "整理", kind: "" },
+          headers: ["種類", "見える範囲", "速さ・大きさ", "書き方の例"],
+          rows: [
+            ["<strong>レジスタ</strong>", "1 スレッド", "最速。使いすぎると同時に載るワープ数が減る", "ローカル変数"],
+            ["<strong>共有メモリ / threadgroup メモリ</strong>", "1 ブロック内", "チップ上で高速・数十 KiB 程度", "<code>__shared__ float t[256];</code> / <code>threadgroup float t[256];</code>"],
+            ["<strong>L1 / L2 キャッシュ</strong>", "SM ごと / チップ全体", "ハードウェアが自動管理", "—"],
+            ["<strong>グローバルメモリ / device メモリ（VRAM）</strong>", "全スレッド・ホストから転送", "大容量・高帯域だが遅延は大きい", "<code>float* a</code> / <code>device float* a</code>"],
+            ["<strong>ホストメモリ</strong>", "CPU 側", "PCIe 越しは遅い。Apple シリコンは統合メモリで共有", "<code>cudaMemcpy</code> で転送"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "合体アクセスのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "coalescing.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "stride",
+              label: "ストライドを変える",
+              code: `// 1 ワープ（32 スレッド）が float（4 バイト）を 1 個ずつ読む。
+// メモリは 32 バイト単位（セクタ）で運ばれると考え、何セクタ必要かを数える
+const WARP = 32, SECTOR = 32, SIZE = 4;
+
+function sectors(addrOf) {
+  const set = new Set();
+  for (let t = 0; t < WARP; t++) set.add(Math.floor(addrOf(t) / SECTOR));
+  return set.size;
+}
+const cases = {
+  "a[tid]            （連続）": (t) => t * SIZE,
+  "a[tid * 2]        （1 つ飛ばし）": (t) => t * 2 * SIZE,
+  "a[tid * 32]       （列方向に読む）": (t) => t * 32 * SIZE,
+  "a[tid + 1]        （1 個ずれ）": (t) => (t + 1) * SIZE,
+};
+for (const [name, f] of Object.entries(cases)) {
+  const s = sectors(f);
+  const eff = (WARP * SIZE) / (s * SECTOR) * 100;
+  console.log(\`\${name}: \${String(s).padStart(2)} セクタ  転送効率 \${eff.toFixed(0).padStart(3)}%\`);
+}
+console.log("\\n2 次元配列は「隣のスレッド = 隣の列」になるように添字を割り当てる");`
+            },
+            {
+              id: "aos",
+              label: "AoS vs SoA",
+              code: `// 粒子 32 個の x 座標だけを読む。構造体の配列 (AoS) と 配列の構造体 (SoA)
+const WARP = 32, SECTOR = 32;
+// AoS: struct { float x, y, z, vx, vy, vz; } p[N];  → 1 粒子 24 バイト
+const aos = (t) => t * 24 + 0;
+// SoA: struct { float x[N]; float y[N]; ... }      → x が連続
+const soa = (t) => t * 4;
+
+const count = (f) => new Set(Array.from({ length: WARP }, (_, t) => Math.floor(f(t) / SECTOR))).size;
+console.log("AoS で p[tid].x を読む:", count(aos), "セクタ");
+console.log("SoA で x[tid]   を読む:", count(soa), "セクタ");
+console.log("GPU では SoA にすると帯域を無駄にしにくい");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CUDA と Metal",
+      titleHtml: "CUDA と Metal — 呼び名は違うが考え方は同じ",
+      leadHtml: "<strong>CUDA</strong> は NVIDIA GPU 向けの C++ 拡張と API、<strong>Metal</strong> は Apple のグラフィックス・計算 API で、カーネルは C++ ベースの <strong>Metal Shading Language</strong> で書きます。どちらも「ホスト（CPU）がバッファを用意し、カーネルをグリッドで起動する」流れは同じです。他に AMD の HIP（CUDA とほぼ同じ書き方）、ベンダー共通の Vulkan・OpenCL・WebGPU（WGSL）などがあります。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: "同じベクトル加算カーネル",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "CUDA (.cu)",
+          rightTitle: "Metal Shading Language (.metal)",
+          lang: "cpp",
+          tabs: [
+            {
+              id: "kernel", label: "カーネル", summary: "番号はキーワードか属性で受け取る",
+              left: [
+                { t: "__global__ void add(const float* a,", d: "" },
+                { t: "                    const float* b,", d: "" },
+                { t: "                    float* c, int n) {", d: "" },
+                { t: "  int i = blockIdx.x * blockDim.x + threadIdx.x;", d: "add" },
+                { t: "  if (i < n) c[i] = a[i] + b[i];", d: "" },
+                { t: "}", d: "" }
+              ],
+              right: [
+                { t: "#include <metal_stdlib>", d: "" },
+                { t: "using namespace metal;", d: "" },
+                { t: "kernel void add(device const float* a [[buffer(0)]],", d: "" },
+                { t: "                device const float* b [[buffer(1)]],", d: "" },
+                { t: "                device float* c       [[buffer(2)]],", d: "" },
+                { t: "                uint i [[thread_position_in_grid]]) {", d: "add" },
+                { t: "  c[i] = a[i] + b[i];", d: "" },
+                { t: "}", d: "" }
+              ]
+            },
+            {
+              id: "host", label: "起動（ホスト側）", summary: "CUDA は <<< >>>、Metal はエンコーダ",
+              left: [
+                { t: "float *d_a, *d_b, *d_c;", d: "" },
+                { t: "cudaMalloc(&d_a, bytes);  // b, c も同様", d: "" },
+                { t: "cudaMemcpy(d_a, a, bytes, cudaMemcpyHostToDevice);", d: "" },
+                { t: "add<<<(n + 255) / 256, 256>>>(d_a, d_b, d_c, n);", d: "add" },
+                { t: "cudaMemcpy(c, d_c, bytes, cudaMemcpyDeviceToHost);", d: "" }
+              ],
+              right: [
+                { t: "// Swift。統合メモリなのでコピー無しで CPU からも読める", d: "" },
+                { t: "let enc = commandBuffer.makeComputeCommandEncoder()!", d: "" },
+                { t: "enc.setComputePipelineState(pipeline)", d: "" },
+                { t: "enc.setBuffer(bufA, offset: 0, index: 0)  // B, C も同様", d: "" },
+                { t: "enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1),", d: "add" },
+                { t: "    threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))", d: "add" },
+                { t: "enc.endEncoding(); commandBuffer.commit()", d: "" }
+              ]
+            },
+            {
+              id: "shared", label: "共有メモリと同期", summary: "ブロック内で協力するとき",
+              left: [
+                { t: "__shared__ float tile[256];", d: "add" },
+                { t: "tile[threadIdx.x] = a[i];", d: "" },
+                { t: "__syncthreads();   // ブロック全員が書き終わるまで待つ", d: "add" },
+                { t: "float left = tile[(threadIdx.x + 255) % 256];", d: "" }
+              ],
+              right: [
+                { t: "threadgroup float tile[256];", d: "add" },
+                { t: "tile[lid] = a[i];  // lid: [[thread_position_in_threadgroup]]", d: "" },
+                { t: "threadgroup_barrier(mem_flags::mem_threadgroup);", d: "add" },
+                { t: "float left = tile[(lid + 255) % 256];", d: "" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語の対応表",
+          leftHeader: "CUDA",
+          rightHeader: "Metal（クリックでコピー）",
+          rows: [
+            ["1 要素を処理する単位", "thread", "thread"],
+            ["スレッドのまとまり", "block（threadIdx / blockDim）", "threadgroup"],
+            ["全体", "grid（blockIdx / gridDim）", "grid"],
+            ["同時に動く 32 本", "warp", "SIMD-group"],
+            ["自分の全体番号", "blockIdx.x * blockDim.x + threadIdx.x", "[[thread_position_in_grid]]"],
+            ["ブロック内共有メモリ", "__shared__", "threadgroup"],
+            ["ブロック内の同期", "__syncthreads()", "threadgroup_barrier(mem_flags::mem_threadgroup)"],
+            ["カーネルの印", "__global__", "kernel"],
+            ["VRAM 上のポインタ", "cudaMalloc したポインタ", "device float*"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "待ち時間の隠し方",
+      titleHtml: "レイテンシ隠蔽と占有率 — 待っている間に他のワープを動かす",
+      leadHtml: "VRAM からの読み出しは数百サイクルかかりますが、GPU は待っている間に <strong>別のワープに瞬時に切り替えて</strong>計算を続けます（各ワープのレジスタは載せたままなので切り替えが速い）。だから SM（演算ユニットのまとまり）には <strong>同時に多くのワープを載せておく</strong>ことが大切です。載っているワープの割合を <strong>占有率（occupancy）</strong>と呼び、1 スレッドが使うレジスタや共有メモリが多いと下がります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ワープ切り替えのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "latency-hiding.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "hide",
+              label: "ワープ数を変える",
+              code: `// 各ワープ: 計算 COMPUTE サイクル → メモリ読み出し（MEM_LATENCY 待ち）→ … を 10 回
+// 演算器は 1 つ。準備できたワープを 1 つずつ実行する（値は仮定）
+const COMPUTE = 20, MEM_LATENCY = 400, ROUNDS = 10;
+
+function simulate(nWarps) {
+  const readyAt = new Array(nWarps).fill(0);
+  const left = new Array(nWarps).fill(ROUNDS);
+  let t = 0, busy = 0;
+  while (left.some((x) => x > 0)) {
+    let w = -1;                              // 準備できたワープのうち、一番長く待っているもの
+    readyAt.forEach((r, i) => { if (left[i] > 0 && r <= t && (w < 0 || r < readyAt[w])) w = i; });
+    if (w < 0) { t = Math.min(...readyAt.filter((_, i) => left[i] > 0)); continue; }
+    t += COMPUTE; busy += COMPUTE;           // このワープの計算
+    readyAt[w] = t + MEM_LATENCY;            // メモリ待ちへ
+    left[w]--;
+  }
+  return busy / t;   // 最後の計算が終わるまでの稼働率
+}
+for (const n of [1, 4, 8, 16, 21, 32]) {
+  const u = simulate(n);
+  console.log(\`ワープ \${String(n).padStart(2)} 個: 演算器の稼働率 \${(u * 100).toFixed(0).padStart(3)}% \${"█".repeat(Math.round(u * 30))}\`);
+}
+console.log(\`\\n目安: MEM_LATENCY / COMPUTE + 1 = \${MEM_LATENCY / COMPUTE + 1} 個あれば待ちを隠し切れる\`);`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "gpu-lab",
+          runtimeLabel: "サンプル出力",
+          initialExpanded: [],
+          welcomeCommand: "system_profiler SPDisplaysDataType",
+          welcomeButtonLabel: "▶ この Mac の GPU を表示",
+          initialFiles: {
+            "README.md": "# gpu-lab\n\nサンプル出力です。\n- system_profiler: Apple M4 搭載 Mac での実出力（抜粋）\n- nvidia-smi / nvcc: NVIDIA GPU と CUDA Toolkit を入れた Linux での例"
+          },
+          commands: [
+            {
+              cmd: "system_profiler SPDisplaysDataType",
+              step: "STEP 1", stepLabel: "macOS GPU", desc: "macOS: GPU の情報（抜粋）",
+              output: ["Graphics/Displays:", "", "    Apple M4:", "", "      Chipset Model: Apple M4", "      Type: GPU", "      Bus: Built-In", "      Total Number of Cores: 10", "      Vendor: Apple (0x106b)", "      Metal Support: Metal 4"]
+            },
+            {
+              cmd: "nvidia-smi --query-gpu=name,memory.total --format=csv",
+              step: "STEP 2", stepLabel: "nvidia-smi", desc: "NVIDIA: GPU 名と VRAM 容量（出力は例）",
+              output: ["name, memory.total [MiB]", "NVIDIA GeForce RTX 4090, 24564 MiB"]
+            },
+            {
+              cmd: "nvcc -o add add.cu && ./add",
+              desc: "CUDA: カーネルをコンパイルして実行（出力は例）",
+              output: ["c[0] = 0.000000, c[n-1] = 2999997.000000", `<span class="tok-com"># 自作プログラムが printf した結果。nvcc は CUDA Toolkit のコンパイラ</span>`]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "SIMT・ワープ・メモリ・CUDA/Metal の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "GPU 理解度クイズ",
+          questions: [
+            { q: "Q1. GPU が CPU より得意なのはどんな計算？", options: ["分岐だらけの逐次処理", "同じ単純な計算を大量のデータにかける処理", "OS のスケジューリング", "1 つの値を最短時間で返す処理"], ans: 1, exp: "GPU はスループット重視の設計で、行列や画素のように独立した大量の要素を同時に処理するのが得意です。" },
+            { q: "Q2. NVIDIA GPU のワープは何スレッド？", options: ["8", "16", "32", "64"], ans: 2, exp: "NVIDIA のワープは 32 スレッドです。Apple の SIMD グループも 32、AMD は 64 または 32 です。" },
+            { q: "Q3. ワープ内で if の行き先が半々に分かれると？", options: ["半分のスレッドが捨てられる", "両方の道を順番に実行し、その間片方のレーンは休む", "自動で別ワープに振り分け直される", "エラーになる"], ans: 1, exp: "ダイバージェンスです。if 側・else 側を順に実行するので、最悪で 2 倍の時間がかかります。" },
+            { q: "Q4. 1 ワープが a[tid] を読むのと a[tid * 32] を読むのでは？", options: ["同じ速さ", "a[tid] のほうが少ない転送で済む", "a[tid * 32] のほうが速い", "a[tid] はエラー"], ans: 1, exp: "連続アドレスはまとめて転送されます（コアレッシング）。飛び飛びだとスレッドごとに別の転送が必要になります。" },
+            { q: "Q5. n = 1000、ブロックサイズ 256 で起動するときのブロック数と、カーネルに必要なものは？", options: ["3 ブロック、何も要らない", "4 ブロック、if (i < n) の範囲チェック", "1000 ブロック、範囲チェック", "4 ブロック、__syncthreads()"], ans: 1, exp: "(1000 + 255) / 256 = 4 ブロック = 1024 スレッド。余る 24 スレッドが配列外を触らないよう範囲チェックが必要です。" },
+            { q: "Q6. CUDA の __shared__ に相当する Metal のアドレス空間は？", options: ["device", "constant", "threadgroup", "thread"], ans: 2, exp: "スレッドグループ（ブロック）内で共有するメモリは Metal では threadgroup、同期は threadgroup_barrier です。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["1 命令を複数スレッドで", "GPU の実行モデル", "SIMT"],
+            ["一緒に動くスレッド群", "NVIDIA 32 / AMD 64・32", "ワープ（warp）"],
+            ["ワープ内で道が分かれる", "直列化される", "ダイバージェンス"],
+            ["連続アドレスをまとめて転送", "隣のスレッド = 隣の要素", "コアレッシング"],
+            ["ブロック内の高速メモリ", "CUDA / Metal", "__shared__ / threadgroup"],
+            ["載っているワープの割合", "レジスタ・共有メモリで決まる", "占有率（occupancy）"],
+            ["全体番号の計算", "CUDA", "blockIdx.x * blockDim.x + threadIdx.x"],
+            ["カーネル起動", "CUDA", "kernel<<<grid, block>>>(args)"],
+            ["GPU 情報", "NVIDIA", "nvidia-smi"],
+            ["CUDA のコンパイル", "CUDA Toolkit", "nvcc -o add add.cu"],
+            ["GPU 情報", "macOS", "system_profiler SPDisplaysDataType"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
