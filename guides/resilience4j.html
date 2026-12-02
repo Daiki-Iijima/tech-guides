@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Resilience4j 実践ガイド — Java のリトライ・サーキットブレーカー・レート制限</title>
+  <meta name="description" content="Java の回復性ライブラリ Resilience4j を、Retry・CircuitBreaker・RateLimiter・TimeLimiter のデコレーター、イベントとメトリクス、Spring Boot のアノテーションを実際の出力で理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Resilience4j 実践ガイド",
+        badge: "Java · Resilience4j 2.4",
+        storageKey: "tg_resilience4j_v1",
+        defaultTheme: "dark",
+        accent: "#22c55e",
+        accentWarm: "#f97316",
+        sidebarNote: "Java のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（Resilience4j 2.4.0 / Java 21 で取得。ms の値は実行ごとに多少変わります）。3 章の JS シミュレーターは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#r4g1)"/>
+          <path d="M16 6l8 3v6c0 5-3.4 9.3-8 11-4.6-1.7-8-6-8-11V9z" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M17 11l-3 5h4l-3 5" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="r4g1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#22c55e"/><stop offset="1" stop-color="#f97316"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像",
+          titleHtml: "Resilience4j とは — 呼び出しを「デコレート」して守る",
+          leadHtml: "Resilience4j は Java の軽量な<strong>回復性（耐障害性）ライブラリ</strong>。Netflix Hystrix の後継として広く使われ、<strong>Retry・CircuitBreaker・RateLimiter・TimeLimiter・Bulkhead</strong> などのモジュールを必要な分だけ使えます。関数（<code>Supplier</code> など）を<strong>デコレート（包む）</strong>する関数型のスタイルで、Spring Boot ではアノテーションでも使えます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "主なモジュール",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "retry", title: "Retry", sub: "resilience4j-retry",
+                  detailTitle: "失敗したらやり直す", badge: "maxAttempts は初回込み",
+                  descHtml: "<code>maxAttempts(3)</code> は<strong>初回を含めて 3 回</strong>です（2 章で実測）。待ち時間は <code>IntervalFunction</code> で指数バックオフなどにできます。",
+                  lang: "java",
+                  code: `RetryConfig rc = RetryConfig.custom()\n    .maxAttempts(3)\n    .intervalFunction(IntervalFunction.ofExponentialBackoff(Duration.ofMillis(100), 2.0))\n    .retryExceptions(IOException.class)\n    .build();\nRetry retry = Retry.of("backend", rc);`
+                },
+                {
+                  id: "cb", title: "CircuitBreaker", sub: "resilience4j-circuitbreaker",
+                  detailTitle: "壊れた相手を叩き続けない", badge: "CLOSED / OPEN / HALF_OPEN",
+                  descHtml: "直近の呼び出し（件数か時間の窓）の失敗率が閾値を超えると OPEN になり、<code>CallNotPermittedException</code> ですぐ失敗させます。",
+                  lang: "java",
+                  code: `CircuitBreakerConfig cc = CircuitBreakerConfig.custom()\n    .slidingWindowType(SlidingWindowType.COUNT_BASED)\n    .slidingWindowSize(4).minimumNumberOfCalls(4)\n    .failureRateThreshold(50)\n    .waitDurationInOpenState(Duration.ofMillis(500))\n    .build();`
+                },
+                {
+                  id: "rl", title: "RateLimiter", sub: "resilience4j-ratelimiter",
+                  detailTitle: "一定時間あたりの回数を制限", badge: "RequestNotPermitted",
+                  descHtml: "外部 API の利用制限を守る、自分のサービスを守るなどの目的で、期間あたりの許可数を決めます。",
+                  lang: "java",
+                  code: `RateLimiter rl = RateLimiter.of("api", RateLimiterConfig.custom()\n    .limitForPeriod(2)\n    .limitRefreshPeriod(Duration.ofSeconds(1))\n    .timeoutDuration(Duration.ZERO)  // 待たずに拒否\n    .build());`
+                },
+                {
+                  id: "tl", title: "TimeLimiter / Bulkhead", sub: "時間と同時実行数",
+                  detailTitle: "待ちすぎない・使いすぎない", badge: "TimeoutException",
+                  descHtml: "TimeLimiter は <code>Future</code> / <code>CompletionStage</code> に期限を付け、Bulkhead は同時実行数を制限します。",
+                  lang: "java",
+                  code: `TimeLimiter tl = TimeLimiter.of(Duration.ofMillis(200));\ntl.executeFutureSupplier(() -> executor.submit(() -> slowCall()));`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "似たライブラリとの比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Resilience4j", "Polly（.NET）", "Hystrix（Netflix）"],
+              rows: [
+                ["<strong>言語</strong>", "Java（Kotlin 拡張あり）", "C# / .NET", "Java"],
+                ["<strong>状態</strong>", "活発", "活発（v8）", "メンテナンス終了"],
+                ["<strong>スタイル</strong>", "関数をデコレート / アノテーション", "ResiliencePipeline", "コマンドクラス"],
+                ["<strong>リトライ回数の数え方</strong>", "<code>maxAttempts</code> = 初回込み", "<code>MaxRetryAttempts</code> = 初回を除く", "—"],
+                ["<strong>Spring 連携</strong>", "<code>resilience4j-spring-boot3</code> / Spring Cloud CircuitBreaker", "—", "Spring Cloud Netflix（終了）"]
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "gradle", label: "Gradle", cmd: "implementation(\"io.github.resilience4j:resilience4j-retry:2.4.0\") / -circuitbreaker / -ratelimiter / -timelimiter" },
+                { id: "all", label: "まとめて", cmd: "io.github.resilience4j:resilience4j-all:2.4.0" },
+                { id: "spring", label: "Spring Boot", cmd: "io.github.resilience4j:resilience4j-spring-boot3 + spring-boot-starter-aop" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Retry",
+          titleHtml: "Retry をデコレーターとして使う",
+          leadHtml: "2 回失敗して 3 回目に成功する処理と、失敗し続ける処理をリトライで包みます。<strong>以下は実際の出力</strong>です（左の数字は経過時間）。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Retry の実測",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "サンプル出力",
+              lang: "java",
+              tabs: [
+                {
+                  id: "ok", label: "3 回目で成功", summary: "100ms → 200ms 待って成功",
+                  left: [
+                    { t: "retry.getEventPublisher().onRetry(e -> System.out.println(", d: "add" },
+                    { t: "    \"onRetry attempt=\" + e.getNumberOfRetryAttempts()", d: "" },
+                    { t: "    + \" wait=\" + e.getWaitInterval().toMillis() + \"ms\"));", d: "" },
+                    { t: "", d: "" },
+                    { t: "String r = Retry.decorateCheckedSupplier(retry, () -> {", d: "add" },
+                    { t: "    calls++;", d: "" },
+                    { t: "    if (calls < 3) throw new IOException(\"503\");", d: "" },
+                    { t: "    return \"OK\";", d: "" },
+                    { t: "}).get();", d: "" }
+                  ],
+                  right: [
+                    { t: "    8ms call #1", d: "" },
+                    { t: "   20ms onRetry attempt=1 wait=100ms ex=503", d: "del" },
+                    { t: "  125ms call #2", d: "" },
+                    { t: "  126ms onRetry attempt=2 wait=200ms ex=503", d: "del" },
+                    { t: "  328ms call #3", d: "" },
+                    { t: "result=OK", d: "add" }
+                  ]
+                },
+                {
+                  id: "fail", label: "使い切る", summary: "初回込み 3 回で終了",
+                  left: [
+                    { t: "Retry.decorateCheckedSupplier(retry, () -> {", d: "" },
+                    { t: "    calls++;", d: "" },
+                    { t: "    throw new IOException(\"down\");", d: "del" },
+                    { t: "}).get();", d: "" },
+                    { t: "", d: "" },
+                    { t: "retry.getMetrics().getNumberOfSuccessfulCallsWithRetryAttempt();", d: "add" },
+                    { t: "retry.getMetrics().getNumberOfFailedCallsWithRetryAttempt();", d: "add" }
+                  ],
+                  right: [
+                    { t: "    0ms onRetry attempt=1 wait=100ms ex=down", d: "" },
+                    { t: "  104ms onRetry attempt=2 wait=200ms ex=down", d: "" },
+                    { t: "  310ms IOException: down calls=3", d: "del" },
+                    { t: "metrics: 1 success-with-retry, 1 failed-with-retry", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// maxAttempts(3) は初回込み → 呼び出しは 3 回", d: "" },
+                    { t: "// （Polly の MaxRetryAttempts = 3 は 4 回呼ぶ）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "CircuitBreaker",
+          titleHtml: "CircuitBreaker の状態遷移",
+          leadHtml: "件数ベースの窓（直近 4 回）・失敗率 50%・OPEN の待ち 500ms の設定で、4 回失敗させた<strong>実際の出力</strong>です。下のシミュレーターは同じ規則で<strong>本当に動きます</strong>。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "実測: CLOSED → OPEN → HALF_OPEN → CLOSED",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "やったこと",
+              rightTitle: "サンプル出力",
+              lang: "java",
+              tabs: [
+                {
+                  id: "cb", label: "4 回失敗 → 待つ → 成功", summary: "HALF_OPEN で 2 回成功すると CLOSED",
+                  left: [
+                    { t: "cb.getEventPublisher().onStateTransition(e ->", d: "add" },
+                    { t: "    System.out.println(\"transition \" + e.getStateTransition()));", d: "" },
+                    { t: "for (int i = 1; i <= 6; i++) {", d: "" },
+                    { t: "    boolean fail = i <= 4;", d: "" },
+                    { t: "    cb.executeSupplier(() -> { if (fail) throw new IllegalStateException(\"500\"); return \"ok\"; });", d: "" },
+                    { t: "}", d: "" },
+                    { t: "Thread.sleep(600);  // waitDurationInOpenState(500ms) より長く", d: "add" },
+                    { t: "cb.executeSupplier(() -> \"ok\");  // #7, #8", d: "" },
+                    { t: "", d: "" },
+                    { t: "// permittedNumberOfCallsInHalfOpenState(2)", d: "" }
+                  ],
+                  right: [
+                    { t: "    1ms #1 failed", d: "" },
+                    { t: "    1ms #2 failed", d: "" },
+                    { t: "    1ms #3 failed", d: "" },
+                    { t: "    3ms transition State transition from CLOSED to OPEN", d: "del" },
+                    { t: "    3ms #4 failed", d: "" },
+                    { t: "    3ms #5 CircuitBreaker 'backend' is OPEN and does not permit further calls", d: "del" },
+                    { t: "    4ms #6 CircuitBreaker 'backend' is OPEN and does not permit further calls", d: "del" },
+                    { t: "state=OPEN failureRate=100.0", d: "" },
+                    { t: "  611ms transition State transition from OPEN to HALF_OPEN", d: "" },
+                    { t: "  612ms #7 success state=HALF_OPEN", d: "" },
+                    { t: "  613ms transition State transition from HALF_OPEN to CLOSED", d: "add" },
+                    { t: "  613ms #8 success state=CLOSED", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "circuit-breaker-sim.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: false,
+              presets: [
+                {
+                  id: "sim", label: "件数ベースのシミュレーター",
+                  code: `// slidingWindowSize 4, minimumNumberOfCalls 4, failureRateThreshold 50%,
+// waitDurationInOpenState 500ms, permittedNumberOfCallsInHalfOpenState 2
+const cfg = { window: 4, min: 4, threshold: 50, waitMs: 500, halfOpenCalls: 2 };
+let state = "CLOSED", win = [], openedAt = 0, half = [];
+const t0 = performance.now();
+const log = (m) => console.log(String(Math.round(performance.now() - t0)).padStart(5) + "ms " + state.padEnd(9) + " " + m);
+const rate = (arr) => 100 * arr.filter(x => !x).length / arr.length;
+
+function call(i, ok) {
+  if (state === "OPEN") {
+    if (performance.now() - openedAt < cfg.waitMs) return log("#" + i + " 拒否 CallNotPermittedException");
+    state = "HALF_OPEN"; half = []; log("→ HALF_OPEN");
+  }
+  if (state === "HALF_OPEN") {
+    half.push(ok); log("#" + i + (ok ? " 成功" : " 失敗"));
+    if (half.length === cfg.halfOpenCalls) {
+      if (rate(half) >= cfg.threshold) { state = "OPEN"; openedAt = performance.now(); log("→ OPEN"); }
+      else { state = "CLOSED"; win = []; log("→ CLOSED"); }
+    }
+    return;
+  }
+  win.push(ok); if (win.length > cfg.window) win.shift();
+  log("#" + i + (ok ? " 成功" : " 失敗") + "  失敗率=" + rate(win) + "%");
+  if (win.length >= cfg.min && rate(win) >= cfg.threshold) { state = "OPEN"; openedAt = performance.now(); log("→ OPEN"); }
+}
+for (let i = 1; i <= 6; i++) call(i, i > 4);
+await new Promise(r => setTimeout(r, 600));
+call(7, true); call(8, true); call(9, true);`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "RateLimiter と TimeLimiter",
+          titleHtml: "回数と時間を制限する",
+          leadHtml: "RateLimiter は期間あたりの許可数を超えた呼び出しを拒否し、TimeLimiter は時間内に終わらない処理を打ち切ります。<strong>実際の出力</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "実測",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "サンプル出力",
+              lang: "java",
+              tabs: [
+                {
+                  id: "rl", label: "RateLimiter", summary: "1 秒に 2 回まで",
+                  left: [
+                    { t: "RateLimiter rl = RateLimiter.of(\"api\", RateLimiterConfig.custom()", d: "" },
+                    { t: "    .limitForPeriod(2).limitRefreshPeriod(Duration.ofSeconds(1))", d: "add" },
+                    { t: "    .timeoutDuration(Duration.ZERO).build());", d: "" },
+                    { t: "for (int i = 1; i <= 4; i++) rl.executeSupplier(() -> \"ok\");", d: "" }
+                  ],
+                  right: [
+                    { t: "#1 permitted", d: "add" },
+                    { t: "#2 permitted", d: "add" },
+                    { t: "#3 RateLimiter 'api' does not permit further calls", d: "del" },
+                    { t: "#4 RateLimiter 'api' does not permit further calls", d: "del" },
+                    { t: "", d: "" },
+                    { t: "// timeoutDuration を設定すると、許可が出るまでその時間だけ待つ", d: "" }
+                  ]
+                },
+                {
+                  id: "tl", label: "TimeLimiter", summary: "200ms で打ち切り",
+                  left: [
+                    { t: "TimeLimiter tl = TimeLimiter.of(Duration.ofMillis(200));", d: "add" },
+                    { t: "tl.executeFutureSupplier(() ->", d: "" },
+                    { t: "    ex.submit(() -> { Thread.sleep(1000); return \"late\"; }));", d: "" }
+                  ],
+                  right: [
+                    { t: "TimeoutException: TimeLimiter 'UNDEFINED' recorded a timeout exception.", d: "del" },
+                    { t: "", d: "" },
+                    { t: "// TimeLimiter.of(Duration) は名前なし → 'UNDEFINED'", d: "" },
+                    { t: "// 既定では時間切れの Future をキャンセルする（cancelRunningFuture）", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Spring Boot ではアノテーションで",
+              tag: { text: "パターン", kind: "" },
+              leftTitle: "サービス",
+              rightTitle: "application.yml",
+              lang: "java",
+              tabs: [
+                {
+                  id: "spring", label: "@CircuitBreaker + @Retry", summary: "設定は YAML に",
+                  left: [
+                    { t: "@Service", d: "" },
+                    { t: "class WeatherService {", d: "" },
+                    { t: "    @CircuitBreaker(name = \"weather\", fallbackMethod = \"cached\")", d: "add" },
+                    { t: "    @Retry(name = \"weather\")", d: "add" },
+                    { t: "    public Forecast today() { return client.fetch(); }", d: "" },
+                    { t: "", d: "" },
+                    { t: "    // 例外を最後の引数に取る同じ戻り値のメソッド", d: "" },
+                    { t: "    Forecast cached(Throwable t) { return Forecast.unknown(); }", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "resilience4j:", d: "add" },
+                    { t: "  circuitbreaker:", d: "" },
+                    { t: "    instances:", d: "" },
+                    { t: "      weather:", d: "" },
+                    { t: "        sliding-window-size: 10", d: "" },
+                    { t: "        failure-rate-threshold: 50", d: "" },
+                    { t: "        wait-duration-in-open-state: 10s", d: "" },
+                    { t: "  retry:", d: "" },
+                    { t: "    instances:", d: "" },
+                    { t: "      weather:", d: "" },
+                    { t: "        max-attempts: 3", d: "" },
+                    { t: "        wait-duration: 200ms", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Resilience4j チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Resilience4j 理解度クイズ",
+              questions: [
+                { q: "Q1. maxAttempts(3) で失敗し続けると、何回呼ばれた（実測）？", options: ["2 回", "3 回", "4 回", "無限"], ans: 1, exp: "初回を含めて 3 回です。Polly の MaxRetryAttempts とは数え方が違います。" },
+                { q: "Q2. OPEN 状態で呼ぶと投げられる例外は？", options: ["IOException", "CallNotPermittedException", "TimeoutException", "RequestNotPermitted"], ans: 1, exp: "呼び出しを実行せずにすぐ失敗させます。" },
+                { q: "Q3. HALF_OPEN から CLOSED に戻る条件（今回の設定）は？", options: ["1 回成功", "許可された 2 回の失敗率が閾値未満", "500ms 経過", "手動で戻す"], ans: 1, exp: "permittedNumberOfCallsInHalfOpenState(2) の 2 回が成功して CLOSED になりました。" },
+                { q: "Q4. limitForPeriod(2), timeoutDuration(0) で 1 秒以内に 4 回呼ぶと（実測）？", options: ["全部通る", "2 回通り、残りは RequestNotPermitted", "1 回だけ通る", "待たされて全部通る"], ans: 1, exp: "3 回目以降は拒否されました。" },
+                { q: "Q5. Spring Boot で失敗時に代わりの値を返すには？", options: ["@Retry だけ", "@CircuitBreaker の fallbackMethod", "try-catch しかない", "YAML の fallback"], ans: 1, exp: "例外を最後の引数に取る同じ戻り値のメソッドを指定します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Resilience4j チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["Retry", "", "Retry retry = Retry.of(\"backend\", RetryConfig.custom().maxAttempts(3).build());"],
+                ["バックオフ", "", ".intervalFunction(IntervalFunction.ofExponentialBackoff(Duration.ofMillis(100), 2.0))"],
+                ["対象の例外", "", ".retryExceptions(IOException.class).ignoreExceptions(IllegalArgumentException.class)"],
+                ["デコレート", "", "Supplier<String> s = Retry.decorateSupplier(retry, () -> call());"],
+                ["CircuitBreaker", "", "CircuitBreaker cb = CircuitBreaker.ofDefaults(\"backend\");"],
+                ["実行", "", "cb.executeSupplier(() -> call())"],
+                ["組み合わせ", "", "Decorators.ofSupplier(() -> call()).withCircuitBreaker(cb).withRetry(retry).get()"],
+                ["イベント", "", "cb.getEventPublisher().onStateTransition(e -> log.info(\"{}\", e));"],
+                ["RateLimiter", "", "RateLimiter.of(\"api\", RateLimiterConfig.custom().limitForPeriod(10).build())"],
+                ["TimeLimiter", "", "TimeLimiter.of(Duration.ofSeconds(2)).executeFutureSupplier(() -> future)"],
+                ["Spring", "", "@CircuitBreaker(name = \"weather\", fallbackMethod = \"cached\")"],
+                ["Spring 依存", "", "io.github.resilience4j:resilience4j-spring-boot3"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
