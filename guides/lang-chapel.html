@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chapel 入門 — forall と reduce で並列計算を自然に書く言語</title>
+  <meta name="description" content="スーパーコンピュータからノート PC まで同じコードで並列化できる Chapel を、chpl でのビルド、forall と reduce、ドメインと配列、coforall・atomic・sync、owned と shared によるメモリ管理のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Chapel を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Chapel を実行できません。Chapel 2.10 でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"hello": "writeln(\"Hello, Chapel!\");", "par": "use Time;\n\nconfig const n = 100_000_000;        // config: 実行時に --n=... で変えられる\n\nvar sw: stopwatch;\nsw.start();\n// forall: 反復をコア数ぶんのタスクに分けて並列に実行し、+ reduce で合計\nconst total = + reduce forall i in 1..n do 1.0 / (i:real * i);\nsw.stop();\n\nwriteln(\"sum 1/i^2 = \", total);\nwriteln(\"tasks     = \", here.maxTaskPar);", "arrays": "const D = {1..4, 1..3};               // ドメイン: 添字の集合（2 次元）\nvar A: [D] real;                      // そのドメイン上の配列\n\nforall (i, j) in D do                 // 全要素を並列に初期化\n  A[i, j] = i * 10 + j;\n\nwriteln(A);\nwriteln(\"sum = \", + reduce A);\nwriteln(\"row 2 = \", A[2, ..]);        // スライス\nvar B = A * 2;                        // 配列全体の演算（並列に実行される）\nwriteln(\"max of B = \", max reduce B);", "tasks": "var counter: atomic int;              // atomic: 競合しない整数\n\ncoforall t in 1..4 {                  // 4 つのタスクを同時に起動し、全部の終了を待つ\n  for 1..10000 do counter.add(1);\n}\nwriteln(\"counter = \", counter.read());\n\nvar result: sync int;                 // sync: 空 / 満 の状態を持つ変数（受け渡しに使う）\nbegin result.writeEF(42);             // begin: 待たずにタスクを起動\nwriteln(\"got \", result.readFE());     // 値が入るまで待って取り出す", "classes": "class Resource {\n  var name: string;\n  proc init(name: string) { this.name = name; writeln(\"create \", name); }\n  proc deinit() { writeln(\"destroy \", name); }\n}\n\nproc main() {\n  var a = new owned Resource(\"a\");     // owned: 所有者は 1 つ。スコープを抜けると自動で解放\n  {\n    var s1 = new shared Resource(\"s\"); // shared: 参照カウント\n    var s2 = s1;                       // カウント +1\n    writeln(\"inner scope\");\n  }                                    // s1, s2 が消えてカウント 0 → 解放\n  var b = a;                           // owned の代入は所有権の移動（a はもう使えない）\n  writeln(\"owner is now b: \", b.name);\n}                                      // b が消えて a の中身が解放", "moved": "class Resource {\n  var name: string;\n}\n\nproc main() {\n  var a = new owned Resource(\"a\");\n  var b = a;                           // 所有権の移動\n  writeln(a.name);                     // 移動済みの a を使う\n}"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Chapel 入門ガイド",
+        badge: "Chapel 2.x",
+        storageKey: "tg_lang_chapel_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#60a5fa",
+        sidebarNote: "Chapel の実行結果はすべて Chapel 2.10（macOS・1 ノード）で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gchpl)"/>
+          <path d="M8 22V12l8-5 8 5v10" stroke="#0b0d12" stroke-width="2.4" stroke-linejoin="round" fill="none"/>
+          <path d="M12 22v-6M16 22v-8M20 22v-6" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="gchpl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Chapel とは・位置づけ",
+          titleHtml: "Chapel とは — 並列計算のために設計された言語",
+          leadHtml: "Chapel は Cray（現在は HPE）が米国の高生産性計算機プロジェクトの一環で開発を始め、2009 年ごろに公開したオープンソースの言語です。<strong>並列処理を言語の中心に置き</strong>、<code>forall</code>（並列ループ）・<code>reduce</code>（集約）・<code>coforall</code>（タスクの同時起動）などで、<strong>ノート PC のマルチコアからスーパーコンピュータの数千ノードまで、同じ考え方で</strong>書けます。文法は Python や C に近く読みやすく、LLVM でネイティブコードにコンパイルされます。2.0 は 2024 年に出ました。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C + OpenMP / MPI・Python・Julia との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Chapel", "C / Fortran + OpenMP + MPI", "Python + NumPy", "Julia"],
+              rows: [
+                ["<strong>並列の書き方</strong>", "<code>forall</code> / <code>coforall</code> が言語機能", "指示文 + ライブラリの組み合わせ", "ライブラリ次第", "<code>Threads.@threads</code> / Distributed"],
+                ["<strong>複数ノード</strong>", "同じ言語で（locale と分散配列）", "MPI を別に書く", "Dask など", "Distributed"],
+                ["<strong>型</strong>", "静的（推論あり）", "静的", "動的", "動的（型推論で高速化）"],
+                ["<strong>実行</strong>", "ネイティブ（LLVM）", "ネイティブ", "インタプリタ + ネイティブ拡張", "JIT"],
+                ["<strong>メモリ</strong>", "owned / shared / unmanaged（GC なし）", "手動", "参照カウント + GC", "GC"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Chapel の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "forall", title: "forall と reduce", sub: "データ並列", detailTitle: "ループを書くだけで並列", badge: "第 3 章", descHtml: "<code>forall</code> は反復をタスクに分けて並列実行。<code>+ reduce</code> で各タスクの部分和をまとめます。", lang: "chpl", code: `const total = + reduce forall i in 1..n do f(i);` },
+                { id: "domain", title: "ドメインと配列", sub: "添字の集合を値として扱う", detailTitle: "多次元配列とその分散", badge: "第 3 章", descHtml: "<code>{1..4, 1..3}</code> は 2 次元の添字の集合。配列はドメインの上に作り、分散ドメインにすれば複数ノードに配置されます。", lang: "chpl", code: `const D = {1..4, 1..3};\nvar A: [D] real;` },
+                { id: "task", title: "タスク並列", sub: "begin / cobegin / coforall", detailTitle: "タスクの起動と同期", badge: "第 5 章", descHtml: "<code>begin</code> は待たずに起動、<code>coforall</code> は複数起動して全部待つ。<code>atomic</code> と <code>sync</code> 変数で同期します。", lang: "chpl", code: `coforall t in 1..4 do work(t);` },
+                { id: "mem", title: "owned と shared", sub: "GC なしの自動管理", detailTitle: "所有者がスコープを抜けたら解放", badge: "第 4 章", descHtml: "クラスのインスタンスは <code>owned</code>（所有者 1 つ）か <code>shared</code>（参照カウント）で管理し、GC はありません。", lang: "chpl", code: `var a = new owned Resource("a");` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS / Linux（Homebrew）", cmd: "brew install chapel" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it docker.io/chapel/chapel   # 公式イメージ" },
+                { id: "ver", label: "確認", cmd: "chpl --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "chpl とビルド",
+          titleHtml: "ビルドの流れ — chpl でネイティブに、config で実行時に調整",
+          leadHtml: "<code>chpl</code> コンパイラは Chapel のソースを LLVM でネイティブの実行ファイルにします（並列ランタイムも組み込まれる）。<code>config const</code> で宣言した定数は、<strong>再コンパイルせずに実行時の引数 <code>--名前=値</code> で変えられます</strong>。複数ノードで動かすときは <code>-nl</code>（ロケール数）を指定します（出力は Chapel 2.10 / 1 ノードで実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "chapel-demo",
+              runtimeLabel: "chpl 2.10 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "chpl hello.chpl -o hello",
+              welcomeButtonLabel: "▶ chpl でコンパイル",
+              initialFiles: { "hello.chpl": SRC.hello, "par.chpl": SRC.par },
+              commands: [
+                { cmd: "chpl hello.chpl -o hello", step: "STEP 1", stepLabel: "compile", desc: "コンパイル（並列ランタイムも含めてリンクするので数秒かかる）", output: [`<span class="tok-com"># 出力なし。hello（約 1.2 MB）ができた</span>`], mutate: (f) => f.set("hello", "(バイナリ: 実行ファイル)") },
+                { cmd: "./hello", step: "STEP 2", stepLabel: "run", desc: "実行（1 行のプログラムがそのまま動く）", output: [`<span style="color:#fde047;">Hello, Chapel!</span>`] },
+                { cmd: "chpl par.chpl -o par", step: "STEP 3", stepLabel: "par", desc: "並列計算のプログラムをコンパイル", openFile: "par.chpl", output: [`<span class="tok-com"># 出力なし</span>`], mutate: (f) => f.set("par", "(バイナリ: 実行ファイル)") },
+                { cmd: "./par", step: "STEP 4", stepLabel: "run", desc: "既定の n = 1 億で実行", output: [`sum 1/i^2 = 1.64493`, `tasks     = 4`] },
+                { cmd: "./par --n=1000", step: "STEP 5", stepLabel: "config", desc: "config const を実行時に変える（再コンパイル不要）", output: [`sum 1/i^2 = 1.64393`, `tasks     = 4`] },
+                { cmd: "chpl --version", desc: "バージョン確認", output: [`chpl version 2.10.0`, `  built with LLVM version 22.1.8`] },
+                { cmd: "cat par.chpl", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "コンパイルと実行", items: ["<code>chpl --fast</code>: 実行時検査（範囲チェックなど）を外して最適化", "<code>./app --help</code>: config 定数の一覧と実行時オプション", "<code>-nl 4</code>: 4 ロケール（ノード）で実行（マルチノード用に構築した Chapel で）", "<code>mason</code>: Chapel のパッケージマネージャ"] },
+                { title: "locale とは", items: ["locale = メモリと計算資源のまとまり（だいたい 1 ノード）", "<code>here</code> は今のコードが動いている locale", "<code>on loc do ...</code> で別の locale に処理を移す", "分散ドメイン（<code>blockDist</code> など）で配列を複数 locale に配置"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "forall とドメイン",
+          titleHtml: "データ並列 — forall・reduce・ドメインと配列",
+          leadHtml: "Chapel の配列は<strong>ドメイン（添字の集合）</strong>の上に定義されます。<code>forall</code> でドメインや配列をなめると、反復が自動でタスクに分けられて並列に実行されます。<code>+ reduce A</code> や <code>max reduce B</code> のような集約、<code>A * 2</code> のような配列全体の演算も並列です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "arrays.chpl",
+              lang: "chpl",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "arrays", label: "ドメインと配列", code: SRC.arrays },
+                { id: "par", label: "forall + reduce", code: SRC.par }
+              ],
+              run: (code) => sampleRun(code, [
+                ["const D =", "11.0 12.0 13.0\n21.0 22.0 23.0\n31.0 32.0 33.0\n41.0 42.0 43.0\nsum = 324.0\nrow 2 = 21.0 22.0 23.0\nmax of B = 86.0"],
+                ["reduce forall", "sum 1/i^2 = 1.64493\ntasks     = 4\n\n※ π²/6 ≈ 1.644934 に近づく。./par --n=1000 なら 1.64393。tasks は並列に動かせるタスク数（この環境では 4）"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C + OpenMP と Chapel",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C + OpenMP",
+              rightTitle: "Chapel",
+              lang: "chpl",
+              tabs: [
+                {
+                  id: "sum", label: "並列の合計", summary: "指示文 → 言語の式",
+                  left: [
+                    { t: "double total = 0.0;", d: "" },
+                    { t: "#pragma omp parallel for reduction(+:total)", d: "del" },
+                    { t: "for (long i = 1; i <= n; i++)", d: "" },
+                    { t: "    total += 1.0 / ((double)i * i);", d: "" }
+                  ],
+                  right: [
+                    { t: "const total = + reduce forall i in 1..n do 1.0 / (i:real * i);", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリ管理",
+          titleHtml: "メモリ — owned・shared と所有権の移動",
+          leadHtml: "Chapel に GC はありません。レコード（<code>record</code>）は値型、クラスのインスタンスは<strong>管理方法を付けて</strong>作ります。<code>owned</code> は所有者が 1 つで、代入すると所有権が<strong>移動</strong>し、最後の所有者がスコープを抜けたときに解放されます。<code>shared</code> は参照カウントで、最後の参照が消えたときに解放されます。<code>unmanaged</code> は手動で <code>delete</code> します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "classes.chpl",
+              lang: "chpl",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "classes", label: "owned と shared", code: SRC.classes },
+                { id: "moved", label: "移動後に使う", code: SRC.moved }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /writeln\(a\.name\)/.test(c), "moved.chpl:5: In function 'main':\nmoved.chpl:8: error: Illegal use of dead value\nmoved.chpl:7: note: 'a' is dead due to ownership transfer here\nmoved.chpl:8: error: mention of non-nilable variable after ownership is transferred out of it\nmoved.chpl:7: note: ownership transfer occurred here\n\n※ Rust の「ムーブ後の使用」と同じように、コンパイル時に検出される"],
+                ["proc deinit", "create a\ncreate s\ninner scope\ndestroy s\nowner is now b: a\ndestroy a\n\n※ shared の s は最後の参照が消えたブロックの終わりで、owned の a は所有権を受け取った b が消える main の終わりで解放"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "クラスの管理方法",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["書き方", "解放のタイミング", "近いもの"],
+              rows: [
+                ["<code>new owned C()</code>（既定）", "所有者がスコープを抜けたとき", "C++ の unique_ptr / Rust の Box"],
+                ["<code>new shared C()</code>", "参照カウントが 0 になったとき", "C++ の shared_ptr / Rust の Arc"],
+                ["<code>new unmanaged C()</code>", "<code>delete</code> を書いたとき", "C++ の new / delete"],
+                ["<code>borrowed C</code>", "解放しない（借りるだけ）", "参照"],
+                ["<code>record R</code>", "値型。スコープを抜けると破棄", "C++ の構造体"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "タスク並列",
+          titleHtml: "タスク並列 — coforall・begin・atomic・sync",
+          leadHtml: "データ並列の <code>forall</code> とは別に、<strong>タスクを明示的に起動する</strong>書き方もあります。<code>coforall</code> は反復ごとに 1 タスクを起動して全部の終了を待ち、<code>begin</code> は待たずに起動します。共有する値は <code>atomic</code> 型で、タスク間の受け渡しは「空 / 満」の状態を持つ <code>sync</code> 変数で行います。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "tasks.chpl",
+              lang: "chpl",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "tasks", label: "coforall・atomic・sync", code: SRC.tasks }
+              ],
+              run: (code) => sampleRun(code, [
+                ["coforall", "counter = 40000\ngot 42\n\n※ readFE は値が満たされるまで待ち、読んだら空に戻す。writeEF は空になるまで待って書き込み、満にする"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "並列の道具の使い分け",
+              cards: [
+                { title: "データ並列", items: ["<code>forall</code>: 反復をランタイムがタスクに分ける（数は自動）", "<code>reduce</code> / <code>scan</code>: 集約・累積", "配列の全体演算（<code>A + B</code>）も並列", "分散配列なら複数ノードにまたがって同じ書き方"] },
+                { title: "タスク並列", items: ["<code>begin</code>: 起動して待たない（<code>sync</code> ブロックで後でまとめて待つ）", "<code>cobegin { a(); b(); }</code>: 文ごとに並列", "<code>coforall</code>: 反復ごとにタスク（数が少ないとき）", "<code>atomic</code> / <code>sync</code> で同期。データ競合の検査は無い"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Chapel を選ぶ場面・選ばない場面",
+          leadHtml: "Chapel は「並列・分散計算を、MPI や OpenMP の組み合わせより短く読みやすく書きたい」場面で力を発揮します。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Chapel の評価"],
+              rows: [
+                ["スーパーコンピュータ上の大規模計算", "<strong>向く</strong>: 同じコードで 1 ノードから多数ノードまで"],
+                ["マルチコアでのデータ処理", "<strong>向く</strong>: forall と reduce で簡潔"],
+                ["既存の C / Fortran 資産との連携", "<strong>可</strong>: C の関数を <code>extern</code> で呼べる"],
+                ["Web・GUI アプリ", "<strong>不向き</strong>"],
+                ["他の選択肢", "C++ / Fortran + MPI・OpenMP（実績）、Julia（対話的な科学計算）"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Python と Chapel",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Python + multiprocessing",
+              rightTitle: "Chapel",
+              lang: "chpl",
+              tabs: [
+                {
+                  id: "map", label: "並列に計算して合計", summary: "プロセスプール → forall",
+                  left: [
+                    { t: "from multiprocessing import Pool", d: "" },
+                    { t: "def f(i): return 1.0 / (i * i)", d: "" },
+                    { t: "with Pool() as p:", d: "del" },
+                    { t: "    total = sum(p.map(f, range(1, n + 1), chunksize=100_000))", d: "del" }
+                  ],
+                  right: [
+                    { t: "proc f(i: int) do return 1.0 / (i:real * i);", d: "" },
+                    { t: "const total = + reduce forall i in 1..n do f(i);", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Chapel チートシート",
+          leadHtml: "forall・ドメイン・owned / shared・タスクの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Chapel 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>forall i in 1..n do ...</code> の動きは？", options: ["1 つずつ順に実行", "反復をタスクに分けて並列に実行", "n 個のプロセスを起動", "GPU だけで実行"], ans: 1, exp: "タスクの数はランタイムが自動で決めます。" },
+                { q: "Q2. <code>config const n = 100;</code> の n は？", options: ["変更不可", "実行時に --n=値 で変えられる", "コンパイル時だけ", "環境変数から読む"], ans: 1, exp: "再コンパイルせずにパラメータを変えられます。" },
+                { q: "Q3. <code>var b = a;</code>（a は owned）の後の a は？", options: ["b と同じものを指す", "使うとコンパイルエラー（所有権が移動）", "コピーされる", "null になり実行時エラー"], ans: 1, exp: "「Illegal use of dead value」として検出されます。" },
+                { q: "Q4. 4 タスクから安全に足し算するカウンタの型は？", options: ["int", "atomic int", "const int", "config int"], ans: 1, exp: "<code>counter.add(1)</code> で原子的に加算します。" },
+                { q: "Q5. Chapel のメモリ管理は？", options: ["トレーシング GC", "owned / shared / unmanaged を選ぶ（GC なし）", "手動のみ", "Rust と同じ借用検査のみ"], ans: 1, exp: "owned は所有者 1 つ、shared は参照カウントです。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Chapel チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Chapel の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル", "chpl", "chpl main.chpl -o app"],
+                ["最適化", "--fast", "chpl --fast main.chpl -o app"],
+                ["実行時パラメータ", "config", "config const n = 1000;  →  ./app --n=5000"],
+                ["並列ループ", "forall", "forall i in 1..n do A[i] = i * i;"],
+                ["集約", "reduce", "const s = + reduce A;"],
+                ["ドメイン", "添字の集合", "const D = {1..n, 1..m};"],
+                ["配列", "ドメインの上に", "var A: [D] real;"],
+                ["タスクを複数起動", "coforall", "coforall t in 1..4 do work(t);"],
+                ["待たずに起動", "begin", "begin work();"],
+                ["原子的な変数", "atomic", "var c: atomic int; c.add(1);"],
+                ["クラスの生成", "owned / shared", "var r = new shared Resource(\"x\");"],
+                ["関数", "proc", "proc square(x: int) do return x * x;"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
