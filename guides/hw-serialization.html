@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>データ形式とシリアライズ入門 — JSON・YAML・CSV・Protocol Buffers の落とし穴</title>
+  <meta name="description" content="プログラムのデータをファイルや通信に載せる「シリアライズ」を、JSON の数値と日付、YAML の Norway 問題、CSV の引用符、Protocol Buffers の varint をブラウザと実機の出力で確かめながら学ぶ" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // RFC 4180 に沿った CSV パーサ（引用符・引用符内のカンマと改行・"" のエスケープに対応）
+    function parseCsv(text) {
+      const rows = [];
+      let row = [], field = "", i = 0, quoted = false;
+      while (i < text.length) {
+        const c = text[i];
+        if (quoted) {
+          if (c === '"' && text[i + 1] === '"') { field += '"'; i += 2; continue; }
+          if (c === '"') { quoted = false; i++; continue; }
+          field += c; i++; continue;
+        }
+        if (c === '"' && field === "") { quoted = true; i++; continue; }
+        if (c === ",") { row.push(field); field = ""; i++; continue; }
+        if (c === "\r" && text[i + 1] === "\n") i++;
+        if (c === "\n" || c === "\r") { row.push(field); rows.push(row); row = []; field = ""; i++; continue; }
+        field += c; i++;
+      }
+      if (field !== "" || row.length) { row.push(field); rows.push(row); }
+      return rows;
+    }
+    function csvLab(src) {
+      const naive = src.split("\n").filter(Boolean).map((l) => l.split(","));
+      const proper = parseCsv(src);
+      const show = (rows) => rows.map((r, i) => "  行" + (i + 1) + " (" + r.length + " 列): " + r.map((f) => JSON.stringify(f)).join(" | ")).join("\n");
+      return "■ split(\",\") で素朴に分割\n" + show(naive) + "\n\n■ RFC 4180 に沿って解析\n" + show(proper);
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "データ形式とシリアライズ — 形式ごとの落とし穴",
+        badge: "Computer",
+        storageKey: "tg_hw_serialization_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "JSON と varint のラボはブラウザで本当に動いています。YAML と Protocol Buffers のターミナルは、PyYAML 6.0 と protoc 36.1 で実際に実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#sz1)"/>
+          <text x="16" y="21" text-anchor="middle" font-family="Menlo, monospace" font-weight="800" font-size="12" fill="#0b0d12">{ }</text>
+          <defs><linearGradient id="sz1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "シリアライズとは",
+          titleHtml: "シリアライズ — メモリの中のデータを「バイトの列」にする",
+          leadHtml: "プログラムの中のオブジェクトは、メモリ上でポインタがあちこちを指す構造をしています。これをファイルに保存したり、ネットワークで別のプログラム（別の言語かもしれない）に送ったりするには、決まった形式の<strong>バイト列（または文字列）に直す</strong>必要があります。これがシリアライズ（直列化）で、逆に戻すのがデシリアライズです。形式ごとに「表せる型」と「落とし穴」が違います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "主なデータ形式",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 0,
+              headers: ["形式", "種類", "得意", "注意点"],
+              rows: [
+                ["<strong>JSON</strong>", "テキスト", "Web API の標準。ほぼ全言語で扱える", "日付型・64 ビット整数・コメントが無い"],
+                ["<strong>YAML</strong>", "テキスト", "人が書く設定ファイル（CI、Kubernetes）", "インデントと暗黙の型変換の罠が多い"],
+                ["<strong>TOML</strong>", "テキスト", "設定ファイル（Cargo、pyproject.toml）", "深い入れ子は書きにくい"],
+                ["<strong>CSV</strong>", "テキスト", "表計算ソフトとのやり取り", "標準がゆるく、引用符・文字コード・改行の扱いがバラバラ"],
+                ["<strong>XML</strong>", "テキスト", "文書、古くからの業務システム、設定", "冗長。外部実体参照（XXE）に注意"],
+                ["<strong>Protocol Buffers</strong>", "バイナリ", "gRPC、サービス間通信。小さく速い", "スキーマ（.proto）が無いと中身を読めない"],
+                ["<strong>MessagePack / CBOR</strong>", "バイナリ", "JSON と同じ構造をより小さく", "人が直接読めない"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "roundtrip.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "lost",
+                  label: "往復で失われるもの",
+                  code: `// JSON にして戻すと、何が変わってしまうか
+const original = {
+  name: "Taro",
+  createdAt: new Date("2026-12-02T09:00:00Z"),
+  tags: new Set(["admin", "dev"]),
+  score: NaN,
+  nickname: undefined,
+  greet() { return "hi"; },
+  bigId: 9007199254740993n
+};
+const { bigId, ...rest } = original;                 // BigInt はそのままだと JSON.stringify が例外
+const json = JSON.stringify(rest);
+console.log("JSON:", json);
+const back = JSON.parse(json);
+console.log("createdAt の型:", typeof back.createdAt, "← Date ではなく文字列に");
+console.log("tags:", back.tags, "← Set は空のオブジェクトに");
+console.log("score:", back.score, "← NaN は null に");
+console.log("nickname と greet は", "nickname" in back || "greet" in back ? "残った" : "消えた");
+try { JSON.stringify({ bigId }); } catch (e) { console.log("BigInt:", e.constructor.name, "-", e.message); }`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "JSON の落とし穴",
+          titleHtml: "JSON — シンプルだからこその穴",
+          leadHtml: "JSON が表せるのは、オブジェクト・配列・文字列・数値・true / false・null の 6 種類だけです。<strong>日付</strong>は文字列で、<strong>数値</strong>は仕様上は桁の制限がないものの、JavaScript など多くの環境では 64 ビット浮動小数点数として読まれるため、2<sup>53</sup> を超える整数は丸められます。<strong>同じキーが 2 回</strong>出てきたときの扱いも仕様で決まっておらず、多くの実装は後勝ちです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "json-pitfalls.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "bigint",
+                  label: "大きな整数",
+                  code: `// X（旧 Twitter）などの 64 ビット ID が JSON の数値で届くと…
+const body = '{"id": 1234567890123456789, "id_str": "1234567890123456789"}';
+const data = JSON.parse(body);
+console.log("数値で読んだ id :", data.id);
+console.log("文字列の id_str :", data.id_str);
+console.log("一致する?", String(data.id) === data.id_str);
+
+// reviver の context.source で元の文字列を受け取って BigInt にする（対応ブラウザのみ）
+const exact = JSON.parse(body, (key, value, context) => key === "id" && context?.source ? BigInt(context.source) : value);
+console.log("BigInt で読む   :", typeof exact.id === "bigint" ? exact.id.toString() : "（このブラウザは context.source 未対応）");`
+                },
+                {
+                  id: "date",
+                  label: "日付の受け渡し",
+                  code: `// 日付は ISO 8601 の文字列（UTC の Z 付き）で送るのが定番
+const order = { id: 1, paidAt: new Date(Date.UTC(2026, 11, 2, 0, 30)) };
+const json = JSON.stringify(order);
+console.log(json);
+
+// 受け取り側で Date に戻すのは自分の仕事
+const back = JSON.parse(json, (key, value) => key.endsWith("At") ? new Date(value) : value);
+console.log(back.paidAt instanceof Date, back.paidAt.toISOString());`
+                },
+                {
+                  id: "dup",
+                  label: "重複キー・コメント",
+                  code: `// 同じキーが 2 回 → 多くの実装は後勝ち（エラーにならない）
+console.log(JSON.parse('{"role": "user", "role": "admin"}'));
+
+// コメントや末尾のカンマは JSON では文法エラー
+for (const text of ['{"a": 1, }', '{"a": 1 // memo\\n}', "{'a': 1}"]) {
+  try { JSON.parse(text); console.log("OK:", text); }
+  catch (e) { console.log("エラー:", text.replace("\\n", "\\\\n").padEnd(16), "→", e.constructor.name); }
+}`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "JSON API の約束ごと",
+              cards: [
+                {
+                  title: "送る側",
+                  items: [
+                    "日時は <code>2026-12-02T00:30:00Z</code> のような ISO 8601 の文字列で",
+                    "64 ビット整数の ID や金額は<strong>文字列</strong>で送る（または 2<sup>53</sup> 未満に収める）",
+                    "金額は小数ではなく最小単位の整数（円・セント）か文字列で",
+                    "<code>Content-Type: application/json</code>（UTF-8）を付ける"
+                  ]
+                },
+                {
+                  title: "受ける側",
+                  items: [
+                    "外部から来た JSON は<strong>スキーマで検証</strong>する（zod、Pydantic、JSON Schema など）",
+                    "<code>JSON.parse</code> の結果を、型の宣言だけで信じない（TypeScript の型は実行時には消える）",
+                    "サイズの上限を設ける（巨大な JSON でメモリを使い果たさないように）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "YAML の罠",
+          titleHtml: "YAML — 書きやすさの裏の「勝手な型変換」",
+          leadHtml: "YAML は引用符なしで値を書けるので設定ファイルに人気ですが、その分パーサが値の型を<strong>推測</strong>します。有名なのが「Norway 問題」で、国コードの <code>NO</code>（ノルウェー）が YAML 1.1 の規則では真偽値の false になります。YAML 1.2（2009 年）でこの規則は整理されましたが、Python の PyYAML など YAML 1.1 準拠のパーサは今も広く使われています。ターミナルは <strong>サンプル出力</strong>（PyYAML 6.0 で実際に実行した結果）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "yaml-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "python3 load.py",
+              welcomeButtonLabel: "▶ python3 load.py を実行",
+              initialFiles: {
+                "config.yaml": "country: NO\nenabled: on\nversion: 1.10\ntime: 22:30\nzip: 012345\n",
+                "load.py": "import yaml\n\nwith open(\"config.yaml\") as f:\n    print(yaml.safe_load(f))\n"
+              },
+              commands: [
+                {
+                  cmd: "python3 load.py",
+                  step: "STEP 1",
+                  stepLabel: "読み込む",
+                  desc: "書いたつもりの値と、読み込まれた値を比べる",
+                  openFile: "config.yaml",
+                  output: (files) => files.get("config.yaml").includes('"NO"')
+                    ? ["{'country': 'NO', 'enabled': 'on', 'version': '1.10', 'time': '22:30', 'zip': '012345'}"]
+                    : ["{'country': <span style=\"color:#f87171;\">False</span>, 'enabled': <span style=\"color:#f87171;\">True</span>, 'version': <span style=\"color:#f87171;\">1.1</span>, 'time': <span style=\"color:#f87171;\">1350</span>, 'zip': <span style=\"color:#f87171;\">5349</span>}",
+                       "<span class=\"tok-com\"># NO→false、on→true、1.10→小数の 1.1、22:30→60 進数で 1350、先頭 0 の 012345→8 進数で 5349</span>"]
+                },
+                {
+                  cmd: "sed -i '' -E 's/: (.*)$/: \"\\1\"/' config.yaml",
+                  step: "STEP 2",
+                  stepLabel: "引用符で囲む",
+                  desc: "文字列のつもりの値をすべて引用符で囲む（macOS の sed）",
+                  openFile: "config.yaml",
+                  output: [`<span class="tok-com"># 何も表示されない</span>`],
+                  mutate: (files) => { files.set("config.yaml", files.get("config.yaml").replace(/: (.*)$/gm, ': "$1"')); }
+                },
+                {
+                  cmd: "python3 load.py  # 引用符を付けた後にもう一度",
+                  step: "STEP 3",
+                  stepLabel: "読み直す",
+                  desc: "引用符で囲めば、すべて書いたとおりの文字列になる",
+                  output: (files) => files.get("config.yaml").includes('"NO"')
+                    ? ["{'country': 'NO', 'enabled': 'on', 'version': '1.10', 'time': '22:30', 'zip': '012345'}"]
+                    : ["（先に STEP 2 で引用符を付けてください）"]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "YAML を安全に書く",
+              cards: [
+                {
+                  title: "書くとき",
+                  items: [
+                    "文字列のつもりの値（バージョン番号、郵便番号、国コード、時刻）は<strong>引用符で囲む</strong>",
+                    "インデントはスペースだけ（タブは使えない）",
+                    "同じキーを 2 回書かない（後勝ちになるか、エラーになるかはパーサ次第）",
+                    "エディタに YAML の Language Server とスキーマ（GitHub Actions、Kubernetes など）を入れる"
+                  ]
+                },
+                {
+                  title: "読むとき",
+                  items: [
+                    "Python では <code>yaml.load</code> ではなく <code>yaml.safe_load</code>（任意のオブジェクトを作らせない）",
+                    "Ruby の <code>YAML.load</code> も、信頼できない入力には <code>YAML.safe_load</code> を使う",
+                    "読み込んだ後にスキーマで型を検証する"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "CSV の作法",
+          titleHtml: "CSV — 「カンマで区切るだけ」ではない",
+          leadHtml: "CSV は一見単純ですが、値の中に<strong>カンマ・改行・引用符</strong>が入ると、値全体を <code>\"</code> で囲み、中の <code>\"</code> は <code>\"\"</code> と 2 つ重ねる、という規則（RFC 4180）があります。<code>split(\",\")</code> で分割する自作コードは、これを知らないと簡単に壊れます。下のラボで、素朴な分割と規則どおりの解析を比べてください。さらに文字コード（Excel と Shift_JIS / BOM）、先頭の <code>=</code> による数式の実行（CSV インジェクション）にも注意が要ります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "data.csv",
+              lang: "txt",
+              runLabel: "▶ 解析",
+              autoRunInitial: true,
+              run: (code) => csvLab(code),
+              presets: [
+                { id: "quote", label: "カンマと引用符", code: "name,address,memo\nTaro,\"東京都千代田区1-1, 2F\",\"彼は \"\"至急\"\" と言った\"\nHanako,大阪府,なし" },
+                { id: "newline", label: "値の中の改行", code: "id,comment\n1,\"1 行目\n2 行目\"\n2,ok" },
+                { id: "empty", label: "空の値", code: "a,b,c\n1,,3\n,,\n\"\",x," }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "csv-export.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "export",
+                  label: "安全に書き出す",
+                  code: `// 値を CSV のセルにする: 必要なら引用符で囲み、" は "" に。数式に見える値は先頭に ' を付けて無害化する
+const cell = (v) => {
+  let s = String(v ?? "");
+  if (/^[=+\\-@]/.test(s)) s = "'" + s;                       // CSV インジェクション対策（OWASP の推奨）
+  return /[",\\n\\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+};
+const rows = [
+  ["名前", "メモ", "金額"],
+  ["Taro", '彼は "至急" と言った', 1200],
+  ["Hanako", "1 行目\\n2 行目", 980],
+  ["Mallory", "=HYPERLINK(\\"http://evil.example\\")", 0]
+];
+const csv = rows.map((r) => r.map(cell).join(",")).join("\\r\\n");
+console.log(csv);
+// Excel で文字化けさせないなら、UTF-8 の先頭に BOM（\\uFEFF）を付ける
+console.log("BOM 付きのバイト数:", new TextEncoder().encode("\\uFEFF" + csv).length);`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "バイナリ形式と Protobuf",
+          titleHtml: "バイナリ形式 — Protocol Buffers は数字を可変長で詰める",
+          leadHtml: "Protocol Buffers（protobuf）は Google が作ったバイナリ形式で、gRPC の標準です。キー名は送らず、<code>.proto</code> ファイルで決めた<strong>フィールド番号</strong>だけを送ります。整数は <strong>varint</strong> という可変長の形式で、7 ビットずつに区切り、続きがあるバイトは最上位ビットを 1 にします。小さい数ほど少ないバイトで済むので、同じデータの JSON（47 バイト）が protobuf では 21 バイトになりました。ターミナルは<strong>サンプル出力</strong>（protoc 36.1 で実際に実行した結果）です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "varint.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "varint",
+                  label: "varint を作る",
+                  code: `// 7 ビットずつ下位から取り出し、続きがあれば最上位ビット（0x80）を立てる
+function varint(n) {
+  const bytes = [];
+  do {
+    let b = n & 0x7f;
+    n >>>= 7;
+    if (n) b |= 0x80;
+    bytes.push(b);
+  } while (n);
+  return bytes;
+}
+const hex = (bs) => bs.map((b) => b.toString(16).padStart(2, "0")).join(" ");
+for (const n of [1, 127, 128, 150, 300, 16384, 2 ** 31 - 1]) {
+  console.log(String(n).padStart(10), "→", hex(varint(n)).padEnd(15), "(" + varint(n).length + " バイト)");
+}
+// フィールド 1・varint 型のキーは (1 << 3) | 0 = 0x08。id = 150 は 08 96 01 になる
+console.log("id = 150 →", hex([0x08, ...varint(150)]));`
+                },
+                {
+                  id: "decode",
+                  label: "バイト列を読む",
+                  code: `// protoc が出力したバイト列（下のターミナル参照）を、スキーマなしで分解する（--decode_raw と同じ）
+const bytes = [0x08, 0x96, 0x01, 0x12, 0x04, 0x54, 0x61, 0x72, 0x6f, 0x1a, 0x05, 0x61, 0x64, 0x6d, 0x69, 0x6e, 0x1a, 0x03, 0x64, 0x65, 0x76];
+let i = 0;
+const readVarint = () => { let n = 0, shift = 0, b; do { b = bytes[i++]; n |= (b & 0x7f) << shift; shift += 7; } while (b & 0x80); return n; };
+while (i < bytes.length) {
+  const key = readVarint(), field = key >> 3, wireType = key & 7;
+  if (wireType === 0) console.log("フィールド", field, "(varint) =", readVarint());
+  else if (wireType === 2) { const len = readVarint(); const s = new TextDecoder().decode(new Uint8Array(bytes.slice(i, i + len))); i += len; console.log("フィールド", field, "(長さ " + len + ") =", JSON.stringify(s)); }
+}
+console.log("名前（id, name, tags）は送られていない。番号の意味は .proto を持つ側だけが知っている");`
+                }
+              ]
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "protobuf-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "protoc --encode=User user.proto < user.txt | xxd",
+              welcomeButtonLabel: "▶ protoc でエンコード",
+              initialFiles: {
+                "user.proto": "syntax = \"proto3\";\n\nmessage User {\n  int32 id = 1;\n  string name = 2;\n  repeated string tags = 3;\n}\n",
+                "user.txt": "id: 150\nname: \"Taro\"\ntags: \"admin\"\ntags: \"dev\"\n",
+                "user.json": "{\"id\":150,\"name\":\"Taro\",\"tags\":[\"admin\",\"dev\"]}"
+              },
+              commands: [
+                {
+                  cmd: "protoc --encode=User user.proto < user.txt | xxd",
+                  step: "STEP 1",
+                  stepLabel: "エンコード",
+                  desc: "テキスト形式で書いた User を protobuf のバイト列にする",
+                  openFile: "user.proto",
+                  output: ["00000000: 0896 0112 0454 6172 6f1a 0561 646d 696e  .....Taro..admin", "00000010: 1a03 6465 76                             ..dev"]
+                },
+                {
+                  cmd: "protoc --encode=User user.proto < user.txt | wc -c",
+                  step: "STEP 2",
+                  stepLabel: "サイズ",
+                  desc: "protobuf は 21 バイト",
+                  output: ["      21"]
+                },
+                {
+                  cmd: "wc -c < user.json",
+                  step: "STEP 3",
+                  stepLabel: "JSON と比べる",
+                  desc: "同じ内容の JSON（空白なし）は 47 バイト",
+                  openFile: "user.json",
+                  output: ["      47"]
+                },
+                {
+                  cmd: "protoc --encode=User user.proto < user.txt | protoc --decode_raw",
+                  step: "STEP 4",
+                  stepLabel: "スキーマなしで読む",
+                  desc: "--decode_raw はフィールド番号と値しか分からない",
+                  output: ["1: 150", "2: \"Taro\"", "3: \"admin\"", "3: \"dev\""]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "スキーマの進化",
+          titleHtml: "スキーマの進化 — 古い相手とも話し続けるために",
+          leadHtml: "サーバーとクライアントは同時には更新できません。スマホアプリなら何年も前の版が使われ続けます。そのため、データ形式は<strong>後方互換</strong>（新しいプログラムが古いデータを読める）と<strong>前方互換</strong>（古いプログラムが新しいデータを読める）を保ちながら変える必要があります。protobuf では「フィールド番号を変えない・使い回さない」、JSON API では「フィールドの追加は OK、削除や意味の変更は新しい版で」が基本です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "互換性を壊す変更・壊さない変更",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "壊す",
+              rightTitle: "壊さない",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "proto",
+                  label: "Protocol Buffers",
+                  summary: "番号は一生もの",
+                  left: [
+                    { t: "message User {", d: "" },
+                    { t: "  int32 id = 1;", d: "" },
+                    { t: "  string email = 2;      // 2 番を name から email に使い回した", d: "del" },
+                    { t: "  int64 age = 3;         // 型を int32 から変えた（互換な型どうしでない）", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "message User {", d: "" },
+                    { t: "  int32 id = 1;", d: "" },
+                    { t: "  reserved 2;            // 消した番号は予約して二度と使わない", d: "add" },
+                    { t: "  reserved \"name\";", d: "add" },
+                    { t: "  string email = 4;      // 新しいフィールドは新しい番号で", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "json",
+                  label: "JSON API",
+                  summary: "足すのは OK",
+                  left: [
+                    { t: "{ \"name\": \"Taro Yamada\" }  →  { \"firstName\": \"Taro\", \"lastName\": \"Yamada\" }", d: "del" },
+                    { t: "// 古いクライアントは name が消えて表示できなくなる", d: "" }
+                  ],
+                  right: [
+                    { t: "{ \"name\": \"Taro Yamada\", \"firstName\": \"Taro\", \"lastName\": \"Yamada\" }", d: "add" },
+                    { t: "// 追加のフィールドは古いクライアントが無視するだけ。name は非推奨にして段階的に消す", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "tolerant-reader.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "reader",
+                  label: "寛容な読み手",
+                  code: `// 新旧どちらのデータも読めるようにする（知らないフィールドは無視、無いフィールドは既定値）
+function readUser(json) {
+  const raw = JSON.parse(json);
+  return {
+    id: String(raw.id),
+    displayName: raw.firstName ? raw.firstName + " " + (raw.lastName ?? "") : raw.name ?? "（名前なし）",
+    plan: raw.plan ?? "free"                      // v1 のデータには plan が無い
+  };
+}
+const v1 = '{"id": 1, "name": "Taro Yamada"}';
+const v2 = '{"id": "2", "firstName": "Hanako", "lastName": "Sato", "plan": "pro", "beta": true}';
+console.log(readUser(v1));
+console.log(readUser(v2));`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "安全なデシリアライズ",
+          titleHtml: "安全なデシリアライズ — 「データを読む」が「コードを実行する」にならないように",
+          leadHtml: "言語によっては、オブジェクトを丸ごと保存・復元する独自の形式（Python の <code>pickle</code>、Java のシリアライズ、Ruby の <code>Marshal</code>、PHP の <code>unserialize</code>）を持っています。これらは復元時に任意のクラスを作れるため、<strong>信頼できない入力を読むと任意のコードを実行されうる</strong>脆弱性（安全でないデシリアライズ）の原因になってきました。外部とのやり取りには JSON などデータだけを表す形式を使い、読み込んだ後にスキーマで検証します。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "危ない読み込みと安全な代わり",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["言語", "信頼できない入力に使ってはいけない", "代わりに"],
+              rows: [
+                ["Python", "<code>pickle.loads</code>、<code>yaml.load</code>（Loader 指定なし / 非 Safe）", "<code>json.loads</code>、<code>yaml.safe_load</code>"],
+                ["Java", "<code>ObjectInputStream.readObject</code>", "JSON ライブラリ（Jackson なら多態型の自動判定を無効に）"],
+                ["Ruby", "<code>Marshal.load</code>、<code>YAML.load</code>（古い版）", "<code>JSON.parse</code>、<code>YAML.safe_load</code>"],
+                ["PHP", "<code>unserialize</code>", "<code>json_decode</code>"],
+                ["XML 全般", "外部実体参照を有効にしたパーサ", "外部実体（DTD）の解決を無効にする（XXE 対策）"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "validate.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "schema",
+                  label: "読み込んだら検証",
+                  code: `// zod や Pydantic の考え方を手書きで: 期待する形かを確かめてから使う
+const schema = { id: "number", email: "string", role: ["user", "admin"] };
+function validate(obj) {
+  const errors = [];
+  for (const [key, rule] of Object.entries(schema)) {
+    const v = obj[key];
+    if (Array.isArray(rule) ? !rule.includes(v) : typeof v !== rule) errors.push(key + " が不正: " + JSON.stringify(v));
+  }
+  // key in schema だと "__proto__" が継承元で見つかって素通りする。自分のキーかを Object.hasOwn で確かめる
+  for (const key of Object.keys(obj)) if (!Object.hasOwn(schema, key)) errors.push("知らないフィールド: " + key);
+  return errors;
+}
+for (const body of ['{"id": 1, "email": "a@example.com", "role": "user"}', '{"id": "1", "email": "a@example.com", "role": "root"}', '{"id": 2, "email": "b@example.com", "role": "user", "__proto__": {"isAdmin": true}}']) {
+  const errors = validate(JSON.parse(body));
+  console.log(errors.length ? "✗ " + errors.join(" / ") : "✓ OK", "\\n  ", body);
+}`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; データ形式チートシート",
+          leadHtml: "ここまでの振り返りと、形式ごとの読み書きの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "データ形式とシリアライズ 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. JavaScript で <code>JSON.parse('{\"id\": 1234567890123456789}')</code> の id はどうなる？",
+                  options: ["正確に読める", "2<sup>53</sup> を超えるので近い値に丸められる", "エラーになる", "文字列になる"],
+                  ans: 1,
+                  exp: "JSON の数値は Number（64 ビット浮動小数点）として読まれます。大きな ID は文字列で送るのが定番です。"
+                },
+                {
+                  q: "Q2. PyYAML で <code>country: NO</code> を読むと？",
+                  options: ["'NO'", "False", "None", "エラー"],
+                  ans: 1,
+                  exp: "YAML 1.1 では no / off なども真偽値として解釈されます（Norway 問題）。文字列なら引用符で囲みます。"
+                },
+                {
+                  q: "Q3. CSV で値の中にカンマや改行があるときの正しい書き方は？",
+                  options: ["カンマを全角にする", "値全体を \" で囲み、中の \" は \"\" と重ねる", "バックスラッシュでエスケープする", "その行を捨てる"],
+                  ans: 1,
+                  exp: "RFC 4180 の規則です。split(\",\") の素朴な分割では壊れます。"
+                },
+                {
+                  q: "Q4. Protocol Buffers のデータが JSON より小さくなる主な理由は？",
+                  options: ["圧縮されているから", "キー名の代わりにフィールド番号を送り、整数を varint で詰めるから", "文字列を送らないから", "暗号化されているから"],
+                  ans: 1,
+                  exp: "キー名を送らず、小さい数は少ないバイトで表します。その代わりスキーマが無いと意味が分かりません。"
+                },
+                {
+                  q: "Q5. protobuf でフィールドを削除したとき、やるべきことは？",
+                  options: ["その番号を別のフィールドに使い回す", "番号（と名前）を reserved にして二度と使わない", "全員に一斉更新してもらう", "何もしなくてよい"],
+                  ans: 1,
+                  exp: "古いプログラムがまだその番号を元の意味で読むかもしれないので、使い回すとデータが壊れます。"
+                },
+                {
+                  q: "Q6. 信頼できない入力を Python で読むときに避けるべきものは？",
+                  options: ["json.loads", "yaml.safe_load", "pickle.loads", "csv.reader"],
+                  ans: 2,
+                  exp: "pickle は復元時に任意のオブジェクトを作れるため、悪意のあるデータで任意のコードを実行されうるからです。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "データ形式チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["JSON を整形して出力（JS）", "インデント 2", "JSON.stringify(obj, null, 2)"],
+                ["JSON を整形して見る（シェル）", "jq", "jq . data.json"],
+                ["JSON を整形して見る（Python）", "標準", "python3 -m json.tool data.json"],
+                ["日付を ISO 8601 に（JS）", "UTC", "new Date().toISOString()"],
+                ["YAML を安全に読む（Python）", "PyYAML", "yaml.safe_load(text)"],
+                ["CSV を読む（Python）", "引用符も正しく扱う", "list(csv.reader(open('data.csv', newline='', encoding='utf-8')))"],
+                ["CSV を書く（Python）", "Excel 向け BOM 付き", "open('out.csv', 'w', newline='', encoding='utf-8-sig')"],
+                ["protobuf のコードを生成", "protoc", "protoc --python_out=. user.proto"],
+                ["protobuf を中身だけ見る", "スキーマなし", "protoc --decode_raw < data.bin"],
+                ["バイナリを 16 進で見る", "xxd", "xxd data.bin | head"],
+                ["バイナリを文字列で送る（JS）", "Base64", "btoa(String.fromCharCode(...bytes))"],
+                ["検証付きで読む（TS + zod）", "スキーマ", "const user = User.parse(JSON.parse(body))"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
