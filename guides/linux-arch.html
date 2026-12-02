@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arch Linux の仕組みと構成</title>
+  <meta name="description" content="KISS とローリングリリースの思想、手動インストール、pacman・ミラー・署名鍵、AUR と PKGBUILD、起動の流れ、壊さない更新のコツ" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Arch Linux の実機で実行した場合の例です。バージョン番号は例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const PKGBUILD_V1 = `# Maintainer: Your Name <you@example.com>
+pkgname=hello-tg
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Prints a greeting"
+arch=('any')
+url="https://example.com/hello-tg"
+license=('MIT')
+depends=('bash')
+source=('hello-tg.sh')
+sha256sums=('SKIP')
+
+package() {
+  install -Dm755 "$srcdir/hello-tg.sh" "$pkgdir/usr/bin/hello-tg"
+}`;
+    const SHA = "040f379e7d6aa7f6af0cab62c146d4bccf012b407c9b94c17ed92a62c2e15360";
+
+    const PACMAN_CONF = `# /etc/pacman.conf（抜粋）
+[options]
+HoldPkg     = pacman glibc
+Architecture = auto
+
+# Misc options
+#UseSyslog
+#Color
+#NoProgressBar
+CheckSpace
+#VerbosePkgLists
+ParallelDownloads = 5
+DownloadUser = alpm
+
+SigLevel    = Required DatabaseOptional
+LocalFileSigLevel = Optional
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[extra]
+Include = /etc/pacman.d/mirrorlist
+
+#[multilib]
+#Include = /etc/pacman.d/mirrorlist`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Arch Linux の仕組みと構成",
+        badge: "Linux · Arch",
+        storageKey: "tg_linux_arch_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#1793d1",
+        sidebarNote: "ターミナルの出力はすべて Arch Linux での実行例（サンプル出力）です。パッケージのバージョンは例です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#arg1)"/>
+          <path d="M16 6L7 26c3-2 6-3 9-3s6 1 9 3L16 6z" fill="#0b0d12"/>
+          <defs><linearGradient id="arg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#1793d1"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Arch の思想",
+          titleHtml: "Arch Linux とは — 「自分で組み立てる」ローリングリリース",
+          leadHtml: "Arch Linux は <strong>最小構成から自分で組み立てる</strong> ディストリです。GUI も便利ツールも最初は入っておらず、必要な物を <code>pacman</code> で足していきます。パッケージは <strong>ローリングリリース</strong>（版番号の区切りがなく、常に最新へ更新され続ける）で配られます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "Arch を形作る 4 つの考え方",
+              tag: { text: "思想", kind: "" },
+              items: [
+                {
+                  id: "simple", title: "シンプル（KISS）", sub: "余計な加工をしない",
+                  detailTitle: "上流のソフトをほぼそのまま配る", badge: "Keep It Simple",
+                  descHtml: "Arch の「シンプル」は「簡単」ではなく <strong>手を加えすぎない</strong> という意味です。パッケージは上流（開発元）の状態に近く、独自の設定ツールや自動化はほとんどありません。設定は素のテキストファイルを直接書きます。",
+                  lang: "bash",
+                  code: `# GUI の設定ツールではなく、ファイルを直接編集する\nsudo nano /etc/pacman.conf\nsudo nano /etc/mkinitcpio.conf`
+                },
+                {
+                  id: "rolling", title: "ローリングリリース", sub: "「24.04」のような版がない",
+                  detailTitle: "pacman -Syu で常に最新へ", badge: "rolling",
+                  descHtml: "Ubuntu のように 2 年ごとに大きく乗り換えるのではなく、毎日少しずつ最新版に更新します。カーネルも上流の安定版がすぐ届きます。インストール用 ISO は毎月出ますが、入れた後は ISO の版は関係ありません。",
+                  lang: "bash",
+                  code: `sudo pacman -Syu   # システム全体を最新に（これが基本操作）`
+                },
+                {
+                  id: "user", title: "ユーザー中心", sub: "使う人が理解して決める",
+                  detailTitle: "便利さより「分かっていること」を優先", badge: "user-centric",
+                  descHtml: "初心者に合わせて隠すのではなく、使う人が仕組みを理解して自分で選ぶことを前提にしています。その代わり <strong>Arch Wiki</strong> という非常に詳しい公式ドキュメントがあります。",
+                  lang: "bash",
+                  code: `# 困ったらまず Arch Wiki\n# https://wiki.archlinux.org/`
+                },
+                {
+                  id: "aur", title: "AUR", sub: "利用者が作るレシピ集",
+                  detailTitle: "公式にない物は PKGBUILD で作る", badge: "Arch User Repository",
+                  descHtml: "公式リポジトリにないソフトも、利用者が書いたビルド手順（<code>PKGBUILD</code>）が AUR に大量にあります。自分の手元でビルドしてパッケージとして入れます。",
+                  lang: "bash",
+                  code: `git clone https://aur.archlinux.org/yay-bin.git\ncd yay-bin && makepkg -si`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "Ubuntu との違い（ざっくり）",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "Ubuntu LTS", "Arch Linux"],
+              rows: [
+                ["<strong>入れた直後</strong>", "デスクトップ・ブラウザ・各種ツール入り", "コマンドラインだけ（自分で足す）"],
+                ["<strong>更新</strong>", "固定リリース + セキュリティ更新、2 年ごとに大きく移行", "ローリング。<code>pacman -Syu</code> で常に最新"],
+                ["<strong>パッケージ管理</strong>", "<code>apt</code>（.deb）", "<code>pacman</code>（.pkg.tar.zst）+ AUR"],
+                ["<strong>インストール</strong>", "GUI インストーラー", "<code>archinstall</code>（対話式）か手動のコマンド"],
+                ["<strong>ドキュメント</strong>", "公式 + 大量のブログ", "Arch Wiki（他ディストリの人も読む）"],
+                ["<strong>向いている人</strong>", "安定重視・すぐ使いたい", "仕組みを知りたい・最新を使いたい"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "インストールの流れ",
+          titleHtml: "手動インストールの流れ — pacstrap・genfstab・arch-chroot",
+          leadHtml: "ISO で起動するとシェルが出るだけです。ディスクを区切り、<code>/mnt</code> に新しいシステムを組み立て、その中に入って設定します。下のワークベンチの左側は <strong>/mnt（これから作るシステム）</strong> の中身です。※ 出力はシミュレーション（サンプル出力）。対話式の <code>archinstall</code> を使えばこの流れを自動でやってくれます。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "mnt",
+              runtimeLabel: "サンプル出力 · archiso",
+              initialFiles: {},
+              welcomeCommand: "lsblk",
+              welcomeButtonLabel: "▶ lsblk でディスクを見る",
+              commands: [
+                {
+                  cmd: "lsblk", step: "STEP 1", stepLabel: "lsblk",
+                  desc: "ディスクとパーティションを確認（ここでは fdisk で 2 つに区切った後）",
+                  output: lines(`NAME        MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS
+loop0         7:0    0 846.8M  1 loop /run/archiso/airootfs
+nvme0n1     259:0    0   512G  0 disk
+├─nvme0n1p1 259:1    0     1G  0 part
+└─nvme0n1p2 259:2    0   511G  0 part`)
+                },
+                {
+                  cmd: "mkfs.fat -F 32 /dev/nvme0n1p1 && mkfs.ext4 /dev/nvme0n1p2", step: "STEP 2", stepLabel: "mkfs",
+                  desc: "EFI システムパーティション（FAT32）とルート（ext4）をフォーマット",
+                  output: lines(`mkfs.fat 4.2 (2021-01-31)
+mke2fs 1.47.1 (20-May-2024)
+Creating filesystem with 133955584 4k blocks and 33488896 inodes
+Writing superblocks and filesystem accounting information: done`)
+                },
+                {
+                  cmd: "mount /dev/nvme0n1p2 /mnt && mount --mkdir /dev/nvme0n1p1 /mnt/boot", step: "STEP 3", stepLabel: "mount",
+                  desc: "ルートを /mnt に、EFI パーティションを /mnt/boot にマウント",
+                  output: []
+                },
+                {
+                  cmd: "pacstrap -K /mnt base linux linux-firmware", step: "STEP 4", stepLabel: "pacstrap",
+                  desc: "最小のシステム（base）とカーネル（linux）を /mnt に入れる",
+                  output: lines(`==> Creating install root at /mnt
+==> Installing packages to /mnt
+:: Synchronizing package databases...
+resolving dependencies...
+Packages (139) acl-2.3.2-1  ...  base-3-2  linux-6.12.1.arch1-1  linux-firmware-20241111-1
+:: Proceed with installation? [Y/n]
+...
+(4/4) Running post-transaction hooks...
+==> Building image from preset: /etc/mkinitcpio.d/linux.preset: 'default'`),
+                  mutate: (files) => {
+                    files.set("boot/vmlinuz-linux", "(カーネル本体のバイナリ)");
+                    files.set("boot/initramfs-linux.img", "(mkinitcpio が作った初期 RAM ディスク)");
+                    files.set("etc/fstab", "# Static information about the filesystems.\n# See fstab(5) for details.\n\n# <file system> <dir> <type> <options> <dump> <pass>\n");
+                    files.set("etc/mkinitcpio.conf", "HOOKS=(base systemd autodetect microcode modconf kms keyboard sd-vconsole block filesystems fsck)");
+                    files.set("etc/pacman.conf", PACMAN_CONF);
+                  }
+                },
+                {
+                  cmd: "genfstab -U /mnt >> /mnt/etc/fstab", step: "STEP 5", stepLabel: "genfstab",
+                  desc: "今のマウント状態から fstab（起動時に何をどこへマウントするか）を生成",
+                  openFile: "etc/fstab",
+                  output: [],
+                  mutate: (files) => {
+                    const base = files.get("etc/fstab") || "";
+                    files.set("etc/fstab", base + "\n# /dev/nvme0n1p2\nUUID=3f1c9a2e-7b44-4d1e-9c55-0a8f2b6d4e11\t/\text4\trw,relatime\t0 1\n\n# /dev/nvme0n1p1\nUUID=A1B2-C3D4\t/boot\tvfat\trw,relatime,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro\t0 2\n");
+                  }
+                },
+                {
+                  cmd: "arch-chroot /mnt", step: "STEP 6", stepLabel: "arch-chroot",
+                  desc: "/mnt を「/」として中に入る（以降は新システムの中での操作）",
+                  output: [okL("[root@archiso /]#"), `<span class="tok-com">以降のコマンドは /mnt の中の世界で動きます（左のツリーと同じ場所）</span>`]
+                },
+                {
+                  cmd: "echo devbox > /etc/hostname", step: "STEP 7", stepLabel: "hostname",
+                  desc: "ホスト名を設定（タイムゾーン・ロケール・passwd も同様に設定する）",
+                  openFile: "etc/hostname",
+                  output: [],
+                  mutate: (files) => files.set("etc/hostname", "devbox\n")
+                },
+                {
+                  cmd: "bootctl install", step: "STEP 8", stepLabel: "bootctl",
+                  desc: "ブートローダ systemd-boot を EFI パーティションに入れ、起動エントリを書く",
+                  openFile: "boot/loader/entries/arch.conf",
+                  output: lines(`Created "/boot/EFI/systemd".
+Copied "/usr/lib/systemd/boot/efi/systemd-bootx64.efi" to "/boot/EFI/systemd/systemd-bootx64.efi".
+Copied "/usr/lib/systemd/boot/efi/systemd-bootx64.efi" to "/boot/EFI/BOOT/BOOTX64.EFI".
+Created EFI boot entry "Linux Boot Manager".`),
+                  mutate: (files) => {
+                    files.set("boot/EFI/systemd/systemd-bootx64.efi", "(EFI 実行ファイル)");
+                    files.set("boot/loader/loader.conf", "default arch.conf\ntimeout 3\n");
+                    files.set("boot/loader/entries/arch.conf", "title   Arch Linux\nlinux   /vmlinuz-linux\ninitrd  /initramfs-linux.img\noptions root=UUID=3f1c9a2e-7b44-4d1e-9c55-0a8f2b6d4e11 rw\n");
+                  }
+                },
+                {
+                  cmd: "archinstall",
+                  desc: "対話式インストーラー（ISO に同梱）。上の手順を質問に答えるだけで進められる",
+                  output: lines(`(メニュー形式の画面が開き、ディスク・ブートローダ・ユーザー・デスクトップ等を選んで Install を選ぶ)`)
+                },
+                { cmd: "cat etc/fstab", desc: "生成された fstab を表示" }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "各手順で何が起きているか",
+              tag: { text: "解説", kind: "" },
+              headers: ["コマンド", "役割", "失敗するとどうなる"],
+              rows: [
+                ["<code>fdisk</code> / <code>cfdisk</code>", "ディスクを EFI 用（約 1 GiB）とルート用に区切る", "ブートローダの置き場がなく起動できない"],
+                ["<code>pacstrap -K</code>", "空の /mnt にパッケージを入れる。<code>-K</code> は新しい署名鍵束を初期化", "最小構成すら無い"],
+                ["<code>genfstab -U</code>", "UUID で書いた fstab を生成", "再起動後にルートがマウントされない"],
+                ["<code>arch-chroot</code>", "/mnt をルートとして入り、新システムの中で設定", "ISO 側の設定を変えてしまう"],
+                ["<code>bootctl install</code> / <code>grub-install</code>", "UEFI からカーネルを呼ぶブートローダを入れる", "再起動すると何も起動しない"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "pacman の基本",
+          titleHtml: "pacman — 大文字 1 文字の「操作」+ 小文字の「修飾」",
+          leadHtml: "<code>pacman</code> のオプションは <strong>-S（同期 = 入れる）・-R（削除）・-Q（手元を調べる）・-F（ファイルで探す）・-U（ファイルから入れる）</strong> の操作に、<code>y</code>（DB 更新）・<code>u</code>（更新）・<code>s</code>（検索 / 依存も）などを付けて使います。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "syu", label: "-Syu 全体更新", code: "# パッケージ DB を同期(y)して、全体を更新(u)\nsudo pacman -Syu" },
+                { id: "ss", label: "-Ss 検索", code: "# 公式リポジトリから検索\npacman -Ss ^htop$" },
+                { id: "s", label: "-S 導入", code: "sudo pacman -S htop" },
+                { id: "qo", label: "-Qo 持ち主", code: "# このファイルはどのパッケージのもの？\npacman -Qo /usr/bin/ls" },
+                { id: "qe", label: "-Qe 自分で入れた物", code: "# 明示的に入れたパッケージだけ一覧\npacman -Qe | head -n 4" },
+                { id: "rns", label: "-Rns 削除", code: "# 依存(s)と設定のバックアップ(n)もまとめて削除\nsudo pacman -Rns htop" },
+                { id: "qdt", label: "-Qdtq 孤児", code: "# どれからも必要とされなくなった依存（孤児）\npacman -Qdtq" }
+              ],
+              run: sampleRun([
+                ["-Syu", `:: Synchronizing package databases...
+ core is up to date
+ extra is up to date
+:: Starting full system upgrade...
+resolving dependencies...
+looking for conflicting packages...
+
+Packages (3) curl-8.11.0-1  linux-6.12.1.arch1-1  openssl-3.4.0-1
+
+:: Proceed with installation? [Y/n] y
+...
+:: Running post-transaction hooks...
+(1/3) Arming ConditionNeedsUpdate...
+(2/3) Updating module dependencies...
+(3/3) Updating linux initcpios...`],
+                ["-Ss", "extra/htop 3.3.0-3\n    Interactive process viewer"],
+                ["-S htop", `resolving dependencies...
+looking for conflicting packages...
+
+Packages (1) htop-3.3.0-3
+
+Total Installed Size:  0.42 MiB
+
+:: Proceed with installation? [Y/n] y
+(1/1) installing htop`],
+                ["-Qo", "/usr/bin/ls is owned by coreutils 9.5-2"],
+                ["-Qe", "base 3-2\nbase-devel 1-2\ngit 2.47.1-1\nhtop 3.3.0-3"],
+                ["-Rns", `checking dependencies...
+
+Packages (1) htop-3.3.0-3
+
+Total Removed Size:  0.42 MiB
+
+:: Do you want to remove these packages? [Y/n] y
+(1/1) removing htop`],
+                ["-Qdt", "lua54\npython-setuptools\n\n→ 不要なら  sudo pacman -Rns $(pacman -Qdtq)  でまとめて削除できます。"]
+              ], "このデモはプリセットの pacman コマンドだけ出力例を持っています。")
+            },
+            {
+              type: "code-compare",
+              heading: "やってはいけない「部分更新」",
+              tag: { text: "注意", kind: "diff" },
+              leftTitle: "NG: DB だけ更新して 1 つ入れる",
+              rightTitle: "OK: 全体を更新してから入れる",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "partial", label: "部分更新",
+                  summary: "Arch は「全部が同じ時点の版」である前提",
+                  left: [
+                    { t: "sudo pacman -Sy firefox", d: "del" },
+                    { t: "# DB は新しいのに他のライブラリは古いまま", d: "" },
+                    { t: "# → 新しい firefox が古い依存とかみ合わず壊れることがある", d: "" }
+                  ],
+                  right: [
+                    { t: "sudo pacman -Syu firefox", d: "add" },
+                    { t: "# 全体を最新にしてから firefox を入れる", d: "" }
+                  ]
+                },
+                {
+                  id: "downgrade", label: "壊れた時の戻し方",
+                  summary: "キャッシュの古い版を -U で入れ直す",
+                  left: [
+                    { t: "# 更新したら foo が起動しなくなった", d: "" },
+                    { t: "ls /var/cache/pacman/pkg/ | grep foo", d: "" }
+                  ],
+                  right: [
+                    { t: "sudo pacman -U /var/cache/pacman/pkg/foo-1.2.0-1-x86_64.pkg.tar.zst", d: "add" },
+                    { t: "# 古い版に戻る（原因が直るまで IgnorePkg で止める手もある）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "pacman.conf・ミラー・署名鍵",
+          titleHtml: "pacman.conf・mirrorlist・署名鍵を整える",
+          leadHtml: "pacman の設定は <code>/etc/pacman.conf</code>、ダウンロード先は <code>/etc/pacman.d/mirrorlist</code> です。パッケージは開発者の鍵で <strong>署名</strong> されていて、<code>archlinux-keyring</code> の鍵で検証されます。下は <code>/etc</code> を開いた状態のワークベンチです（サンプル出力）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "etc",
+              runtimeLabel: "サンプル出力 · Arch Linux",
+              initialExpanded: ["pacman.d"],
+              initialFiles: {
+                "pacman.conf": PACMAN_CONF,
+                "pacman.d/mirrorlist": "##\n## Arch Linux repository mirrorlist\n##\n\n## Worldwide\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n"
+              },
+              commands: [
+                {
+                  cmd: "sudo sed -i 's/^#Color/Color/' pacman.conf", step: "STEP 1", stepLabel: "Color",
+                  desc: "pacman の出力に色を付ける（コメントの # を外す）",
+                  openFile: "pacman.conf",
+                  output: [],
+                  mutate: (files) => files.set("pacman.conf", files.get("pacman.conf").replace("#Color", "Color"))
+                },
+                {
+                  cmd: "sudo sed -i 's/^#VerbosePkgLists/VerbosePkgLists/' pacman.conf", step: "STEP 2", stepLabel: "Verbose",
+                  desc: "更新時に旧版→新版を表形式で表示",
+                  openFile: "pacman.conf",
+                  output: [],
+                  mutate: (files) => files.set("pacman.conf", files.get("pacman.conf").replace("#VerbosePkgLists", "VerbosePkgLists"))
+                },
+                {
+                  cmd: "sudo reflector --country Japan --protocol https --latest 5 --sort rate --save pacman.d/mirrorlist", step: "STEP 3", stepLabel: "reflector",
+                  desc: "日本の HTTPS ミラーから最近同期された 5 つを速い順に並べて保存（reflector パッケージ）",
+                  openFile: "pacman.d/mirrorlist",
+                  output: [],
+                  mutate: (files) => files.set("pacman.d/mirrorlist", "################################################################################\n################# Arch Linux mirrorlist generated by Reflector #################\n################################################################################\n\n# With:       reflector --country Japan --protocol https --latest 5 --sort rate --save pacman.d/mirrorlist\n\nServer = https://ftp.jaist.ac.jp/pub/Linux/ArchLinux/$repo/os/$arch\nServer = https://mirrors.cat.net/archlinux/$repo/os/$arch\nServer = https://ftp.tsukuba.wide.ad.jp/Linux/archlinux/$repo/os/$arch\n")
+                },
+                {
+                  cmd: "sudo pacman -Sy archlinux-keyring && sudo pacman -Su", step: "STEP 4", stepLabel: "keyring",
+                  desc: "久しぶりの更新で署名エラーが出た時の定番：先に鍵束を新しくしてから全体更新",
+                  output: lines(`:: Synchronizing package databases...
+resolving dependencies...
+Packages (1) archlinux-keyring-20241203-1
+(1/1) upgrading archlinux-keyring
+==> Appending keys from archlinux.gpg...
+==> Updating trust database...
+:: Starting full system upgrade...`)
+                },
+                {
+                  cmd: "sudo pacman-key --init && sudo pacman-key --populate archlinux",
+                  desc: "鍵束そのものを作り直す（pacstrap -K はこれを自動でやる）",
+                  output: lines(`gpg: /etc/pacman.d/gnupg/trustdb.gpg: trustdb created
+==> Appending keys from archlinux.gpg...
+==> Locally signing trusted keys in keyring...
+==> Updating trust database...`)
+                },
+                {
+                  cmd: "pacdiff",
+                  desc: "更新で生まれた .pacnew（新しい既定の設定）と今の設定を見比べてマージ（pacman-contrib）",
+                  output: lines(`==> pacnew file found for /etc/pacman.conf
+:: (V)iew, (S)kip, (R)emove pacnew, (O)verwrite with pacnew, (Q)uit: [v/s/r/o/q]`)
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "AUR と PKGBUILD",
+          titleHtml: "AUR と <code>makepkg</code> — PKGBUILD からパッケージを作る",
+          leadHtml: "AUR にあるのはバイナリではなく <strong>PKGBUILD（ビルド手順の bash スクリプト）</strong> です。<code>makepkg</code> がそれを読み、ソースを取得・検証・ビルドして <code>.pkg.tar.zst</code> を作り、<code>pacman -U</code> で入れます。下では自作の小さなパッケージで流れを体験します（サンプル出力）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-tg",
+              runtimeLabel: "サンプル出力 · makepkg",
+              initialFiles: {
+                "PKGBUILD": PKGBUILD_V1,
+                "hello-tg.sh": "#!/bin/bash\necho \"hello from Arch\"\n"
+              },
+              commands: [
+                {
+                  cmd: "updpkgsums", step: "STEP 1", stepLabel: "updpkgsums",
+                  desc: "ソースの SHA-256 を計算して PKGBUILD の sha256sums を書き換える（pacman-contrib）",
+                  openFile: "PKGBUILD",
+                  output: lines("==> Retrieving sources...\n  -> Found hello-tg.sh\n==> Generating checksums for source files..."),
+                  mutate: (files) => files.set("PKGBUILD", files.get("PKGBUILD").replace("sha256sums=('SKIP')", `sha256sums=('${SHA}')`))
+                },
+                {
+                  cmd: "makepkg --printsrcinfo > .SRCINFO", step: "STEP 2", stepLabel: ".SRCINFO",
+                  desc: "AUR に載せる時に必要なメタ情報ファイルを生成",
+                  openFile: ".SRCINFO",
+                  output: [],
+                  mutate: (files) => files.set(".SRCINFO", `pkgbase = hello-tg\n\tpkgdesc = Prints a greeting\n\tpkgver = 1.0.0\n\tpkgrel = 1\n\turl = https://example.com/hello-tg\n\tarch = any\n\tlicense = MIT\n\tdepends = bash\n\tsource = hello-tg.sh\n\tsha256sums = ${SHA}\n\npkgname = hello-tg\n`)
+                },
+                {
+                  cmd: "makepkg -si", step: "STEP 3", stepLabel: "makepkg -si",
+                  desc: "ビルドして(-s 依存も入れる)、そのままインストール(-i)",
+                  output: lines(`==> Making package: hello-tg 1.0.0-1 (Wed Dec  2 11:40:00 2026)
+==> Checking runtime dependencies...
+==> Checking buildtime dependencies...
+==> Retrieving sources...
+  -> Found hello-tg.sh
+==> Validating source files with sha256sums...
+    hello-tg.sh ... Passed
+==> Extracting sources...
+==> Entering fakeroot environment...
+==> Starting package()...
+==> Tidying install...
+==> Checking for packaging issues...
+==> Creating package "hello-tg"...
+  -> Generating .PKGINFO file...
+  -> Generating .BUILDINFO file...
+  -> Generating .MTREE file...
+  -> Compressing package...
+==> Leaving fakeroot environment.
+==> Finished making: hello-tg 1.0.0-1 (Wed Dec  2 11:40:01 2026)
+==> Installing package hello-tg with pacman -U...
+(1/1) installing hello-tg`),
+                  mutate: (files) => {
+                    files.set("hello-tg-1.0.0-1-any.pkg.tar.zst", "(zstd 圧縮された tar。中身は usr/bin/hello-tg と .PKGINFO など)");
+                    files.set("pkg/hello-tg/usr/bin/hello-tg", files.get("hello-tg.sh"));
+                    files.set("src/hello-tg.sh", files.get("hello-tg.sh"));
+                  }
+                },
+                {
+                  cmd: "hello-tg", step: "STEP 4", stepLabel: "実行",
+                  desc: "インストールされたコマンドを実行",
+                  output: [okL("hello from Arch")]
+                },
+                {
+                  cmd: "pacman -Qi hello-tg",
+                  desc: "入ったパッケージの情報（AUR や自作の物は「外部パッケージ」として扱われる）",
+                  output: lines(`Name            : hello-tg
+Version         : 1.0.0-1
+Description     : Prints a greeting
+Architecture    : any
+URL             : https://example.com/hello-tg
+Licenses        : MIT
+Depends On      : bash
+Install Reason  : Explicitly installed`)
+                },
+                {
+                  cmd: "pacman -Qm",
+                  desc: "公式リポジトリに無い（AUR・自作の）パッケージ一覧",
+                  output: lines("hello-tg 1.0.0-1\nyay-bin 12.4.2-1")
+                },
+                { cmd: "cat PKGBUILD", desc: "PKGBUILD を表示（AUR の物を入れる前は必ず読む）" }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "手作業と AUR ヘルパー（yay / paru）",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "手作業（公式に推奨される方法）",
+              rightTitle: "AUR ヘルパー（yay / paru）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "install", label: "AUR から入れる",
+                  summary: "ヘルパーは clone・makepkg・pacman -U をまとめて行う",
+                  left: [
+                    { t: "sudo pacman -S --needed git base-devel", d: "" },
+                    { t: "git clone https://aur.archlinux.org/visual-studio-code-bin.git", d: "del" },
+                    { t: "cd visual-studio-code-bin", d: "del" },
+                    { t: "less PKGBUILD        # 中身を確認", d: "del" },
+                    { t: "makepkg -si", d: "del" }
+                  ],
+                  right: [
+                    { t: "yay -S visual-studio-code-bin", d: "add" },
+                    { t: "# または", d: "" },
+                    { t: "paru -S visual-studio-code-bin", d: "add" }
+                  ]
+                },
+                {
+                  id: "update", label: "全体を更新",
+                  summary: "公式 + AUR を一度に",
+                  left: [
+                    { t: "sudo pacman -Syu", d: "del" },
+                    { t: "# AUR の物は各ディレクトリで git pull && makepkg -si", d: "del" }
+                  ],
+                  right: [
+                    { t: "yay        # 引数なしで -Syu と AUR 更新", d: "add" },
+                    { t: "paru       # 同上", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "AUR を使う時の約束",
+              cards: [
+                {
+                  title: "安全のために",
+                  items: [
+                    "AUR は <strong>公式にサポートされていない</strong>。誰でも投稿できる",
+                    "入れる前に PKGBUILD と <code>.install</code> を読む（ヘルパーも表示してくれる）",
+                    "投票数・最終更新日・コメント欄を見る",
+                    "ヘルパー（yay / paru）自体も AUR から入れる。公式リポジトリには無い"
+                  ]
+                },
+                {
+                  title: "PKGBUILD の読みどころ",
+                  items: [
+                    "<code>source=()</code> … どこからダウンロードするか",
+                    "<code>sha256sums=()</code> … 取得物が改ざんされていないかの検証値",
+                    "<code>build()</code> … コンパイル手順",
+                    "<code>package()</code> … <code>$pkgdir</code> に置いた物がパッケージの中身になる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ブートの流れ",
+          titleHtml: "電源 ON から systemd まで — UEFI・ブートローダ・initramfs",
+          leadHtml: "Arch では起動の各段階を自分で設定します。どこで何が動いているかを知っていると、起動しなくなった時に直せます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "起動の 5 段階",
+              tag: { text: "流れ", kind: "" },
+              highlightCol: 1,
+              headers: ["段階", "何が動く", "Arch での設定場所"],
+              rows: [
+                ["<strong>1. UEFI</strong>", "マザーボードのファームウェアが EFI パーティションのブートローダを起動", "<code>efibootmgr</code> で確認・変更"],
+                ["<strong>2. ブートローダ</strong>", "systemd-boot / GRUB がカーネルと initramfs をメモリに読み込む", "<code>/boot/loader/entries/*.conf</code> / <code>/boot/grub/grub.cfg</code>"],
+                ["<strong>3. カーネル</strong>", "<code>/boot/vmlinuz-linux</code> がハードウェアを初期化", "カーネル引数（<code>options root=UUID=… rw</code>）"],
+                ["<strong>4. initramfs</strong>", "一時的なルートで、本物のルート（暗号化・LVM なども）を見つけてマウント", "<code>/etc/mkinitcpio.conf</code> の HOOKS → <code>mkinitcpio -P</code>"],
+                ["<strong>5. systemd</strong>", "PID 1 として fstab のマウント・サービス起動・ログイン画面まで", "<code>systemctl enable …</code> / <code>/etc/systemd/</code>"]
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "mkinitcpio の HOOKS を組み立てる",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "base", label: "initramfs の方式",
+                  options: [
+                    { value: "systemd", label: "systemd（現在の Arch の既定）" },
+                    { value: "udev", label: "busybox + udev（従来型）" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "encrypt", flag: "暗号化ルート", desc: "LUKS で暗号化したルートを起動時に解錠（sd-encrypt / encrypt）", checked: false },
+                { id: "lvm", flag: "LVM", desc: "論理ボリューム上のルートを見つける（lvm2）", checked: false },
+                { id: "noauto", flag: "autodetect を外す", desc: "今の PC に無いドライバも入れる（USB に入れて別 PC で起動する時など）", checked: false }
+              ],
+              build: (st) => {
+                const sd = st.base === "systemd";
+                const h = ["base", sd ? "systemd" : "udev"];
+                if (!st.noauto) h.push("autodetect");
+                h.push("microcode", "modconf", "kms", "keyboard");
+                h.push(...(sd ? ["sd-vconsole"] : ["keymap", "consolefont"]));
+                h.push("block");
+                if (st.encrypt) h.push(sd ? "sd-encrypt" : "encrypt");
+                if (st.lvm) h.push("lvm2");
+                h.push("filesystems", "fsck");
+                const line = `HOOKS=(${h.join(" ")})`;
+                const note = st.encrypt
+                  ? (sd ? "カーネル引数に <code>rd.luks.name=&lt;UUID&gt;=cryptroot root=/dev/mapper/cryptroot</code> を書きます。" : "カーネル引数に <code>cryptdevice=UUID=&lt;UUID&gt;:cryptroot root=/dev/mapper/cryptroot</code> を書きます。")
+                  : "暗号化なしなら <code>root=UUID=…</code> だけで起動できます。";
+                return {
+                  tokens: [line],
+                  plain: line,
+                  previewHtml: `<strong>/etc/mkinitcpio.conf</strong> に書いたら <code>sudo mkinitcpio -P</code> で全カーネルの initramfs を作り直します。${note}<br><span style="color:var(--text-muted); font-size:0.8rem;">HOOKS は左から順に実行されるので、block の後に暗号化、その後に filesystems という並びが大事です。</span>`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "設定ファイルと Arch Wiki",
+          titleHtml: "どのファイルが何を決めているか &amp; Arch Wiki の引き方",
+          leadHtml: "Arch は設定ツールの代わりに <strong>素のファイル</strong> を書きます。ファイル構成自体は他のディストリと同じ FHS に沿っていますが、自分で書く場所を知っておくと迷いません。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "最初に触る設定ファイル",
+              tag: { text: "構成", kind: "" },
+              headers: ["ファイル", "決めていること", "変えた後"],
+              rows: [
+                ["<code>/etc/pacman.conf</code>", "リポジトリ・署名ポリシー・並列ダウンロード・IgnorePkg", "そのまま有効"],
+                ["<code>/etc/pacman.d/mirrorlist</code>", "パッケージの取得先（上から順に使う）", "<code>pacman -Syyu</code> で DB を取り直す"],
+                ["<code>/etc/mkinitcpio.conf</code>", "initramfs に入れる HOOKS・モジュール", "<code>mkinitcpio -P</code>"],
+                ["<code>/etc/fstab</code>", "起動時にマウントするファイルシステム", "<code>systemctl daemon-reload</code> / 再起動"],
+                ["<code>/etc/locale.gen</code> / <code>/etc/locale.conf</code>", "使う言語・文字コード（<code>LANG=en_US.UTF-8</code> など）", "<code>locale-gen</code>"],
+                ["<code>/etc/hostname</code> / <code>/etc/localtime</code>", "ホスト名・タイムゾーン（<code>/usr/share/zoneinfo/Asia/Tokyo</code> へのリンク）", "そのまま有効"],
+                ["<code>/boot/loader/entries/*.conf</code>", "systemd-boot の起動エントリ（カーネル引数）", "次回起動から"],
+                ["<code>*.pacnew</code>", "更新で届いた新しい既定設定。自分の設定は上書きされずに残る", "<code>pacdiff</code> で見比べて取り込む"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Arch Wiki の使い方",
+              cards: [
+                {
+                  title: "まず読むページ",
+                  items: [
+                    "<strong>Installation guide</strong> … 手動インストールの公式手順（常に最新）",
+                    "<strong>General recommendations</strong> … インストール後にやること一覧",
+                    "<strong>System maintenance</strong> … 壊さない更新の仕方",
+                    "<strong>pacman</strong> / <strong>pacman/Tips and tricks</strong> … 便利な使い方"
+                  ]
+                },
+                {
+                  title: "引き方のコツ",
+                  items: [
+                    "ソフト名でそのまま検索（例: <code>wiki.archlinux.org/title/NetworkManager</code>）",
+                    "ページ上部の「Related articles」から関連ページへ",
+                    "Troubleshooting 節にエラーメッセージで探す",
+                    "Ubuntu や Fedora の人も参考にする。設定ファイルの説明はほぼ共通"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "他ディストリ比較・壊さないコツ",
+          titleHtml: "Arch 系の仲間との比較 &amp; 更新で壊さないコツ",
+          leadHtml: "Arch をベースにした「入れやすい Arch」もあります。どこまで Arch そのままかが選ぶ基準です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Arch・Arch 系・その他",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Arch Linux", "EndeavourOS", "Manjaro", "Ubuntu", "Fedora"],
+              rows: [
+                ["<strong>インストール</strong>", "手動 / archinstall", "GUI インストーラー", "GUI インストーラー", "GUI", "GUI"],
+                ["<strong>パッケージの出所</strong>", "Arch 公式", "Arch 公式 + 少しの独自リポジトリ", "Manjaro 独自リポジトリ（Arch から遅れて検証後に流す）", "Ubuntu リポジトリ", "Fedora リポジトリ"],
+                ["<strong>リリース</strong>", "ローリング", "ローリング", "ローリング（まとめて配信）", "固定（LTS 2 年ごと）", "固定（約半年ごと）"],
+                ["<strong>AUR</strong>", "使える", "使える（yay 同梱）", "使えるが公式リポジトリとの時差に注意", "なし（PPA など）", "なし（COPR など）"],
+                ["<strong>Arch Wiki</strong>", "そのまま当てはまる", "ほぼそのまま", "差がある部分あり", "参考程度", "参考程度"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "更新で壊さないコツ",
+              cards: [
+                {
+                  title: "更新の前に",
+                  items: [
+                    "<strong>archlinux.org のニュース</strong> を見る（手作業が要る更新はここに出る）",
+                    "更新はこまめに。数か月ぶりなら先に <code>archlinux-keyring</code> を更新",
+                    "部分更新（<code>pacman -Sy パッケージ</code>）は絶対にしない",
+                    "Btrfs なら snapper / Timeshift でスナップショットを取っておく"
+                  ]
+                },
+                {
+                  title: "更新の後に",
+                  items: [
+                    "<code>pacdiff</code> で <code>.pacnew</code> を確認",
+                    "カーネルを更新したら再起動（古いカーネルのモジュールは消えている）",
+                    "<code>systemctl --failed</code> で失敗したサービスがないか確認",
+                    "壊れたら <code>/var/cache/pacman/pkg/</code> の旧版を <code>pacman -U</code>、起動しなければ ISO から <code>arch-chroot</code>"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; pacman チートシート",
+          leadHtml: "Arch の仕組みを確認して、apt からの読み替え表を手元に置きましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Arch Linux クイズ",
+              questions: [
+                {
+                  q: "Q1. Arch でシステム全体を最新にする基本コマンドは？",
+                  options: ["<code>pacman -Sy</code>", "<code>pacman -Syu</code>", "<code>pacman -U</code>", "<code>pacman -Qu</code>"],
+                  ans: 1,
+                  exp: "<code>-S</code>（同期）に <code>y</code>（DB 更新）と <code>u</code>（全体更新）を付けます。<code>-Sy</code> だけで個別に入れると部分更新になり危険です。"
+                },
+                {
+                  q: "Q2. 手動インストールで、/mnt に組み立てたシステムの中へ入って設定するコマンドは？",
+                  options: ["<code>pacstrap</code>", "<code>genfstab</code>", "<code>arch-chroot</code>", "<code>bootctl</code>"],
+                  ans: 2,
+                  exp: "<code>arch-chroot /mnt</code> で /mnt をルートとして扱うシェルに入ります。"
+                },
+                {
+                  q: "Q3. AUR から取ってくるものは？",
+                  options: ["ビルド済みの .deb", "ビルド手順の PKGBUILD", "Docker イメージ", "ISO ファイル"],
+                  ans: 1,
+                  exp: "AUR にあるのは PKGBUILD（とパッチなど）です。<code>makepkg</code> で手元でビルドします。"
+                },
+                {
+                  q: "Q4. /etc/mkinitcpio.conf の HOOKS を変えた後に必要なのは？",
+                  options: ["何もしなくてよい", "<code>sudo mkinitcpio -P</code>", "<code>sudo pacman -Syu</code>", "<code>genfstab -U /</code>"],
+                  ans: 1,
+                  exp: "initramfs はファイルとして事前に作られるので、作り直さないと反映されません。"
+                },
+                {
+                  q: "Q5. 更新後に <code>/etc/pacman.conf.pacnew</code> ができた。正しい対応は？",
+                  options: ["すぐ削除する", "自分の設定と見比べて必要な変更を取り込む", "pacman を再インストール", "無視して何も起きない"],
+                  ans: 1,
+                  exp: "<code>.pacnew</code> は新しい既定値です。<code>pacdiff</code> で差分を見て取り込みます。"
+                },
+                {
+                  q: "Q6. 署名エラーで更新できない時、まず試すのは？",
+                  options: ["SigLevel = Never にする", "<code>sudo pacman -Sy archlinux-keyring && sudo pacman -Su</code>", "ミラーを全部消す", "再インストール"],
+                  ans: 1,
+                  exp: "鍵束が古いことが多いので先に更新します。署名検証を無効にするのは危険です。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "apt → pacman 読み替え",
+              leftHeader: "Debian / Ubuntu (apt)",
+              rightHeader: "Arch (pacman / makepkg)",
+              rows: [
+                ["全体更新", "sudo apt update && sudo apt upgrade", "sudo pacman -Syu"],
+                ["インストール", "sudo apt install htop", "sudo pacman -S htop"],
+                ["削除（依存・設定も）", "sudo apt purge htop && sudo apt autoremove", "sudo pacman -Rns htop"],
+                ["検索", "apt search htop", "pacman -Ss htop"],
+                ["詳細", "apt show htop", "pacman -Si htop"],
+                ["入っている物", "apt list --installed", "pacman -Q"],
+                ["ファイルの持ち主", "dpkg -S /usr/bin/ls", "pacman -Qo /usr/bin/ls"],
+                ["パッケージの中身", "dpkg -L htop", "pacman -Ql htop"],
+                ["未導入パッケージのファイル検索", "apt-file search libfoo.so", "pacman -F libfoo.so"],
+                ["孤児の削除", "sudo apt autoremove", "sudo pacman -Rns $(pacman -Qdtq)"],
+                ["ローカルファイルから", "sudo apt install ./foo.deb", "sudo pacman -U foo.pkg.tar.zst"],
+                ["キャッシュ削除", "sudo apt clean", "sudo paccache -r"],
+                ["AUR からビルド", "（なし）", "makepkg -si"],
+                ["initramfs 再生成", "sudo update-initramfs -u", "sudo mkinitcpio -P"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
