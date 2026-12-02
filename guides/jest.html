@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jest 実践ガイド</title>
+  <meta name="description" content="JavaScript の定番テストフレームワーク Jest を、toBe・toEqual・toStrictEqual の違いを動かす模型・モック関数・jest.mock と偽のタイマー・Jest 30 の変更点まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- Jest の expect と jest.fn の主な動きを真似た小さなテストランナー（ページ内の模型） ----
+    async function runJest(code) {
+      const tests = [];
+      const logs = [];
+      const fmt = (x) => { try { return typeof x === "string" ? JSON.stringify(x) : JSON.stringify(x, (k, v) => (v === undefined ? "__undef__" : v)).replace(/"__undef__"/g, "undefined") ?? String(x); } catch { return String(x); } };
+      const looseEq = (a, b) => {
+        if (Object.is(a, b)) return true;
+        if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+        if (Array.isArray(a) !== Array.isArray(b)) return false;
+        const ka = Object.keys(a).filter((k) => a[k] !== undefined), kb = Object.keys(b).filter((k) => b[k] !== undefined);
+        return ka.length === kb.length && ka.every((k) => looseEq(a[k], b[k]));
+      };
+      const strictEq = (a, b) => {
+        if (Object.is(a, b)) return true;
+        if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+        if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+        if (Array.isArray(a) && a.length !== b.length) return false;
+        const ka = Object.keys(a), kb = Object.keys(b);
+        return ka.length === kb.length && ka.every((k) => k in b && strictEq(a[k], b[k]));
+      };
+      function expect(actual) {
+        const make = (neg) => {
+          const check = (pass, msg) => { if (pass === neg) throw new Error(`expect(received)${neg ? ".not" : ""}.${msg}`); };
+          return {
+            toBe: (e) => check(Object.is(actual, e), `toBe(expected)\n    Expected: ${fmt(e)}\n    Received: ${fmt(actual)}${!Object.is(actual, e) && looseEq(actual, e) ? "\n    ヒント: 中身が同じオブジェクトなら toEqual を使う" : ""}`),
+            toEqual: (e) => check(looseEq(actual, e), `toEqual(expected)\n    Expected: ${fmt(e)}\n    Received: ${fmt(actual)}`),
+            toStrictEqual: (e) => check(strictEq(actual, e), `toStrictEqual(expected)\n    Expected: ${fmt(e)}\n    Received: ${fmt(actual)}`),
+            toContain: (e) => check(actual.includes(e), `toContain(${fmt(e)})\n    Received: ${fmt(actual)}`),
+            toHaveLength: (n) => check(actual.length === n, `toHaveLength(${n})\n    Received length: ${actual.length}`),
+            toBeCloseTo: (e, d = 2) => check(Math.abs(actual - e) < 10 ** -d / 2, `toBeCloseTo(${e})\n    Received: ${actual}`),
+            toThrow: (m) => { let err = null; try { actual(); } catch (x) { err = x; } check(err !== null && (m === undefined || String(err.message).includes(m)), `toThrow(${m === undefined ? "" : fmt(m)})\n    ${err ? "Thrown: " + err.message : "関数は例外を投げなかった"}`); },
+            toHaveBeenCalled: () => check(actual.mock.calls.length > 0, "toHaveBeenCalled()\n    呼ばれた回数: 0"),
+            toHaveBeenCalledTimes: (n) => check(actual.mock.calls.length === n, `toHaveBeenCalledTimes(${n})\n    呼ばれた回数: ${actual.mock.calls.length}`),
+            toHaveBeenCalledWith: (...a) => check(actual.mock.calls.some((c) => looseEq(c, a)), `toHaveBeenCalledWith(${a.map(fmt).join(", ")})\n    実際の呼び出し: ${actual.mock.calls.map((c) => "(" + c.map(fmt).join(", ") + ")").join(" ") || "なし"}`)
+          };
+        };
+        const m = make(false);
+        m.not = make(true);
+        m.resolves = new Proxy({}, { get: (_, k) => async (...a) => expect(await actual)[k](...a) });
+        m.rejects = new Proxy({}, { get: (_, k) => async (...a) => { let e; try { await actual; } catch (x) { e = x; } if (!e) throw new Error("expect(received).rejects: Promise は resolve した"); return expect(() => { throw e; })[k](...a); } });
+        for (const alias of ["toBeCalled", "toBeCalledWith", "toThrowError"]) m[alias] = () => { throw new TypeError(`expect(...).${alias} is not a function（Jest 30 で削除された別名。${{ toBeCalled: "toHaveBeenCalled", toBeCalledWith: "toHaveBeenCalledWith", toThrowError: "toThrow" }[alias]} を使う）`); };
+        return m;
+      }
+      const jest = {
+        fn(impl) {
+          let once = [];
+          let base = impl;
+          const f = (...a) => { f.mock.calls.push(a); const r = (once.length ? once.shift() : base || (() => undefined))(...a); f.mock.results.push({ type: "return", value: r }); return r; };
+          f.mock = { calls: [], results: [] };
+          f.mockReturnValue = (v) => { base = () => v; return f; };
+          f.mockReturnValueOnce = (v) => { once.push(() => v); return f; };
+          f.mockResolvedValue = (v) => { base = () => Promise.resolve(v); return f; };
+          f.mockImplementation = (fn) => { base = fn; return f; };
+          f.mockClear = () => { f.mock.calls = []; f.mock.results = []; return f; };
+          return f;
+        }
+      };
+      const groups = [];
+      const describe = (name, fn) => { groups.push(name); fn(); groups.pop(); };
+      const test = (name, fn) => tests.push({ name: [...groups, name].join(" › "), fn });
+      const con = { log: (...a) => logs.push("  console.log: " + a.map((x) => (typeof x === "string" ? x : fmt(x))).join(" ")) };
+      try { new Function("describe", "test", "it", "expect", "jest", "console", code)(describe, test, test, expect, jest, con); }
+      catch (e) { return "読み込みエラー: " + e.message; }
+      const out = [];
+      let pass = 0;
+      for (const t of tests) {
+        try { await t.fn(); out.push(`  ✓ ${t.name}`); pass++; }
+        catch (e) { out.push(`  ✕ ${t.name}\n\n    ${String(e.message).split("\n").join("\n    ")}\n`); }
+      }
+      return ["PASS/FAIL  example.test.js", ...out, ...logs, "", `Tests:       ${tests.length - pass ? (tests.length - pass) + " failed, " : ""}${pass} passed, ${tests.length} total`, "", "（Jest の expect と jest.fn の主な動きを真似たページ内の模型）"].join("\n").replace("PASS/FAIL", pass === tests.length ? "PASS" : "FAIL");
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Jest 実践ガイド",
+        badge: "Jest 30",
+        storageKey: "tg_jest_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#99425b",
+        sidebarNote: "JavaScript の定番テストフレームワーク Jest を、matcher の違い・モック関数・非同期のテスト・モジュールのモック・Jest 30 の変更点まで、動く模型で学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="#99425b"/>
+          <path d="M13 7h8l-4 9h5l-9 9 2-7h-4z" fill="#fff"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・Vitest との違い",
+          titleHtml: "Jest とは — 設定少なめのテストフレームワーク",
+          leadHtml: "Jest は Meta 発の JavaScript テストフレームワークで、<strong>テストランナー・アサーション（expect）・モック・カバレッジ</strong>が 1 つにまとまっています。長く React や Node.js の標準的な選択肢として使われ、現在は OpenJS Foundation のプロジェクトです。<strong>Jest 30（2025 年）</strong>では古い Node.js のサポート終了や、非推奨だった別名の matcher の削除などが行われました。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Jest と Vitest",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Jest", "Vitest"],
+              rows: [
+                ["<strong>API</strong>", "<code>describe</code> / <code>test</code> / <code>expect</code> / <code>jest.fn</code>", "ほぼ同じ（<code>vi.fn</code>）"],
+                ["<strong>変換</strong>", "Babel / ts-jest / SWC などの transform", "Vite の仕組み（設定を共有）"],
+                ["<strong>ES モジュール</strong>", "対応は実験的な部分が残る", "標準で対応"],
+                ["<strong>実績</strong>", "非常に長い・資料が多い", "Vite のプロジェクトで標準的"],
+                ["<strong>向いている</strong>", "既存の Jest プロジェクト・React Native", "Vite を使う新規プロジェクト"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Jest の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "structure", title: "test / describe", sub: "テストの構造", detailTitle: "名前を付けて並べる", badge: "beforeEach など", descHtml: "<code>describe</code> でまとめ、<code>beforeEach</code> で毎回の準備をします。", lang: "js", code: `describe('cart', () => {\n  beforeEach(() => cart.clear());\n  test('add で件数が増える', () => { ... });\n});` },
+                { id: "expect", title: "expect", sub: "matcher", detailTitle: "期待する値と比べる", badge: "toBe / toEqual", descHtml: "同じ参照か（toBe）、中身が同じか（toEqual）など、目的に合う matcher を選びます。", lang: "js", code: `expect(sum(1, 2)).toBe(3);\nexpect(user).toEqual({ name: 'Ada' });` },
+                { id: "mock", title: "モック", sub: "jest.fn / jest.mock", detailTitle: "依存を差し替える", badge: "呼び出しを記録", descHtml: "関数の呼ばれ方を記録したり、モジュールをまるごと差し替えたりします。", lang: "js", code: `const onSave = jest.fn();\nsave(onSave);\nexpect(onSave).toHaveBeenCalledWith({ id: 1 });` },
+                { id: "cli", title: "CLI", sub: "watch / coverage", detailTitle: "実行の仕方", badge: "変更分だけ", descHtml: "<code>--watch</code> で Git の変更に関係するテストだけを再実行、<code>--coverage</code> でカバレッジ。", lang: "bash", code: `npx jest --watch\nnpx jest --coverage` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install -D jest" },
+                { id: "init", label: "設定を作る", cmd: "npm init jest@latest" },
+                { id: "ts", label: "TypeScript", cmd: "npm install -D jest ts-jest @types/jest" },
+                { id: "dom", label: "DOM のテスト", cmd: "npm install -D jest-environment-jsdom" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "matcher",
+          titleHtml: "matcher — toBe・toEqual・toStrictEqual の違い",
+          leadHtml: "下の模型でテストを実行できます。<code>toBe</code> は <strong>同じもの（Object.is）</strong>、<code>toEqual</code> は <strong>中身が同じ（undefined のプロパティは無視）</strong>、<code>toStrictEqual</code> は <strong>undefined のプロパティやクラスの違いまで</strong>比べます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "matchers.test.js",
+              lang: "js",
+              runLabel: "▶ npx jest",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "equality",
+                  label: "等しさ",
+                  code: `test("数値や文字列は toBe", () => {
+      expect(1 + 2).toBe(3);
+    });
+
+    test("オブジェクトに toBe は使えない", () => {
+      expect({ name: "Ada" }).toBe({ name: "Ada" });   // 別のオブジェクト
+    });
+
+    test("toEqual は undefined のプロパティを無視", () => {
+      expect({ name: "Ada", age: undefined }).toEqual({ name: "Ada" });
+    });
+
+    test("toStrictEqual は区別する", () => {
+      expect({ name: "Ada", age: undefined }).toStrictEqual({ name: "Ada" });
+    });
+
+    test("小数は toBeCloseTo", () => {
+      expect(0.1 + 0.2).toBeCloseTo(0.3);
+    });`
+                },
+                {
+                  id: "throw",
+                  label: "例外と非同期",
+                  code: `const parse = (s) => { if (!s) throw new Error("空です"); return s.trim(); };
+
+    test("例外は関数で包んで toThrow", () => {
+      expect(() => parse("")).toThrow("空です");
+    });
+
+    test("Promise は resolves / rejects を await", async () => {
+      await expect(Promise.resolve(42)).resolves.toBe(42);
+      await expect(Promise.reject(new Error("失敗"))).rejects.toThrow("失敗");
+    });
+
+    test("Jest 30 で削除された別名", () => {
+      expect(() => parse("")).toThrowError("空です");
+    });`
+                }
+              ],
+              run: (code) => runJest(code)
+            }
+          ]
+        },
+
+        {
+          navTitle: "モック関数",
+          titleHtml: "jest.fn — 呼ばれ方を記録し、戻り値を決める",
+          leadHtml: "モック関数は、<strong>何回・どんな引数で呼ばれたか</strong>を <code>mock.calls</code> に記録し、<strong>戻り値を自由に決められる</strong>関数です。コールバックや API クライアントの代わりに渡して使います。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mock.test.js",
+              lang: "js",
+              runLabel: "▶ npx jest",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "fn",
+                  label: "jest.fn",
+                  code: `function checkout(cart, api) {
+      if (cart.length === 0) return "empty";
+      const total = cart.reduce((s, i) => s + i.price, 0);
+      return api.charge(total) ? "ok" : "declined";
+    }
+
+    test("合計金額で charge を 1 回呼ぶ", () => {
+      const api = { charge: jest.fn().mockReturnValue(true) };
+      expect(checkout([{ price: 100 }, { price: 50 }], api)).toBe("ok");
+      expect(api.charge).toHaveBeenCalledTimes(1);
+      expect(api.charge).toHaveBeenCalledWith(150);
+    });
+
+    test("空のカートでは呼ばない", () => {
+      const api = { charge: jest.fn() };
+      checkout([], api);
+      expect(api.charge).not.toHaveBeenCalled();
+    });
+
+    test("1 回目だけ失敗させる", () => {
+      const api = { charge: jest.fn().mockReturnValue(true).mockReturnValueOnce(false) };
+      expect(checkout([{ price: 10 }], api)).toBe("declined");
+      expect(checkout([{ price: 10 }], api)).toBe("ok");
+      console.log(api.charge.mock.calls);
+    });`
+                }
+              ],
+              run: (code) => runJest(code)
+            },
+            {
+              type: "code-compare",
+              heading: "モックの種類",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "spy", label: "jest.spyOn", summary: "既存の関数を監視",
+                  left: [
+                    { t: "const spy = jest.spyOn(console, 'error').mockImplementation(() => {});", d: "add" },
+                    { t: "render(<Broken />);", d: "" },
+                    { t: "expect(spy).toHaveBeenCalled();", d: "" },
+                    { t: "spy.mockRestore();   // 元に戻す", d: "add" }
+                  ],
+                  right: [
+                    { t: "元のオブジェクトのメソッドを置き換えて監視", d: "" },
+                    { t: "mockRestore で元の実装に戻す", d: "" },
+                    { t: "設定の restoreMocks: true で毎テスト自動で戻せる", d: "" }
+                  ]
+                },
+                {
+                  id: "module", label: "jest.mock", summary: "モジュールを差し替え",
+                  left: [
+                    { t: "import { fetchUser } from './api';", d: "" },
+                    { t: "import { greet } from './greet';", d: "" },
+                    { t: "", d: "" },
+                    { t: "jest.mock('./api');   // ファイルの先頭に巻き上げられる", d: "add" },
+                    { t: "", d: "" },
+                    { t: "test('名前で挨拶', async () => {", d: "" },
+                    { t: "  jest.mocked(fetchUser).mockResolvedValue({ name: 'Ada' });", d: "add" },
+                    { t: "  expect(await greet(1)).toBe('こんにちは、Ada');", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "jest.mock は import より前に実行される（babel-jest / ts-jest が巻き上げる）", d: "" },
+                    { t: "自動モックではすべての export が jest.fn に", d: "" },
+                    { t: "jest.mocked で型付きのモックとして扱える", d: "" },
+                    { t: "ES モジュールでは jest.unstable_mockModule が必要な場合も", d: "" }
+                  ]
+                },
+                {
+                  id: "timers", label: "タイマー", summary: "jest.useFakeTimers",
+                  left: [
+                    { t: "jest.useFakeTimers();", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const cb = jest.fn();", d: "" },
+                    { t: "setTimeout(cb, 1000);", d: "" },
+                    { t: "jest.advanceTimersByTime(999);", d: "add" },
+                    { t: "expect(cb).not.toHaveBeenCalled();", d: "" },
+                    { t: "jest.advanceTimersByTime(1);", d: "add" },
+                    { t: "expect(cb).toHaveBeenCalled();", d: "" },
+                    { t: "", d: "" },
+                    { t: "jest.useRealTimers();", d: "" }
+                  ],
+                  right: [
+                    { t: "実際に待たずに時間を進める", d: "" },
+                    { t: "debounce・ポーリング・タイムアウトのテストに", d: "" },
+                    { t: "jest.setSystemTime(new Date('2026-12-24')) で現在時刻も固定", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "設定と実行",
+          titleHtml: "設定ファイルと CLI",
+          leadHtml: "設定は <code>jest.config.js</code>（または <code>.ts</code>）に書きます。TypeScript や JSX を変換する <code>transform</code>、DOM が必要なテストの <code>testEnvironment</code>、パスの別名の <code>moduleNameMapper</code> がよく使う項目です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使う設定",
+              tag: { text: "例", kind: "" },
+              leftTitle: "jest.config.ts",
+              rightTitle: "意味",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "config", label: "React + TypeScript", summary: "基本の構成",
+                  left: [
+                    { t: "import type { Config } from 'jest';", d: "" },
+                    { t: "", d: "" },
+                    { t: "const config: Config = {", d: "" },
+                    { t: "  testEnvironment: 'jsdom',", d: "add" },
+                    { t: "  transform: { '^.+\\\\.tsx?$': ['ts-jest', {}] },", d: "add" },
+                    { t: "  moduleNameMapper: {", d: "add" },
+                    { t: "    '^@/(.*)$': '<rootDir>/src/$1',", d: "add" },
+                    { t: "    '\\\\.(css|scss)$': 'identity-obj-proxy',", d: "add" },
+                    { t: "  },", d: "" },
+                    { t: "  setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],", d: "add" },
+                    { t: "  restoreMocks: true,", d: "add" },
+                    { t: "};", d: "" },
+                    { t: "export default config;", d: "" }
+                  ],
+                  right: [
+                    { t: "testEnvironment: DOM が必要なら jsdom（別パッケージ）", d: "" },
+                    { t: "transform: TS / JSX を変換（babel-jest・@swc/jest でも可）", d: "" },
+                    { t: "moduleNameMapper: tsconfig の paths や CSS の import に対応", d: "" },
+                    { t: "setupFilesAfterEnv: jest-dom の読み込みなど", d: "" },
+                    { t: "restoreMocks: テストごとにモックを元に戻す", d: "" }
+                  ]
+                },
+                {
+                  id: "cli", label: "CLI", summary: "絞り込みと監視",
+                  left: [
+                    { t: "npx jest cart                     # パスに cart を含むテストファイル", d: "" },
+                    { t: "npx jest -t '合計'                # テスト名で絞る", d: "" },
+                    { t: "npx jest --watch                  # 変更に関係するテストを再実行", d: "" },
+                    { t: "npx jest --coverage               # カバレッジ", d: "" },
+                    { t: "npx jest --testPathPatterns=api   # Jest 30 の名前", d: "add" },
+                    { t: "npx jest --testPathPattern=api    # 29 までの名前", d: "del" }
+                  ],
+                  right: [
+                    { t: "test.only / test.skip でコード上でも絞れる（コミット前に戻す）", d: "" },
+                    { t: "--ci で CI 向けの挙動（スナップショットを勝手に書かない）", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Jest 30 の主な変更（2025 年 6 月）",
+              cards: [
+                {
+                  title: "環境",
+                  items: [
+                    "Node.js 14・16・19・21・23 のサポートを終了",
+                    "TypeScript の最低バージョンを引き上げ",
+                    "<code>jest-environment-jsdom</code> の jsdom を更新（ブラウザの挙動により近く）",
+                    "<code>--testPathPattern</code> → <code>--testPathPatterns</code>"
+                  ]
+                },
+                {
+                  title: "API",
+                  items: [
+                    "別名の matcher を削除（<code>toBeCalled</code> → <code>toHaveBeenCalled</code>、<code>toThrowError</code> → <code>toThrow</code> など）",
+                    "<code>jest.genMockFromModule</code> を削除（<code>jest.createMockFromModule</code>）",
+                    "スナップショットの扱いなどの細かな変更 → 公式の移行ガイドを確認"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "スナップショットと良いテスト",
+          titleHtml: "スナップショットと、読みやすいテストの書き方",
+          leadHtml: "スナップショットテストは、出力を保存しておき、変わったら知らせる仕組みです。便利ですが、<strong>大きなスナップショットは差分を誰も読まずに更新されがち</strong>です。小さく、意味のある範囲で使いましょう。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "スナップショット",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "避けたい",
+              rightTitle: "おすすめ",
+              lang: "js",
+              tabs: [
+                {
+                  id: "snapshot", label: "大きさ", summary: "インラインで小さく",
+                  left: [
+                    { t: "expect(render(<Page />).container).toMatchSnapshot();   // 数百行の DOM", d: "del" }
+                  ],
+                  right: [
+                    { t: "expect(formatPrice(1234)).toMatchInlineSnapshot(`\"¥1,234\"`);", d: "add" },
+                    { t: "// 期待値がテストの中に書かれ、レビューしやすい", d: "" },
+                    { t: "// 更新: npx jest -u（差分を確認してから）", d: "" }
+                  ]
+                },
+                {
+                  id: "aaa", label: "テストの形", summary: "準備・実行・確認",
+                  left: [
+                    { t: "test('test1', () => {", d: "del" },
+                    { t: "  expect(new Cart().add({ price: 100 }).add({ price: 50 }).total()).toBe(150);", d: "del" },
+                    { t: "});", d: "del" }
+                  ],
+                  right: [
+                    { t: "test('商品を 2 つ入れると合計は価格の和になる', () => {", d: "add" },
+                    { t: "  // 準備", d: "" },
+                    { t: "  const cart = new Cart();", d: "" },
+                    { t: "  // 実行", d: "" },
+                    { t: "  cart.add({ price: 100 }).add({ price: 50 });", d: "" },
+                    { t: "  // 確認", d: "" },
+                    { t: "  expect(cart.total()).toBe(150);", d: "" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "each", label: "test.each", summary: "表で書く",
+                  left: [
+                    { t: "test('0 は偶数', () => expect(isEven(0)).toBe(true));", d: "del" },
+                    { t: "test('1 は奇数', () => expect(isEven(1)).toBe(false));", d: "del" },
+                    { t: "test('-2 は偶数', () => expect(isEven(-2)).toBe(true));", d: "del" }
+                  ],
+                  right: [
+                    { t: "test.each([", d: "add" },
+                    { t: "  [0, true],", d: "add" },
+                    { t: "  [1, false],", d: "add" },
+                    { t: "  [-2, true],", d: "add" },
+                    { t: "])('isEven(%i) は %s', (n, expected) => {", d: "add" },
+                    { t: "  expect(isEven(n)).toBe(expected);", d: "" },
+                    { t: "});", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Jest 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Jest 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>expect({ a: 1 }).toBe({ a: 1 })</code> の結果は？",
+                  options: ["成功", "失敗（別のオブジェクト）", "エラーで実行できない", "警告だけ"],
+                  ans: 1,
+                  exp: "toBe は Object.is で比べます。中身を比べるなら toEqual。"
+                },
+                {
+                  q: "Q2. <code>{ a: 1, b: undefined }</code> と <code>{ a: 1 }</code> を区別するのは？",
+                  options: ["toEqual", "toStrictEqual", "toBe", "toMatchObject"],
+                  ans: 1,
+                  exp: "toStrictEqual は undefined のプロパティやクラスの違いも比べます。"
+                },
+                {
+                  q: "Q3. 例外を確かめる正しい書き方は？",
+                  options: ["expect(parse('')).toThrow()", "expect(() => parse('')).toThrow()", "expect(parse).toThrow('')", "try/catch だけ"],
+                  ans: 1,
+                  exp: "関数で包んで渡さないと、expect に届く前に例外が発生します。"
+                },
+                {
+                  q: "Q4. Jest 30 で <code>toBeCalledWith</code> の代わりに使うのは？",
+                  options: ["toBeCalledWithArgs", "toHaveBeenCalledWith", "toCall", "toHaveCalled"],
+                  ans: 1,
+                  exp: "Jest 30 で別名の matcher が削除され、正式名のみになりました。"
+                },
+                {
+                  q: "Q5. setTimeout を実際に待たずにテストするには？",
+                  options: ["await sleep()", "jest.useFakeTimers() と advanceTimersByTime", "test.skip", "--runInBand"],
+                  ans: 1,
+                  exp: "偽のタイマーで時間を進めると、待ち時間なしで確かめられます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Jest 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install -D jest"],
+                ["テスト", "-", "test('説明', () => { expect(x).toBe(1) })"],
+                ["中身の比較", "-", "expect(obj).toEqual({ a: 1 })"],
+                ["厳密な比較", "-", "expect(obj).toStrictEqual({ a: 1 })"],
+                ["例外", "-", "expect(() => fn()).toThrow('message')"],
+                ["Promise", "-", "await expect(p).resolves.toBe(1)"],
+                ["モック関数", "-", "const fn = jest.fn().mockReturnValue(1)"],
+                ["呼び出しの確認", "-", "expect(fn).toHaveBeenCalledWith(1, 2)"],
+                ["既存の関数を監視", "-", "jest.spyOn(obj, 'method')"],
+                ["モジュールのモック", "-", "jest.mock('./api')"],
+                ["偽のタイマー", "-", "jest.useFakeTimers(); jest.advanceTimersByTime(1000)"],
+                ["表で書く", "-", "test.each([[1, 2], [3, 4]])('%i → %i', (a, b) => {})"],
+                ["インラインスナップショット", "-", "expect(x).toMatchInlineSnapshot()"],
+                ["名前で絞って実行", "-", "npx jest -t '合計'"],
+                ["監視モード", "-", "npx jest --watch"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
