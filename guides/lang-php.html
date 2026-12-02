@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PHP 入門 — Web のために生まれた言語</title>
+  <meta name="description" content="弱い型と strict_types・Composer・リクエストごとの実行モデル・落とし穴・PHP 8 の書き方を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // JS 以外の言語はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n").slice(0, 2).join("\n")));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const PHP_NOTE = "# サンプル出力（ブラウザでは PHP は動きません。PHP 8.5.13 の CLI で実際に実行した結果です）\n\n";
+    let phpVisits = 0;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "PHP 入門 — Web のために生まれた言語",
+        badge: "Language",
+        storageKey: "tg_lang_php_v1",
+        defaultTheme: "dark",
+        accent: "#a5b4fc",
+        accentWarm: "#818cf8",
+        sidebarNote: "PHP のコード実行はサンプル出力です（PHP 8.5 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <ellipse cx="16" cy="16" rx="15" ry="10" fill="url(#gphp)"/>
+          <text x="16" y="20" text-anchor="middle" font-family="monospace" font-weight="700" font-size="10" fill="#0b0d12">php</text>
+          <defs><linearGradient id="gphp" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a5b4fc"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "PHP とは",
+          titleHtml: "PHP とは — リクエストごとに動いて消える Web 言語",
+          leadHtml: "もともと HTML にコードを埋め込むために作られた言語で、<strong>WordPress・Laravel・Symfony</strong> の土台です。最大の特徴は<strong>リクエストごとに真っさらな状態で実行して終わる（シェアードナッシング）</strong>こと。PHP 7・8 で速度と型まわりが大きく進化し、今の PHP は昔のイメージとかなり違います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他の Web 向け言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "PHP", "Ruby", "Python", "Node.js"],
+              rows: [
+                ["<strong>型付け</strong>", "動的・弱め（<code>strict_types</code> で厳格化）+ 実行時に検査される型宣言", "動的・強い", "動的・強い + 型ヒント（実行時検査なし）", "動的・弱い（TS で静的型）"],
+                ["<strong>Web での動き方</strong>", "リクエストごとに実行して破棄（PHP-FPM など）", "常駐プロセス（Puma）", "常駐プロセス（Gunicorn / Uvicorn）", "常駐プロセス（イベントループ）"],
+                ["<strong>状態の持ち方</strong>", "リクエストをまたぐ変数は無い → DB・セッション・キャッシュへ", "メモリに残せる", "メモリに残せる", "メモリに残せる"],
+                ["<strong>パッケージ</strong>", "Composer（Packagist）", "Bundler（RubyGems）", "uv / pip（PyPI）", "npm"],
+                ["<strong>代表的な用途</strong>", "CMS（WordPress）・Web アプリ（Laravel）", "Rails", "Django / FastAPI", "Express / Next.js"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "PHP の 4 つの顔",
+              tag: { text: "用途", kind: "" },
+              items: [
+                { id: "tpl", title: "テンプレート言語", sub: "HTML に直接埋め込む",
+                  detailTitle: "<?php ?> の外はそのまま出力される", badge: "原点",
+                  descHtml: "ファイルの中で <code>&lt;?php ... ?&gt;</code> の部分だけがコードとして実行され、外側の HTML はそのまま返ります。",
+                  lang: "php", code: `<ul>\n<?php foreach ($items as $item): ?>\n  <li><?= htmlspecialchars($item) ?></li>\n<?php endforeach; ?>\n</ul>` },
+                { id: "cms", title: "CMS", sub: "WordPress / Drupal",
+                  detailTitle: "ブログ・企業サイトの定番", badge: "プラグイン文化",
+                  descHtml: "WordPress は PHP 製。テーマやプラグインを書くには PHP の知識が必要です。",
+                  lang: "php", code: `add_action('init', function () {\n    register_post_type('book', ['public' => true, 'label' => 'Books']);\n});` },
+                { id: "fw", title: "フレームワーク", sub: "Laravel / Symfony",
+                  detailTitle: "モダンなクラスベースの開発", badge: "Composer + 型",
+                  descHtml: "ルーティング・ORM・キュー・テストまで揃ったフレームワークで、型宣言と名前空間を使った今風のコードを書きます。",
+                  lang: "php", code: `Route::get('/users/{id}', function (int $id) {\n    return User::findOrFail($id);\n});` },
+                { id: "cli", title: "CLI・内蔵サーバー", sub: "php -S / php artisan",
+                  detailTitle: "開発用サーバーが最初から入っている", badge: "インストール直後に使える",
+                  descHtml: "<code>php -S</code> で開発用 Web サーバーが起動します。スクリプトの実行は <code>php file.php</code>。",
+                  lang: "bash", code: `php -S localhost:8000          # カレントを配信\nphp -r 'echo PHP_VERSION;'     # 1 行実行\nphp -a                         # 対話モード` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install php composer" },
+                { id: "apt", label: "Ubuntu / Debian", cmd: "sudo apt install php-cli php-fpm composer" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it php:8.5-cli php -a" },
+                { id: "herd", label: "Laravel Herd (mac/Win)", cmd: "# https://herd.laravel.com からインストーラを入手（PHP・Composer・nginx を同梱）" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Composer とオートロード",
+          titleHtml: "Composer — 依存管理とオートロード",
+          leadHtml: "PHP のライブラリは <strong>Packagist</strong> から <strong>Composer</strong> で入れます。Composer は依存を <code>vendor/</code> に入れるだけでなく、<strong>クラス名からファイルを自動で読み込むオートローダー</strong>（PSR-4）も作ってくれます。もう <code>require</code> を何十行も並べる必要はありません。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "PHP 8.5 / Composer 2.11",
+              initialExpanded: ["src"],
+              welcomeCommand: "composer init --name=me/hello --autoload=src/ --no-interaction",
+              welcomeButtonLabel: "▶ composer init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "composer init --name=me/hello --autoload=src/ --no-interaction", step: "STEP 1", stepLabel: "composer init",
+                  desc: "composer.json を作り、src/ を Me\\Hello 名前空間に割り当てる", openFile: "composer.json",
+                  output: [
+                    `Writing ./composer.json`,
+                    `Generating autoload files`,
+                    `Generated autoload files`,
+                    `PSR-4 autoloading configured. Use "<span style="color:#34d399;">namespace Me\\Hello;</span>" in src/`,
+                    `Include the Composer autoloader with: require 'vendor/autoload.php';`
+                  ],
+                  mutate: (files) => {
+                    files.set("composer.json", `{\n    "name": "me/hello",\n    "autoload": {\n        "psr-4": {\n            "Me\\\\Hello\\\\": "src/"\n        }\n    },\n    "require": {}\n}`);
+                    files.set("vendor/autoload.php", `<?php\n\n// autoload.php @generated by Composer\n\nrequire_once __DIR__ . '/composer/autoload_real.php';\n\nreturn ComposerAutoloaderInit::getLoader();`);
+                    files.set("src/Greeter.php", `<?php\nnamespace Me\\Hello;\n\nfinal class Greeter\n{\n    public function greet(string $name): string\n    {\n        return "Hello, {$name}!";\n    }\n}`);
+                  }
+                },
+                {
+                  cmd: "composer require monolog/monolog", step: "STEP 2", stepLabel: "require",
+                  desc: "ライブラリを追加（composer.json / composer.lock / vendor を更新）", openFile: "composer.json",
+                  output: [
+                    `Using version <span style="color:#34d399;">^3.13</span> for monolog/monolog`,
+                    `Package operations: 2 installs, 0 updates, 0 removals`,
+                    `  - Installing <span style="color:#34d399;">psr/log</span> (3.0.2): Extracting archive`,
+                    `  - Installing <span style="color:#34d399;">monolog/monolog</span> (3.13.0): Extracting archive`,
+                    `Generating autoload files`,
+                    `No security vulnerability advisories found.`
+                  ],
+                  mutate: (files) => {
+                    const cur = files.get("composer.json") || `{\n    "name": "me/hello",\n    "require": {}\n}`;
+                    files.set("composer.json", cur.replace(`"require": {}`, `"require": {\n        "monolog/monolog": "^3.13"\n    }`));
+                    files.set("composer.lock", `{\n    "_readme": [\n        "This file locks the dependencies of your project to a known state"\n    ],\n    "packages": [\n        { "name": "monolog/monolog", "version": "3.13.0" },\n        { "name": "psr/log", "version": "3.0.2" }\n    ]\n}`);
+                    files.set("index.php", `<?php\nrequire __DIR__ . '/vendor/autoload.php';\n\nuse Me\\Hello\\Greeter;\nuse Monolog\\Logger;\nuse Monolog\\Handler\\StreamHandler;\n\n$log = new Logger('app');\n$log->pushHandler(new StreamHandler('php://stdout'));\n\necho (new Greeter())->greet('PHP'), PHP_EOL;\n$log->info('greeted', ['user' => 'PHP']);`);
+                  }
+                },
+                {
+                  cmd: "php index.php", step: "STEP 3", stepLabel: "php index.php",
+                  desc: "オートローダー経由で Greeter と Monolog を読み込んで実行", openFile: "index.php",
+                  output: [`<span style="color:#fde047;">Hello, PHP!</span>`, `[2026-12-02T02:12:20.920253+00:00] app.INFO: greeted {"user":"PHP"} []`]
+                },
+                {
+                  cmd: "composer install --no-dev --optimize-autoloader", step: "STEP 4", stepLabel: "install (本番)",
+                  desc: "本番・CI: composer.lock どおりに入れ、開発用依存は除く",
+                  output: [`Installing dependencies from lock file`, `Verifying lock file contents can be installed on current platform.`, `Nothing to install, update or remove`, `Generating optimized autoload files`]
+                },
+                { cmd: "php -S localhost:8000", desc: "内蔵の開発用 Web サーバーを起動", output: [`[Wed Dec  2 11:20:00 2026] PHP 8.5.13 Development Server (http://localhost:8000) started`] },
+                { cmd: "cat composer.json", desc: "composer.json を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型: 弱い型と strict_types",
+          titleHtml: "型 — 暗黙の型変換と strict_types",
+          leadHtml: "PHP は<strong>文字列と数値を自動で変換</strong>します（<code>\"1\" + 1</code> は 2）。その一方で、関数の引数・戻り値・プロパティに書いた型宣言は<strong>実行時に本当に検査されます</strong>。ファイル先頭に <code>declare(strict_types=1);</code> を書くと変換もしなくなります。2 つ目のタブで <code>declare</code> 行を消して実行すると違いが見えます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.php",
+              lang: "php",
+              runLabel: "▶ php main.php（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(PHP_NOTE),
+              presets: [
+                {
+                  id: "loose", label: "暗黙の型変換と ==",
+                  code: `<?php
+var_dump("1" + 1);
+var_dump("1" . 1);
+var_dump(10 / 4, intdiv(10, 4), 10 % 4);
+
+var_dump(0 == "a");     // PHP 8 で false に変わった
+var_dump("1" == "01");
+var_dump("10" == "1e1");
+var_dump(100 == "1e2");
+var_dump(null == false, [] == false);
+var_dump("abc" === "abc", 1 === 1.0);`,
+                  out: `int(2)\nstring(2) "11"\nfloat(2.5)\nint(2)\nint(2)\nbool(false)\nbool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\n\n# + は数値の足し算、. が文字列の連結。\n# == は数値っぽい文字列を数値として比べる。型まで比べるなら ===`
+                },
+                {
+                  id: "strict", label: "strict_types と型宣言",
+                  code: `<?php
+declare(strict_types=1);
+
+function add(int $a, int $b): int {
+    return $a + $b;
+}
+
+echo add(1, 2), PHP_EOL;
+
+try {
+    echo add("1", "2"), PHP_EOL;
+} catch (TypeError $e) {
+    echo get_class($e), ": ", $e->getMessage(), PHP_EOL;
+}`,
+                  out: `3\nTypeError: add(): Argument #1 ($a) must be of type int, string given, called in /app/main.php on line 11`,
+                  variants: [{ test: (s) => !s.includes("strict_types") && s.includes("function add(int $a"), out: `3\n3\n\n# strict_types 無しだと "1" は int の 1 に変換されて通る（変換できない "abc" なら TypeError）` }]
+                },
+                {
+                  id: "modern", label: "enum・readonly・match",
+                  code: `<?php
+enum Status: string {
+    case Active = 'active';
+    case Banned = 'banned';
+
+    public function label(): string {
+        return match ($this) {
+            Status::Active => '有効',
+            Status::Banned => '停止中',
+        };
+    }
+}
+
+final class User {
+    public function __construct(
+        public readonly string $name,
+        public readonly Status $status = Status::Active,
+    ) {}
+}
+
+$u = new User(name: 'Ann');
+echo $u->name, ' / ', $u->status->label(), PHP_EOL;
+echo Status::from('banned')->label(), PHP_EOL;
+var_dump(Status::tryFrom('unknown'));
+
+try {
+    $u->name = 'Bob';
+} catch (Error $e) {
+    echo $e->getMessage(), PHP_EOL;
+}`,
+                  out: `Ann / 有効\n停止中\nNULL\nCannot modify readonly property User::$name`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "PHP のバージョンで増えた主な機能",
+              tag: { text: "歴史", kind: "" },
+              headers: ["バージョン", "主な追加"],
+              rows: [
+                ["<strong>PHP 7.0</strong>", "大幅な高速化（新エンジン）・スカラー型宣言・戻り値の型・<code>??</code>"],
+                ["<strong>PHP 7.4</strong>", "型付きプロパティ・アロー関数 <code>fn($x) =&gt; ...</code>"],
+                ["<strong>PHP 8.0</strong>", "JIT・名前付き引数・<code>match</code>・nullsafe <code>?-&gt;</code>・コンストラクタでのプロパティ宣言・ユニオン型・アトリビュート"],
+                ["<strong>PHP 8.1</strong>", "<code>enum</code>・<code>readonly</code> プロパティ・Fiber・first-class callable <code>strlen(...)</code>"],
+                ["<strong>PHP 8.4</strong>", "プロパティフック（get / set）・非対称の可視性 <code>public private(set)</code>"],
+                ["<strong>PHP 8.5</strong>", "パイプ演算子 <code>|&gt;</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "実行モデル",
+          titleHtml: "実行モデル — リクエストごとに生まれて消える",
+          leadHtml: "本番の PHP は多くの場合 <strong>PHP-FPM</strong> が Web サーバー（nginx など）からリクエストを受け、<strong>スクリプトを最初から最後まで実行して、作った変数をすべて捨てます</strong>。下のテスターで <code>/</code> を何度送っても <code>hits</code> は 1 のまま。残したい状態は <code>/visits</code> のようにファイル・DB・Redis に置きます。コンパイル済みの命令列は <strong>OPcache</strong> がメモリに保持するので毎回パースし直すわけではありません。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "index.php",
+              lang: "php",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: `<?php\n// 起動: php -S localhost:8000 index.php\n$hits = ($hits ?? 0) + 1;   // リクエストごとに 0 から数え直し\n$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);\nheader('Content-Type: application/json');\n` },
+                { id: "root", code: `if ($path === '/') {\n    echo json_encode(['message' => 'Hello PHP', 'hits' => $hits]);\n}` },
+                { id: "visits", code: `elseif ($path === '/visits') {\n    $n = (int) @file_get_contents('/tmp/visits') + 1;\n    file_put_contents('/tmp/visits', $n);   // 状態は外に置く\n    echo json_encode(['visits' => $n]);\n}` },
+                { id: "user", code: `elseif (preg_match('#^/users/(\\d+)$#', $path, $m)) {\n    echo json_encode(['id' => (int) $m[1], 'name' => "user{$m[1]}"]);\n}` },
+                { id: "fallback", code: `else {\n    http_response_code(404);\n    echo json_encode(['error' => 'Not Found']);\n}` }
+              ],
+              presets: [
+                { method: "GET", path: "/", label: "GET /（何度でも hits=1）" },
+                { method: "GET", path: "/visits", label: "GET /visits（増える）" },
+                { method: "GET", path: "/users/42", label: "GET /users/42" },
+                { method: "GET", path: "/nope", label: "GET /nope" }
+              ],
+              handleRequest: ({ path }) => {
+                const p = path.split("?")[0];
+                if (p === "/") return { routeId: "root", routeLabel: "$path === '/'", status: 200, contentType: "application/json", body: JSON.stringify({ message: "Hello PHP", hits: 1 }), isJson: true };
+                if (p === "/visits") { phpVisits++; return { routeId: "visits", routeLabel: "$path === '/visits'", status: 200, contentType: "application/json", body: JSON.stringify({ visits: phpVisits }), isJson: true }; }
+                const m = p.match(/^\/users\/(\d+)$/);
+                if (m) return { routeId: "user", routeLabel: "preg_match /users/(\\d+)", status: 200, contentType: "application/json", body: JSON.stringify({ id: Number(m[1]), name: "user" + m[1] }), isJson: true };
+                return { routeId: "fallback", routeLabel: "else → 404", status: 404, contentType: "application/json", body: JSON.stringify({ error: "Not Found" }), isJson: true };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "PHP を動かす方式",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["方式", "動き方", "向いている場面"],
+              rows: [
+                ["<strong>PHP-FPM + nginx</strong>", "ワーカープロセスのプールがリクエストを 1 件ずつ実行。終わると状態を破棄", "本番の定番"],
+                ["<strong>Apache + mod_php</strong>", "Apache のプロセス内で PHP を実行", "共有レンタルサーバーなど昔からの構成"],
+                ["<strong>php -S</strong>（内蔵サーバー）", "1 プロセスの簡易サーバー", "開発専用（本番では使わない）"],
+                ["<strong>常駐型</strong>（FrankenPHP worker / RoadRunner / Laravel Octane）", "アプリを一度起動してメモリに置き、リクエストを捌き続ける", "起動コストを省いて高速化したい時。代わりにリクエスト間の状態漏れに注意"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "PHP の落とし穴",
+          leadHtml: "PHP 特有の「知らないと事故る」挙動です。タブを切り替えて結果を見てください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.php",
+              lang: "php",
+              runLabel: "▶ php main.php（サンプル出力）",
+              run: sampleRun(PHP_NOTE),
+              presets: [
+                {
+                  id: "strpos", label: "① strpos が 0 を返す",
+                  code: `<?php
+$s = "php is fun";
+if (strpos($s, "php")) {
+    echo "見つかった", PHP_EOL;
+} else {
+    echo "見つからない？", PHP_EOL;
+}
+var_dump(strpos($s, "php"));
+var_dump(str_contains($s, "php"));`,
+                  out: `見つからない？\nint(0)\nbool(true)\n\n# 先頭で見つかると位置 0 が返り、if では偽扱い。\n# strpos(...) !== false と書くか、PHP 8 の str_contains() を使う`
+                },
+                {
+                  id: "ref", label: "② foreach の参照が残る",
+                  code: `<?php
+$list = [1, 2, 3];
+foreach ($list as &$v) {
+    $v *= 10;
+}
+foreach ($list as $v) {
+}
+print_r($list);`,
+                  out: `Array\n(\n    [0] => 10\n    [1] => 20\n    [2] => 20\n)\n\n# 1 つ目のループ後も $v は $list[2] への参照のまま。\n# 2 つ目のループで $v に代入するたびに $list[2] が書き換わる。参照ループの後は unset($v)`,
+                  variants: [{ test: (s) => s.includes("unset($v)"), out: `Array\n(\n    [0] => 10\n    [1] => 20\n    [2] => 30\n)` }]
+                },
+                {
+                  id: "arr", label: "③ 配列は値・オブジェクトは共有",
+                  code: `<?php
+// 配列は「値」としてコピーされる
+$a = [1, 2, 3];
+$b = $a;
+$b[] = 4;
+echo count($a), ' ', count($b), PHP_EOL;
+
+// オブジェクトはハンドルが共有される
+$o = new stdClass;
+$o->n = 1;
+$p = $o;
+$p->n = 2;
+echo $o->n, PHP_EOL;
+
+// 配列 = 順序付きハッシュマップ
+$m = ['b' => 2, 'a' => 1, 10 => 'x'];
+$m[] = 'y';
+print_r($m);
+print_r(array_map(fn($v) => $v * 10, array_filter([1, 2, 3, 4], fn($v) => $v % 2 === 0)));`,
+                  out: `3 4\n2\nArray\n(\n    [b] => 2\n    [a] => 1\n    [10] => x\n    [11] => y\n)\nArray\n(\n    [1] => 20\n    [3] => 40\n)\n\n# array_filter はキーを保持するので [0], [1] にはならない（詰めるなら array_values）`
+                },
+                {
+                  id: "num", label: "④ 数値と文字列",
+                  code: `<?php
+var_dump(0.1 + 0.2 == 0.3);
+echo 0.1 + 0.2, PHP_EOL;
+var_dump(PHP_INT_MAX + 1);
+var_dump((int) "12abc");`,
+                  out: `bool(false)\n0.3\nfloat(9.223372036854776E+18)\nint(12)\n\n# echo は丸めて表示するので 0.3 に見えるが、中身は 0.30000000000000004。\n# int があふれると float になる。(int) キャストは先頭の数字だけ読む`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "安全に書くための習慣",
+              cards: [
+                { title: "書き方", items: [
+                  "全ファイルの先頭に <code>declare(strict_types=1);</code>",
+                  "比較は基本 <code>===</code> / <code>!==</code>",
+                  "HTML に出す値は必ず <code>htmlspecialchars()</code>（テンプレートエンジンなら自動）",
+                  "SQL は PDO のプリペアドステートメントで（文字列連結しない）"
+                ] },
+                { title: "道具", items: [
+                  "静的解析: PHPStan / Psalm（型の矛盾を実行前に発見）",
+                  "整形: PHP-CS-Fixer / Laravel Pint",
+                  "本番では <code>display_errors=Off</code>・OPcache を有効に",
+                  "使っている PHP のサポート期限を確認（各バージョンのセキュリティ修正は約 4 年）"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "昔の PHP と今の PHP",
+          titleHtml: "昔の PHP と今の PHP — 書き方の違い",
+          leadHtml: "「PHP は汚い」というイメージは PHP 5 時代のコードから来ていることが多いです。同じ処理を古い書き方と PHP 8 系の書き方で並べました。",
+          blocks: [
+            {
+              type: "code-compare",
+              leftTitle: "PHP 5 時代",
+              rightTitle: "PHP 8.x",
+              lang: "php",
+              tabs: [
+                {
+                  id: "ctor", label: "クラス定義", summary: "コンストラクタでプロパティ宣言 + readonly",
+                  left: [
+                    { t: "class Point {", d: "" },
+                    { t: "    private $x;", d: "del" },
+                    { t: "    private $y;", d: "del" },
+                    { t: "    function __construct($x, $y) {", d: "del" },
+                    { t: "        $this->x = $x;", d: "del" },
+                    { t: "        $this->y = $y;", d: "del" },
+                    { t: "    }", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "final class Point {", d: "" },
+                    { t: "    public function __construct(", d: "add" },
+                    { t: "        public readonly int $x,", d: "add" },
+                    { t: "        public readonly int $y,", d: "add" },
+                    { t: "    ) {}", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "match", label: "分岐", summary: "switch → match（厳密比較・式）",
+                  left: [
+                    { t: "switch ($code) {", d: "del" },
+                    { t: "    case 200: $msg = 'OK'; break;", d: "del" },
+                    { t: "    case 404: $msg = 'Not Found'; break;", d: "del" },
+                    { t: "    default: $msg = 'Unknown';", d: "del" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "$msg = match ($code) {", d: "add" },
+                    { t: "    200 => 'OK',", d: "add" },
+                    { t: "    404 => 'Not Found',", d: "add" },
+                    { t: "    default => 'Unknown',", d: "add" },
+                    { t: "};", d: "add" }
+                  ]
+                },
+                {
+                  id: "null", label: "null の扱い", summary: "isset 連鎖 → ?-> と ??",
+                  left: [
+                    { t: "$city = null;", d: "del" },
+                    { t: "if ($user !== null && $user->getAddress() !== null) {", d: "del" },
+                    { t: "    $city = $user->getAddress()->city;", d: "del" },
+                    { t: "}", d: "del" },
+                    { t: "$city = $city !== null ? $city : '不明';", d: "del" }
+                  ],
+                  right: [
+                    { t: "$city = $user?->getAddress()?->city ?? '不明';", d: "add" }
+                  ]
+                },
+                {
+                  id: "pipe", label: "パイプ（8.5）", summary: "入れ子の関数呼び出し → |>",
+                  left: [
+                    { t: "$slug = str_replace(' ', '-', strtoupper(trim($title)));", d: "del" }
+                  ],
+                  right: [
+                    { t: "$slug = $title", d: "add" },
+                    { t: "    |> trim(...)", d: "add" },
+                    { t: "    |> strtoupper(...)", d: "add" },
+                    { t: "    |> (fn($s) => str_replace(' ', '-', $s));", d: "add" },
+                    { t: "// \"  Hello PHP  \" → \"HELLO-PHP\"", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; PHP チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方・コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "PHP 理解度クイズ",
+              questions: [
+                { q: "Q1. PHP で文字列を連結する演算子は？", options: ["+", ".", "&amp;", "~"], ans: 1,
+                  exp: "<code>.</code> が連結です。<code>+</code> は数値の足し算なので <code>\"1\" + 1</code> は <code>2</code> になります。" },
+                { q: "Q2. PHP-FPM 上の PHP で、あるリクエストで代入したグローバル変数は次のリクエストでどうなる？", options: ["そのまま残る", "リクエストが終わると消える", "他のユーザーにも見える", "OPcache に保存される"], ans: 1,
+                  exp: "PHP はリクエストごとに実行して状態を捨てます（シェアードナッシング）。残したい物はセッション・DB・キャッシュへ。" },
+                { q: "Q3. <code>if (strpos(\"php\", \"p\"))</code> が偽になるのはなぜ？", options: ["p が見つからないから", "位置 0 が返り、0 は偽扱いだから", "strpos は常に bool を返すから", "大文字小文字を区別するから"], ans: 1,
+                  exp: "先頭一致だと <code>0</code> が返ります。<code>!== false</code> で比べるか <code>str_contains()</code> を使います。" },
+                { q: "Q4. <code>declare(strict_types=1)</code> を付けると何が変わる？", options: ["型宣言が無視される", "スカラー型の引数で暗黙の型変換をしなくなる", "変数宣言が必須になる", "実行が速くなる"], ans: 1,
+                  exp: "int を受ける関数に \"1\" を渡すと、strict_types 無しなら 1 に変換、有りなら TypeError になります。" },
+                { q: "Q5. composer.lock どおりに、開発用依存を除いて入れるコマンドは？", options: ["composer update", "composer require --dev", "composer install --no-dev", "composer dump-autoload"], ans: 2,
+                  exp: "<code>install</code> はロックファイルを読み、<code>update</code> はロックファイルを書き換えます。本番では <code>install --no-dev</code>。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "PHP チートシート",
+              leftHeader: "Node.js / 説明",
+              rightHeader: "PHP（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "npm init", "composer init"],
+                ["依存を追加", "npm install pkg", "composer require monolog/monolog"],
+                ["開発用依存", "npm install -D vitest", "composer require --dev phpunit/phpunit"],
+                ["ロックどおりに入れる", "npm ci", "composer install"],
+                ["開発サーバー", "npx serve", "php -S localhost:8000"],
+                ["1 行実行", "node -e 'console.log(1)'", "php -r 'echo 1;'"],
+                ["対話モード", "node", "php -a"],
+                ["設定を確認", "-", "php --ini"],
+                ["文字列連結", "a + b", "$a . $b"],
+                ["厳密比較", "a === b", "$a === $b"],
+                ["null 合体", "a ?? b", "$a ?? $b"],
+                ["Laravel プロジェクト", "npx create-next-app", "composer create-project laravel/laravel app"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
