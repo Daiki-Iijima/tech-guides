@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>電池と電力の仕組み（mAh と Wh・CC-CV 充電・DVFS・USB PD）</title>
+  <meta name="description" content="mAh と Wh の違い・リチウムイオン電池の CC-CV 充電と劣化・CPU の動的電力と DVFS・USB Power Delivery の電力交渉・ソフトウェアの省電力を、計算と Mac の実出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "電池と電力の仕組み 実践ガイド",
+    badge: "Computer · Power",
+    storageKey: "tg_hw_battery_v1",
+    defaultTheme: "dark",
+    accent: "#22c55e",
+    accentWarm: "#facc15",
+    sidebarNote: "容量の計算・CC-CV 充電・CPU の電力・USB PD の電力は、ページ内で計算します。pmset / system_profiler の出力は MacBook で実際に実行したものです。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gbt)"/>
+      <rect x="6" y="11" width="18" height="10" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+      <path d="M26 14.5v3" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M15.5 12.5l-3 4h4l-3 4" stroke="#0b0d12" stroke-width="1.8" stroke-linejoin="round"/>
+      <defs><linearGradient id="gbt" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#22c55e"/><stop offset="1" stop-color="#facc15"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "容量の単位",
+      titleHtml: "容量の単位 — mAh と Wh",
+      leadHtml: "スマホやモバイルバッテリーの容量は「5000 mAh」のように <strong>mAh（ミリアンペア時）</strong>で書かれることが多いですが、これは電流 × 時間で、<strong>電圧が違う電池どうしは比べられません</strong>。本当に蓄えられるエネルギーは <strong>Wh（ワット時）= 電圧 × Ah</strong>で表します。リチウムイオン電池の 1 セルの電圧は、満充電で約 4.2 V、公称で約 3.6〜3.85 V です。飛行機への持ち込みの制限も Wh で決まっています（多くの航空会社で 100 Wh 以下なら申告なしで機内持ち込み可）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "mAh を Wh に直す",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "capacity.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "wh",
+              label: "スマホとモバイルバッテリー",
+              code: `const wh = (mAh, volt) => (mAh / 1000) * volt;
+const items = [
+  ["スマホの電池", 5000, 3.85],
+  ["モバイルバッテリー（セルの電圧で表記）", 20000, 3.6],
+  ["ノート PC（直列 3 セル）", 6000, 11.4],
+];
+for (const [name, mAh, v] of items) console.log(\`\${name}: \${mAh} mAh × \${v} V = \${wh(mAh, v).toFixed(1)} Wh\`);
+
+// モバイルバッテリーでスマホを何回充電できるか（変換のロスを 30% と仮定）
+const bank = wh(20000, 3.6), phone = wh(5000, 3.85), efficiency = 0.7;
+console.log(\`\\n20000 mAh のモバイルバッテリーで 5000 mAh のスマホを充電できる回数: 約 \${((bank * efficiency) / phone).toFixed(1)} 回（4 回ではない）\`);
+console.log("USB の 5 V 以上に電圧を上げる変換や、熱でのロスがあるため。mAh の数字の比だけで考えると多く見積もりすぎる");`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "mac-power",
+          runtimeLabel: "macOS（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "pmset -g batt",
+          welcomeButtonLabel: "▶ 電池の状態を見る",
+          initialFiles: { "README.md": "# Mac の電池\n\nMacBook で実際に実行した出力です（シリアル番号などは省略）。" },
+          commands: [
+            {
+              cmd: "pmset -g batt", step: "STEP 1", stepLabel: "状態", desc: "電源と残量",
+              output: ["Now drawing from 'AC Power'", " -InternalBattery-0 (id=…)\t100%; charged; 0:00 remaining present: true"]
+            },
+            {
+              cmd: "system_profiler SPPowerDataType | grep -E 'Cycle Count|Condition|Maximum Capacity'", step: "STEP 2", stepLabel: "劣化", desc: "充放電の回数と、新品に対する最大容量",
+              output: ["          Cycle Count: 98", "          Condition: Normal", "          Maximum Capacity: 100%", `<span class="tok-com"># 「1 サイクル」は合計で 100% 分を放電したら 1 回（50% を 2 回でも 1 サイクル）</span>`]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "充電の仕方",
+      titleHtml: "充電の仕方 — 定電流から定電圧へ",
+      leadHtml: "リチウムイオン電池は、まず決まった電流で充電し（<strong>定電流 CC</strong>）、電圧が上限（多くは 1 セル 4.2 V 前後）に達したら、電圧を保ったまま電流を少しずつ絞ります（<strong>定電圧 CV</strong>）。そのため、<strong>0→80% は速く、80→100% は時間がかかります</strong>。急速充電が「30 分で 50%」のように途中までの時間で宣伝されるのはこのためです。上限電圧を超えたり、高温や低温で充電したりすると劣化や発火の危険があるので、電池には保護回路と、残量や温度を管理するチップ（BMS）が付いています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "CC-CV 充電のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "cc-cv.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cccv",
+              label: "残量と電流の変化",
+              code: `// 単純化したモデル: 容量 1 Ah、内部抵抗 0.1 Ω、上限 4.2 V、電流 1 A（1C）で充電開始
+const CAP = 3600;                                   // 1 Ah = 3600 クーロン
+const ocv = (soc) => 3.3 + 0.9 * soc;               // 残量に対する電池自体の電圧（実際は曲線）
+let soc = 0.05, t = 0;
+const R = 0.1, VMAX = 4.2, I_CC = 1, I_END = 0.05;
+console.log("時間   残量   電流    モード");
+while (true) {
+  let current = I_CC, mode = "CC";
+  if (ocv(soc) + I_CC * R > VMAX) { current = (VMAX - ocv(soc)) / R; mode = "CV"; }   // 端子電圧が上限を超えないよう電流を絞る
+  if (current < I_END) break;                       // 電流が十分小さくなったら充電完了
+  if (t % 600 === 0) console.log(\`\${String(t / 60).padStart(3)} 分  \${(soc * 100).toFixed(0).padStart(3)}%  \${current.toFixed(2)} A  \${mode} \${"▮".repeat(Math.round(current * 20))}\`);
+  soc = Math.min(1, soc + (current * 10) / CAP);
+  t += 10;
+}
+console.log(\`完了: \${(t / 60).toFixed(0)} 分、残量 \${(soc * 100).toFixed(0)}%\`);
+console.log("\\n終盤の CV 区間では電流がどんどん小さくなるので、最後の数 % に長い時間がかかる");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "電池を長持ちさせるには",
+          cards: [
+            { title: "劣化を早めるもの", items: [
+              "高温（夏の車内・充電しながらの重いゲーム）",
+              "満充電（高い電圧）のまま長時間置く",
+              "0% 近くまで使い切ることを繰り返す",
+              "低温での急速充電"
+            ] },
+            { title: "対策", items: [
+              "OS の「最適化された充電」「充電上限（80% など）」の機能を使う",
+              "長期保管するときは 50% 前後で、涼しい場所に",
+              "膨らんだ電池は使わず、自治体や販売店の回収に出す（燃えないごみに出さない）",
+              "認証を受けた充電器とケーブルを使う"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CPU の電力",
+      titleHtml: "CPU の電力 — 電圧の 2 乗で効く",
+      leadHtml: "CPU の消費電力の大部分は、トランジスタがオン・オフを切り替えるたびに使う <strong>動的電力</strong>で、おおよそ <strong>P ≒ C × V² × f</strong>（C: 回路の容量、V: 電圧、f: クロック周波数）で表されます。周波数を上げるには電圧も上げる必要があるので、性能を少し上げるだけで電力は大きく増えます。そこで CPU は、負荷に応じて電圧と周波数をこまめに変える <strong>DVFS</strong> を行い、さらに、省電力の小さなコア（効率コア）と高性能の大きなコアを使い分けています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "電圧と周波数を下げると",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "dvfs.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "dvfs",
+              label: "動的電力と処理あたりのエネルギー",
+              code: `// 周波数と、そのとき必要な電圧の組（値は説明用）
+const points = [[1.0, 0.65], [2.0, 0.8], [3.0, 0.95], [4.0, 1.15], [4.5, 1.3]];
+const C = 10;                                        // 比例定数（単位は省略）
+console.log("周波数   電圧    電力        1 億命令あたりのエネルギー");
+for (const [ghz, v] of points) {
+  const power = C * v * v * ghz;                     // P ≒ C·V²·f
+  const energyPerWork = power / ghz;                 // 同じ仕事をするのにかかるエネルギー ∝ C·V²
+  console.log(\`\${ghz.toFixed(1)} GHz  \${v.toFixed(2)} V  \${power.toFixed(1).padStart(5)} \${"▮".repeat(Math.round(power / 3))}\`.padEnd(48) + \`\${energyPerWork.toFixed(1)}\`);
+}
+console.log("\\n4.5 GHz は 1 GHz の 4.5 倍速いが、電力は約 18 倍。同じ仕事でも約 4 倍のエネルギーを使う");
+console.log("ただし、速く終わらせて深く眠る（race to idle）方が得な場面もあり、OS とハードウェアがその判断をしている");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "USB PD",
+      titleHtml: "USB Power Delivery — 話し合って電圧を決める",
+      leadHtml: "USB-C の急速充電の多くは <strong>USB Power Delivery（USB PD）</strong>という規格です。充電器とスマホ・PC が最初に通信して、「5 V・9 V・15 V・20 V などのどれを、最大何 A まで出せるか」を充電器が伝え、機器が選びます。電圧を上げることで、同じ電流でも大きな電力を送れます。標準では最大 100 W（20 V × 5 A、5 A に対応したケーブルが必要）、拡張された EPR では最大 240 W（48 V × 5 A）です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "電力の交渉を再現する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "usb-pd.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "pd",
+              label: "充電器と機器の組み合わせ",
+              code: `// 充電器が出せる組（Source Capabilities）と、機器が欲しい電力
+const chargers = {
+  "20 W 充電器": [[5, 3], [9, 2.22]],
+  "65 W 充電器": [[5, 3], [9, 3], [15, 3], [20, 3.25]],
+  "100 W 充電器": [[5, 3], [9, 3], [15, 3], [20, 5]],
+};
+const devices = { "スマホ（最大 27 W・9 V まで）": { want: 27, maxV: 9 }, "ノート PC（最大 96 W）": { want: 96, maxV: 20 } };
+function negotiate(caps, dev, cable5A) {
+  const usable = caps.map(([v, a]) => [v, cable5A ? a : Math.min(a, 3)]).filter(([v]) => v <= dev.maxV);   // 普通のケーブルは 3 A まで
+  const [v, a] = usable.reduce((best, x) => (x[0] * x[1] > best[0] * best[1] ? x : best));
+  return \`\${v} V × \${a} A まで → \${Math.min(v * a, dev.want).toFixed(0)} W で充電\`;
+}
+for (const [cn, caps] of Object.entries(chargers)) {
+  for (const [dn, dev] of Object.entries(devices)) console.log(\`\${cn.padEnd(10)} + \${dn.padEnd(20, "　")} → \${negotiate(caps, dev, true)}\`);
+}
+console.log("\\n100 W 充電器 + ノート PC でも、ケーブルが 3 A まで → " + negotiate(chargers["100 W 充電器"], devices["ノート PC（最大 96 W）"], false));
+console.log("ケーブルも電力の上限を決める。5 A のケーブルには電子マーカー（e-Marker）のチップが入っている");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "省電力の工夫",
+      titleHtml: "ソフトウェアの省電力 — 「何もしない」を長く",
+      leadHtml: "電池の持ちを決めるのは、ハードウェアだけではありません。CPU や無線は、何もしていない時間が続くと深い省電力状態に入りますが、アプリが頻繁にタイマーで起きたり、少しずつ通信したりすると、そのたびに起こされて電力を使います。OS は、タイマーをまとめて起きる回数を減らす（<strong>タイマーの合体</strong>）、裏のアプリを止める、通信をまとめる、といった工夫をしています。アプリ側も、ポーリングより通知（プッシュ）、こまめな通信よりまとめて送信、を心がけると電池に優しくなります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "起きる回数と消費電力",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "wakeups.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "wake",
+              label: "1 秒ごとのポーリングとまとめて送信",
+              code: `// 無線は、送受信の後もしばらく電力の高い状態に留まる（「しっぽ」の時間）。値は説明用
+const ACTIVE_MW = 1000, TAIL_S = 5, TAIL_MW = 600, IDLE_MW = 10;
+function energyPerHour(intervalS, sendS = 0.1) {
+  const wakes = 3600 / intervalS;
+  const awakePerWake = Math.min(intervalS, sendS + TAIL_S);
+  const active = wakes * (sendS * ACTIVE_MW + (awakePerWake - sendS) * TAIL_MW);
+  const idle = (3600 - wakes * awakePerWake) * IDLE_MW;
+  return (active + idle) / 3600;                    // 平均の電力 mW
+}
+for (const [name, s] of [["1 秒ごと", 1], ["10 秒ごと", 10], ["1 分ごと", 60], ["15 分ごとにまとめて", 900]]) {
+  const mw = energyPerHour(s);
+  console.log(\`\${name.padEnd(10, "　")} 平均 \${mw.toFixed(0).padStart(4)} mW \${"▮".repeat(Math.round(mw / 25))}\`);
+}
+console.log("\\n通信の間隔が「しっぽ」の時間より短いと、無線がずっと起きたままになる");
+console.log("OS の仕組み: Android の Doze・iOS のバックグラウンド更新の制限・macOS の App Nap・タイマーの合体");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "容量の単位・充電・CPU の電力・USB PD・ソフトウェアの省電力の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "電池と電力 理解度クイズ",
+          questions: [
+            { q: "Q1. 電圧の違う電池どうしの容量を比べるのに適した単位は？", options: ["mAh", "Wh", "V", "Hz"], ans: 1, exp: "Wh = 電圧 × Ah がエネルギーの量です。" },
+            { q: "Q2. 充電の 80% 以降に時間がかかる理由は？", options: ["電池が壊れているから", "定電圧（CV）の段階で、電流を少しずつ絞っていくから", "充電器が手を抜くから", "温度が下がるから"], ans: 1, exp: "上限電圧を超えないよう、終盤は電流が小さくなります。" },
+            { q: "Q3. CPU の動的電力の目安の式は？", options: ["P ≒ V × f", "P ≒ C × V² × f", "P ≒ f²", "P ≒ C / V"], ans: 1, exp: "電圧の 2 乗で効くので、電圧を下げると大きく省電力になります。" },
+            { q: "Q4. USB PD の標準（EPR でない）での最大電力は？", options: ["15 W", "60 W", "100 W", "240 W"], ans: 2, exp: "20 V × 5 A。5 A には対応ケーブルが必要です。EPR では最大 240 W です。" },
+            { q: "Q5. 電池の劣化を早めやすいのは？", options: ["涼しい場所で 50% 前後で保管", "高温で満充電のまま長時間置く", "充電上限を 80% にする", "認証済みの充電器を使う"], ans: 1, exp: "高温と高い電圧の組み合わせが劣化を進めます。" },
+            { q: "Q6. 1 秒ごとに少しだけ通信するアプリが電池を食う理由は？", options: ["データが多いから", "無線が送受信の後もしばらく高い電力の状態に留まり、ずっと起きたままになるから", "画面が明るくなるから", "理由は無い"], ans: 1, exp: "通信はまとめて行う方が、無線が眠れる時間が長くなります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["エネルギーの量", "", "Wh = V × Ah"],
+            ["リチウムイオン電池の充電方式", "", "CC-CV（定電流 → 定電圧）"],
+            ["CPU の動的電力", "", "P ≒ C × V² × f"],
+            ["負荷に応じて電圧と周波数を変える", "", "DVFS"],
+            ["USB-C の給電の規格", "", "USB Power Delivery"],
+            ["電池の状態", "macOS", "pmset -g batt"],
+            ["電池の劣化", "macOS", "system_profiler SPPowerDataType"],
+            ["電力を使っているプロセス", "macOS", "sudo powermetrics --samplers tasks -n 1"],
+            ["電池の詳細", "Linux", "upower -i $(upower -e | grep BAT)"],
+            ["電池のレポート", "Windows", "powercfg /batteryreport"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
