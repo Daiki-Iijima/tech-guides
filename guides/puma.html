@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Puma 実践ガイド（Ruby の Web サーバー）</title>
+  <meta name="description" content="Rails の既定の Web サーバー。スレッドとワーカー・config/puma.rb・DB 接続プール・無停止の再起動・本番の構成を触って学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = (() => {
+  const NOTE = "※ サンプル出力: ブラウザでは Ruby を実行できないため、実際に実行した時の出力を表示しています。\n\n";
+  const c = (s) => `<span class="tok-com">${s}</span>`;
+  return {
+    meta: {
+      title: "Puma 実践ガイド（Ruby の Web サーバー）",
+      badge: "Ruby App Server",
+      storageKey: "tg_puma_v1",
+      defaultTheme: "dark",
+      accent: "#f87171",
+      accentWarm: "#fbbf24",
+      sidebarNote: "Rails の既定の Web サーバー Puma を、スレッドとワーカー（クラスターモード）・config/puma.rb・DB 接続プールとの関係・無停止の再起動・リバースプロキシと systemd まで触って学びます。",
+      logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+        <rect x="2" y="2" width="28" height="28" rx="8" fill="#3d1414"/>
+        <path d="M8 22l4-11 4 6 4-6 4 11" stroke="#f87171" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="12" cy="11" r="1.5" fill="#fbbf24"/><circle cx="20" cy="11" r="1.5" fill="#fbbf24"/>
+      </svg>`
+    },
+    chapters: [
+      {
+        navTitle: "Puma とは",
+        titleHtml: "Puma とは — Rails の既定の Web サーバー",
+        leadHtml: "Puma は Ruby の Rack アプリ（Rails・Sinatra など）を動かす Web サーバー。<strong>スレッド</strong>で 1 プロセスの中に複数のリクエストを並行に処理し、<strong>ワーカー</strong>（プロセス）を増やすクラスターモードで CPU コアも使い切れます。Rails の新規プロジェクトでは最初から使われています。",
+        blocks: [
+          {
+            type: "comparison-table",
+            heading: "Ruby の Web サーバーの比較",
+            tag: { text: "比較", kind: "diff" },
+            highlightCol: 1,
+            headers: ["項目", "Puma", "Unicorn", "Falcon"],
+            rows: [
+              ["<strong>並行処理</strong>", "スレッド + プロセス", "プロセスのみ", "Fiber（非同期）"],
+              ["<strong>遅いクライアント</strong>", "ある程度耐える（前段にプロキシ推奨）", "前段のプロキシが必須", "強い"],
+              ["<strong>Rails での位置づけ</strong>", "既定", "以前の定番", "非同期 I/O が多い用途"],
+              ["<strong>注意</strong>", "スレッドセーフなコード", "メモリを多く使う", "Fiber 対応のライブラリ"]
+            ]
+          },
+          {
+            type: "pillars",
+            heading: "Puma の仕組み",
+            tag: { text: "構成", kind: "" },
+            items: [
+              { id: "threads", title: "スレッド", sub: "threads min, max", detailTitle: "1 プロセスで並行に", badge: "I/O 待ちに強い", descHtml: "DB や外部 API を待つ間に別のリクエストを処理します（Ruby の GVL があるので CPU 処理は並列にならない）。", lang: "rb", code: `threads 3, 3` },
+              { id: "workers", title: "ワーカー", sub: "workers n", detailTitle: "プロセスを増やす", badge: "クラスターモード", descHtml: "コアの数だけプロセスを起動して CPU を使い切ります。", lang: "rb", code: `workers ENV.fetch("WEB_CONCURRENCY", 2)` },
+              { id: "preload", title: "preload_app!", sub: "事前読み込み", detailTitle: "メモリを共有", badge: "Copy on Write", descHtml: "マスターでアプリを読み込んでから fork し、メモリを節約します。", lang: "rb", code: `preload_app!` },
+              { id: "restart", title: "再起動", sub: "phased-restart", detailTitle: "無停止で入れ替え", badge: "pumactl", descHtml: "ワーカーを 1 つずつ入れ替えます（preload_app! 無しの時）。", lang: "bash", code: `bundle exec pumactl phased-restart` }
+            ]
+          },
+          {
+            type: "install",
+            heading: "インストール",
+            tabs: [
+              { id: "rails", label: "Rails", cmd: "# Gemfile に最初から gem \"puma\" が入っている" },
+              { id: "bundle", label: "Bundler", cmd: "bundle add puma" },
+              { id: "run", label: "起動", cmd: "bundle exec puma -C config/puma.rb" }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "起動してみる",
+        titleHtml: "起動してみる — シングルとクラスター",
+        leadHtml: "まず 1 プロセス（シングルモード）、次にワーカーを増やしたクラスターモードで起動します（出力はサンプル）。",
+        blocks: [
+          {
+            type: "vsc-workbench",
+            workspaceName: "myapp",
+            runtimeLabel: "Ruby · Puma",
+            initialExpanded: ["config"],
+            initialFiles: {
+              "config/puma.rb": `threads_count = ENV.fetch("RAILS_MAX_THREADS", 3)\nthreads threads_count, threads_count\n\nport ENV.fetch("PORT", 3000)\n\nplugin :tmp_restart\n\npidfile ENV["PIDFILE"] if ENV["PIDFILE"]\n`
+            },
+            commands: [
+              { cmd: "bin/rails server", step: "STEP 1", stepLabel: "シングル", desc: "既定の設定（1 プロセス × 3 スレッド）", openFile: "config/puma.rb", output: ["=&gt; Booting Puma", "=&gt; Rails 8.0.x application starting in development", "=&gt; Run `bin/rails server --help` for more startup options", "Puma starting in single mode...", "* Puma version: 6.x (\"...\")", "* Ruby version: ruby 3.4.x", "*  Min threads: 3", "*  Max threads: 3", "*  Environment: development", "*          PID: 8100", "* Listening on http://127.0.0.1:3000", "Use Ctrl-C to stop"] },
+              { cmd: "# add workers to config/puma.rb", step: "STEP 2", stepLabel: "workers", desc: "（エディタ操作の再現）ワーカーと preload を足す", openFile: "config/puma.rb", output: [c("# config/puma.rb を編集しました")], mutate: (f) => f.set("config/puma.rb", f.get("config/puma.rb").replace("port ENV", "workers ENV.fetch(\"WEB_CONCURRENCY\", 2)\npreload_app!\n\nport ENV")) },
+              { cmd: "RAILS_ENV=production WEB_CONCURRENCY=4 bundle exec puma -C config/puma.rb", step: "STEP 3", stepLabel: "クラスター", desc: "4 ワーカー × 3 スレッド = 最大 12 件を同時に", output: ["[8200] Puma starting in cluster mode...", "[8200] * Puma version: 6.x", "[8200] *  Min threads: 3", "[8200] *  Max threads: 3", "[8200] *  Environment: production", "[8200] *   Master PID: 8200", "[8200] *      Workers: 4", "[8200] *     Restarts: (✔) hot (✖) phased", "[8200] * Preloading application", "[8200] * Listening on http://0.0.0.0:3000", "[8200] - Worker 0 (PID: 8201) booted in 0.01s, phase: 0", "[8200] - Worker 1 (PID: 8202) booted in 0.01s, phase: 0", "[8200] - Worker 2 (PID: 8203) booted in 0.01s, phase: 0", "[8200] - Worker 3 (PID: 8204) booted in 0.01s, phase: 0"] },
+              { cmd: "bundle exec pumactl stats", step: "STEP 4", stepLabel: "stats", desc: "各ワーカーの状態（control_app の設定が必要）", output: ["{\"workers\":4,\"phase\":0,\"booted_workers\":4,\"old_workers\":0,\"worker_status\":[{\"pid\":8201,\"index\":0,\"booted\":true,\"last_status\":{\"backlog\":0,\"running\":3,\"pool_capacity\":2,\"max_threads\":3,\"requests_count\":152}}, …]}"] },
+              { cmd: "cat config/puma.rb", desc: "設定を表示" }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "数の決め方",
+        titleHtml: "スレッドとワーカーの数の決め方",
+        leadHtml: "ワーカー数は <strong>CPU コアとメモリ</strong>、スレッド数は <strong>I/O 待ちの多さ</strong>で決めます。もう 1 つ大事なのが <strong>DB の接続プール</strong>。スレッド数より少ないと、スレッドが接続を待ってタイムアウトします。下で組み合わせを確かめましょう。",
+        blocks: [
+          {
+            type: "flag-builder",
+            heading: "設定シミュレーター",
+            tag: { text: "ライブ", kind: "live" },
+            selects: [
+              { id: "workers", label: "WEB_CONCURRENCY（ワーカー）", options: [{ value: "1", label: "1" }, { value: "2", label: "2" }, { value: "4", label: "4" }, { value: "8", label: "8" }] },
+              { id: "threads", label: "RAILS_MAX_THREADS（スレッド）", options: [{ value: "3", label: "3（Rails 7.2 以降の既定）" }, { value: "5", label: "5" }, { value: "10", label: "10" }] },
+              { id: "pool", label: "database.yml の pool", options: [{ value: "same", label: "RAILS_MAX_THREADS と同じ（既定）" }, { value: "2", label: "2（固定）" }] }
+            ],
+            flags: [
+              { id: "sidekiq", flag: "Sidekiq も同じ DB を使う", desc: "concurrency 10 のプロセスが 1 つ", checked: false }
+            ],
+            build: (st) => {
+              const w = +st.workers, t = +st.threads;
+              const pool = st.pool === "same" ? t : 2;
+              const conns = w * pool + (st.sidekiq ? 10 : 0);
+              const lines = [`同時に処理できるリクエスト: ${w} × ${t} = ${w * t}`, `DB への最大接続数: ${w} × ${pool}${st.sidekiq ? " + 10（Sidekiq）" : ""} = ${conns}`];
+              const warn = pool < t ? `<br><strong>注意:</strong> pool（${pool}）がスレッド数（${t}）より少ない → 混雑時に ActiveRecord::ConnectionTimeoutError` : "";
+              const warn2 = conns > 100 ? "<br><strong>注意:</strong> PostgreSQL の既定の max_connections（100）を超える → PgBouncer などを検討" : "";
+              return { tokens: lines, plain: lines.join("\n"), previewHtml: lines.join("<br>") + warn + warn2 + "<br>ワーカー数は CPU コア数程度から。メモリ（1 ワーカーあたりの使用量 × 数）も確認" };
+            }
+          },
+          {
+            type: "checklist",
+            heading: "目安",
+            cards: [
+              { title: "ワーカー", items: ["CPU コア数程度から始める", "1 ワーカーのメモリ × 数がサーバーのメモリに収まるか", "<code>preload_app!</code> で共有できるメモリを増やす", "コンテナでは 1 コンテナ 1〜少数ワーカーにして数で増やす方法も"] },
+              { title: "スレッド", items: ["Rails の既定は 3（7.2 から 5 → 3 に変更）", "増やしすぎると GVL の待ちでかえって遅くなることも", "DB の pool はスレッド数以上に", "スレッドセーフでない gem・クラス変数に注意"] }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "再起動とデプロイ",
+        titleHtml: "再起動とデプロイ",
+        leadHtml: "Puma にはいくつかの再起動の方法があります。右でシグナルやコマンドを送って違いを確かめましょう。",
+        blocks: [
+          {
+            type: "api-tester",
+            filename: "config/puma.rb",
+            lang: "rb",
+            initialPresetIndex: 0,
+            codeBlocks: [
+              { id: "hot", code: `# hot restart（USR2 / pumactl restart）\n#   マスターごと exec し直す。接続は保持されるが、その間は新しいリクエストを待たせる` },
+              { id: "phased", code: `\n# phased restart（USR1 / pumactl phased-restart）\n#   ワーカーを 1 つずつ入れ替え。preload_app! を使っていない時だけ\nfork_worker   # または fork_worker で Worker 0 から fork（実験的）` },
+              { id: "term", code: `\n# 停止（TERM / pumactl stop）\n#   処理中のリクエストを終えてから止まる\nworker_shutdown_timeout 30` },
+              { id: "tmp", code: `\nplugin :tmp_restart   # touch tmp/restart.txt で再起動` }
+            ],
+            presets: [
+              { method: "POST", path: "/signal/USR2", label: "hot restart（USR2）" },
+              { method: "POST", path: "/signal/USR1", label: "phased restart（USR1）" },
+              { method: "POST", path: "/signal/TERM", label: "停止（TERM）" },
+              { method: "POST", path: "/touch/tmp/restart.txt", label: "tmp/restart.txt" }
+            ],
+            handleRequest: ({ path }) => {
+              const t = (routeId, routeLabel, body) => ({ routeId, routeLabel, status: 200, contentType: "text/plain", body, isJson: false });
+              if (path.endsWith("USR1")) return t("phased", "phased restart", "[8200] - Starting phased worker restart, phase: 1\n[8200] + Changing to /srv/myapp\n[8200] - Stopping 8201 for phased upgrade...\n[8200] - Worker 0 (PID: 8301) booted in 1.2s, phase: 1\n[8200] - Stopping 8202 for phased upgrade...\n…\n\n→ 常にどれかのワーカーが応答している（preload_app! 使用時は使えない）");
+              if (path.endsWith("TERM")) return t("term", "graceful stop", "[8200] - Gracefully shutting down workers...\n[8200] === puma shutdown: 2026-12-02 10:30:00 +0900 ===\n[8200] - Goodbye!");
+              if (path.includes("restart.txt")) return t("tmp", "tmp_restart プラグイン", "* Restarting...\n\n→ bin/rails restart も同じ仕組み（開発で便利）");
+              return t("hot", "hot restart", "[8200] - Starting hot restart...\n[8200] * Restarting...\n[8200] Puma starting in cluster mode...\n…\n[8200] - Worker 0 (PID: 8401) booted in 1.8s, phase: 0\n\n→ ソケットは引き継ぐので接続は切れないが、起動の間はリクエストが待たされる");
+            }
+          }
+        ]
+      },
+      {
+        navTitle: "本番の構成",
+        titleHtml: "本番の構成 — プロキシと常駐",
+        leadHtml: "本番では Puma の前にリバースプロキシ（Nginx・ロードバランサー、Rails 8 なら Kamal の kamal-proxy や Thruster）を置き、systemd やコンテナで常駐させます。",
+        blocks: [
+          {
+            type: "code-compare",
+            heading: "常駐の設定",
+            tag: { text: "比較", kind: "diff" },
+            leftTitle: "systemd",
+            rightTitle: "Dockerfile（Rails 8 の生成物の考え方）",
+            lang: "bash",
+            tabs: [
+              { id: "run", label: "起動の仕方", summary: "落ちたら再起動・静的ファイルは前段で", left: [{ t: "# /etc/systemd/system/puma.service", d: "" }, { t: "[Service]", d: "add" }, { t: "Type=notify", d: "add" }, { t: "User=deploy", d: "add" }, { t: "WorkingDirectory=/srv/myapp/current", d: "add" }, { t: "Environment=RAILS_ENV=production WEB_CONCURRENCY=4", d: "add" }, { t: "ExecStart=/usr/local/bin/bundle exec puma -C config/puma.rb", d: "add" }, { t: "ExecReload=/bin/kill -USR1 $MAINPID", d: "add" }, { t: "Restart=always", d: "add" }, { t: "WatchdogSec=10", d: "add" }, { t: "", d: "" }, { t: "# Type=notify は sd_notify gem があれば Puma が対応", d: "" }], right: [{ t: "FROM ruby:3.4-slim", d: "" }, { t: "# …bundle install・assets:precompile…", d: "" }, { t: "", d: "" }, { t: "EXPOSE 80", d: "add" }, { t: "CMD [\"./bin/thrust\", \"./bin/rails\", \"server\"]", d: "add" }, { t: "", d: "" }, { t: "# Thruster が前段で圧縮・静的ファイルのキャッシュ・X-Sendfile を担当", d: "" }, { t: "# その後ろで Puma が動く", d: "" }] }
+            ]
+          },
+          {
+            type: "checklist",
+            heading: "本番のチェック",
+            cards: [
+              { title: "設定", items: ["<code>RAILS_ENV=production</code>・<code>SECRET_KEY_BASE</code>", "WEB_CONCURRENCY と RAILS_MAX_THREADS を環境変数で", "DB の pool をスレッド数以上に", "<code>worker_timeout</code> で固まったワーカーを再起動"] },
+              { title: "運用", items: ["前段にプロキシ（遅いクライアント・TLS・静的ファイル）", "デプロイは phased restart かコンテナの入れ替え", "ヘルスチェック（Rails 7.1 以降の <code>/up</code>）", "メモリが増え続けるなら puma_worker_killer などを検討"] }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "クイズ & チートシート",
+        titleHtml: "理解度クイズ &amp; Puma チートシート",
+        leadHtml: "振り返りと、よく使う設定の一覧です。",
+        blocks: [
+          {
+            type: "quiz",
+            title: "Puma 理解度クイズ",
+            questions: [
+              { q: "Q1. Puma のクラスターモードとは？", options: ["複数のサーバーにまたがる", "ワーカー（プロセス）を複数起動する", "スレッドを使わない", "Redis でつなぐ"], ans: 1, exp: "<code>workers n</code> を 2 以上にするとクラスターモードになります。" },
+              { q: "Q2. Ruby の GVL があるので、スレッドが特に効くのは？", options: ["CPU を使う計算", "DB や外部 API の待ち", "画像の変換", "暗号化"], ans: 1, exp: "I/O を待つ間に他のスレッドが動けます。" },
+              { q: "Q3. DB の pool がスレッド数より少ないと？", options: ["速くなる", "混雑時に接続待ちでタイムアウトする", "何も変わらない", "ワーカーが増える"], ans: 1, exp: "ActiveRecord::ConnectionTimeoutError が起きます。" },
+              { q: "Q4. ワーカーを 1 つずつ入れ替える再起動は？", options: ["hot restart", "phased restart", "TERM", "KILL"], ans: 1, exp: "preload_app! を使っていない時に使えます。" },
+              { q: "Q5. Rails 7.2 以降の RAILS_MAX_THREADS の既定は？", options: ["1", "3", "5", "16"], ans: 1, exp: "5 から 3 に変わりました。" }
+            ]
+          },
+          {
+            type: "cheatsheet",
+            heading: "Puma チートシート",
+            leftHeader: "説明",
+            rightHeader: "設定 / コマンド（クリックでコピー）",
+            rows: [
+              ["起動", "", "bundle exec puma -C config/puma.rb"],
+              ["スレッド", "puma.rb", "threads 3, 3"],
+              ["ワーカー", "puma.rb", "workers ENV.fetch(\"WEB_CONCURRENCY\", 2)"],
+              ["事前読み込み", "puma.rb", "preload_app!"],
+              ["ポート", "puma.rb", "port ENV.fetch(\"PORT\", 3000)"],
+              ["ソケット", "puma.rb", "bind \"unix:///srv/myapp/tmp/sockets/puma.sock\""],
+              ["状態", "", "bundle exec pumactl stats"],
+              ["無停止再起動", "", "bundle exec pumactl phased-restart"],
+              ["再起動", "", "bundle exec pumactl restart"],
+              ["停止", "", "bundle exec pumactl stop"],
+              ["開発で再起動", "Rails", "bin/rails restart"],
+              ["DB の pool", "database.yml", "pool: <%= ENV.fetch(\"RAILS_MAX_THREADS\", 3) %>"]
+            ]
+          }
+        ]
+      }
+    ]
+  };
+})();
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
