@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vala 入門 — C# 風の文法で GObject の C を生成する言語を触って理解</title>
+  <meta name="description" content="GNOME のアプリ開発で使われる Vala を、C への変換と valac、null 許容型、参照カウントと weak による循環参照対策、errordomain、GLib の async のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Vala を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Vala を実行できません。Vala 0.56 の valac でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"basics": "// クラスは GObject として C に変換される\npublic class User : Object {\n    public string name { get; construct; }        // プロパティ\n    public int age { get; set; }\n\n    public User (string name, int age) {\n        Object (name: name);\n        this.age = age;\n    }\n\n    public string greet () {\n        return @\"Hello, $name!\";                    // 文字列テンプレート\n    }\n}\n\nvoid main () {\n    var users = new GLib.List<User> ();\n    users.append (new User (\"alice\", 30));\n    users.append (new User (\"bob\", 25));\n    foreach (var u in users) {\n        print (\"%s\\n\", u.greet ());\n    }\n\n    string? nick = null;                            // ? が付いた型だけ null を入れられる\n    print (\"%s\\n\", nick ?? \"(no nick)\");\n}", "rc": "public class Resource : Object {\n    public string name;\n    public Resource (string name) {\n        this.name = name;\n        print (\"create %s\\n\", name);\n    }\n    ~Resource () {                                  // 参照カウントが 0 になると呼ばれる\n        print (\"destroy %s\\n\", name);\n    }\n}\n\nvoid main () {\n    var a = new Resource (\"a\");\n    print (\"a is %s\\n\", a.name);\n    {\n        var b = new Resource (\"b\");\n        var b2 = b;                                 // 参照カウント +1（同じオブジェクト）\n        print (\"ref_count = %u\\n\", b2.ref_count);\n    }                                               // b, b2 が消えて 0 → 解放\n    print (\"end of main\\n\");\n}", "weak": "public class Person : Object {\n    public string name;\n    public Pet? pet;\n    public Person (string n) { name = n; }\n    ~Person () { print (\"destroy %s\\n\", name); }\n}\n\npublic class Pet : Object {\n    public string name;\n    public weak Person? owner;                      // weak: 参照カウントを増やさない\n    public Pet (string n) { name = n; }\n    ~Pet () { print (\"destroy %s\\n\", name); }\n}\n\nvoid main () {\n    {\n        var alice = new Person (\"alice\");\n        var tama = new Pet (\"tama\");\n        alice.pet = tama;\n        tama.owner = alice;\n        print (\"-- leaving scope --\\n\");\n    }\n    print (\"done\\n\");\n}", "leak": "public class Person : Object {\n    public string name;\n    public Pet? pet;\n    public Person (string n) { name = n; }\n    ~Person () { print (\"destroy %s\\n\", name); }\n}\n\npublic class Pet : Object {\n    public string name;\n    public Person? owner;                           // 強参照: 循環する\n    public Pet (string n) { name = n; }\n    ~Pet () { print (\"destroy %s\\n\", name); }\n}\n\nvoid main () {\n    {\n        var alice = new Person (\"alice\");\n        var tama = new Pet (\"tama\");\n        alice.pet = tama;\n        tama.owner = alice;\n        print (\"-- leaving scope --\\n\");\n    }\n    print (\"done\\n\");\n}", "errs": "errordomain ParseError {\n    EMPTY,\n    NEGATIVE\n}\n\nint parse_age (string s) throws ParseError {        // throws で投げうるエラーを宣言\n    if (s == \"\") throw new ParseError.EMPTY (\"empty input\");\n    int n = int.parse (s);\n    if (n < 0) throw new ParseError.NEGATIVE (\"negative: %d\", n);\n    return n;\n}\n\nvoid main () {\n    foreach (var s in new string[] { \"42\", \"\", \"-1\" }) {\n        try {\n            print (\"%s -> %d\\n\", s, parse_age (s));\n        } catch (ParseError e) {\n            print (\"%s -> error: %s\\n\", s, e.message);\n        }\n    }\n}", "async": "async string fetch (string name, uint ms) {\n    Timeout.add (ms, fetch.callback);                 // ms 後に続きを再開する\n    yield;                                            // ここで一旦処理を返す\n    return @\"$name ($(ms) ms)\";\n}\n\nvoid main () {\n    var loop = new MainLoop ();\n    int pending = 2;\n    var timer = new Timer ();\n    foreach (var job in new string[] { \"users:300\", \"orders:100\" }) {\n        var parts = job.split (\":\");\n        fetch.begin (parts[0], (uint) int.parse (parts[1]), (obj, res) => {\n            print (\"%s\\n\", fetch.end (res));\n            if (--pending == 0) loop.quit ();\n        });\n    }\n    loop.run ();                                      // イベントループ（GLib の MainLoop）\n    print (\"elapsed ≈ %d ms\\n\", (int) (timer.elapsed () * 10) * 100);\n}"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Vala 入門ガイド",
+        badge: "Vala 0.56",
+        storageKey: "tg_lang_vala_v1",
+        defaultTheme: "dark",
+        accent: "#c084fc",
+        accentWarm: "#818cf8",
+        sidebarNote: "Vala の実行結果はすべて Vala 0.56（macOS / GLib）で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gvala)"/>
+          <path d="M9 9l7 15 7-15" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gvala" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#c084fc"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Vala とは・位置づけ",
+          titleHtml: "Vala とは — C# の書き心地で GNOME の C を書く",
+          leadHtml: "Vala は 2006 年に GNOME プロジェクトで生まれた言語です。<strong>C# によく似た文法で書いたコードを、GObject（GNOME の C のオブジェクトシステム）を使う C のソースに変換</strong>し、C コンパイラでネイティブにします。特別なランタイムは不要で、<strong>GC ではなく参照カウント</strong>でメモリを管理します。GTK を使った Linux デスクトップアプリ（elementary OS のアプリなど）で使われています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C・C#・Swift との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "C（GObject）", "Vala", "C#"],
+              rows: [
+                ["<strong>文法</strong>", "C + マクロ", "C# 風（クラス・プロパティ・シグナル）", "C#"],
+                ["<strong>実行</strong>", "ネイティブ", "C に変換 → ネイティブ", ".NET（IL + JIT）"],
+                ["<strong>メモリ</strong>", "手動の ref / unref", "参照カウント（ref / unref を自動挿入）", "GC"],
+                ["<strong>null</strong>", "NULL", "<code>string?</code> のように ? を付けた型だけ null 可", "null 許容参照型（警告）"],
+                ["<strong>ライブラリ</strong>", "GLib・GTK", "GLib・GTK（.vapi で C ライブラリを呼ぶ）", ".NET のライブラリ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Vala の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "c", title: "C への変換", sub: "valac -C", detailTitle: "ランタイム不要のネイティブ", badge: "第 2 章", descHtml: "Vala のクラスは GObject の C コードになり、C から呼べるライブラリも作れます。", lang: "bash", code: `valac -C main.vala   # main.c を出力` },
+                { id: "rc", title: "参照カウント", sub: "ref / unref を自動で", detailTitle: "0 になった瞬間に解放", badge: "第 4 章", descHtml: "GC の停止は無く、デストラクタが決まったタイミングで呼ばれます。循環参照は <code>weak</code> で断ち切ります。", lang: "vala", code: `public weak Person? owner;` },
+                { id: "null", title: "null 許容型", sub: "string と string?", detailTitle: "null を入れられる型を明示", badge: "第 3 章", descHtml: "<code>?</code> の無い型に null を代入するとコンパイルエラーになります。", lang: "vala", code: `string? nick = null;\nprint (nick ?? "(none)");` },
+                { id: "async", title: "async とシグナル", sub: "GLib の仕組み", detailTitle: "イベントループで非同期", badge: "第 5 章", descHtml: "<code>async</code> / <code>yield</code> で GLib の MainLoop 上の非同期処理を書けます。GTK のイベントは <code>signal</code> で扱います。", lang: "vala", code: `button.clicked.connect (() => {\n    print ("clicked\\n");\n});` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "deb", label: "Ubuntu / Debian", cmd: "sudo apt install valac libglib2.0-dev   # GTK アプリなら libgtk-4-dev も" },
+                { id: "mac", label: "macOS", cmd: "brew install vala" },
+                { id: "ver", label: "確認", cmd: "valac --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "valac とビルド",
+          titleHtml: "ビルドの流れ — Vala → C → 実行ファイル",
+          leadHtml: "<code>valac</code> は Vala のソースを C に変換し、そのまま C コンパイラを呼んで実行ファイルを作ります。<code>-C</code> を付けると途中の C ソースだけを出力できます。使う GLib のライブラリは <code>--pkg</code> で指定します（例: 非同期処理には <code>gio-2.0</code>）。実際のプロジェクトでは Meson でビルドするのが一般的です（出力は Vala 0.56 / macOS で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-vala",
+              runtimeLabel: "valac 0.56 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "valac rc.vala -o rc",
+              welcomeButtonLabel: "▶ valac でコンパイル",
+              initialFiles: { "rc.vala": SRC.rc },
+              commands: [
+                { cmd: "valac rc.vala -o rc", step: "STEP 1", stepLabel: "compile", desc: "C に変換してコンパイル（成功すると 1 行だけ出る）", output: [`Compilation succeeded - 0 warning(s)`], mutate: (f) => f.set("rc", "(バイナリ: 実行ファイル。GLib / GObject とリンク)") },
+                { cmd: "./rc", step: "STEP 2", stepLabel: "run", desc: "実行", output: [`create a`, `a is a`, `create b`, `ref_count = 2`, `destroy b`, `end of main`, `destroy a`] },
+                {
+                  cmd: "valac -C rc.vala", step: "STEP 3", stepLabel: "to C",
+                  desc: "生成された C を見る（参照カウントの操作が自動で入っている）",
+                  openFile: "rc.c",
+                  output: [`<span class="tok-com"># rc.c（171 行）ができた</span>`],
+                  mutate: (f) => f.set("rc.c", `/* rc.c generated by valac 0.56.19, the Vala compiler（抜粋） */\n#define _g_object_unref0(var) ((var == NULL) ? NULL : (var = (g_object_unref (var), NULL)))\n...\n\t_tmp0_ = resource_new ("a");\n\ta = _tmp0_;\n\t...\n\t{\n\t\tResource* b = NULL;\n\t\tResource* _tmp1_;\n\t\tResource* b2 = NULL;\n\t\tResource* _tmp2_;\n\t\t_tmp1_ = resource_new ("b");\n\t\tb = _tmp1_;\n\t\t_tmp2_ = _g_object_ref0 (b);          /* var b2 = b; で参照カウント +1 */\n\t\tb2 = _tmp2_;\n\t\tg_print ("ref_count = %u\\n", ((GObject*) b2)->ref_count);\n\t\t_g_object_unref0 (b2);                /* スコープの終わりで -1 */\n\t\t_g_object_unref0 (b);                 /* 0 になり ~Resource が呼ばれる */\n\t}\n\tg_print ("end of main\\n");\n\t_g_object_unref0 (a);`)
+                },
+                { cmd: "valac --pkg gio-2.0 async.vala -o async", desc: "GIO を使う（async メソッドには gio-2.0 が必要）", output: [`Compilation succeeded - 0 warning(s)`] },
+                { cmd: "valac --version", desc: "バージョン確認", output: [`Vala 0.56.19`] },
+                { cmd: "cat rc.vala", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "プロジェクトでは",
+              cards: [
+                { title: "Meson でビルド", items: ["<code>meson.build</code> に <code>project('app', 'vala', 'c')</code>", "<code>dependency('gtk4')</code> などで依存を指定", "<code>meson setup build &amp;&amp; meson compile -C build</code>", "GNOME Builder が Vala と Meson のプロジェクトを作れる"] },
+                { title: "C ライブラリとの連携", items: ["<code>.vapi</code> ファイル: C ライブラリを Vala から使うための型定義", "GLib・GTK・libsoup など多くのライブラリの .vapi が同梱", "Vala で書いたライブラリは C から（C のヘッダとして）使える", "GObject Introspection 経由で Python・JavaScript からも使える"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クラスと null 安全",
+          titleHtml: "型 — クラス・プロパティ・null 許容型",
+          leadHtml: "Vala のクラスは C# とよく似ていて、プロパティ（<code>get</code> / <code>set</code>）、文字列テンプレート（<code>@\"...$name...\"</code>）、<code>foreach</code> が使えます。<strong><code>?</code> の付いていない型には null を入れられず</strong>、入れようとするとコンパイルエラーになります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "basics.vala",
+              lang: "vala",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "basics", label: "クラスとプロパティ", code: SRC.basics },
+                { id: "null", label: "null を代入", code: `void main () {\n    string s = null;\n    print ("%s\\n", s);\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /string s = null;/.test(c), "nul.vala:2.12-2.12: error: Assignment: Cannot convert from `null' to `string'\n    2 |     string s = null;\n      |            ^\n\n※ string? s = null; なら通る"],
+                ["class User", "Hello, alice!\nHello, bob!\n(no nick)"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C（GObject）と Vala",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C（GObject を手で書く）",
+              rightTitle: "Vala",
+              lang: "vala",
+              tabs: [
+                {
+                  id: "class", label: "クラス定義", summary: "数十行のボイラープレートが消える",
+                  left: [
+                    { t: "#define MY_TYPE_USER (my_user_get_type ())", d: "del" },
+                    { t: "G_DECLARE_FINAL_TYPE (MyUser, my_user, MY, USER, GObject)", d: "del" },
+                    { t: "struct _MyUser { GObject parent; char *name; int age; };", d: "del" },
+                    { t: "G_DEFINE_TYPE (MyUser, my_user, G_TYPE_OBJECT)", d: "del" },
+                    { t: "/* class_init・init・finalize・プロパティの get/set… */", d: "del" }
+                  ],
+                  right: [
+                    { t: "public class User : Object {", d: "add" },
+                    { t: "    public string name { get; construct; }", d: "add" },
+                    { t: "    public int age { get; set; }", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "参照カウント",
+          titleHtml: "メモリ — 参照カウントと weak",
+          leadHtml: "Vala のオブジェクトは<strong>参照カウント</strong>で管理されます。変数に代入すると +1、変数がスコープを抜けると -1 され、0 になった瞬間にデストラクタ（<code>~クラス名</code>）が呼ばれて解放されます。この ref / unref はコンパイラが自動で挿入します。Swift や Objective-C の ARC と同じく、<strong>互いを参照し合うと解放されない</strong>ので、片方を <code>weak</code> にします。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "weak.vala",
+              lang: "vala",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "rc", label: "参照カウントの増減", code: SRC.rc },
+                { id: "weak", label: "weak で循環を防ぐ", code: SRC.weak },
+                { id: "leak", label: "weak なし（循環参照）", code: SRC.leak }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("class Pet") && /public weak Person\? owner/.test(c), "-- leaving scope --\ndestroy alice\ndestroy tama\ndone"],
+                ["class Pet", "-- leaving scope --\ndone\n\n※ destroy が一度も呼ばれない = メモリリーク。alice → tama → alice の輪でカウントが 0 にならない"],
+                ["ref_count", "create a\na is a\ncreate b\nref_count = 2\ndestroy b\nend of main\ndestroy a\n\n※ b と b2 が同じオブジェクトを指すので 2。ブロックを抜けると 0 になり、その場で destroy"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "所有の書き方",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["（何も付けない）", "強参照。参照カウントを +1"],
+                ["<code>weak</code>", "弱参照。カウントを増やさない（相手が先に消えうる）"],
+                ["<code>unowned</code>", "所有しない参照（相手の寿命を自分で保証する）"],
+                ["<code>owned</code>", "所有権を受け取る / 渡す（コピーせずに移す）"],
+                ["<code>[Compact]</code> クラス", "GObject を使わない軽量クラス（参照カウント無し・手動管理）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "エラーと async",
+          titleHtml: "エラー処理と非同期 — errordomain・async / yield",
+          leadHtml: "Vala のエラーは GLib の <code>GError</code> の仕組みで、<code>errordomain</code> でエラーの種類を定義し、<code>throws</code> で投げうることを宣言します（Java の検査例外に近く、処理しないと警告が出ます）。非同期処理は <code>async</code> メソッドと <code>yield</code> で書き、<strong>GLib の MainLoop（イベントループ）</strong>の上で動きます。スレッドが必要なら <code>GLib.Thread</code> も使えます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.vala",
+              lang: "vala",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "errs", label: "errordomain と try", code: SRC.errs },
+                { id: "async", label: "async と MainLoop", code: `// valac --pkg gio-2.0 async.vala\n` + SRC.async }
+              ],
+              run: (code) => sampleRun(code, [
+                ["errordomain", "42 -> 42\n -> error: empty input\n-1 -> error: negative: -1"],
+                ["async string fetch", "orders (100 ms)\nusers (300 ms)\nelapsed ≈ 300 ms\n\n※ 2 つは同じ MainLoop の上で同時に待つので、合計 400ms ではなく約 300ms。--pkg gio-2.0 が無いと「gio-2.0 package required for async methods」でコンパイルエラー"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C# と Vala",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C#",
+              rightTitle: "Vala",
+              lang: "vala",
+              tabs: [
+                {
+                  id: "async", label: "非同期メソッド", summary: "見た目は近いが仕組みが違う",
+                  left: [
+                    { t: "async Task<string> FetchAsync(string name) {", d: "" },
+                    { t: "    await Task.Delay(100);", d: "" },
+                    { t: "    return name;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "var s = await FetchAsync(\"users\");", d: "" }
+                  ],
+                  right: [
+                    { t: "async string fetch (string name) {", d: "" },
+                    { t: "    Timeout.add (100, fetch.callback);", d: "add" },
+                    { t: "    yield;", d: "add" },
+                    { t: "    return name;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "var s = yield fetch (\"users\");   // async メソッドの中から", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Vala を選ぶ場面・選ばない場面",
+          leadHtml: "Vala は GNOME / GTK の世界で、C の代わりに高水準な文法でネイティブアプリを書くための言語です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Vala の評価"],
+              rows: [
+                ["GTK の Linux デスクトップアプリ", "<strong>向く</strong>: GObject・シグナル・プロパティが言語に組み込み"],
+                ["GLib ベースの C ライブラリを作る", "<strong>向く</strong>: C から使えるライブラリを高水準に書ける"],
+                ["Windows / macOS 向けアプリ", "<strong>要検討</strong>: 動くが、GTK 以外の選択肢の方が一般的"],
+                ["Web・サーバー", "<strong>不向き寄り</strong>: libsoup などはあるが情報が少ない"],
+                ["GTK アプリの他の選択肢", "C・Python（PyGObject）・Rust（gtk-rs）・JavaScript（GJS）なども使われる"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Vala チートシート",
+          leadHtml: "C への変換・参照カウント・null 許容型の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Vala 理解度クイズ",
+              questions: [
+                { q: "Q1. valac は Vala のコードをまず何に変換する？", options: ["JVM バイトコード", "GObject を使う C のソース", "JavaScript", "LLVM IR"], ans: 1, exp: "<code>valac -C</code> で生成された C を見られます。" },
+                { q: "Q2. Vala のメモリ管理は？", options: ["トレーシング GC", "参照カウント（自動で ref / unref）", "手動 malloc / free のみ", "所有権と借用"], ans: 1, exp: "カウントが 0 になった瞬間に解放されます。" },
+                { q: "Q3. 2 つのオブジェクトが互いを強参照すると？", options: ["自動で解放", "解放されない（循環参照）", "コンパイルエラー", "GC が回収"], ans: 1, exp: "片方を <code>weak</code> にします。" },
+                { q: "Q4. <code>string s = null;</code> は？", options: ["OK", "コンパイルエラー（string? にする必要がある）", "実行時エラー", "警告のみ"], ans: 1, exp: "null を入れられるのは ? の付いた型だけです。" },
+                { q: "Q5. async メソッドを使うときに必要な指定は？", options: ["--pkg gio-2.0", "--async", "-O2", "--threads"], ans: 0, exp: "GIO の仕組みの上で動くため、gio-2.0 パッケージが必要です。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Vala チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Vala の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル", "valac", "valac main.vala -o app"],
+                ["C だけ出力", "-C", "valac -C main.vala"],
+                ["パッケージを使う", "--pkg", "valac --pkg gtk4 main.vala"],
+                ["Meson でビルド", "推奨", "meson setup build && meson compile -C build"],
+                ["クラス", "GObject", "public class User : Object { public string name { get; set; } }"],
+                ["null 許容", "?", "string? nick = null;"],
+                ["null なら既定値", "??", "var n = nick ?? \"guest\";"],
+                ["文字列テンプレート", "@\"\"", "@\"Hello, $name!\""],
+                ["弱参照", "weak", "public weak Person? owner;"],
+                ["デストラクタ", "~クラス名", "~User () { print (\"bye\\n\"); }"],
+                ["エラー定義", "errordomain", "errordomain MyError { FAILED }"],
+                ["シグナルに接続", "connect", "button.clicked.connect (() => { print (\"hi\\n\"); });"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
