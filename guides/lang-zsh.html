@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>zsh 入門 — macOS 標準シェルのスクリプトと bash との違い</title>
+  <meta name="description" content="1 始まりの配列と展開フラグ・再帰グロブとグロブ修飾子・zparseopts と無名関数・単語分割など bash との違いを、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // zsh のスクリプトはブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    const ZC = {"basic": "# 配列は 1 始まり（bash は 0 始まり）\nlangs=(bash zsh fish)\necho $langs[1] $langs[-1] ${#langs}\n\n# 変数を展開しても単語分割されない（bash との大きな違い）\nfile=\"my file.txt\"\nprint -l $file\n\n# パラメータ展開フラグ\nname=\"hello zsh world\"\necho ${(U)name}\nprint -l ${(s: :)name}\necho ${(j:,:)langs}\nwords=(banana apple cherry)\necho ${(o)words}\necho \"[${${name#hello }%world}]\"\np=/usr/local/bin/script.sh\necho ${p:t} ${p:h} ${p:e} ${p:t:r}\n\n# 連想配列\ntypeset -A ports=(api 8080 worker 9000)\nfor k in ${(ok)ports}; do echo \"$k -> $ports[$k]\"; done\n\n# 浮動小数点の計算\necho $(( 10 / 4.0 ))", "glob": "# 再帰グロブとグロブ修飾子（find の代わりになる）\nsetopt extendedglob\ncd \"$(mktemp -d)\"\nmkdir -p src/lib docs\ntouch src/app.ts src/lib/util.ts src/lib/util.test.ts docs/README.md\nprint -l **/*.ts\necho ---\nprint -l **/*.ts~*test*      # ~ で除外（extendedglob）\necho ---\nprint -l *(/)                # ディレクトリだけ\necho ---\nprint -l **/*(.:t)           # ファイルだけ、ファイル名部分のみ\necho ---\nprint -l **/*.md(N) **/*.py(N)  # N: マッチしなくてもエラーにしない", "pit": "# ① 単語分割されない。分割したいときは ${=var}\nopts=\"-l -a\"\nprintf \"[%s]\\n\" $opts\necho ---\nprintf \"[%s]\\n\" ${=opts}\necho ---\n# ② echo はバックスラッシュを解釈する\necho 'a\\tb'\nprint -r -- 'a\\tb'\necho ---\n# ③ 行頭の = はコマンドのパスに展開される\necho =zsh\necho ---\n# ④ 配列は 1 始まり。bash と同じにするなら setopt ksh_arrays\narr=(a b c)\necho \"[$arr[0]] [$arr[1]]\"\nsetopt ksh_arrays\necho \"${arr[0]}\"", "func": "# 関数と autoload、zparseopts でオプション解析\nbackup() {\n  local -a dry dest\n  zparseopts -D -E -F -- n=dry -dry-run=dry d:=dest -dest:=dest || return 1\n  local to=${dest[-1]:-/backup}\n  for f in \"$@\"; do\n    if (( $#dry )); then echo \"[dry-run] cp $f $to/\"; else echo \"cp $f $to/\"; fi\n  done\n}\n\nbackup -n a.txt b.txt\nbackup --dest /mnt/usb c.txt\nbackup --bad\necho \"status: $?\"\n\n# 無名関数で一時変数のスコープを作る\n() {\n  local tmp=\"一時的\"\n  echo \"中: $tmp\"\n}\necho \"外: [${tmp-}]\"", "nomatch": "print -l *.nomatch\necho \"ここは実行されない\""};
+    const ZO = {"basic": "bash fish 3\nmy file.txt\nHELLO ZSH WORLD\nhello\nzsh\nworld\nbash,zsh,fish\napple banana cherry\n[zsh ]\nscript.sh /usr/local/bin sh script\napi -> 8080\nworker -> 9000\n2.5", "glob": "src/app.ts\nsrc/lib/util.test.ts\nsrc/lib/util.ts\n---\nsrc/app.ts\nsrc/lib/util.ts\n---\ndocs\nsrc\n---\nREADME.md\napp.ts\nutil.test.ts\nutil.ts\n---\ndocs/README.md", "pit": "[-l -a]\n---\n[-l]\n[-a]\n---\na\tb\na\\tb\n---\n/usr/bin/zsh\n---\n[] [a]\na", "func": "[dry-run] cp a.txt /backup/\n[dry-run] cp b.txt /backup/\ncp c.txt /mnt/usb/\nstatus: 1\n中: 一時的\n外: []\nbackup:zparseopts:2: bad option: --bad", "nomatch": "nomatch.zsh:1: no matches found: *.nomatch"};
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const ZSH_NOTE = "# サンプル出力（ブラウザでは動きません。zsh 5.9（Debian trixie）で zsh -f script.zsh を実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "zsh 入門 — macOS 標準シェルのスクリプトと bash との違い",
+        badge: "Language",
+        storageKey: "tg_lang_zsh_v1",
+        defaultTheme: "dark",
+        accent: "#f59e0b",
+        accentWarm: "#22d3ee",
+        sidebarNote: "zsh のコード実行はサンプル出力です（zsh 5.9 で実際に動かした結果を表示）。シェル全般の操作は「シェル入門」の解説へ。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="url(#gzsh)"/>
+          <path d="M9 10h9l-9 12h9M21 22h3" stroke="#0b0d12" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gzsh" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f59e0b"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "zsh とは",
+          titleHtml: "zsh とは — bash に近く、もっと多機能なシェル",
+          leadHtml: "zsh（Z shell）は sh 系のシェルで、macOS Catalina（10.15）から<strong>標準のログインシェル</strong>になっています。bash とほぼ同じ書き方ができますが、<strong>配列が 1 始まり</strong>・<strong>変数を展開しても単語分割されない</strong>など、細かいところで動きが違います。強力な<strong>グロブ（ファイル名のパターン）</strong>と<strong>パラメータ展開フラグ</strong>、補完の仕組みが特徴で、Oh My Zsh などの設定フレームワークでも広く使われています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "bash と zsh の主な違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "bash", "zsh"],
+              rows: [
+                ["<strong>配列の添字</strong>", "0 始まり", "1 始まり（<code>setopt ksh_arrays</code> で 0 始まり）"],
+                ["<strong>$var の単語分割</strong>", "クォートしないと分割される", "分割されない（<code>${=var}</code> で分割）"],
+                ["<strong>マッチしないグロブ</strong>", "パターンの文字列のまま渡る", "エラー（no matches found）"],
+                ["<strong>再帰グロブ <code>**</code></strong>", "<code>shopt -s globstar</code> が必要", "最初から使える"],
+                ["<strong>小数の計算</strong>", "できない（整数のみ）", "<code>$(( 10 / 4.0 ))</code> で 2.5"],
+                ["<strong>設定ファイル</strong>", "<code>~/.bashrc</code> / <code>~/.bash_profile</code>", "<code>~/.zshrc</code> / <code>~/.zprofile</code> / <code>~/.zshenv</code>"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "zsh の強み",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "glob", title: "グロブ修飾子", sub: "*(.) *(/) *(om)",
+                  detailTitle: "find の代わりになるパターン", badge: "**/ 再帰",
+                  descHtml: "<code>**/*.ts</code> で再帰的に探し、<code>(.)</code> でファイルだけ、<code>(om)</code> で更新順など、条件をパターンに書けます（第 3 章）。",
+                  lang: "bash", code: `ls -l **/*.log(.om[1,5])   # 新しい順に 5 件` },
+                { id: "flags", title: "展開フラグ", sub: "${(U)var}",
+                  detailTitle: "変数の変換を 1 行で", badge: "(s) (j) (o) (U)",
+                  descHtml: "分割・結合・並べ替え・大文字化などを、外部コマンドなしで変数展開の中に書けます。",
+                  lang: "bash", code: `echo \${(j:,:)\${(o)words}}` },
+                { id: "comp", title: "補完", sub: "compinit",
+                  detailTitle: "オプションや引数まで補完", badge: "compsys",
+                  descHtml: "<code>autoload -Uz compinit &amp;&amp; compinit</code> で、git のサブコマンドやオプションまで Tab で補完されます。",
+                  lang: "bash", code: `autoload -Uz compinit && compinit` },
+                { id: "zle", title: "行エディタ（ZLE）", sub: "bindkey",
+                  detailTitle: "キー操作を自由に割り当て", badge: "widget",
+                  descHtml: "入力行の編集機能も関数（ウィジェット）として作れ、<code>bindkey</code> でキーに割り当てられます。",
+                  lang: "bash", code: `bindkey '^R' history-incremental-search-backward` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "使い始める",
+              tabs: [
+                { id: "mac", label: "macOS", cmd: "echo $SHELL    # 標準で /bin/zsh" },
+                { id: "apt", label: "Ubuntu / Debian", cmd: "sudo apt install zsh && chsh -s $(which zsh)" },
+                { id: "run", label: "設定を読まずに実行", cmd: "zsh -f script.zsh" },
+                { id: "omz", label: "Oh My Zsh", cmd: "sh -c \"$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)\"" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "配列と展開フラグ",
+          titleHtml: "配列・連想配列・パラメータ展開フラグ",
+          leadHtml: "配列は 1 始まりで、<code>$langs[-1]</code> で末尾、<code>${#langs}</code> で要素数です。<code>${(フラグ)変数}</code> の形で、<code>U</code>（大文字）・<code>s:区切り:</code>（分割）・<code>j:区切り:</code>（結合）・<code>o</code>（昇順）などの変換ができます。パスには <code>:t</code>（末尾）・<code>:h</code>（親）・<code>:e</code>（拡張子）・<code>:r</code>（拡張子を除く）が使えます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "basic.zsh",
+              lang: "bash",
+              runLabel: "▶ zsh -f basic.zsh（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(ZSH_NOTE),
+              presets: [
+                { id: "basic", label: "配列と展開", code: ZC.basic, out: ZO.basic + `\n\n# print -l $file は 1 行で表示された = "my file.txt" が 1 つの引数のまま（bash なら 2 つに分かれる）\n# \${\${name#hello }%world} は展開を入れ子にして、前と後ろを順に削っている\n# 連想配列は \${(ok)ports} でキーを昇順に取り出している（何もしないと順序は保証されない）` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う展開フラグ",
+              tag: { text: "一覧", kind: "" },
+              headers: ["書き方", "意味", "例"],
+              rows: [
+                ["<code>${(U)v}</code> / <code>${(L)v}</code>", "大文字 / 小文字", "<code>HELLO</code>"],
+                ["<code>${(s:,:)v}</code>", "区切り文字で分割", "<code>a,b</code> → <code>a</code> <code>b</code>"],
+                ["<code>${(j:,:)arr}</code>", "区切り文字で結合", "<code>a,b</code>"],
+                ["<code>${(o)arr}</code> / <code>${(O)arr}</code>", "昇順 / 降順", "-"],
+                ["<code>${(u)arr}</code>", "重複を除く", "-"],
+                ["<code>${(f)\"$(cmd)\"}</code>", "改行で分割（行ごとの配列）", "-"],
+                ["<code>${(k)assoc}</code> / <code>${(v)assoc}</code>", "連想配列のキー / 値", "-"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "グロブ",
+          titleHtml: "グロブ — find の代わりになるパターン",
+          leadHtml: "<code>**/</code> でサブディレクトリまで再帰的に探せます。パターンの後ろの <code>( )</code> は<strong>グロブ修飾子</strong>で、<code>.</code>（通常ファイル）・<code>/</code>（ディレクトリ）・<code>:t</code>（ファイル名だけ）・<code>N</code>（マッチしなくてもエラーにしない）などを指定します。<code>setopt extendedglob</code> すると <code>~</code> で除外もできます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "glob.zsh",
+              lang: "bash",
+              runLabel: "▶ zsh -f glob.zsh（サンプル出力）",
+              run: sampleRun(ZSH_NOTE),
+              presets: [
+                { id: "glob", label: "グロブ修飾子", code: ZC.glob, out: ZO.glob + `\n\n# **/*.md(N) **/*.py(N): .py は 1 つも無いが、N を付けたのでエラーにならず、何も展開されない` },
+                { id: "nomatch", label: "マッチしないと", code: ZC.nomatch, out: ZO.nomatch + `\n\n# zsh ではマッチしないグロブはエラーになり、スクリプトはそこで止まる（2 行目は実行されない）\n# bash では *.nomatch という文字列のまま渡される。zsh で無いかもしれないファイルを扱うなら (N) を付ける` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "グロブ修飾子",
+              tag: { text: "一覧", kind: "" },
+              headers: ["修飾子", "意味"],
+              rows: [
+                ["<code>(.)</code> / <code>(/)</code> / <code>(@)</code>", "通常ファイル / ディレクトリ / シンボリックリンク"],
+                ["<code>(om)</code> / <code>(On)</code>", "更新日時の新しい順 / 名前の降順"],
+                ["<code>([1,5])</code>", "先頭から 5 件"],
+                ["<code>(Lk+100)</code>", "100 KB より大きい"],
+                ["<code>(mh-1)</code>", "1 時間以内に更新"],
+                ["<code>(N)</code>", "マッチしなくてもエラーにしない"],
+                ["<code>(:t)</code> / <code>(:r)</code>", "ファイル名部分 / 拡張子を除く"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "関数とオプション解析",
+          titleHtml: "関数・zparseopts・無名関数",
+          leadHtml: "関数は bash と同じく <code>name() { ... }</code> で定義します。オプションの解析には組み込みの <code>zparseopts</code> が使え、<code>-D</code> で解析したオプションを <code>$@</code> から取り除き、<code>-F</code> で知らないオプションをエラーにします。<code>() { ... }</code> は<strong>その場で実行される無名関数</strong>で、<code>local</code> 変数のスコープを作るのに便利です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "func.zsh",
+              lang: "bash",
+              runLabel: "▶ zsh -f func.zsh（サンプル出力）",
+              run: sampleRun(ZSH_NOTE),
+              presets: [
+                { id: "func", label: "関数と zparseopts", code: ZC.func, out: ZO.func + `\n\n# -n / --dry-run が指定されると dry 配列に値が入るので、(( $#dry )) で判定している\n# \${dest[-1]:-/backup} は「dest の最後の要素、無ければ /backup」\n# 無名関数の中の local tmp は外からは見えない` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: ".zshrc を書くときのコツ",
+              cards: [
+                { title: "設定ファイル", items: [
+                  "<code>.zshenv</code>: 常に読まれる（環境変数だけに）",
+                  "<code>.zprofile</code>: ログイン時（macOS の Terminal は毎回ログインシェル）",
+                  "<code>.zshrc</code>: 対話シェル（エイリアス・補完・プロンプト）",
+                  "<code>typeset -U path</code> で PATH の重複を除く"
+                ] },
+                { title: "便利な設定", items: [
+                  "<code>setopt auto_cd</code>: ディレクトリ名だけで cd",
+                  "<code>setopt share_history hist_ignore_dups</code>: 履歴の共有と重複除去",
+                  "<code>autoload -Uz compinit &amp;&amp; compinit</code>: 補完を有効に",
+                  "起動が遅いときは <code>zmodload zsh/zprof</code> で計測"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "bash から来た人がつまずく点",
+          leadHtml: "bash のつもりで書くと結果が変わる点を、実際の出力で確認します。共有するスクリプトは <code>#!/bin/bash</code> にし、zsh で書くなら zsh の流儀に合わせるのが安全です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pit.zsh",
+              lang: "bash",
+              runLabel: "▶ zsh -f pit.zsh（サンプル出力）",
+              run: sampleRun(ZSH_NOTE),
+              presets: [
+                { id: "pit", label: "4 つの違い", code: ZC.pit, out: ZO.pit + `\n\n# ① $opts は "-l -a" という 1 つの引数のまま。\${=opts} で空白で分割される\n# ② zsh の echo は \\t などを解釈する。そのまま出したいなら print -r --（または printf）\n# ③ 行頭（単語の先頭）の =zsh はコマンドのフルパスに展開される。= で始まる文字列はクォートする\n# ④ $arr[0] は空。setopt ksh_arrays で bash と同じ 0 始まりになる` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; zsh チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "zsh 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>arr=(a b c)</code> のとき、zsh の <code>$arr[1]</code> は？", options: ["b", "a", "空", "エラー"], ans: 1,
+                  exp: "zsh の配列は 1 始まりです（ksh_arrays を設定しない限り）。" },
+                { q: "Q2. <code>opts=\"-l -a\"</code> を 2 つの引数として渡すには？", options: ["$opts", "\"$opts\"", "${=opts}", "${opts[@]}"], ans: 2,
+                  exp: "zsh は既定で単語分割しないので、<code>${=opts}</code> で分割を指示します。" },
+                { q: "Q3. マッチするファイルが無い <code>*.log</code> を zsh で使うと？", options: ["*.log という文字列が渡る", "no matches found エラー", "空文字が渡る", "警告だけ"], ans: 1,
+                  exp: "zsh ではエラーになります。<code>*.log(N)</code> とするとエラーにならず何も展開されません。" },
+                { q: "Q4. カレント以下のすべての .ts ファイルを表すグロブは？", options: ["*.ts", "**/*.ts", "*/*.ts", "{*.ts}"], ans: 1,
+                  exp: "<code>**/</code> はサブディレクトリを再帰的にたどります。" },
+                { q: "Q5. <code>p=/a/b/c.txt</code> で <code>${p:t}</code> は？", options: ["/a/b", "c.txt", "txt", "c"], ans: 1,
+                  exp: ":t は末尾（tail）です。:h は /a/b、:e は txt、:r は /a/b/c。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "zsh チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["設定を読まずに実行", "スクリプト確認", "zsh -f script.zsh"],
+                ["再帰グロブ", "**/", "print -l **/*.ts"],
+                ["ファイルだけ・新しい順", "グロブ修飾子", "ls -l *(.om[1,5])"],
+                ["マッチしなくてもよい", "(N)", "for f in *.log(N); do echo $f; done"],
+                ["除外", "extendedglob", "setopt extendedglob; print -l **/*.ts~*test*"],
+                ["分割 / 結合", "展開フラグ", "print -l ${(s:,:)csv}; echo ${(j:,:)arr}"],
+                ["パスの分解", ":t :h :e :r", "echo ${p:t} ${p:h} ${p:e}"],
+                ["単語分割する", "${=var}", "cmd ${=opts}"],
+                ["連想配列", "typeset -A", "typeset -A m=(k1 v1 k2 v2); echo $m[k1]"],
+                ["小数の計算", "$(( ))", "echo $(( 10 / 4.0 ))"],
+                ["PATH の重複除去", "typeset -U", "typeset -U path"],
+                ["補完を有効に", "compinit", "autoload -Uz compinit && compinit"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
