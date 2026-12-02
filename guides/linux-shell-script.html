@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>bash スクリプト入門</title>
+  <meta name="description" content="shebang と実行権限、引数と ${…} の加工、if・case・ループ、関数と trap、set -euo pipefail、ShellCheck での検査" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+    const SS_SCRIPTS = {
+      "greet": "# 実行: ./greet.sh Alice \"Bob Smith\"\n#!/usr/bin/env bash\nset -euo pipefail\necho \"スクリプト名: $0\"\necho \"引数の数: $#\"\necho \"1 つ目: $1\"\nfor name in \"$@\"; do\n  echo \"こんにちは、$name さん\"\ndone",
+      "quote": "set -- \"Bob Smith\" Carol\nfor a in $@;   do echo \"[$a]\"; done\necho ---\nfor a in \"$@\"; do echo \"[$a]\"; done",
+      "param": "# 実行: bash param.sh（引数なし）\nname=${1:-world}\necho \"hello, $name\"\nfile=\"report.final.txt\"\necho \"文字数:       ${#file}\"\necho \"拡張子を除く: ${file%.*}\"\necho \"拡張子だけ:   ${file##*.}\"\necho \"置換:         ${file/final/draft}\"\necho \"大文字:       ${file^^}\"",
+      "cond": "check() {\n  local f=$1\n  if [[ -d $f ]]; then\n    echo \"$f: ディレクトリ\"\n  elif [[ -f $f ]]; then\n    echo \"$f: ファイル\"\n  else\n    echo \"$f: 存在しない\"\n  fi\n}\ncheck /etc\ncheck /etc/hostname\ncheck /nope\nn=42\nif (( n > 10 )); then echo \"$n は 10 より大きい\"; fi\n[[ \"abc.txt\" == *.txt ]] && echo \"txt で終わる\"\n[[ \"v1.2.3\" =~ ^v([0-9]+)\\.([0-9]+) ]] && echo \"メジャー: ${BASH_REMATCH[1]} マイナー: ${BASH_REMATCH[2]}\"",
+      "case": "for arg in start stop reload foo; do\n  case $arg in\n    start)          echo \"$arg: 起動します\" ;;\n    stop)           echo \"$arg: 停止します\" ;;\n    restart|reload) echo \"$arg: 再起動します\" ;;\n    *)              echo \"$arg: 不明なコマンド\" ;;\n  esac\ndone",
+      "loop": "for i in {1..3}; do echo \"i=$i\"; done\nfruits=(apple banana \"cherry pie\")\necho \"要素数: ${#fruits[@]}\"\nfor f in \"${fruits[@]}\"; do echo \"- $f\"; done\nprintf '10.0.0.1 web\\n10.0.0.2 db\\n' > hosts.txt\nwhile read -r ip name; do\n  echo \"$name → $ip\"\ndone < hosts.txt\ncount=0\nwhile (( count < 3 )); do (( count += 1 )); done\necho \"count=$count\"",
+      "func": "#!/usr/bin/env bash\nset -euo pipefail\nlog() { echo \"[INFO] $*\" >&2; }\ndie() { echo \"[ERROR] $*\" >&2; exit 1; }\ntmp=$(mktemp)\ntrap 'rm -f \"$tmp\"; log \"後片付け: 一時ファイルを削除\"' EXIT\ncount_lines() {\n  local file=$1\n  [[ -f $file ]] || return 1\n  wc -l < \"$file\"\n}\nprintf 'a\\nb\\n' > \"$tmp\"\necho \"行数: $(count_lines \"$tmp\")\"\ncount_lines /nope || log \"/nope は無いので return 1\"\ndie \"設定ファイルが見つかりません\"\necho \"ここには来ない\""
+    };
+    const SS_OUT = {
+      "greet": "スクリプト名: ./greet.sh\n引数の数: 2\n1 つ目: Alice\nこんにちは、Alice さん\nこんにちは、Bob Smith さん",
+      "quote": "[Bob]\n[Smith]\n[Carol]\n---\n[Bob Smith]\n[Carol]",
+      "param": "hello, world\n文字数:       16\n拡張子を除く: report.final\n拡張子だけ:   txt\n置換:         report.draft.txt\n大文字:       REPORT.FINAL.TXT",
+      "cond": "/etc: ディレクトリ\n/etc/hostname: ファイル\n/nope: 存在しない\n42 は 10 より大きい\ntxt で終わる\nメジャー: 1 マイナー: 2",
+      "case": "start: 起動します\nstop: 停止します\nreload: 再起動します\nfoo: 不明なコマンド",
+      "loop": "i=1\ni=2\ni=3\n要素数: 3\n- apple\n- banana\n- cherry pie\nweb → 10.0.0.1\ndb → 10.0.0.2\ncount=3",
+      "func": "行数: 2\n[INFO] /nope は無いので return 1\n[ERROR] 設定ファイルが見つかりません\n[INFO] 後片付け: 一時ファイルを削除\n[終了ステータス: 1]\n\n→ die の exit 1 で止まっても、trap '…' EXIT の後片付けは必ず動きます。"
+    };
+
+    // プリセットのスクリプトは Ubuntu 24.04 の bash 5.2 で実際に実行し、その出力を表示する
+    const realRun = (ids) => (code) => {
+      const id = ids.find(k => SS_SCRIPTS[k].trim() === code.trim());
+      if (id) return "（Ubuntu 24.04 の bash 5.2 で実際に実行した出力）\n\n" + SS_OUT[id];
+      return "（編集したスクリプトはブラウザでは実行できません。手元の Linux や WSL の統合ターミナルで bash に貼り付けて試してください。タブを押し直すと元のスクリプトに戻ります）";
+    };
+    const ssPreset = (id, label) => ({ id, label, code: SS_SCRIPTS[id] });
+
+    const BAD_SH = "#!/bin/bash\ndir=$1\ncd $dir\nfor f in $(ls *.log); do\n  cp $f /backup/\ndone\n";
+    const GOOD_SH = "#!/usr/bin/env bash\nset -euo pipefail\n\ndir=${1:?使い方: backup.sh ディレクトリ}\ncd \"$dir\" || exit 1\nfor f in ./*.log; do\n  [[ -e $f ]] || continue\n  cp -- \"$f\" /backup/\ndone\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "bash スクリプト入門",
+        badge: "Linux · Script",
+        storageKey: "tg_linux_shell_script_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "スクリプトの出力は Ubuntu 24.04 の bash 5.2 / ShellCheck 0.9.0 で実際に実行した結果です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgs)"/>
+          <path d="M10 8h9l4 4v12H10z" stroke="#0b0d12" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M13 16l2 2-2 2M17 21h3" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgs" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "スクリプトの形",
+          titleHtml: "シェルスクリプト — 打ったコマンドをファイルにする",
+          leadHtml: "ターミナルで打っていたコマンドを並べてファイルにすれば、それがシェルスクリプトです。1 行目の <strong>shebang</strong>（<code>#!</code>）で実行するシェルを指定し、実行権限を付けて <code>./名前</code> で動かします。対話シェルの基本は <a href=\"linux-shell.html\">bash の基本</a> を参照してください。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "scripts",
+              runtimeLabel: "サンプル出力 · bash 5.2",
+              initialFiles: {},
+              welcomeCommand: "code hello.sh",
+              welcomeButtonLabel: "▶ hello.sh を作る",
+              commands: [
+                {
+                  cmd: "code hello.sh", step: "STEP 1", stepLabel: "作成", desc: "統合ターミナルから VS Code でファイルを開いて書く",
+                  openFile: "hello.sh", output: [],
+                  mutate: (files) => files.set("hello.sh", "#!/usr/bin/env bash\n# 引数で受け取った名前にあいさつする\nset -euo pipefail\n\nname=${1:-world}\necho \"hello, $name\"\n")
+                },
+                { cmd: "./hello.sh", step: "STEP 2", stepLabel: "実行失敗", desc: "実行権限が無い", output: [errL("bash: ./hello.sh: Permission denied")] },
+                { cmd: "chmod +x hello.sh", step: "STEP 3", stepLabel: "chmod", desc: "実行権限を付ける", output: [] },
+                { cmd: "./hello.sh Linux", step: "STEP 4", stepLabel: "実行", desc: "引数付きで実行", output: [okL("hello, Linux")] },
+                { cmd: "bash -x hello.sh", desc: "実行するコマンドを + 付きで表示（デバッグ）", output: lines("+ set -euo pipefail\n+ name=world\n+ echo 'hello, world'\nhello, world") },
+                { cmd: "bash -n hello.sh", desc: "実行せず文法だけチェック（何も出なければ OK）", output: [] },
+                { cmd: "cat hello.sh", desc: "中身を表示" }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "1 行目（shebang）の書き方",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["書き方", "意味", "注意"],
+              rows: [
+                ["<code>#!/usr/bin/env bash</code>", "PATH から bash を探して使う", "環境によって bash の場所が違っても動く（おすすめ）"],
+                ["<code>#!/bin/bash</code>", "/bin/bash を直接使う", "多くの Linux では問題ない"],
+                ["<code>#!/bin/sh</code>", "POSIX sh として実行", "Debian / Ubuntu では dash。配列や <code>[[ ]]</code> が使えない"],
+                ["（無し）で <code>bash x.sh</code>", "明示的に bash で実行", "実行権限が無くても動く"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "引数と変数",
+          titleHtml: "引数と変数 — <code>$1</code>・<code>\"$@\"</code>・<code>${…}</code>",
+          leadHtml: "スクリプトに渡した引数は <code>$1</code> <code>$2</code>…、全部は <code>\"$@\"</code>、数は <code>$#</code> です。<code>${変数…}</code> の形で既定値や文字列の加工もできます。プリセットは実際に実行した出力を表示します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "script.sh",
+              lang: "bash",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [ssPreset("greet", "引数"), ssPreset("quote", "\"$@\" と $@"), ssPreset("param", "${…} の加工")],
+              run: realRun(["greet", "quote", "param"])
+            },
+            {
+              type: "comparison-table",
+              heading: "特別な変数",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["変数", "中身"],
+              rows: [
+                ["<code>$0</code>", "スクリプト自身の名前"],
+                ["<code>$1</code> … <code>$9</code>, <code>${10}</code>", "引数"],
+                ["<code>$#</code>", "引数の数"],
+                ["<code>\"$@\"</code>", "全引数（1 つずつ別の単語として。ほぼ常にこちら）"],
+                ["<code>$?</code>", "直前のコマンドの終了ステータス"],
+                ["<code>$$</code>", "このシェルの PID"],
+                ["<code>${1:-既定値}</code> / <code>${1:?メッセージ}</code>", "未指定なら既定値 / エラーで終了"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "条件分岐",
+          titleHtml: "条件分岐 — <code>if</code>・<code>[[ ]]</code>・<code>case</code>",
+          leadHtml: "<code>if</code> の後ろに書くのは「条件式」ではなく <strong>コマンド</strong> で、終了ステータスが 0 なら真です。<code>[[ … ]]</code> はファイルや文字列を調べるためのコマンド（bash の構文）、<code>(( … ))</code> は整数の計算と比較です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "script.sh",
+              lang: "bash",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [ssPreset("cond", "if と [[ ]]"), ssPreset("case", "case")],
+              run: realRun(["cond", "case"])
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う判定",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["書き方", "真になる時"],
+              rows: [
+                ["<code>[[ -f path ]]</code> / <code>[[ -d path ]]</code> / <code>[[ -e path ]]</code>", "普通のファイル / ディレクトリ / 何かが存在する"],
+                ["<code>[[ -z $s ]]</code> / <code>[[ -n $s ]]</code>", "空文字 / 空でない"],
+                ["<code>[[ $a == $b ]]</code> / <code>[[ $a != $b ]]</code>", "文字列が等しい / 違う（右辺はパターンとして扱われる）"],
+                ["<code>[[ $s =~ 正規表現 ]]</code>", "正規表現に合う（結果は <code>BASH_REMATCH</code>）"],
+                ["<code>(( n &gt; 10 ))</code>", "整数の比較（<code>[[ $n -gt 10 ]]</code> と同じ）"],
+                ["<code>if grep -q x file; then</code>", "コマンドが成功した"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ループと配列",
+          titleHtml: "ループと配列 — <code>for</code>・<code>while read</code>",
+          leadHtml: "ファイルを 1 行ずつ処理するなら <code>while read -r</code>、決まった物を順に処理するなら <code>for</code> です。スペースを含む要素を安全に扱うため、配列は <code>\"${配列[@]}\"</code> とダブルクォートで展開します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "script.sh",
+              lang: "bash",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [ssPreset("loop", "for / 配列 / while read")],
+              run: realRun(["loop"])
+            },
+            {
+              type: "code-compare",
+              heading: "ファイルを順に処理する",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "壊れやすい",
+              rightTitle: "安全",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "ls", label: "ファイル一覧",
+                  summary: "ls の出力を分割するとスペース入りの名前で壊れる",
+                  left: [
+                    { t: "for f in $(ls *.log); do", d: "del" },
+                    { t: "  gzip $f", d: "del" },
+                    { t: "done", d: "" }
+                  ],
+                  right: [
+                    { t: "for f in ./*.log; do", d: "add" },
+                    { t: "  [[ -e $f ]] || continue   # 1 つも無い時の対策", d: "add" },
+                    { t: "  gzip -- \"$f\"", d: "add" },
+                    { t: "done", d: "" }
+                  ]
+                },
+                {
+                  id: "read", label: "行を読む",
+                  summary: "for line in $(cat) は空白で割れる",
+                  left: [
+                    { t: "for line in $(cat hosts.txt); do", d: "del" },
+                    { t: "  echo \"$line\"", d: "" },
+                    { t: "done", d: "" }
+                  ],
+                  right: [
+                    { t: "while IFS= read -r line; do", d: "add" },
+                    { t: "  echo \"$line\"", d: "" },
+                    { t: "done < hosts.txt", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "関数とエラー処理",
+          titleHtml: "関数・終了ステータス・<code>trap</code>",
+          leadHtml: "関数は小さなコマンドです。値は <code>echo</code> で出力して <code>$(…)</code> で受け取り、成否は <code>return</code> の終了ステータスで返します。<code>trap '…' EXIT</code> を書いておくと、途中で失敗して終了しても後片付けが必ず動きます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "script.sh",
+              lang: "bash",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [ssPreset("func", "関数と trap")],
+              run: realRun(["func"])
+            },
+            {
+              type: "flag-builder",
+              heading: "set -euo pipefail が守ってくれること",
+              tag: { text: "ライブ", kind: "live" },
+              flags: [
+                { id: "e", flag: "-e", desc: "失敗したら止まる", checked: true },
+                { id: "u", flag: "-u", desc: "未定義の変数はエラー", checked: true },
+                { id: "p", flag: "-o pipefail", desc: "パイプの途中の失敗も失敗", checked: true }
+              ],
+              build: (st) => {
+                const opts = (st.e ? "e" : "") + (st.u ? "u" : "");
+                const line = opts || st.p ? `set ${opts ? "-" + opts : ""}${st.p ? (opts ? "o pipefail" : "-o pipefail") : ""}` : "# set なし";
+                const rows = [
+                  ["./greet.sh（引数なし）", st.u ? "./greet.sh: line 5: $1: unbound variable → 終了ステータス 1 で止まる" : "1 つ目: （空のまま続行）"],
+                  ["cd /nope; rm -rf ./*", st.e ? "cd が失敗した所で止まる（rm は実行されない）" : "cd に失敗したまま、今いる場所で rm が動く ⚠"],
+                  ["curl -s URL | tar xz", st.p && st.e ? "curl が失敗したらパイプ全体が失敗 → 止まる" : "tar の結果だけが見られる（curl の失敗に気づかない）"]
+                ];
+                return {
+                  tokens: ["#!/usr/bin/env bash", line],
+                  plain: `#!/usr/bin/env bash\n${line}`,
+                  previewHtml: `<table style="width:100%; font-size:0.8rem;"><tr><th style="text-align:left;">場面</th><th style="text-align:left;">結果</th></tr>${rows.map(r => `<tr><td><code>${escH(r[0])}</code></td><td>${escH(r[1])}</td></tr>`).join("")}</table><div style="font-size:0.78rem; color:var(--text-muted); margin-top:6px;">1 行目の結果は第 2 章の greet.sh を引数なしで実際に実行した時のエラーです。注意: <code>-e</code> は <code>if</code> の条件や <code>||</code> の左側の失敗では止まりません。</div>`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ShellCheck",
+          titleHtml: "ShellCheck — スクリプトのよくある間違いを機械に見つけてもらう",
+          leadHtml: "<strong>ShellCheck</strong> はシェルスクリプトの静的解析ツールです（<code>sudo apt install shellcheck</code>、VS Code には拡張機能もある）。下のワークベンチで、よくある書き方の問題を見つけて直します。※ 出力は ShellCheck 0.9.0 の実行結果です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "scripts",
+              runtimeLabel: "ShellCheck 0.9.0 の実行結果",
+              initialFiles: { "backup.sh": BAD_SH },
+              commands: [
+                {
+                  cmd: "shellcheck backup.sh", step: "STEP 1", stepLabel: "検査",
+                  desc: "問題点を行ごとに指摘してくれる",
+                  output: (files) => files.get("backup.sh") === BAD_SH ? lines(`In backup.sh line 3:
+cd $dir
+^-----^ SC2164 (warning): Use 'cd ... || exit' or 'cd ... || return' in case cd fails.
+   ^--^ SC2086 (info): Double quote to prevent globbing and word splitting.
+
+Did you mean: 
+cd "$dir" || exit
+
+
+In backup.sh line 4:
+for f in $(ls *.log); do
+         ^---------^ SC2045 (error): Iterating over ls output is fragile. Use globs.
+              ^-- SC2035 (info): Use ./*glob* or -- *glob* so names with dashes won't become options.
+
+
+In backup.sh line 5:
+  cp $f /backup/
+     ^-- SC2086 (info): Double quote to prevent globbing and word splitting.
+
+Did you mean: 
+  cp "$f" /backup/
+
+For more information:
+  https://www.shellcheck.net/wiki/SC2045 -- Iterating over ls output is fragi...
+  https://www.shellcheck.net/wiki/SC2164 -- Use 'cd ... || exit' or 'cd ... |...
+  https://www.shellcheck.net/wiki/SC2035 -- Use ./*glob* or -- *glob* so name...`) : [okL("（何も出力されない = 指摘なし）")]
+                },
+                {
+                  cmd: "code backup.sh", step: "STEP 2", stepLabel: "直す",
+                  desc: "指摘に従って書き直す（エディタに差分が出る）",
+                  openFile: "backup.sh", output: [],
+                  mutate: (files) => files.set("backup.sh", GOOD_SH)
+                },
+                { cmd: "shellcheck backup.sh", desc: "もう一度検査" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "スクリプトを書く時の約束",
+              cards: [
+                {
+                  title: "必ずやる",
+                  items: [
+                    "変数は <code>\"$var\"</code> とダブルクォートで囲む",
+                    "冒頭に <code>set -euo pipefail</code>",
+                    "<code>cd</code> は失敗した時のことを考える（<code>cd dir || exit 1</code>）",
+                    "一時ファイルは <code>mktemp</code> で作り、<code>trap … EXIT</code> で消す"
+                  ]
+                },
+                {
+                  title: "シェルスクリプトをやめる目安",
+                  items: [
+                    "100 行を超えた、配列や連想配列を多用し始めた",
+                    "JSON を加工したい（jq で足りなければ Python など）",
+                    "エラー処理が複雑になってきた",
+                    "Windows でも動かしたい"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; スクリプト チートシート",
+          leadHtml: "スクリプトの書き方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "bash スクリプト クイズ",
+              questions: [
+                {
+                  q: "Q1. 引数 <code>\"Bob Smith\" Carol</code> を 1 つずつ正しく処理するのは？",
+                  options: ["<code>for a in $@</code>", "<code>for a in \"$@\"</code>", "<code>for a in $*</code>", "<code>for a in $1</code>"],
+                  ans: 1,
+                  exp: "クォートなしの $@ は空白で割れて Bob / Smith / Carol の 3 つになります。"
+                },
+                {
+                  q: "Q2. <code>file=report.final.txt</code> のとき <code>${file%.*}</code> は？",
+                  options: ["report", "report.final", "txt", "final.txt"],
+                  ans: 1,
+                  exp: "<code>%</code> は後ろから最短一致で削除。<code>%%</code> なら最長一致で report。"
+                },
+                {
+                  q: "Q3. <code>if</code> の後ろに書くものの正体は？",
+                  options: ["条件式だけ", "コマンド（終了ステータス 0 なら真）", "数値", "正規表現"],
+                  ans: 1,
+                  exp: "<code>if grep -q x file</code> のように任意のコマンドが書けます。<code>[[ ]]</code> もその一種です。"
+                },
+                {
+                  q: "Q4. 途中で失敗しても一時ファイルを必ず消すには？",
+                  options: ["最後の行に rm を書く", "<code>trap 'rm -f \"$tmp\"' EXIT</code>", "<code>set -x</code>", "<code>/tmp</code> は自動で消えるので不要"],
+                  ans: 1,
+                  exp: "EXIT トラップはスクリプトがどう終わっても実行されます。"
+                },
+                {
+                  q: "Q5. Ubuntu で <code>#!/bin/sh</code> のスクリプトに <code>[[ ]]</code> を書くと？",
+                  options: ["問題なく動く", "dash なのでエラーになる", "自動で bash になる", "警告だけ出る"],
+                  ans: 1,
+                  exp: "Ubuntu の /bin/sh は dash です。bash の機能を使うなら shebang を bash にします。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "スクリプト チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["冒頭", "", "#!/usr/bin/env bash"],
+                ["安全設定", "", "set -euo pipefail"],
+                ["引数の既定値", "", "name=${1:-world}"],
+                ["引数が必須", "", "dir=${1:?使い方: cmd DIR}"],
+                ["全引数", "", "\"$@\""],
+                ["ファイルがあれば", "", "if [[ -f $file ]]; then ... fi"],
+                ["整数の比較", "", "if (( n > 10 )); then ... fi"],
+                ["分岐", "", "case $1 in start) ... ;; *) ... ;; esac"],
+                ["1 行ずつ読む", "", "while IFS= read -r line; do ... done < file"],
+                ["配列", "", "arr=(a b \"c d\"); for x in \"${arr[@]}\"; do ... done"],
+                ["コマンドの結果", "", "today=$(date +%F)"],
+                ["関数", "", "log() { echo \"[INFO] $*\" >&2; }"],
+                ["後片付け", "", "trap 'rm -f \"$tmp\"' EXIT"],
+                ["一時ファイル", "", "tmp=$(mktemp)"],
+                ["デバッグ", "", "bash -x script.sh"],
+                ["静的解析", "", "shellcheck script.sh"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
