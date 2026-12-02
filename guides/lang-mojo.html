@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mojo 入門 — Python の書き心地でネイティブの速さを狙う言語</title>
+  <meta name="description" content="Modular 社の Mojo を、mojo run と mojo build、型注釈と struct、所有権の移動（^）と __deinit__、SIMD 型、Python モジュールの呼び出しのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Mojo を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Mojo を実行できません。Mojo 1.2.0（macOS arm64）でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"hello": "def main():\n    print(\"Hello, Mojo!\")", "types": "# fn ではなく def で書いても型注釈できる。型を書くとコンパイル時に検査される\ndef add(a: Int, b: Int) -> Int:\n    return a + b\n\nstruct Point(Writable):\n    var x: Int\n    var y: Int\n\n    def __init__(out self, x: Int, y: Int):\n        self.x = x\n        self.y = y\n\ndef main():\n    print(add(2, 3))\n    var p = Point(1, 2)\n    p.x += 10\n    print(p.x, p.y)", "bad": "def add(a: Int, b: Int) -> Int:\n    return a + b\n\ndef main():\n    print(add(2, \"3\"))", "own": "struct Buffer(Movable):\n    var name: String\n\n    def __init__(out self, name: String):\n        self.name = name\n        print(\"create\", self.name)\n\n    def __deinit__(deinit self):\n        print(\"destroy\", self.name)\n\ndef consume(var b: Buffer):        # var: 所有権を受け取る\n    print(\"consume\", b.name)\n\ndef main():\n    var a = Buffer(\"a\")\n    consume(a^)                      # ^ で所有権を移動（a はもう使えない）\n    print(\"after consume\")", "moved": "struct Buffer(Movable):\n    var name: String\n\n    def __init__(out self, name: String):\n        self.name = name\n\ndef consume(var b: Buffer):\n    print(\"consume\", b.name)\n\ndef main():\n    var a = Buffer(\"a\")\n    consume(a^)\n    print(a.name)                    # 移動済みの a を使う", "simd": "def main():\n    # SIMD: 1 命令で複数の値をまとめて計算する型\n    var a = SIMD[DType.float32, 4](1.0, 2.0, 3.0, 4.0)\n    var b = SIMD[DType.float32, 4](10.0, 20.0, 30.0, 40.0)\n    print(a + b)\n    print(a * b)\n    print((a * b).reduce_add())      # 要素の合計（内積）", "py": "from std.python import Python\n\ndef main() raises:\n    # Python のモジュールをそのまま import して呼べる（CPython が動く）\n    var math = Python.import_module(\"math\")\n    print(math.sqrt(2))\n    var builtins = Python.import_module(\"builtins\")\n    var xs = Python.list(3, 1, 2)\n    print(builtins.sorted(xs))", "untyped": "def add(a, b):\n    return a + b\n\ndef main():\n    print(add(1, 2))", "fnk": "fn add(a: Int, b: Int) -> Int:\n    return a + b\n\ndef main():\n    print(add(1, 2))"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Mojo 入門ガイド",
+        badge: "Mojo 1.2",
+        storageKey: "tg_lang_mojo_v1",
+        defaultTheme: "dark",
+        accent: "#fb923c",
+        accentWarm: "#f472b6",
+        sidebarNote: "Mojo の実行結果はすべて Mojo 1.2.0（pip 版・macOS arm64）で実際に実行したサンプル出力です。Mojo は変化が速く、バージョンで文法や API が変わります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gmojo)"/>
+          <path d="M16 6c-2 4-6 6-6 11a6 6 0 0 0 12 0c0-5-4-7-6-11z" fill="#0b0d12"/>
+          <defs><linearGradient id="gmojo" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Mojo とは・位置づけ",
+          titleHtml: "Mojo とは — Python 風の文法を持つシステム言語",
+          leadHtml: "Mojo は Swift や LLVM の作者 Chris Lattner が率いる Modular 社が 2023 年に発表した言語です。<strong>Python に似た文法</strong>で書けますが、<strong>静的な型・所有権・SIMD 型・コンパイル時計算</strong>を持ち、MLIR / LLVM で<strong>ネイティブコードにコンパイル</strong>されます。CPU だけでなく GPU 向けのカーネルも書け、AI の推論基盤 MAX の土台になっています。また、<strong>Python のモジュールを import して呼ぶ</strong>こともできます。現在も文法の変更が続いている若い言語です（例: 1.x では <code>fn</code> が廃止され <code>def</code> に統一）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Python・Rust・C++ との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Mojo", "Python", "Rust", "C++"],
+              rows: [
+                ["<strong>文法</strong>", "Python 風（インデント）", "—", "C 風", "C 風"],
+                ["<strong>型</strong>", "静的（引数の型は必須）", "動的", "静的", "静的"],
+                ["<strong>実行</strong>", "ネイティブ（MLIR / LLVM）。<code>mojo run</code> は JIT", "インタプリタ", "ネイティブ", "ネイティブ"],
+                ["<strong>メモリ</strong>", "所有権 + 値の寿命管理（GC なし）", "参照カウント + GC", "所有権と借用", "手動 / RAII"],
+                ["<strong>GPU</strong>", "同じ言語でカーネルを書ける", "ライブラリ経由（CUDA など）", "限定的", "CUDA C++ など"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Mojo の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "py", title: "Python 風の文法", sub: "def・struct・インデント", detailTitle: "読みやすさは Python 譲り", badge: "第 3 章", descHtml: "<code>def</code>・<code>var</code>・<code>struct</code> で書きます。ただし引数の型注釈は必須です。", lang: "python", code: `def add(a: Int, b: Int) -> Int:\n    return a + b` },
+                { id: "own", title: "所有権", sub: "^ で移動", detailTitle: "GC なしで安全に解放", badge: "第 4 章", descHtml: "値には所有者がいて、<code>x^</code> で所有権を移します。最後に使われた時点で <code>__deinit__</code> が呼ばれます。", lang: "python", code: `consume(a^)` },
+                { id: "simd", title: "SIMD と並列", sub: "SIMD[DType.float32, 4]", detailTitle: "ハードウェアを直接使う", badge: "第 5 章", descHtml: "SIMD レジスタを表す型が標準で用意され、1 命令で複数の値を計算できます。", lang: "python", code: `var a = SIMD[DType.float32, 4](1, 2, 3, 4)` },
+                { id: "interop", title: "Python 連携", sub: "Python.import_module", detailTitle: "既存のライブラリを使える", badge: "第 5 章", descHtml: "CPython のモジュールを import して呼べるので、NumPy などの資産を使いながら速い部分だけ Mojo で書けます。", lang: "python", code: `var math = Python.import_module("math")` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "pip", label: "pip（仮想環境）", cmd: "python3 -m venv .venv && ./.venv/bin/pip install mojo" },
+                { id: "pixi", label: "pixi", cmd: "pixi init hello -c https://conda.modular.com/max -c conda-forge && cd hello && pixi add mojo" },
+                { id: "ver", label: "確認", cmd: "mojo --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "mojo run と build",
+          titleHtml: "実行の流れ — mojo run（JIT）と mojo build（ネイティブ）",
+          leadHtml: "<code>mojo run</code> はソースをその場でコンパイルして実行します。<code>mojo build</code> は<strong>ネイティブの実行ファイル</strong>を作ります。エントリポイントは <code>def main()</code> です（出力は Mojo 1.2.0 / macOS arm64 で実行したもの。この環境では毎回「Failed to initialize Crashpad」というクラッシュ報告機能の警告が出ましたが、ここでは省いています）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "mojo-demo",
+              runtimeLabel: "Mojo 1.2.0 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "mojo run hello.mojo",
+              welcomeButtonLabel: "▶ mojo run",
+              initialFiles: { "hello.mojo": SRC.hello, "types.mojo": SRC.types },
+              commands: [
+                { cmd: "mojo run hello.mojo", step: "STEP 1", stepLabel: "run", desc: "コンパイルしてすぐ実行", output: [`<span style="color:#fde047;">Hello, Mojo!</span>`] },
+                { cmd: "mojo build hello.mojo -o hello", step: "STEP 2", stepLabel: "build", desc: "ネイティブの実行ファイルを作る", output: [`<span class="tok-com"># 出力なし。hello（約 35 KB）ができた</span>`], mutate: (f) => f.set("hello", "(バイナリ: Mach-O 実行ファイル)") },
+                { cmd: "./hello", step: "STEP 3", stepLabel: "exec", desc: "実行", output: [`Hello, Mojo!`] },
+                { cmd: "otool -L hello", step: "STEP 4", stepLabel: "link", desc: "依存ライブラリ（Mojo のランタイムを動的リンク）", output: [`hello:`, `	@rpath/libKGENCompilerRTShared.dylib (compatibility version 0.0.0, current version 0.0.0)`, `	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)`] },
+                { cmd: "mojo run types.mojo", step: "STEP 5", stepLabel: "struct", desc: "関数と struct", openFile: "types.mojo", output: [`5`, `11 2`] },
+                { cmd: "mojo --version", desc: "バージョン確認", output: [`Mojo 1.2.0 (2016d0cd)`] },
+                { cmd: "cat types.mojo", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "ツール", items: ["<code>mojo run</code> / <code>mojo build</code>", "<code>mojo format</code>: 整形", "<code>mojo test</code>: テスト", "<code>mojo-lsp-server</code>: エディタ連携（VS Code 拡張あり）", "<code>mojo build --emit</code>: 出力形式を選ぶ（共有ライブラリなど）"] },
+                { title: "変化が速い", items: ["1.x で <code>fn</code> は廃止（<code>'fn' has been removed; use 'def' instead</code>）", "<code>__del__</code> は <code>__deinit__</code> に改名（1.2 で非推奨の警告）", "<code>parallelize</code> は MAX 側のパッケージ（<code>max.algorithm</code>）に移った", "古い記事のコードはそのまま動かないことが多い"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型と struct",
+          titleHtml: "型と struct — Python 風だが静的に検査される",
+          leadHtml: "Mojo の <code>def</code> は Python と同じ見た目ですが、<strong>引数の型注釈が必須</strong>で、型の合わない呼び出しは<strong>コンパイル時に</strong>エラーになります。<code>struct</code> は C の構造体のように固定のフィールドを持つ値型で、Python のクラスのように実行中に属性を追加することはできません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "types.mojo",
+              lang: "python",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "types", label: "関数と struct", code: SRC.types },
+                { id: "bad", label: "型が合わない", code: SRC.bad },
+                { id: "untyped", label: "型を書かない", code: SRC.untyped },
+                { id: "fnk", label: "fn で書く（旧文法）", code: SRC.fnk }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /^fn /m.test(c), "fnk.mojo:1:1: error: 'fn' has been removed; use 'def' instead\nfn add(a: Int, b: Int) -> Int:\n^~\ndef\n\n※ 以前の Mojo は「def = 動的で緩い」「fn = 厳密」の 2 種類があったが、1.x で def に統一された"],
+                [(c) => /def add\(a, b\)/.test(c), "untyped.mojo:1:9: error: argument type must be specified\ndef add(a, b):\n        ^\nuntyped.mojo:1:12: error: argument type must be specified\n\n※ Python と違い、引数の型は省略できない"],
+                [(c) => /add\(2, "3"\)/.test(c), "bad.mojo:5:18: error: invalid call to 'add': value passed to 'b' cannot be converted from 'StringLiteral[\"3\"]' to 'Int'\n    print(add(2, \"3\"))\n          ~~~    ^~~\nbad.mojo:1:5: note: function declared here\n\n※ Python なら実行時の TypeError。Mojo はコンパイル時に止まる"],
+                ["struct Point", "5\n11 2"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Python と Mojo",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Python",
+              rightTitle: "Mojo",
+              lang: "python",
+              tabs: [
+                {
+                  id: "cls", label: "クラスと struct", summary: "型注釈とフィールド宣言が必要",
+                  left: [
+                    { t: "class Point:", d: "" },
+                    { t: "    def __init__(self, x, y):", d: "" },
+                    { t: "        self.x = x", d: "" },
+                    { t: "        self.y = y", d: "" }
+                  ],
+                  right: [
+                    { t: "struct Point(Writable):", d: "add" },
+                    { t: "    var x: Int", d: "add" },
+                    { t: "    var y: Int", d: "add" },
+                    { t: "    def __init__(out self, x: Int, y: Int):", d: "add" },
+                    { t: "        self.x = x", d: "" },
+                    { t: "        self.y = y", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "所有権とメモリ",
+          titleHtml: "メモリ — 所有権の移動（^）と __deinit__",
+          leadHtml: "Mojo に GC はありません。値には<strong>所有者</strong>がいて、引数は既定で<strong>読み取り専用の借用</strong>として渡されます。<code>var</code> を付けた引数は所有権を受け取り、呼び出し側は <code>x^</code> で<strong>所有権を移動</strong>します。値は<strong>最後に使われた時点で</strong>破棄され（スコープの終わりを待たない）、<code>__deinit__</code> が呼ばれます。移動済みの変数を使うとコンパイルエラーです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "own.mojo",
+              lang: "python",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "own", label: "所有権の移動", code: SRC.own },
+                { id: "moved", label: "移動後に使う", code: SRC.moved }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /print\(a\.name\)/.test(c), "moved.mojo:13:10: error: use of uninitialized value 'a'\n    print(a.name)                    # 移動済みの a を使う\nmoved.mojo:11:9: note: 'a' declared here\n    var a = Buffer(\"a\")\n        ^\n\n※ ^ で所有権を渡した後の a は「未初期化」の扱いになる"],
+                ["consume(a^)", "create a\nconsume a\ndestroy a\nafter consume\n\n※ 所有権を受け取った consume の中で b が最後に使われた直後に破棄される。after consume より先に destroy が出る"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "引数の渡し方",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["書き方", "意味", "Rust で近いもの"],
+              rows: [
+                ["<code>def f(x: T)</code>", "読み取り専用の借用（既定）", "<code>&amp;T</code>"],
+                ["<code>def f(mut x: T)</code>", "変更できる借用", "<code>&amp;mut T</code>"],
+                ["<code>def f(var x: T)</code>", "所有権を受け取る（呼び出し側は <code>x^</code> で移動、または暗黙のコピー）", "<code>T</code>（ムーブ）"],
+                ["<code>def __init__(out self, ...)</code>", "初期化する出力引数", "コンストラクタ"],
+                ["<code>def __deinit__(deinit self)</code>", "破棄時に呼ばれる", "<code>Drop</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "SIMD と Python 連携",
+          titleHtml: "速さと連携 — SIMD 型と Python モジュール",
+          leadHtml: "Mojo は<strong>SIMD（1 命令で複数データ）を表す型</strong>を標準で持ち、<code>Float32</code> も実は <code>SIMD[DType.float32, 1]</code> です。並列化には MAX の <code>parallelize</code> や GPU カーネルを使います。一方で、<strong>CPython のモジュールを import して呼ぶ</strong>こともでき、既存の Python 資産と組み合わせられます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "simd.mojo",
+              lang: "python",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "simd", label: "SIMD 型", code: SRC.simd },
+                { id: "py", label: "Python を呼ぶ", code: SRC.py }
+              ],
+              run: (code) => sampleRun(code, [
+                ["import_module", "Could not find platform dependent libraries <exec_prefix>\nCould not find platform dependent libraries <exec_prefix>\n1.4142135623730951\n[1, 2, 3]\n\n※ 先頭 2 行は Python の venv 環境で出た CPython 側の警告。結果は Python の math.sqrt と sorted が返した値"],
+                ["SIMD[", "[11.0, 22.0, 33.0, 44.0]\n[10.0, 40.0, 90.0, 160.0]\n300.0\n\n※ 4 要素を 1 つの値として足し算・掛け算。reduce_add で要素を合計（ここでは内積 10+40+90+160）"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "並列化と GPU",
+              cards: [
+                { title: "CPU", items: ["SIMD 型と <code>vectorize</code>（<code>std.algorithm</code>）でベクトル化", "<code>parallelize</code>（1.2 では <code>max.algorithm</code>）でコアに分配", "コンパイル時パラメータ（<code>[...]</code>）で幅や型を特殊化", "データ競合の検査は Rust ほど厳密ではない"] },
+                { title: "GPU", items: ["同じ Mojo で GPU カーネルを書ける（NVIDIA・AMD・Apple Silicon の一部に対応）", "MAX: Mojo で書かれた AI 推論の基盤", "CUDA C++ を使わずにカーネルを書けることが売り", "対応 GPU とバージョンは公式ドキュメントで確認"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Mojo を選ぶ場面・選ばない場面",
+          leadHtml: "Mojo は「Python の遅い部分を書き直したい」「AI の計算カーネルを CPU / GPU 向けに書きたい」という場面を主な狙いにしています。まだ若く、文法の変更が続いている点に注意が必要です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Mojo の評価"],
+              rows: [
+                ["AI の計算カーネル（CPU / GPU）", "<strong>向く</strong>: 主目的。MAX と組み合わせる"],
+                ["Python の重い処理の置き換え", "<strong>向く</strong>: 似た文法で書き直せる"],
+                ["長期保守する業務システム", "<strong>要検討</strong>: 言語仕様がまだ変わり続けている"],
+                ["Python の完全な代替", "<strong>不向き</strong>: Python のコードがそのまま動くわけではない（型注釈必須など）"],
+                ["他の選択肢", "Rust + PyO3、C++ / CUDA、Cython、Numba"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Rust と Mojo",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Rust",
+              rightTitle: "Mojo",
+              lang: "python",
+              tabs: [
+                {
+                  id: "move", label: "所有権の移動", summary: "暗黙のムーブ vs 明示の ^",
+                  left: [
+                    { t: "let a = Buffer::new(\"a\");", d: "" },
+                    { t: "consume(a);       // ムーブ（暗黙）", d: "" },
+                    { t: "println!(\"{}\", a.name);  // error[E0382]: borrow of moved value", d: "del" }
+                  ],
+                  right: [
+                    { t: "var a = Buffer(\"a\")", d: "" },
+                    { t: "consume(a^)       # ^ で明示的に移動", d: "add" },
+                    { t: "print(a.name)     # error: use of uninitialized value 'a'", d: "del" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Mojo チートシート",
+          leadHtml: "型・所有権・SIMD・Python 連携の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Mojo 理解度クイズ",
+              questions: [
+                { q: "Q1. Mojo 1.2 で <code>def add(a, b):</code> と型を書かないと？", options: ["Python と同じく動的に動く", "argument type must be specified のコンパイルエラー", "Int とみなされる", "警告だけ"], ans: 1, exp: "引数の型注釈は必須です。" },
+                { q: "Q2. <code>consume(a^)</code> の ^ の意味は？", options: ["べき乗", "a の所有権を consume に移動する", "a をコピーする", "a をポインタにする"], ans: 1, exp: "移動後の a を使うとコンパイルエラーです。" },
+                { q: "Q3. <code>__deinit__</code> が呼ばれるのは？", options: ["GC が動いたとき", "値が最後に使われた直後", "プログラム終了時だけ", "手動で呼んだときだけ"], ans: 1, exp: "Mojo はスコープの終わりを待たず、最後の使用の後に破棄します。" },
+                { q: "Q4. <code>SIMD[DType.float32, 4]</code> は？", options: ["4 次元の配列", "4 つの float32 を 1 つの値として同時に計算する型", "4 スレッド", "4 バイトの数"], ans: 1, exp: "Float32 自体も幅 1 の SIMD 型です。" },
+                { q: "Q5. Mojo から Python の math モジュールを使うには？", options: ["使えない", "Python.import_module(\"math\")", "import math だけで Mojo 版が使われる", "C 経由でのみ"], ans: 1, exp: "CPython を呼び出して結果を受け取ります。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Mojo チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Mojo の書き方（クリックでコピー）",
+              rows: [
+                ["実行", "mojo run", "mojo run main.mojo"],
+                ["ビルド", "mojo build", "mojo build main.mojo -o app"],
+                ["エントリポイント", "main", "def main():"],
+                ["関数", "def（型注釈必須）", "def add(a: Int, b: Int) -> Int:"],
+                ["変数", "var", "var x = 10"],
+                ["構造体", "struct", "struct Point(Writable):"],
+                ["コンストラクタ", "out self", "def __init__(out self, x: Int):"],
+                ["デストラクタ", "deinit self", "def __deinit__(deinit self):"],
+                ["所有権の移動", "^", "consume(a^)"],
+                ["変更できる引数", "mut", "def inc(mut x: Int):"],
+                ["SIMD", "SIMD 型", "var v = SIMD[DType.float32, 4](1, 2, 3, 4)"],
+                ["Python を呼ぶ", "import_module", "var np = Python.import_module(\"numpy\")"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
