@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>templ 実践ガイド — Go で型安全に HTML を書くテンプレート</title>
+  <meta name="description" content="Go の HTML テンプレート言語 templ を、.templ ファイルと templ generate・コンポーネントの合成・自動エスケープと URL の無害化・net/http と htmx での利用のデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "templ 実践ガイド",
+        badge: "Go · templ v0.3",
+        storageKey: "tg_templ_v1",
+        defaultTheme: "dark",
+        accent: "#00add8",
+        accentWarm: "#facc15",
+        sidebarNote: "Go のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（templ v0.3.1118 で取得）。3 章のエスケープのデモは JS で本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#tpg1)"/>
+          <path d="M11 10l-5 6 5 6M21 10l5 6-5 6" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M14 22h4" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="tpg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#00add8"/><stop offset="1" stop-color="#facc15"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "templ の全体像",
+          titleHtml: "templ とは — HTML を Go の関数にするテンプレート",
+          leadHtml: "templ は Go のための <strong>HTML テンプレート言語</strong>。<code>.templ</code> ファイルに HTML と Go の式を混ぜて書き、<code>templ generate</code> で <strong>Go のコードに変換</strong>します。各テンプレートは <code>templ.Component</code> を返す普通の Go の関数になるので、<strong>引数の型がコンパイル時に検査</strong>され、エディタ補完も効きます。htmx と組み合わせたサーバー主導の Web アプリでよく使われます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "html/template との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "templ", "html/template（標準）"],
+              rows: [
+                ["<strong>書き方</strong>", "<code>{ name }</code>・<code>if</code>・<code>for</code> は Go の文法", "<code>{{.Name}}</code>・<code>{{range}}</code> の独自文法"],
+                ["<strong>データの渡し方</strong>", "型付きの関数の引数", "<code>any</code>（実行時に解釈）"],
+                ["<strong>間違いに気づく時</strong>", "コンパイル時", "実行時"],
+                ["<strong>部品化</strong>", "<code>@hello(\"x\")</code> で呼ぶ・<code>{ children... }</code>", "<code>{{template \"name\" .}}</code>"],
+                ["<strong>ビルド</strong>", "<code>templ generate</code> の手順が増える", "不要"],
+                ["<strong>エスケープ</strong>", "自動（文脈に応じて）", "自動（文脈に応じて）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "templ の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "comp", title: "コンポーネント", sub: "templ 名前(引数)",
+                  detailTitle: "テンプレート = 関数", badge: "templ.Component",
+                  descHtml: "<code>templ hello(name string) { … }</code> は <code>func hello(name string) templ.Component</code> という Go の関数になります。",
+                  lang: "go",
+                  code: "templ hello(name string) {\n\t<p class=\"greet\">Hello, { name }!</p>\n}"
+                },
+                {
+                  id: "ctrl", title: "制御構文", sub: "if / for / switch",
+                  detailTitle: "Go の文法そのまま", badge: "{ 式 }",
+                  descHtml: "<code>{ u.Name }</code> で値を出力し、<code>if</code>・<code>for</code> は Go と同じ書き方です。",
+                  lang: "go",
+                  code: "templ userList(users []User) {\n\t<ul>\n\t\tfor _, u := range users {\n\t\t\t<li>\n\t\t\t\t{ u.Name }\n\t\t\t\tif u.Admin {\n\t\t\t\t\t<span class=\"badge\">admin</span>\n\t\t\t\t}\n\t\t\t</li>\n\t\t}\n\t</ul>\n}"
+                },
+                {
+                  id: "compose", title: "合成", sub: "@ と children",
+                  detailTitle: "レイアウトに中身を差し込む", badge: "{ children... }",
+                  descHtml: "<code>@layout(\"Users\") { … }</code> と書くと、波括弧の中身が layout 側の <code>{ children... }</code> に入ります。",
+                  lang: "go",
+                  code: "templ page(users []User) {\n\t@layout(\"Users\") {\n\t\t@hello(\"templ\")\n\t\t@userList(users)\n\t}\n}"
+                },
+                {
+                  id: "render", title: "描画", sub: "Render / templ.Handler",
+                  detailTitle: "io.Writer に書くだけ", badge: "net/http と相性が良い",
+                  descHtml: "<code>Render(ctx, w)</code> で任意の <code>io.Writer</code> に書き出せます。<code>templ.Handler</code> はそのまま <code>http.Handler</code> になります。",
+                  lang: "go",
+                  code: "http.Handle(\"/\", templ.Handler(page(users)))\n// または\npage(users).Render(r.Context(), w)"
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "lib", label: "ライブラリ", cmd: "go get github.com/a-h/templ" },
+                { id: "gen", label: "生成（インストール不要）", cmd: "go run github.com/a-h/templ/cmd/templ@latest generate" },
+                { id: "tool", label: "CLI を入れる", cmd: "go install github.com/a-h/templ/cmd/templ@latest" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "生成して描画",
+          titleHtml: ".templ を書き、generate して、描画する",
+          leadHtml: "<code>components.templ</code> から <code>components_templ.go</code> が生成され、普通の Go の関数として呼べます。<strong>出力は templ v0.3.1118 で実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-templ",
+              runtimeLabel: "Go + templ",
+              initialExpanded: [],
+              welcomeCommand: "go mod init example.com/hello-templ",
+              welcomeButtonLabel: "▶ go mod init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "go mod init example.com/hello-templ",
+                  step: "STEP 1", stepLabel: "mod init",
+                  desc: "モジュール作成",
+                  openFile: "go.mod",
+                  output: [`go: creating new go.mod: module example.com/hello-templ`],
+                  mutate: (f) => { f.set("go.mod", "module example.com/hello-templ\n\ngo 1.26.1\n"); }
+                },
+                {
+                  cmd: "go get github.com/a-h/templ",
+                  step: "STEP 2", stepLabel: "go get",
+                  desc: "ランタイム",
+                  openFile: "go.mod",
+                  output: [`go: added github.com/a-h/templ v0.3.1118`],
+                  mutate: (f) => { f.set("go.mod", "module example.com/hello-templ\n\ngo 1.26.1\n\nrequire github.com/a-h/templ v0.3.1118\n"); }
+                },
+                {
+                  cmd: "code components.templ",
+                  step: "STEP 3", stepLabel: "templ",
+                  desc: "コンポーネントを書く",
+                  openFile: "components.templ",
+                  output: [`<span class="tok-com">components.templ を作成しました</span>`],
+                  mutate: (f) => { f.set("components.templ", "package main\n\ntype User struct {\n\tName  string\n\tAdmin bool\n}\n\ntempl hello(name string) {\n\t<p class=\"greet\">Hello, { name }!</p>\n}\n\ntempl userList(users []User) {\n\t<ul>\n\t\tfor _, u := range users {\n\t\t\t<li>\n\t\t\t\t{ u.Name }\n\t\t\t\tif u.Admin {\n\t\t\t\t\t<span class=\"badge\">admin</span>\n\t\t\t\t}\n\t\t\t</li>\n\t\t}\n\t</ul>\n}\n\ntempl layout(title string) {\n\t<html>\n\t\t<head><title>{ title }</title></head>\n\t\t<body>\n\t\t\t<main>\n\t\t\t\t{ children... }\n\t\t\t</main>\n\t\t</body>\n\t</html>\n}\n\ntempl page(users []User) {\n\t@layout(\"Users\") {\n\t\t@hello(\"templ\")\n\t\t@userList(users)\n\t}\n}\n"); }
+                },
+                {
+                  cmd: "go run github.com/a-h/templ/cmd/templ@latest generate",
+                  step: "STEP 4", stepLabel: "generate",
+                  desc: "Go のコードを生成",
+                  openFile: "components_templ.go",
+                  output: [`(✓) Complete [ updates=1 duration=3.402ms ]`],
+                  mutate: (f) => { f.set("components_templ.go", "// Code generated by templ - DO NOT EDIT.\n\npackage main\n\n// （抜粋）\nfunc hello(name string) templ.Component {\n\treturn templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {\n\t\t// …\n\t\ttemplruntime.WriteString(templ_7745c5c3_Buffer, 1, \"<p class=\\\"greet\\\">Hello, \")\n\t\t// …\n\t\ttempl_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var2))  // ← 自動エスケープ\n\t\t// …\n\t\ttemplruntime.WriteString(templ_7745c5c3_Buffer, 2, \"!</p>\")\n\t\treturn nil\n\t})\n}\n"); }
+                },
+                {
+                  cmd: "code main.go",
+                  step: "STEP 5", stepLabel: "main.go",
+                  desc: "標準出力に描画",
+                  openFile: "main.go",
+                  output: [`<span class="tok-com">main.go を作成しました</span>`],
+                  mutate: (f) => { f.set("main.go", "package main\n\nimport (\n\t\"context\"\n\t\"os\"\n)\n\nfunc main() {\n\tusers := []User{{\"Aiko\", true}, {\"Ren\", false}}\n\tpage(users).Render(context.Background(), os.Stdout)\n}\n"); }
+                },
+                {
+                  cmd: "go run .",
+                  step: "STEP 6", stepLabel: "run",
+                  desc: "出力された HTML（1 行に詰めて出る）",
+                  output: [`<span style="color:#34d399;">&lt;html&gt;&lt;head&gt;&lt;title&gt;Users&lt;/title&gt;&lt;/head&gt;&lt;body&gt;&lt;main&gt;&lt;p class="greet"&gt;Hello, templ!&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Aiko &lt;span class="badge"&gt;admin&lt;/span&gt;&lt;/li&gt;&lt;li&gt;Ren &lt;/li&gt;&lt;/ul&gt;&lt;/main&gt;&lt;/body&gt;&lt;/html&gt;</span>`]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "開発の流れ",
+              cards: [
+                {
+                  title: "生成ファイル",
+                  items: [
+                    "<code>*_templ.go</code> は生成物。手で編集しない（git に入れるかはチーム次第）",
+                    "<code>.templ</code> を変えたら <code>templ generate</code> をやり直す",
+                    "<code>templ generate --watch</code> で保存のたびに生成"
+                  ]
+                },
+                {
+                  title: "書き方のコツ",
+                  items: [
+                    "インデントや改行は出力されない（空白は 1 つに詰められる）",
+                    "<code>templ fmt .</code> で .templ を整形",
+                    "VS Code などには templ の拡張（LSP）がある"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "エスケープ（実行可）",
+          titleHtml: "自動エスケープと URL の無害化",
+          leadHtml: "<code>{ 式 }</code> の値は自動で HTML エスケープされ、<code>href</code> などの URL 属性では <code>javascript:</code> のような危険な URL が無害な値に置き換えられます。<strong>実測した templ の挙動</strong>を JS で再現して<strong>実際に実行</strong>しましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "escape-demo.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "text", label: "テキストのエスケープ",
+                  code: `// templ の { name } が行うのと同じ HTML エスケープ
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+                    .replace(/"/g, "&#34;").replace(/'/g, "&#39;");
+const hello = (name) => '<p class="greet">Hello, ' + esc(name) + '!</p>';
+
+console.log(hello("templ"));
+console.log(hello("<script>alert(1)</script>"));
+console.log("↑ templ v0.3 の実測: <p class=\\"greet\\">Hello, &lt;script&gt;alert(1)&lt;/script&gt;!</p>");`
+                },
+                {
+                  id: "url", label: "URL の無害化",
+                  code: `// href={ url } に文字列を渡したときの templ の挙動（実測）を再現
+const safeSchemes = ["http:", "https:", "mailto:", "tel:"];
+function sanitizeURL(url) {
+  const m = url.match(/^\\s*([a-zA-Z][a-zA-Z0-9+.-]*):/);
+  if (m && !safeSchemes.includes(m[1].toLowerCase() + ":")) return "about:invalid#TemplFailedSanitizationURL";
+  return url;
+}
+const attr = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&#34;");
+for (const u of ["https://example.com/?q=a&b", "javascript:alert(1)", "/users/1"]) {
+  console.log('<a href="' + attr(sanitizeURL(u)) + '">link</a>');
+}
+console.log("\\n// templ.SafeURL(url) で包むと検査を飛ばす（実測: javascript:alert(1) がそのまま出た）");
+console.log("// → ユーザー入力には使わない");`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "実測した出力",
+              tag: { text: "実測", kind: "" },
+              leftTitle: ".templ",
+              rightTitle: "出力された HTML",
+              lang: "go",
+              tabs: [
+                {
+                  id: "url", label: "href の扱い", summary: "string → 無害化 / SafeURL → そのまま",
+                  left: [
+                    { t: "templ link2(url string) {", d: "" },
+                    { t: "\t<a href={ url }>link</a>", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "templ link(url string) {", d: "" },
+                    { t: "\t<a href={ templ.SafeURL(url) }>link</a>", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "link2(\"javascript:alert(1)\")", d: "" },
+                    { t: "<a href=\"about:invalid#TemplFailedSanitizationURL\">link</a>", d: "add" },
+                    { t: "link2(\"https://example.com/?q=a&b\")", d: "" },
+                    { t: "<a href=\"https://example.com/?q=a&amp;b\">link</a>", d: "add" },
+                    { t: "link(\"javascript:alert(1)\")", d: "" },
+                    { t: "<a href=\"javascript:alert(1)\">link</a>", d: "del" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "サーバーと htmx",
+          titleHtml: "net/http で配信し、htmx で部分更新する",
+          leadHtml: "コンポーネントは <code>http.Handler</code> にも、ハンドラーの中で <code>Render</code> することもできます。htmx と組み合わせると、<strong>HTML の断片だけ</strong>を返して画面の一部を差し替えられます。<strong>応答は実際に curl したもの</strong>です。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "main.go",
+              lang: "go",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: "templ counter(n int) {\n\t<button hx-post=\"/inc\" hx-swap=\"outerHTML\">Count: { n }</button>\n}\n" },
+                { id: null, code: "var n atomic.Int64" },
+                { id: "page", code: "http.Handle(\"/\", templ.Handler(page(users)))" },
+                { id: "inc", code: "http.HandleFunc(\"POST /inc\", func(w http.ResponseWriter, r *http.Request) {\n\tcounter(int(n.Add(1))).Render(r.Context(), w)\n})" },
+                { id: null, code: "http.ListenAndServe(\":8093\", nil)" }
+              ],
+              presets: [
+                { method: "GET", path: "/", label: "GET /" },
+                { method: "POST", path: "/inc", label: "POST /inc（htmx）" }
+              ],
+              handleRequest: (() => {
+                let n = 0;
+                return ({ method, path }) => {
+                  const html = (routeId, routeLabel, body) => ({ routeId, routeLabel, status: 200, contentType: "text/html; charset=utf-8", body, isJson: false });
+                  if (method === "POST" && path === "/inc") { n++; return html("inc", "POST /inc → counter(n)", `<button hx-post="/inc" hx-swap="outerHTML">Count: ${n}</button>`); }
+                  if (method === "GET") return html("page", "templ.Handler(page(users))", `<html><head><title>Users</title></head><body><main><p class="greet">Hello, templ!</p><ul><li>Aiko <span class="badge">admin</span></li><li>Ren </li></ul></main></body></html>`);
+                  return { routeId: null, routeLabel: "（該当なし）", status: 405, contentType: "text/plain; charset=utf-8", body: "Method Not Allowed", isJson: false };
+                };
+              })()
+            },
+            {
+              type: "checklist",
+              heading: "htmx と組み合わせる時の形",
+              cards: [
+                {
+                  title: "ページと断片",
+                  items: [
+                    "最初の GET はレイアウト込みのページ全体を返す",
+                    "htmx のリクエスト（<code>HX-Request: true</code> ヘッダー）には断片のコンポーネントだけを返す",
+                    "同じコンポーネントをページの中と断片の両方で使い回せる"
+                  ]
+                },
+                {
+                  title: "フレームワークと",
+                  items: [
+                    "Echo・Gin・chi などでも <code>Render(c.Request().Context(), c.Response())</code> で使える",
+                    "<code>templ.Handler</code> は状態コードやストリーミングのオプションも持つ",
+                    "CSS は Tailwind などと組み合わせることが多い"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; templ チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "templ 理解度クイズ",
+              questions: [
+                { q: "Q1. templ hello(name string) は何になる？", options: ["HTML ファイル", "func hello(name string) templ.Component という Go の関数", "JavaScript", "構造体"], ans: 1, exp: "templ generate で Go のコードになり、引数の型がコンパイル時に検査されます。" },
+                { q: "Q2. { name } に \"<script>\" を渡すと（実測）？", options: ["そのまま出力", "&lt;script&gt; にエスケープ", "エラー", "空文字"], ans: 1, exp: "生成コードで templ.EscapeString が呼ばれていました。" },
+                { q: "Q3. href={ url } に \"javascript:alert(1)\" を渡すと（実測）？", options: ["そのまま出力", "about:invalid#TemplFailedSanitizationURL", "エラー", "空の href"], ans: 1, exp: "危険なスキームは無害な値に置き換えられました。templ.SafeURL で包むと検査を飛ばします。" },
+                { q: "Q4. レイアウトに中身を差し込むのは？", options: ["{{template}}", "@layout(\"…\") { … } と { children... }", "include", "extends"], ans: 1, exp: "波括弧の中身が children として渡されます。" },
+                { q: "Q5. .templ を変えた後に必要なのは？", options: ["何もいらない", "templ generate", "go mod tidy", "サーバーの再インストール"], ans: 1, exp: "生成し直さないと古い *_templ.go が使われます。--watch で自動化できます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "templ チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード / コマンド（クリックでコピー）",
+              rows: [
+                ["導入", "", "go get github.com/a-h/templ"],
+                ["生成", "", "templ generate"],
+                ["監視して生成", "", "templ generate --watch"],
+                ["整形", "", "templ fmt ."],
+                ["定義", "", "templ hello(name string) { <p>Hello, { name }!</p> }"],
+                ["条件", "", "if u.Admin { <span>admin</span> }"],
+                ["繰り返し", "", "for _, u := range users { <li>{ u.Name }</li> }"],
+                ["呼び出し", "", "@hello(\"templ\")"],
+                ["中身を差し込む", "", "{ children... }"],
+                ["URL", "", "<a href={ templ.URL(u) }>…</a>"],
+                ["描画", "", "page(users).Render(r.Context(), w)"],
+                ["ハンドラー", "", "http.Handle(\"/\", templ.Handler(page(users)))"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
