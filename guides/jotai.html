@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jotai 実践ガイド</title>
+  <meta name="description" content="React の状態を atom という小さな単位で持つ Jotai を、依存の追跡と再描画の模型で確かめながら、派生 atom・非同期 atom・utils・v3 の変更点まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- Jotai の store を真似た小さな実装（依存の追跡と通知だけを再現する模型） ----
+    function runJotai(code) {
+      const logs = [];
+      let n = 0;
+      function atom(read, write) {
+        const a = { key: `atom${++n}`, toString() { return this.key; } };
+        if (typeof read === "function") { a.read = read; a.write = write; }
+        else { a.init = read; a.write = write || ((get, set, v) => set(a, typeof v === "function" ? v(get(a)) : v)); }
+        return a;
+      }
+      function createStore() {
+        const values = new Map();       // primitive atom の値
+        const cache = new Map();        // 派生 atom の直近の値
+        const deps = new Map();         // 派生 atom → 読んだ atom の集合
+        const listeners = new Map();    // atom → 購読者
+        const get = (a) => {
+          if ("init" in a) { if (!values.has(a)) values.set(a, a.init); return values.get(a); }
+          const used = new Set();
+          const v = a.read((b) => { used.add(b); return get(b); });
+          deps.set(a, used); cache.set(a, v);
+          return v;
+        };
+        const dependents = (x, out = new Set()) => { for (const [d, ds] of deps) if (ds.has(x) && !out.has(d)) { out.add(d); dependents(d, out); } return out; };
+        const notify = (x) => (listeners.get(x) || []).forEach((cb) => cb());
+        const setPrimitive = (b, next) => {
+          if (Object.is(get(b), next)) { logs.push(`  （同じ値なので通知なし）`); return; }
+          values.set(b, next);
+          notify(b);
+          for (const d of dependents(b)) { const before = cache.get(d); if (!Object.is(before, get(d))) notify(d); }
+        };
+        const store = {
+          get,
+          set: (a, ...args) => {
+            if (!a.write) throw new Error("読み取り専用の atom には書き込めません");
+            return a.write(get, (b, ...v) => ("init" in b && b === a ? setPrimitive(b, v[0]) : store.set(b, ...v)), ...args);
+          },
+          sub: (a, cb) => { get(a); if (!listeners.has(a)) listeners.set(a, new Set()); listeners.get(a).add(cb); return () => listeners.get(a).delete(cb); }
+        };
+        return store;
+      }
+      const fmt = (x) => (typeof x === "object" ? JSON.stringify(x) : String(x));
+      const con = { log: (...a) => logs.push(a.map(fmt).join(" ")) };
+      // コンポーネントの再描画を模した購読
+      const render = (store, name, a) => { const show = () => con.log(`  🖼 ${name} を再描画: ${fmt(store.get(a))}`); store.sub(a, show); con.log(`  🖼 ${name} を初回描画: ${fmt(store.get(a))}`); };
+      try { new Function("atom", "createStore", "render", "console", code)(atom, createStore, render, con); }
+      catch (e) { logs.push("エラー: " + e.message); }
+      return logs.join("\n") + "\n\n（Jotai の store を真似たページ内の模型。依存の追跡と通知だけを再現）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Jotai 実践ガイド",
+        badge: "Jotai 3",
+        storageKey: "tg_jotai_v1",
+        defaultTheme: "dark",
+        accent: "#e5e7eb",
+        accentWarm: "#6b7280",
+        sidebarNote: "React の状態を「atom（原子）」という小さな単位で持つ Jotai を、依存の追跡と再描画の模型で確かめながら学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="13" fill="#1f2937" stroke="#e5e7eb" stroke-width="1.6"/>
+          <circle cx="12" cy="14" r="2.4" fill="#e5e7eb"/><circle cx="20" cy="14" r="2.4" fill="#e5e7eb"/>
+          <path d="M11 21c2.5 2 7.5 2 10 0" stroke="#e5e7eb" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・他との違い",
+          titleHtml: "Jotai とは — 状態を atom という小さな部品に分ける",
+          leadHtml: "Jotai は React 向けの状態管理ライブラリで、状態を <strong>atom</strong> という小さな単位で定義し、<code>useAtom</code> で読み書きします。atom から別の atom を<strong>計算で作る（派生 atom）</strong>ことができ、<strong>実際に使っている atom が変わったコンポーネントだけ</strong>が再描画されます。<code>useState</code> をそのままグローバルにしたような感覚で使えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "状態の置き場所の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 3,
+              headers: ["項目", "useState + Context", "Zustand", "Jotai"],
+              rows: [
+                ["<strong>単位</strong>", "Context ごとの値", "1 つのストア（オブジェクト）", "atom（小さな値）を組み合わせる"],
+                ["<strong>再描画</strong>", "Context の値が変わると利用者全員", "セレクターで絞る", "使っている atom が変わった所だけ"],
+                ["<strong>派生値</strong>", "useMemo", "セレクター", "派生 atom（依存を自動追跡）"],
+                ["<strong>非同期</strong>", "自前", "アクションで", "async な atom + Suspense"],
+                ["<strong>向いている</strong>", "小さなアプリ", "まとまったストア", "細かく関係しあう状態"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Jotai の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "atom", title: "atom", sub: "状態の最小単位", detailTitle: "初期値を渡すだけ", badge: "どこでも定義", descHtml: "コンポーネントの外で定義します。atom 自体は「設定」で、値は store に入ります。", lang: "ts", code: `import { atom } from 'jotai';\n\nexport const countAtom = atom(0);\nexport const todosAtom = atom<Todo[]>([]);` },
+                { id: "derived", title: "派生 atom", sub: "get で読む", detailTitle: "他の atom から計算", badge: "依存は自動", descHtml: "読み取り関数の中で <code>get</code> した atom が変わると再計算されます。", lang: "ts", code: `const doubleAtom = atom((get) => get(countAtom) * 2);\nconst doneCountAtom = atom((get) => get(todosAtom).filter((t) => t.done).length);` },
+                { id: "hooks", title: "フック", sub: "useAtom など", detailTitle: "useState と同じ形", badge: "読む / 書く を分けられる", descHtml: "<code>useAtom</code> は <code>[値, 更新関数]</code>。読むだけなら <code>useAtomValue</code>、書くだけなら <code>useSetAtom</code>。", lang: "tsx", code: `const [count, setCount] = useAtom(countAtom);\nconst double = useAtomValue(doubleAtom);\nconst setTodos = useSetAtom(todosAtom);` },
+                { id: "write", title: "書き込み atom", sub: "アクション", detailTitle: "更新処理を atom に", badge: "ロジックを外に", descHtml: "第 2 引数の書き込み関数で、複数の atom をまとめて更新できます。", lang: "ts", code: `const addTodoAtom = atom(null, (get, set, text: string) => {\n  set(todosAtom, [...get(todosAtom), { text, done: false }]);\n});` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install jotai" },
+                { id: "import", label: "import", cmd: "import { atom, useAtom, useAtomValue, useSetAtom } from 'jotai';" },
+                { id: "utils", label: "utils", cmd: "import { atomWithStorage, unwrap } from 'jotai/utils';" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "atom と再描画",
+          titleHtml: "atom・派生 atom・再描画される範囲",
+          leadHtml: "下の模型では <code>render(store, 名前, atom)</code> がコンポーネントの代わりで、その atom の値が変わると「再描画」と表示します。どの更新でどの部品が描き直されるか確かめましょう。（React のフックは内部でこの store の <code>get</code> / <code>set</code> / <code>sub</code> を使っています）",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "atoms.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "derived",
+                  label: "派生 atom",
+                  code: `const priceAtom = atom(1000);
+    const qtyAtom = atom(1);
+    const totalAtom = atom((get) => get(priceAtom) * get(qtyAtom));
+    const nameAtom = atom("りんご");
+
+    const store = createStore();
+    render(store, "合計", totalAtom);
+    render(store, "商品名", nameAtom);
+
+    console.log("\\n▶ 数量を 3 に");
+    store.set(qtyAtom, 3);          // 合計だけ再描画、商品名は描き直されない
+
+    console.log("\\n▶ 名前を変更");
+    store.set(nameAtom, "みかん");
+
+    console.log("\\n▶ 数量を同じ 3 に");
+    store.set(qtyAtom, 3);`
+                },
+                {
+                  id: "write",
+                  label: "書き込み atom",
+                  code: `const todosAtom = atom([]);
+    const leftAtom = atom((get) => get(todosAtom).filter((t) => !t.done).length);
+
+    // 書き込み専用の atom（アクション）
+    const addTodoAtom = atom(null, (get, set, text) => {
+      set(todosAtom, [...get(todosAtom), { text, done: false }]);
+    });
+    const toggleAtom = atom(null, (get, set, i) => {
+      set(todosAtom, get(todosAtom).map((t, j) => (j === i ? { ...t, done: !t.done } : t)));
+    });
+
+    const store = createStore();
+    render(store, "残り件数", leftAtom);
+
+    console.log("\\n▶ 2 件追加");
+    store.set(addTodoAtom, "牛乳");
+    store.set(addTodoAtom, "卵");
+    console.log("\\n▶ 1 件目を完了");
+    store.set(toggleAtom, 0);
+    console.log("\\ntodos:", store.get(todosAtom));`
+                }
+              ],
+              run: (code) => runJotai(code)
+            }
+          ]
+        },
+
+        {
+          navTitle: "React で使う",
+          titleHtml: "React での書き方",
+          leadHtml: "Provider なしで使うと、アプリ全体で 1 つの既定 store が使われます。テストやサーバー描画でリクエストごとに状態を分けたい時は <code>&lt;Provider&gt;</code> で囲みます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "useState から Jotai へ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "useState + props",
+              rightTitle: "Jotai",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "share", label: "離れた部品で共有", summary: "props のバケツリレーをやめる",
+                  left: [
+                    { t: "function App() {", d: "" },
+                    { t: "  const [count, setCount] = useState(0);", d: "del" },
+                    { t: "  return <Layout count={count} setCount={setCount} />;", d: "del" },
+                    { t: "}", d: "" },
+                    { t: "// Layout → Header → Counter と props を渡し続ける", d: "del" }
+                  ],
+                  right: [
+                    { t: "const countAtom = atom(0);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "function Counter() {", d: "" },
+                    { t: "  const [count, setCount] = useAtom(countAtom);", d: "add" },
+                    { t: "  return <button onClick={() => setCount((c) => c + 1)}>{count}</button>;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "function Badge() {", d: "" },
+                    { t: "  const count = useAtomValue(countAtom);   // どこからでも読める", d: "add" },
+                    { t: "  return <span>{count}</span>;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "split", label: "読む / 書くを分ける", summary: "無駄な再描画を避ける",
+                  left: [
+                    { t: "function AddButton() {", d: "" },
+                    { t: "  const [, setTodos] = useAtom(todosAtom);   // 値が変わるたび再描画される", d: "del" },
+                    { t: "  return <button onClick={() => setTodos((t) => [...t, newTodo()])}>追加</button>;", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "function AddButton() {", d: "" },
+                    { t: "  const addTodo = useSetAtom(addTodoAtom);   // 値を読まないので再描画されない", d: "add" },
+                    { t: "  return <button onClick={() => addTodo('新しいタスク')}>追加</button>;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "provider", label: "Provider と store", summary: "状態の範囲を分ける",
+                  left: [
+                    { t: "// 既定: アプリ全体で 1 つの store", d: "" },
+                    { t: "<App />", d: "" }
+                  ],
+                  right: [
+                    { t: "import { Provider, createStore } from 'jotai';", d: "add" },
+                    { t: "const myStore = createStore();", d: "add" },
+                    { t: "", d: "" },
+                    { t: "<Provider store={myStore}>   {/* この中だけの状態 */}", d: "add" },
+                    { t: "  <App />", d: "" },
+                    { t: "</Provider>", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// React の外からも読み書き: myStore.get(countAtom) / myStore.set(countAtom, 1)", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "非同期と utils",
+          titleHtml: "非同期 atom と便利な utils",
+          leadHtml: "読み取り関数を <code>async</code> にすると、値が Promise の atom になり、<code>useAtomValue</code> は <strong>Suspense</strong> で待ちます。Suspense を使わずに「読み込み中」の値を出したい時は <code>unwrap</code>、localStorage と同期したい時は <code>atomWithStorage</code> を使います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使うパターン",
+              tag: { text: "例", kind: "" },
+              leftTitle: "atom の定義",
+              rightTitle: "コンポーネント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "async", label: "非同期 atom", summary: "Suspense で待つ",
+                  left: [
+                    { t: "const userIdAtom = atom(1);", d: "" },
+                    { t: "const userAtom = atom(async (get) => {", d: "add" },
+                    { t: "  const res = await fetch(`/api/users/${get(userIdAtom)}`);", d: "add" },
+                    { t: "  return res.json();", d: "add" },
+                    { t: "});", d: "add" }
+                  ],
+                  right: [
+                    { t: "function Profile() {", d: "" },
+                    { t: "  const user = useAtomValue(userAtom);   // 届くまで suspend", d: "add" },
+                    { t: "  return <p>{user.name}</p>;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "", d: "" },
+                    { t: "<Suspense fallback={<p>読み込み中…</p>}><Profile /></Suspense>", d: "add" },
+                    { t: "// userIdAtom を変えると自動で再取得", d: "" }
+                  ]
+                },
+                {
+                  id: "unwrap", label: "unwrap", summary: "Suspense なしで",
+                  left: [
+                    { t: "import { unwrap } from 'jotai/utils';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// 待っている間は undefined（第 2 引数で前の値などを返せる）", d: "" },
+                    { t: "const userOrUndefinedAtom = unwrap(userAtom);", d: "add" },
+                    { t: "const userKeepPrevAtom = unwrap(userAtom, (prev) => prev);", d: "add" }
+                  ],
+                  right: [
+                    { t: "function Profile() {", d: "" },
+                    { t: "  const user = useAtomValue(userOrUndefinedAtom);", d: "add" },
+                    { t: "  if (!user) return <p>読み込み中…</p>;", d: "add" },
+                    { t: "  return <p>{user.name}</p>;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "storage", label: "atomWithStorage", summary: "localStorage と同期",
+                  left: [
+                    { t: "import { atomWithStorage } from 'jotai/utils';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "export const themeAtom = atomWithStorage<'light' | 'dark'>('theme', 'light');", d: "add" }
+                  ],
+                  right: [
+                    { t: "function ThemeToggle() {", d: "" },
+                    { t: "  const [theme, setTheme] = useAtom(themeAtom);   // 再読み込みしても残る", d: "add" },
+                    { t: "  return <button onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme}</button>;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "family", label: "atomFamily", summary: "v3 では別パッケージ",
+                  left: [
+                    { t: "import { atomFamily } from 'jotai/utils';   // v2", d: "del" },
+                    { t: "import { atomFamily } from 'jotai-family';  // v3: npm install jotai-family", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const todoAtomFamily = atomFamily((id: number) => atom({ id, done: false }));", d: "" }
+                  ],
+                  right: [
+                    { t: "function TodoItem({ id }: { id: number }) {", d: "" },
+                    { t: "  const [todo, setTodo] = useAtom(todoAtomFamily(id));   // 引数ごとに 1 つの atom", d: "add" },
+                    { t: "  ...", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "v3 への移行",
+          titleHtml: "Jotai v3 — 何が変わったか",
+          leadHtml: "v3（2026 年 9 月）は「パッケージの近代化」が中心で、<code>useAtom</code>・<code>useAtomValue</code>・<code>useSetAtom</code> の使い方は同じです。v2 で非推奨の警告が出ていなければ、そのまま動く場合がほとんどです。",
+          blocks: [
+            {
+              type: "checklist",
+              heading: "v3 の主な変更",
+              cards: [
+                {
+                  title: "動作環境とパッケージ",
+                  items: [
+                    "React 18 以上・TypeScript 5.5 以上・Node.js 22.12 以上",
+                    "ESM のみ（CJS / UMD の配布を終了）",
+                    "公開されたエントリー（<code>jotai</code>・<code>jotai/utils</code> など）以外からの import は不可",
+                    "React 19 では <code>useAtomValue</code> が内部で <code>use()</code> を使う"
+                  ]
+                },
+                {
+                  title: "削除・移動したもの",
+                  items: [
+                    "<code>atomFamily</code> → <code>jotai-family</code> パッケージへ",
+                    "<code>loadable</code> → 削除（<code>unwrap</code> で代用）",
+                    "<code>useReducerAtom</code>・<code>freezeAtomCreator</code> → 削除（レシピで代用 / <code>freezeAtom</code>）",
+                    "<code>jotai/babel</code> → <code>jotai-babel</code>、read の <code>setSelf</code> と フックの <code>delay</code> オプションは削除"
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "移行の早見表",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["v2", "v3"],
+              rows: [
+                ["<code>import { atomFamily } from 'jotai/utils'</code>", "<code>import { atomFamily } from 'jotai-family'</code>"],
+                ["<code>loadable(asyncAtom)</code>", "<code>unwrap(asyncAtom)</code>（または移行ガイドの自作 loadable）"],
+                ["<code>useAtomValue(a, { delay: 100 })</code>", "store.sub を使う自作フック"],
+                ["<code>atom(async (get, { setSelf }) =&gt; …)</code>", "<code>onMount</code> や jotai-effect で代替"],
+                ["<code>'jotai/babel/plugin-react-refresh'</code>", "<code>'jotai-babel/plugin-react-refresh'</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Jotai 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Jotai 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 派生 atom <code>atom((get) =&gt; get(a) * 2)</code> が再計算されるのは？",
+                  options: ["毎回の描画", "a が変わった時", "1 秒ごと", "手動で refresh した時だけ"],
+                  ans: 1,
+                  exp: "読み取り関数で get した atom が依存として追跡され、それが変わると再計算されます。"
+                },
+                {
+                  q: "Q2. 値を読まずに更新だけしたい部品で使うと再描画を避けられるのは？",
+                  options: ["useAtom", "useAtomValue", "useSetAtom", "useState"],
+                  ans: 2,
+                  exp: "useSetAtom は値を購読しないので、値が変わっても再描画されません。"
+                },
+                {
+                  q: "Q3. Provider を使わない時の状態は？",
+                  options: ["保存されない", "既定の store 1 つに入る", "localStorage に入る", "エラーになる"],
+                  ans: 1,
+                  exp: "Provider なしだとアプリ全体で既定の store が使われます。"
+                },
+                {
+                  q: "Q4. async な atom を useAtomValue で読むと、値が届くまでは？",
+                  options: ["undefined が返る", "Suspense で待つ（suspend する）", "エラーになる", "0 が返る"],
+                  ans: 1,
+                  exp: "Suspense を使いたくない時は unwrap で「待っている間の値」を決めます。"
+                },
+                {
+                  q: "Q5. Jotai v3 で atomFamily はどこから import する？",
+                  options: ["jotai", "jotai/utils", "jotai-family", "削除されて使えない"],
+                  ans: 2,
+                  exp: "v3 で jotai/utils から別パッケージ jotai-family に移りました。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Jotai 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install jotai"],
+                ["atom を作る", "-", "const countAtom = atom(0)"],
+                ["派生 atom", "読み取り専用", "atom((get) => get(countAtom) * 2)"],
+                ["書き込み atom", "アクション", "atom(null, (get, set, v) => set(a, v))"],
+                ["読み書き", "-", "const [v, setV] = useAtom(a)"],
+                ["読むだけ", "-", "const v = useAtomValue(a)"],
+                ["書くだけ", "-", "const setV = useSetAtom(a)"],
+                ["前の値から更新", "-", "setV((prev) => prev + 1)"],
+                ["非同期", "Suspense", "atom(async (get) => fetchUser(get(idAtom)))"],
+                ["Suspense なし", "utils", "unwrap(asyncAtom)"],
+                ["localStorage", "utils", "atomWithStorage('key', initial)"],
+                ["範囲を分ける", "-", "<Provider store={createStore()}>"],
+                ["React の外から", "-", "store.get(a) / store.set(a, v) / store.sub(a, cb)"],
+                ["引数ごとの atom", "v3", "import { atomFamily } from 'jotai-family'"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
