@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>全文検索の仕組み（転置インデックス・n-gram・BM25・ベクトル検索）</title>
+  <meta name="description" content="転置インデックス・日本語のトークナイズ・BM25 の順位付け・フレーズ検索・ベクトル検索を、動くコードと SQLite FTS5 の実出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "全文検索の仕組み 実践ガイド",
+    badge: "Computer · Search",
+    storageKey: "tg_hw_search_v1",
+    defaultTheme: "dark",
+    accent: "#a3e635",
+    accentWarm: "#22d3ee",
+    sidebarNote: "転置インデックス・n-gram・BM25・フレーズ検索・ベクトル検索はページ内の JavaScript で実際に計算します。SQLite FTS5 の出力は実出力です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gse)"/>
+      <circle cx="14" cy="14" r="6" stroke="#0b0d12" stroke-width="2.6"/>
+      <path d="M18.5 18.5L24 24" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+      <defs><linearGradient id="gse" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a3e635"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "転置インデックス",
+      titleHtml: "LIKE の限界と転置インデックス",
+      leadHtml: "<code>WHERE body LIKE '%runtime%'</code> は、全部の行の全文字を端から調べるので、データが増えるとどんどん遅くなり、関連度の順にも並びません。全文検索エンジンは、本の巻末の索引と同じ <strong>転置インデックス</strong>（単語 → その単語を含む文書の一覧）を作っておき、単語から文書を直接引きます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "転置インデックスを作って検索する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "inverted-index.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "index",
+              label: "作る・引く・AND 検索",
+              code: `const docs = [
+  "Bun is a fast JavaScript runtime",
+  "Node.js is a JavaScript runtime built on V8",
+  "Deno is a secure runtime for JavaScript and TypeScript",
+  "Rust is a fast systems language",
+];
+const tokenize = (s) => s.toLowerCase().match(/[a-z0-9.]+/g);
+
+// 転置インデックス: 単語 → 文書番号の一覧（ポスティングリスト）
+const index = new Map();
+docs.forEach((text, id) => {
+  for (const term of new Set(tokenize(text))) {
+    if (!index.has(term)) index.set(term, []);
+    index.get(term).push(id);
+  }
+});
+for (const term of ["runtime", "fast", "javascript", "typescript"]) console.log(\`\${term.padEnd(10)} → [\${index.get(term)}]\`);
+
+// AND 検索 = ポスティングリストの共通部分
+function search(query) {
+  const lists = tokenize(query).map((t) => index.get(t) || []);
+  return lists.reduce((acc, list) => acc.filter((id) => list.includes(id)));
+}
+console.log("\\n'fast javascript' →", search("fast javascript").map((id) => docs[id]));
+console.log(\`\\n索引の単語数: \${index.size}。LIKE と違い、文書が何万あっても単語を 1 回引くだけ\`);`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "LIKE と全文検索",
+          tag: { text: "比較", kind: "diff" },
+          highlightCol: 2,
+          headers: ["項目", "LIKE '%語%'", "全文検索（転置インデックス）"],
+          rows: [
+            ["<strong>速さ</strong>", "全件を走査（前方が % だと通常の索引も使えない）", "単語から直接引く"],
+            ["<strong>並び順</strong>", "無し", "関連度のスコア順（BM25 など）"],
+            ["<strong>表記ゆれ</strong>", "完全一致の部分文字列だけ", "大文字小文字・語形変化・同義語を正規化できる"],
+            ["<strong>日本語</strong>", "そのまま使える", "単語の区切り方（n-gram・形態素解析）の設計が必要"],
+            ["<strong>代表的な実装</strong>", "—", "Elasticsearch / OpenSearch, Meilisearch, PostgreSQL の全文検索, SQLite FTS5"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "トークナイズ",
+      titleHtml: "トークナイズ — 日本語には空白が無い",
+      leadHtml: "索引を作る前に、文章を単語（<strong>トークン</strong>）に分けます。英語は空白で分けて小文字にし、<code>running → run</code> のように語幹にそろえる（ステミング）のが基本です。日本語は単語の間に空白が無いので、① 機械的に 2 文字・3 文字ずつ切る <strong>n-gram</strong>、② 辞書を使って単語に分ける <strong>形態素解析</strong>（MeCab、Elasticsearch の kuromoji など）のどちらかを使います。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "n-gram と取りこぼし・誤ヒット",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "ngram.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "bigram",
+              label: "2-gram で「京都」を探す",
+              code: `const docs = ["東京都に住んでいる", "京都の大学に通う", "東京タワーを見た"];
+const ngrams = (s, n) => Array.from({ length: Math.max(0, s.length - n + 1) }, (_, i) => s.slice(i, i + n));
+
+const N = 2;   // 3 にすると？（SQLite FTS5 の trigram は 3）
+const index = new Map();
+docs.forEach((d, id) => ngrams(d, N).forEach((g) => { if (!index.has(g)) index.set(g, new Set()); index.get(g).add(id); }));
+console.log(\`「東京都に住んでいる」の \${N}-gram:\`, ngrams(docs[0], N).join(" / "));
+
+function search(q) {
+  const grams = ngrams(q, N);
+  if (!grams.length) return \`「\${q}」は \${N} 文字未満なので索引で引けない\`;
+  const hits = docs.filter((_, id) => grams.every((g) => index.get(g)?.has(id)));
+  return \`「\${q}」→ \${hits.join(" ／ ") || "該当なし"}\`;
+}
+console.log(search("京都"));
+console.log(search("東京"));
+console.log(search("大学"));
+console.log("\\n「京都」で「東京都」も当たる（誤ヒット）のが n-gram の弱点。形態素解析なら「東京都」は 1 語になる");
+console.log("逆に形態素解析は辞書に無い新語で取りこぼすことがあるので、両方を組み合わせることも多い");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "BM25 でスコアを付ける",
+      titleHtml: "関連度のスコア — TF-IDF と BM25",
+      leadHtml: "ヒットした文書を「関連が強い順」に並べるため、スコアを計算します。考え方は 3 つ。① 検索語が <strong>たくさん出てくる</strong>文書ほど高い（TF）、② <strong>どの文書にも出てくるありふれた語</strong>は価値が低い（IDF）、③ <strong>長い文書</strong>はたまたま語を含みやすいので割り引く。これをまとめた <strong>BM25</strong> は、Elasticsearch / Lucene・SQLite FTS5 などの標準のスコアです（Lucene の既定は k1=1.2、b=0.75）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "BM25 を計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "bm25.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "bm25",
+              label: "スコアと順位",
+              code: `const docs = [
+  "Bun is a fast JavaScript runtime with a built-in bundler and test runner",
+  "Node.js is a JavaScript runtime built on the V8 engine",
+  "Deno is a secure runtime for JavaScript and TypeScript",
+  "Rust is a fast systems programming language",
+  "A runtime runtime runtime: the word repeated many times",
+];
+const k1 = 1.2, b = 0.75;          // Lucene の既定値
+const tok = (s) => s.toLowerCase().match(/[a-z0-9.]+/g);
+const D = docs.map(tok);
+const avgdl = D.reduce((s, d) => s + d.length, 0) / D.length;
+const N = D.length;
+
+function idf(term) {
+  const n = D.filter((d) => d.includes(term)).length;          // その語を含む文書の数
+  return Math.log((N - n + 0.5) / (n + 0.5) + 1);               // Lucene 式の IDF（常に正）
+}
+function bm25(query, d) {
+  return tok(query).reduce((score, term) => {
+    const f = d.filter((w) => w === term).length;                 // 文書内の出現回数
+    return score + idf(term) * (f * (k1 + 1)) / (f + k1 * (1 - b + b * d.length / avgdl));
+  }, 0);
+}
+const query = "fast runtime";
+console.log(\`IDF: fast=\${idf("fast").toFixed(3)}  runtime=\${idf("runtime").toFixed(3)}  is=\${idf("is").toFixed(3)}\`);
+console.log(\`\\n「\${query}」の順位:\`);
+D.map((d, i) => ({ i, s: bm25(query, d) }))
+  .filter((x) => x.s > 0)
+  .sort((a, b2) => b2.s - a.s)
+  .forEach(({ i, s }) => console.log(\`  \${s.toFixed(3)}  \${docs[i]}\`));
+console.log("\\nBun は 2 語とも含むが本文が長いので割り引かれ、短い Rust とほぼ同点。runtime は 5 文書中 4 つに出るので IDF が小さい");
+console.log("同じ語を 3 回並べた文書は、回数ほどはスコアが伸びない（k1 による頭打ち）。k1・b を変えて試そう");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "フレーズ検索",
+      titleHtml: "フレーズ検索 — 位置も覚えておく",
+      leadHtml: "「javascript runtime」という並びで含む文書だけを探すには、どの文書に出てくるかだけでなく <strong>何番目の位置に出てくるか</strong>も索引に持たせます（<strong>位置付きポスティング</strong>）。各語の位置を比べて「1 つ目の語の位置 + 1 = 2 つ目の語の位置」になる文書を探します。ハイライト表示やスニペットもこの位置情報を使います。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "位置付きポスティングでフレーズを探す",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "phrase.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "phrase",
+              label: "\"javascript runtime\"",
+              code: `const docs = [
+  "Bun is a fast JavaScript runtime",
+  "a runtime for JavaScript",
+  "Node.js is a JavaScript runtime built on V8",
+];
+const tok = (s) => s.toLowerCase().match(/[a-z0-9.]+/g);
+
+// 単語 → { 文書番号 → [位置, …] }
+const index = new Map();
+docs.forEach((text, id) => tok(text).forEach((term, pos) => {
+  if (!index.has(term)) index.set(term, new Map());
+  const p = index.get(term);
+  if (!p.has(id)) p.set(id, []);
+  p.get(id).push(pos);
+}));
+console.log("javascript →", JSON.stringify([...index.get("javascript")]));
+console.log("runtime    →", JSON.stringify([...index.get("runtime")]));
+
+function phrase(q) {
+  const terms = tok(q);
+  const first = index.get(terms[0]) || new Map();
+  const hits = [];
+  for (const [id, positions] of first) {
+    if (positions.some((p) => terms.every((t, k) => index.get(t)?.get(id)?.includes(p + k)))) hits.push(id);
+  }
+  return hits;
+}
+console.log('\\n"javascript runtime" →', phrase("javascript runtime").map((id) => docs[id]));
+console.log("2 つ目の文書は両方の語を含むが、並びが違うので当たらない");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ベクトル検索",
+      titleHtml: "ベクトル検索 — 言葉が違っても意味が近ければ当たる",
+      leadHtml: "キーワード検索は「同じ語」が無いと当たりません。<strong>ベクトル検索</strong>は、機械学習のモデル（埋め込みモデル）で文章を数百〜数千次元の <strong>ベクトル</strong>に変え、<strong>向きが近い（コサイン類似度が高い）</strong>文書を探します。「車 買い替え」で「自動車の乗り換え」が当たるような、意味での検索ができます。データが多いと全件と比べるのは重いので、<strong>近似最近傍探索（ANN、HNSW など）</strong>で速く探します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "コサイン類似度で探す（説明用の 4 次元ベクトル）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "vector-search.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cosine",
+              label: "意味の近さ",
+              code: `// 本物の埋め込みは数百次元。ここでは軸を [乗り物, お金, 食べ物, 技術] と決めた手作りの 4 次元
+const docs = {
+  "自動車の乗り換えガイド":     [0.9, 0.6, 0.0, 0.1],
+  "中古車ローンの金利比較":     [0.7, 0.9, 0.0, 0.0],
+  "電車の乗り換え案内アプリ":   [0.8, 0.0, 0.0, 0.6],
+  "おいしいラーメン屋":         [0.0, 0.1, 0.9, 0.0],
+  "Rust で作る高速 Web サーバー": [0.0, 0.0, 0.0, 1.0],
+};
+const query = { text: "車 買い替え 費用", vec: [0.85, 0.7, 0.0, 0.0] };
+
+const dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
+const norm = (a) => Math.sqrt(dot(a, a));
+const cosine = (a, b) => dot(a, b) / (norm(a) * norm(b));
+
+console.log(\`「\${query.text}」に近い順:\`);
+Object.entries(docs)
+  .map(([title, v]) => [title, cosine(query.vec, v)])
+  .sort((a, b) => b[1] - a[1])
+  .forEach(([title, s]) => console.log(\`  \${s.toFixed(3)}  \${title}\`));
+console.log("\\n「車」「買い替え」という語は 1 つも一致していないのに、意味の近い順に並ぶ");
+console.log("実際はキーワード検索（BM25）とベクトル検索の結果を混ぜる「ハイブリッド検索」もよく使われる");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "キーワード検索とベクトル検索",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "キーワード検索（BM25）", "ベクトル検索"],
+          rows: [
+            ["<strong>得意</strong>", "型番・固有名詞・完全一致", "言い換え・質問文・多言語"],
+            ["<strong>苦手</strong>", "表記ゆれ・同義語", "型番のような正確な一致・なぜ当たったかの説明"],
+            ["<strong>索引</strong>", "転置インデックス", "ベクトルの索引（HNSW・IVF など）"],
+            ["<strong>実装の例</strong>", "Elasticsearch, SQLite FTS5, PostgreSQL の tsvector", "pgvector, Elasticsearch / OpenSearch の kNN, 専用のベクトル DB"],
+            ["<strong>使いどころ</strong>", "サイト内検索・ログ検索", "RAG（LLM に渡す資料の検索）・推薦"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "SQLite FTS5 で試す",
+      titleHtml: "SQLite FTS5 で全文検索を試す",
+      leadHtml: "SQLite の拡張 <strong>FTS5</strong> を使うと、1 ファイルの DB で転置インデックス・BM25 の順位付け・フレーズ検索・ハイライトまで使えます。下は macOS 標準の <code>/usr/bin/sqlite3</code>（3.51）で実際に実行した出力です。日本語の扱いの違い（既定のトークナイザと <code>trigram</code>）にも注目してください。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "fts-lab",
+          runtimeLabel: "sqlite3 3.51（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "sqlite3 fts.db \"SELECT title FROM docs WHERE docs MATCH 'runtime' ORDER BY rank;\"",
+          welcomeButtonLabel: "▶ runtime で検索",
+          initialFiles: {
+            "setup.sql": "CREATE VIRTUAL TABLE docs USING fts5(title, body);\nINSERT INTO docs VALUES\n ('Bun', 'Bun is a fast JavaScript runtime with a built-in bundler and test runner'),\n ('Node.js', 'Node.js is a JavaScript runtime built on the V8 engine'),\n ('Deno', 'Deno is a secure runtime for JavaScript and TypeScript'),\n ('Rust', 'Rust is a fast systems programming language');\n\nCREATE VIRTUAL TABLE ja USING fts5(body, tokenize='trigram');\nINSERT INTO ja VALUES ('東京都に住んでいる'), ('京都の大学に通う'), ('東京タワーを見た');\n\nCREATE VIRTUAL TABLE ja2 USING fts5(body);   -- 既定の unicode61 トークナイザ\nINSERT INTO ja2 VALUES ('東京都に住んでいる'), ('京都の大学に通う');\n"
+          },
+          commands: [
+            {
+              cmd: "sqlite3 fts.db \"SELECT title FROM docs WHERE docs MATCH 'runtime' ORDER BY rank;\"", step: "STEP 1", stepLabel: "MATCH", desc: "BM25 の順位（rank）で並べる",
+              output: ["Deno", "Node.js", "Bun", `<span class="tok-com"># 3 件とも runtime を 1 回含む。本文が短い順に上位（BM25 の長さの補正）</span>`]
+            },
+            {
+              cmd: "sqlite3 fts.db \"SELECT title FROM docs WHERE docs MATCH '\\\"javascript runtime\\\"';\"", step: "STEP 2", stepLabel: "フレーズ", desc: "語の並びまで一致するもの",
+              output: ["Bun", "Node.js", `<span class="tok-com"># Deno は「runtime for JavaScript」で並びが違う</span>`]
+            },
+            {
+              cmd: "sqlite3 fts.db \"SELECT highlight(docs, 1, '[', ']') FROM docs WHERE docs MATCH 'secure';\"", step: "STEP 3", stepLabel: "ハイライト", desc: "一致した語を印で囲む",
+              output: ["Deno is a [secure] runtime for JavaScript and TypeScript"]
+            },
+            {
+              cmd: "sqlite3 fts.db \"SELECT title FROM docs WHERE docs MATCH 'type*';\"", desc: "前方一致（type で始まる語）",
+              output: ["Deno"]
+            },
+            {
+              cmd: "sqlite3 fts.db \"SELECT count(*) FROM ja2 WHERE ja2 MATCH '京都';\"", desc: "既定のトークナイザで日本語を検索",
+              output: ["0", `<span class="tok-com"># 空白の無い日本語は文全体が 1 トークンになり、部分では当たらない（文全体なら 1 件）</span>`]
+            },
+            {
+              cmd: "sqlite3 fts.db \"SELECT body FROM ja WHERE ja MATCH '京都の';\"", desc: "trigram トークナイザで 3 文字の検索",
+              output: ["京都の大学に通う"]
+            },
+            {
+              cmd: "sqlite3 fts.db \"SELECT count(*) FROM ja WHERE ja MATCH '京都';\"", desc: "trigram で 2 文字の検索",
+              output: ["0", `<span class="tok-com"># trigram は 3 文字未満の語を MATCH で引けない（同じ表に LIKE '%京都%' と書けば「東京都…」「京都の…」の 2 件が返る）</span>`]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "転置インデックス・トークナイズ・BM25・ベクトル検索の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "全文検索 理解度クイズ",
+          questions: [
+            { q: "Q1. 転置インデックスが持っているのは？", options: ["文書 → 含まれる単語", "単語 → その単語を含む文書の一覧", "文書の要約", "単語の意味"], ans: 1, exp: "本の巻末の索引と同じで、単語から文書（と位置）を直接引けます。" },
+            { q: "Q2. 2-gram の索引で「京都」を検索すると「東京都」も当たる理由は？", options: ["バグ", "「東京都」の 2-gram に「京都」が含まれるから", "形態素解析をしているから", "BM25 のせい"], ans: 1, exp: "東京・京都 と機械的に切るので部分一致します。形態素解析なら東京都を 1 語として扱えます。" },
+            { q: "Q3. BM25 で「the」「is」のようなありふれた語のスコアが低い理由は？", options: ["短いから", "多くの文書に出てくるので IDF が小さい", "英語だから", "大文字が無いから"], ans: 1, exp: "IDF（逆文書頻度）は、その語を含む文書が多いほど小さくなります。" },
+            { q: "Q4. フレーズ検索に必要な追加の情報は？", options: ["文書の作成日", "各単語が文書の何番目に出てくるか（位置）", "文書のサイズ", "単語の品詞"], ans: 1, exp: "位置付きポスティングで、語が連続しているかを確かめます。" },
+            { q: "Q5. ベクトル検索が得意なのは？", options: ["型番の完全一致", "言い換えや意味の近い文書を探すこと", "正規表現", "件数を数えること"], ans: 1, exp: "埋め込みベクトルの向きの近さで比べるので、同じ語が無くても意味が近ければ当たります。" },
+            { q: "Q6. LIKE '%語%' が大きな表で遅い理由は？", options: ["文字コードの変換", "全行の全文字を調べる必要があり、通常の索引も使えないから", "ロックを取るから", "結果を並べ替えるから"], ans: 1, exp: "前方が % だと B 木の索引の並び順が使えず、全件走査になります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "SQL & 用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "SQL / 用語（クリックでコピー）",
+          rows: [
+            ["全文検索の表を作る", "SQLite", "CREATE VIRTUAL TABLE docs USING fts5(title, body);"],
+            ["日本語向け（3 文字単位）", "SQLite 3.34+", "CREATE VIRTUAL TABLE ja USING fts5(body, tokenize='trigram');"],
+            ["関連度順に検索", "SQLite", "SELECT * FROM docs WHERE docs MATCH 'runtime' ORDER BY rank;"],
+            ["全文検索", "PostgreSQL", "SELECT * FROM docs WHERE to_tsvector('english', body) @@ to_tsquery('runtime');"],
+            ["ベクトルの近い順", "PostgreSQL + pgvector", "SELECT * FROM items ORDER BY embedding <=> '[0.1,0.2,0.3]' LIMIT 5;"],
+            ["単語 → 文書の索引", "", "転置インデックス"],
+            ["機械的に n 文字ずつ切る", "日本語向け", "n-gram"],
+            ["辞書で単語に分ける", "MeCab・kuromoji", "形態素解析"],
+            ["標準的なスコア", "Lucene・FTS5", "BM25"],
+            ["意味の近さ", "ベクトル同士", "コサイン類似度"],
+            ["速い近似の探索", "ベクトル索引", "HNSW"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
