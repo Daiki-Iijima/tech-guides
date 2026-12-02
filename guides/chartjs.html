@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chart.js 実践ガイド</title>
+  <meta name="description" content="設定オブジェクトを渡すだけでグラフが描ける Chart.js を、type / data / options の切り替えとデータ変換・更新・軽量化まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- 設定オブジェクトから簡易 SVG プレビューを描く（Chart.js 本体ではない） ----
+    function previewChart(type, labels, datasets, opts) {
+      const W = 320, H = 170, L = 30, B = 22, T = 10, R = 10;
+      const colors = ["#36a2eb", "#ff6384", "#4bc0c0", "#ff9f40", "#9966ff"];
+      const pw = W - L - R, ph = H - T - B;
+      if (type === "doughnut" || type === "pie") {
+        const vals = datasets[0].data, sum = vals.reduce((a, b) => a + b, 0);
+        let a0 = -Math.PI / 2;
+        const cx = W / 2, cy = H / 2, r = 70, ir = type === "doughnut" ? 38 : 0;
+        const parts = vals.map((v, i) => {
+          const a1 = a0 + (v / sum) * Math.PI * 2;
+          const big = a1 - a0 > Math.PI ? 1 : 0;
+          const p = (rad, a) => `${(cx + rad * Math.cos(a)).toFixed(1)},${(cy + rad * Math.sin(a)).toFixed(1)}`;
+          const d = ir ? `M${p(r, a0)}A${r},${r} 0 ${big} 1 ${p(r, a1)}L${p(ir, a1)}A${ir},${ir} 0 ${big} 0 ${p(ir, a0)}Z` : `M${cx},${cy}L${p(r, a0)}A${r},${r} 0 ${big} 1 ${p(r, a1)}Z`;
+          a0 = a1;
+          return `<path d="${d}" fill="${colors[i % colors.length]}" stroke="#0b0d12" stroke-width="1"/>`;
+        });
+        return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${parts.join("")}</svg>`;
+      }
+      const stacked = opts.stacked;
+      const horizontal = opts.horizontal && type === "bar";
+      const n = labels.length;
+      const maxV = stacked ? Math.max(...labels.map((_, i) => datasets.reduce((s, d) => s + d.data[i], 0))) : Math.max(...datasets.flatMap((d) => d.data));
+      const top = Math.ceil(maxV / 10) * 10 || 10;
+      const els = [];
+      els.push(`<line x1="${L}" y1="${T + ph}" x2="${L + pw}" y2="${T + ph}" stroke="currentColor" opacity=".3"/><line x1="${L}" y1="${T}" x2="${L}" y2="${T + ph}" stroke="currentColor" opacity=".3"/>`);
+      if (type === "bar") {
+        const slot = (horizontal ? ph : pw) / n;
+        const groupW = slot * 0.7;
+        labels.forEach((lab, i) => {
+          let acc = 0;
+          datasets.forEach((ds, j) => {
+            const v = ds.data[i];
+            const len = (v / top) * (horizontal ? pw : ph);
+            const w = stacked ? groupW : groupW / datasets.length;
+            const off = slot * i + (slot - groupW) / 2 + (stacked ? 0 : w * j);
+            const start = (acc / top) * (horizontal ? pw : ph);
+            if (horizontal) els.push(`<rect x="${(L + start).toFixed(1)}" y="${(T + off).toFixed(1)}" width="${len.toFixed(1)}" height="${w.toFixed(1)}" fill="${colors[j]}" opacity=".85"/>`);
+            else els.push(`<rect x="${(L + off).toFixed(1)}" y="${(T + ph - start - len).toFixed(1)}" width="${w.toFixed(1)}" height="${len.toFixed(1)}" fill="${colors[j]}" opacity=".85"/>`);
+            if (stacked) acc += v;
+          });
+          if (!horizontal) els.push(`<text x="${(L + slot * i + slot / 2).toFixed(1)}" y="${H - 6}" font-size="9" text-anchor="middle" fill="currentColor" opacity=".7">${lab}</text>`);
+        });
+      } else {
+        const xs = (i) => L + (n === 1 ? pw / 2 : (i * pw) / (n - 1));
+        let base = labels.map(() => 0);
+        datasets.forEach((ds, j) => {
+          const ys = ds.data.map((v, i) => T + ph - (((stacked ? base[i] : 0) + v) / top) * ph);
+          let d = `M${xs(0).toFixed(1)},${ys[0].toFixed(1)}`;
+          for (let i = 1; i < n; i++) {
+            if (opts.tension) { const cx1 = xs(i - 1) + (xs(i) - xs(i - 1)) * 0.4, cx2 = xs(i) - (xs(i) - xs(i - 1)) * 0.4; d += `C${cx1.toFixed(1)},${ys[i - 1].toFixed(1)} ${cx2.toFixed(1)},${ys[i].toFixed(1)} ${xs(i).toFixed(1)},${ys[i].toFixed(1)}`; }
+            else d += `L${xs(i).toFixed(1)},${ys[i].toFixed(1)}`;
+          }
+          if (opts.fill) els.push(`<path d="${d}L${xs(n - 1).toFixed(1)},${T + ph}L${xs(0).toFixed(1)},${T + ph}Z" fill="${colors[j]}" opacity=".2"/>`);
+          els.push(`<path d="${d}" fill="none" stroke="${colors[j]}" stroke-width="2"/>`);
+          ys.forEach((y, i) => els.push(`<circle cx="${xs(i).toFixed(1)}" cy="${y.toFixed(1)}" r="2.5" fill="${colors[j]}"/>`));
+          if (stacked) base = base.map((b, i) => b + ds.data[i]);
+        });
+        labels.forEach((lab, i) => els.push(`<text x="${xs(i).toFixed(1)}" y="${H - 6}" font-size="9" text-anchor="middle" fill="currentColor" opacity=".7">${lab}</text>`));
+      }
+      if (opts.legend) els.push(datasets.map((d, j) => `<rect x="${L + 6 + j * 80}" y="2" width="9" height="9" fill="${colors[j]}"/><text x="${L + 18 + j * 80}" y="10" font-size="9" fill="currentColor">${d.label}</text>`).join(""));
+      return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="color:var(--text-muted)">${els.join("")}</svg>`;
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Chart.js 実践ガイド",
+        badge: "Chart.js 4",
+        storageKey: "tg_chartjs_v1",
+        defaultTheme: "dark",
+        accent: "#ff6384",
+        accentWarm: "#36a2eb",
+        sidebarNote: "設定オブジェクトを渡すだけでグラフが描ける Chart.js を、data / options の形とよく使う設定を動かして学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="4" y="16" width="6" height="12" rx="1" fill="#36a2eb"/>
+          <rect x="13" y="9" width="6" height="19" rx="1" fill="#ff6384"/>
+          <rect x="22" y="4" width="6" height="24" rx="1" fill="#ffcd56"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・他との違い",
+          titleHtml: "Chart.js とは — 設定を渡すだけで描けるグラフライブラリ",
+          leadHtml: "Chart.js は <code>&lt;canvas&gt;</code> にグラフを描くライブラリで、<strong>グラフの種類（type）・データ（data）・見た目の設定（options）</strong>をまとめたオブジェクトを渡すだけで、アニメーション付き・レスポンシブなグラフが表示されます。棒・折れ線・円・ドーナツ・レーダー・散布図など定番の形を手早く作るのに向いています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "グラフライブラリの比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Chart.js", "Apache ECharts", "D3.js", "Recharts"],
+              rows: [
+                ["<strong>描画先</strong>", "Canvas", "Canvas / SVG", "SVG / Canvas（自分で組む）", "SVG"],
+                ["<strong>書き方</strong>", "設定オブジェクト", "設定オブジェクト", "部品を組み立てる", "React の部品"],
+                ["<strong>学びやすさ</strong>", "とても易しい", "易しい（設定が多い）", "難しい", "易しい（React 前提）"],
+                ["<strong>得意</strong>", "定番グラフを軽く", "大量データ・地図・ダッシュボード", "自由な表現", "React アプリ"],
+                ["<strong>サイズ</strong>", "小さめ（tree shaking 可）", "大きめ", "必要な部分だけ", "中"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Chart.js の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "type", title: "type", sub: "グラフの種類", detailTitle: "bar / line / pie / doughnut …", badge: "8 種類", descHtml: "bar・line・pie・doughnut・polarArea・radar・scatter・bubble が組み込みです。", lang: "js", code: `new Chart(ctx, { type: 'bar', data, options });` },
+                { id: "data", title: "data", sub: "labels + datasets", detailTitle: "軸のラベルと系列の配列", badge: "系列は複数可", descHtml: "<code>labels</code> が横軸の項目、<code>datasets</code> がそれぞれの系列（名前・値・色）です。", lang: "js", code: `const data = {\n  labels: ['1月', '2月', '3月'],\n  datasets: [\n    { label: '売上', data: [12, 19, 8] },\n    { label: '利益', data: [3, 7, 2] },\n  ],\n};` },
+                { id: "options", title: "options", sub: "見た目と動き", detailTitle: "軸・凡例・ツールチップ・アニメーション", badge: "入れ子の設定", descHtml: "<code>scales</code>（軸）や <code>plugins.legend</code>・<code>plugins.tooltip</code> などを入れ子のオブジェクトで指定します。", lang: "js", code: `options: {\n  responsive: true,\n  scales: { y: { beginAtZero: true } },\n  plugins: { legend: { position: 'bottom' } },\n}` },
+                { id: "plugins", title: "プラグイン", sub: "拡張", detailTitle: "ズーム・注釈・データラベル", badge: "公式・コミュニティ", descHtml: "chartjs-plugin-zoom・chartjs-plugin-annotation・chartjs-plugin-datalabels などで機能を足せます。", lang: "bash", code: `npm install chartjs-plugin-zoom chartjs-plugin-annotation` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install chart.js" },
+                { id: "auto", label: "全部入りで import", cmd: "import Chart from 'chart.js/auto';" },
+                { id: "cdn", label: "CDN", cmd: "<script src=\"https://cdn.jsdelivr.net/npm/chart.js\"><\/script>" },
+                { id: "react", label: "React", cmd: "npm install chart.js react-chartjs-2" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最初のグラフ",
+          titleHtml: "canvas を置いて new Chart する",
+          leadHtml: "HTML に <code>&lt;canvas&gt;</code> を置き、<code>new Chart(要素, 設定)</code> を呼ぶだけです。<code>chart.js/auto</code> から import すると全部の種類と部品が登録済みの状態で使えます。（出力はサンプルです）",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "chart-app",
+              runtimeLabel: "Chart.js",
+              initialExpanded: ["src"],
+              welcomeCommand: "npm create vite@latest chart-app -- --template vanilla",
+              welcomeButtonLabel: "▶ Vite プロジェクトを作成",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "npm create vite@latest chart-app -- --template vanilla",
+                  step: "STEP 1", stepLabel: "create",
+                  desc: "素の Vite プロジェクト",
+                  openFile: "index.html",
+                  output: [`Scaffolding project in ./chart-app...`, `Done.`],
+                  mutate: (files) => {
+                    files.set("package.json", JSON.stringify({ name: "chart-app", type: "module", scripts: { dev: "vite", build: "vite build" }, devDependencies: { vite: "^x.y.z" } }, null, 2));
+                    files.set("index.html", `<!doctype html>\n<html lang="ja">\n  <body>\n    <div style="max-width: 600px">\n      <canvas id="sales"></canvas>\n    </div>\n    <script type="module" src="/src/main.js"><\/script>\n  </body>\n</html>`);
+                    files.set("src/main.js", `// ここにグラフのコードを書く`);
+                  }
+                },
+                {
+                  cmd: "npm install chart.js",
+                  step: "STEP 2", stepLabel: "install",
+                  desc: "Chart.js を導入して棒グラフを書く",
+                  openFile: "src/main.js",
+                  output: [`added 2 packages in 2s`],
+                  mutate: (files) => {
+                    files.set("src/main.js", `import Chart from 'chart.js/auto';\n\nnew Chart(document.getElementById('sales'), {\n  type: 'bar',\n  data: {\n    labels: ['1月', '2月', '3月', '4月'],\n    datasets: [{\n      label: '売上（万円）',\n      data: [12, 19, 8, 15],\n    }],\n  },\n  options: {\n    scales: { y: { beginAtZero: true } },\n  },\n});`);
+                  }
+                },
+                { cmd: "npm run dev", step: "STEP 3", stepLabel: "dev", desc: "ブラウザで表示（親要素の幅に合わせて伸び縮みする）", output: [``, `  <span style="color:#34d399;">VITE</span> vX.Y.Z  ready in 250 ms`, `  ➜  Local:   <span style="color:#ff6384;">http://localhost:5173/</span>`] },
+                {
+                  cmd: "npm run build",
+                  step: "STEP 4", stepLabel: "build",
+                  desc: "本番ビルド（auto は全部入りなのでサイズが大きめ）",
+                  output: [`dist/assets/index-xxxx.js   2xx kB`, `<span style="color:#34d399;">✓ built in 600ms</span>`, `<span class="tok-com"># 必要な部品だけ register すると小さくできる（4 章）</span>`]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "種類と見た目",
+          titleHtml: "type と options を切り替えて見る",
+          leadHtml: "同じデータでも、<code>type</code> と <code>options</code> を変えるだけで表現が変わります。下のプレビューはこのページ用に簡易に描いたもので、本物の Chart.js の見た目とは細部が異なりますが、設定コードはそのまま使えます。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "グラフ設定ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "type", label: "type", options: [{ value: "bar", label: "bar" }, { value: "line", label: "line" }, { value: "doughnut", label: "doughnut" }, { value: "pie", label: "pie" }] }
+              ],
+              flags: [
+                { id: "two", flag: "系列を 2 つに", desc: "datasets に「利益」を追加", checked: true },
+                { id: "stacked", flag: "stacked: true", desc: "積み上げ（bar / line）", checked: false },
+                { id: "horizontal", flag: "indexAxis: 'y'", desc: "横向きの棒グラフ（bar）", checked: false },
+                { id: "tension", flag: "tension: 0.4", desc: "折れ線をなめらかに（line）", checked: false },
+                { id: "fill", flag: "fill: true", desc: "線の下を塗る（line）", checked: false },
+                { id: "legend", flag: "legend 表示", desc: "plugins.legend.display", checked: true }
+              ],
+              build: (st) => {
+                const labels = ["1月", "2月", "3月", "4月", "5月"];
+                const ds = [{ label: "売上", data: [12, 19, 8, 15, 22] }];
+                if (st.two && st.type !== "doughnut" && st.type !== "pie") ds.push({ label: "利益", data: [4, 7, 3, 6, 9] });
+                const isLine = st.type === "line", isBar = st.type === "bar", isRound = !isLine && !isBar;
+                const dsCode = ds.map((d) => {
+                  const extra = [];
+                  if (isLine && st.tension) extra.push("tension: 0.4");
+                  if (isLine && st.fill) extra.push("fill: true");
+                  return `      { label: '${d.label}', data: [${d.data.join(", ")}]${extra.length ? ", " + extra.join(", ") : ""} },`;
+                }).join("\n");
+                const opts = [];
+                if (isBar && st.horizontal) opts.push("    indexAxis: 'y',");
+                if (!isRound && st.stacked) opts.push("    scales: { x: { stacked: true }, y: { stacked: true } },");
+                opts.push(`    plugins: { legend: { display: ${!!st.legend} } },`);
+                const code = `new Chart(ctx, {\n  type: '${st.type}',\n  data: {\n    labels: [${labels.map((l) => `'${l}'`).join(", ")}],\n    datasets: [\n${dsCode}\n    ],\n  },\n  options: {\n${opts.join("\n")}\n  },\n});`;
+                const svg = previewChart(st.type, labels, ds, { stacked: st.stacked, horizontal: st.horizontal, tension: st.tension, fill: st.fill, legend: st.legend && !isRound });
+                const e = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+                const note = isRound && st.two ? "<div style=\"color:var(--accent-warm); font-size:0.78rem;\">※ 円・ドーナツは通常 1 系列で使うので、ここでは 1 系列だけ表示しています。</div>" : "";
+                return {
+                  tokens: [`type: '${st.type}'`],
+                  plain: code,
+                  previewHtml: `<div style="display:flex; gap:14px; flex-wrap:wrap; align-items:flex-start;">${svg}<pre style="margin:0; flex:1; min-width:220px; font-family:var(--mono); font-size:0.72rem; white-space:pre-wrap;">${e(code)}</pre></div>${note}`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う options",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["設定", "意味"],
+              rows: [
+                ["<code>responsive: true</code>（既定）", "親要素のサイズに合わせて伸び縮み"],
+                ["<code>maintainAspectRatio: false</code>", "縦横比を固定しない（親の高さに合わせる）"],
+                ["<code>scales.y.beginAtZero</code>", "y 軸を 0 から始める"],
+                ["<code>scales.x.stacked</code> / <code>scales.y.stacked</code>", "積み上げ"],
+                ["<code>indexAxis: 'y'</code>", "横向きの棒グラフ"],
+                ["<code>plugins.legend</code> / <code>plugins.tooltip</code> / <code>plugins.title</code>", "凡例 / ツールチップ / タイトル"],
+                ["<code>animation: false</code>", "アニメーションを切る（大量データで軽く）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "データの形と変換",
+          titleHtml: "API のデータを Chart.js の形に変える",
+          leadHtml: "API から届くのは「1 件 = 1 オブジェクト」の配列が多い一方、Chart.js が欲しいのは「ラベルの配列」と「系列ごとの値の配列」です。この変換を書けるとほとんどのデータをグラフにできます。下のコードは実際に動きます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "to-chart-data.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "pivot",
+                  label: "行データ → datasets",
+                  code: `// API から届いたデータ（1 件 = 1 行）
+    const rows = [
+      { month: "1月", store: "渋谷", sales: 120 },
+      { month: "1月", store: "梅田", sales: 90 },
+      { month: "2月", store: "渋谷", sales: 140 },
+      { month: "2月", store: "梅田", sales: 110 },
+      { month: "3月", store: "渋谷", sales: 100 },
+      { month: "3月", store: "梅田", sales: 130 },
+    ];
+
+    const labels = [...new Set(rows.map((r) => r.month))];
+    const stores = [...new Set(rows.map((r) => r.store))];
+    const datasets = stores.map((store) => ({
+      label: store,
+      data: labels.map((m) => rows.find((r) => r.month === m && r.store === store)?.sales ?? 0),
+    }));
+
+    const data = { labels, datasets };
+    console.log(JSON.stringify(data, null, 2));
+    console.log("→ new Chart(ctx, { type: 'bar', data }) にそのまま渡せる");`
+                },
+                {
+                  id: "parsing",
+                  label: "オブジェクトをそのまま使う",
+                  code: `// Chart.js は {x, y} 形式や、キーを指定してオブジェクト配列を直接読むこともできる
+    const rows = [
+      { month: "1月", sales: 120, profit: 30 },
+      { month: "2月", sales: 140, profit: 42 },
+      { month: "3月", sales: 100, profit: 18 },
+    ];
+
+    const config = {
+      type: "line",
+      data: {
+        datasets: [
+          { label: "売上", data: rows, parsing: { xAxisKey: "month", yAxisKey: "sales" } },
+          { label: "利益", data: rows, parsing: { xAxisKey: "month", yAxisKey: "profit" } },
+        ],
+      },
+    };
+
+    // parsing の意味を確かめる（Chart.js が内部で行う読み取りの模型）
+    for (const ds of config.data.datasets) {
+      const pts = ds.data.map((r) => ({ x: r[ds.parsing.xAxisKey], y: r[ds.parsing.yAxisKey] }));
+      console.log(ds.label, JSON.stringify(pts));
+    }`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "グラフの更新と後片付け",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "update", label: "データを更新", summary: "chart.update()",
+                  left: [
+                    { t: "const chart = new Chart(ctx, config);", d: "" },
+                    { t: "", d: "" },
+                    { t: "// 新しい値を足す", d: "" },
+                    { t: "chart.data.labels.push('6月');", d: "add" },
+                    { t: "chart.data.datasets[0].data.push(25);", d: "add" },
+                    { t: "chart.update();", d: "add" }
+                  ],
+                  right: [
+                    { t: "chart.data を書き換えて update() を呼ぶとアニメーション付きで反映", d: "" },
+                    { t: "update('none') でアニメーションなし", d: "" }
+                  ]
+                },
+                {
+                  id: "destroy", label: "作り直す時", summary: "destroy()",
+                  left: [
+                    { t: "let chart;", d: "" },
+                    { t: "function render(data) {", d: "" },
+                    { t: "  chart?.destroy();   // 同じ canvas に 2 つ作るとエラー", d: "add" },
+                    { t: "  chart = new Chart(ctx, { type: 'bar', data });", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "「Canvas is already in use」エラーの多くはこれが原因", d: "" },
+                    { t: "SPA の画面遷移や React の再マウントでも destroy が必要", d: "" }
+                  ]
+                },
+                {
+                  id: "react", label: "React で", summary: "react-chartjs-2",
+                  left: [
+                    { t: "import { Bar } from 'react-chartjs-2';", d: "add" },
+                    { t: "import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, Tooltip, Legend } from 'chart.js';", d: "add" },
+                    { t: "ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip, Legend);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "<Bar data={data} options={{ responsive: true }} />", d: "add" }
+                  ],
+                  right: [
+                    { t: "作成・更新・破棄はラッパーが面倒を見る", d: "" },
+                    { t: "使う部品だけを register するとバンドルが小さくなる", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "軽量化と移行",
+          titleHtml: "必要な部品だけ登録する・v2 からの移行",
+          leadHtml: "Chart.js 3 以降は tree shaking に対応し、使うグラフの部品（コントローラー・要素・スケール・プラグイン）だけを <code>Chart.register</code> できます。<code>chart.js/auto</code> は手軽ですが全部入りです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "書き方の違い",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "以前 / 全部入り",
+              rightTitle: "今 / 必要な分だけ",
+              lang: "js",
+              tabs: [
+                {
+                  id: "register", label: "部品の登録", summary: "auto → register",
+                  left: [
+                    { t: "import Chart from 'chart.js/auto';   // 全部登録済み（手軽だが大きい）", d: "del" }
+                  ],
+                  right: [
+                    { t: "import { Chart, BarController, BarElement, CategoryScale, LinearScale, Tooltip } from 'chart.js';", d: "add" },
+                    { t: "Chart.register(BarController, BarElement, CategoryScale, LinearScale, Tooltip);", d: "add" },
+                    { t: "// 足りないと「\"bar\" is not a registered controller」などのエラーで教えてくれる", d: "" }
+                  ]
+                },
+                {
+                  id: "scales", label: "軸の設定（v2 → v3+）", summary: "xAxes 配列 → x オブジェクト",
+                  left: [
+                    { t: "options: {", d: "" },
+                    { t: "  scales: {", d: "" },
+                    { t: "    yAxes: [{ ticks: { beginAtZero: true } }],", d: "del" },
+                    { t: "  },", d: "" },
+                    { t: "  legend: { display: false },", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "options: {", d: "" },
+                    { t: "  scales: {", d: "" },
+                    { t: "    y: { beginAtZero: true },", d: "add" },
+                    { t: "  },", d: "" },
+                    { t: "  plugins: { legend: { display: false } },", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "よくあるつまずき",
+              cards: [
+                {
+                  title: "サイズ",
+                  items: [
+                    "canvas の width / height 属性ではなく、親要素の大きさで調整する（responsive）",
+                    "高さを決めたい時は親に高さを付け、<code>maintainAspectRatio: false</code>",
+                    "親要素が <code>display: none</code> の時に作ると大きさ 0 になる",
+                    "印刷時のサイズ調整は <code>beforeprint</code> で <code>resize()</code>"
+                  ]
+                },
+                {
+                  title: "データ量と性能",
+                  items: [
+                    "点が数万を超えるなら <code>animation: false</code>・<code>parsing: false</code>・<code>decimation</code> プラグイン",
+                    "折れ線の点を描かない <code>pointRadius: 0</code>",
+                    "時系列の軸には日付アダプター（chartjs-adapter-date-fns など）が必要",
+                    "もっと大量・複雑なら ECharts なども検討"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Chart.js 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Chart.js 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. Chart.js のグラフが描かれる要素は？",
+                  options: ["<svg>", "<canvas>", "<div>（DOM 要素の集まり）", "<img>"],
+                  ans: 1,
+                  exp: "Chart.js は Canvas に描画します。"
+                },
+                {
+                  q: "Q2. 横軸の項目名を入れる場所は？",
+                  options: ["datasets[0].label", "data.labels", "options.labels", "scales.x.data"],
+                  ans: 1,
+                  exp: "<code>data.labels</code> が項目、<code>datasets[].label</code> は系列の名前です。"
+                },
+                {
+                  q: "Q3. グラフのデータを書き換えた後に必要なのは？",
+                  options: ["new Chart を作り直す", "chart.update()", "ページを再読み込み", "chart.render() を毎フレーム"],
+                  ans: 1,
+                  exp: "<code>chart.data</code> を変更して <code>update()</code> を呼ぶと反映されます。"
+                },
+                {
+                  q: "Q4. 「Canvas is already in use」エラーの典型的な原因は？",
+                  options: ["データが空", "同じ canvas に古いグラフを destroy せず新しく作った", "CSS の指定ミス", "labels の数が多い"],
+                  ans: 1,
+                  exp: "作り直す前に <code>chart.destroy()</code> を呼びます。"
+                },
+                {
+                  q: "Q5. バンドルを小さくするための書き方は？",
+                  options: ["chart.js/auto を使う", "使う部品だけ Chart.register する", "CDN から読み込む", "options を減らす"],
+                  ans: 1,
+                  exp: "必要なコントローラー・要素・スケール・プラグインだけを登録すると tree shaking が効きます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Chart.js 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "Chart.js（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install chart.js"],
+                ["全部入りで使う", "-", "import Chart from 'chart.js/auto'"],
+                ["作る", "-", "new Chart(canvas, { type: 'bar', data, options })"],
+                ["0 から始める", "y 軸", "scales: { y: { beginAtZero: true } }"],
+                ["積み上げ", "-", "scales: { x: { stacked: true }, y: { stacked: true } }"],
+                ["横棒", "-", "indexAxis: 'y'"],
+                ["なめらかな線", "-", "datasets: [{ ..., tension: 0.4 }]"],
+                ["凡例を消す", "-", "plugins: { legend: { display: false } }"],
+                ["タイトル", "-", "plugins: { title: { display: true, text: '売上' } }"],
+                ["高さを親に合わせる", "-", "maintainAspectRatio: false"],
+                ["更新", "-", "chart.update()"],
+                ["破棄", "-", "chart.destroy()"],
+                ["React", "-", "import { Bar } from 'react-chartjs-2'"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
