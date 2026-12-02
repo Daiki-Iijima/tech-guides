@@ -25,5 +25,6 @@
 
 - `main` に push すると GitHub Actions（`.github/workflows/pages.yml`）が `node scripts/build-index.mjs _site` で一覧ページ `index.html` を作り、GitHub Pages（https://daiki-iijima.github.io/tech-guides/ ）へ出す。
 - 手元で一覧を見るなら `node scripts/build-index.mjs`（リポジトリ直下に `index.html` を書く。git には入れない）。
+- 公開版はオフラインで読める（PWA）。ビルド時に各ガイドの head へ `manifest.webmanifest` と service worker（`sw.js`）の登録を足し、全ガイドと assets の一覧とビルド番号を `sw.js` に埋める。初回表示で全ガイドを保存し、デプロイが変わると古いキャッシュを消す。スマホの Chrome では一覧ページを開いて「すべてオフライン保存」が全件になったら、メニューの「ホーム画面に追加」でアプリとして使える。
 - 各ガイドの上部の「← 一覧へ」は `assets/guide-engine.js` が差し込む。
 - `lang`（コードハイライト）: ts / js / json / bash / sql / py / rust / toml / yaml / php / rb / c / cpp / go / java / kt / cs / swift / ex / dart / html / css / zig / lua / hs / scala / dockerfile / ini
