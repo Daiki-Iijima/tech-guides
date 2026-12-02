@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vue Router 実践ガイド</title>
+  <meta name="description" content="Vue 公式のルーター Vue Router を、ルートの定義・パスの照合と優先順位の模型・ナビゲーションガードの実行順・v5 で本体に入ったファイルベースのルーティングまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- ルートのパターン照合（Vue Router の書き方を簡略化した模型） ----
+    function matchRoutes(code) {
+      const lines = code.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("//"));
+      const pats = lines.filter((l) => !l.startsWith("GET "));
+      const urls = lines.filter((l) => l.startsWith("GET ")).map((l) => l.slice(4).trim());
+      const compiled = pats.map((p) => {
+        let score = 0;
+        const names = [];
+        const segs = p.split("/").filter(Boolean);
+        let re = "";
+        for (const s of segs) {
+          const m = s.match(/^:(\w+)(\(([^)]*)\))?([?*+])?$/);
+          if (!m) { re += "/" + s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); score += 40; continue; }
+          const [, name, , custom, mod] = m;
+          names.push({ name, repeat: mod === "*" || mod === "+" });
+          const body = custom ? custom.replace(/\\\\/g, "\\") : "[^/]+";
+          if (mod === "*") { re += `(?:/(${body}(?:/${body})*))?`; score += custom === ".*" ? 1 : 10; }
+          else if (mod === "+") { re += `/(${body}(?:/${body})*)`; score += 12; }
+          else if (mod === "?") { re += `(?:/(${body}))?`; score += custom ? 28 : 18; }
+          else { re += `/(${body})`; score += custom ? 30 : 20; }
+        }
+        return { p, re: new RegExp(`^${re || ""}/?$`, "i"), names, score: score + (segs.length ? 0 : 50) };
+      });
+      const out = ["--- ルートの優先度（高い順。書いた順ではなく、より具体的なものが勝つ）---"];
+      [...compiled].sort((a, b) => b.score - a.score).forEach((c, i) => out.push(`${i + 1}. ${c.p.padEnd(30)} スコア ${c.score}`));
+      out.push("", "--- 照合 ---");
+      for (const u of urls) {
+        const [path, qs] = u.split("?");
+        const hit = [...compiled].sort((a, b) => b.score - a.score).find((c) => c.re.test(path === "" ? "/" : path));
+        if (!hit) { out.push(`GET ${u.padEnd(26)} → 一致なし`); continue; }
+        const m = (path === "" ? "/" : path).match(hit.re);
+        const params = {};
+        hit.names.forEach((n, i) => { const v = m[i + 1]; params[n.name] = n.repeat ? (v ? v.split("/") : []) : (v ?? ""); });
+        const query = qs ? Object.fromEntries(new URLSearchParams(qs)) : {};
+        out.push(`GET ${u.padEnd(26)} → ${hit.p}  params ${JSON.stringify(params)}${qs ? `  query ${JSON.stringify(query)}` : ""}`);
+      }
+      return out.join("\n") + "\n\n（Vue Router のパスの書き方を簡略化した模型。大文字小文字は区別しない＝ v5.6 の既定）";
+    }
+
+    // ---- ナビゲーションガードの実行順を再現する模型 ----
+    async function runGuards(code) {
+      const logs = [];
+      const fmt = (x) => (typeof x === "object" ? JSON.stringify(x) : String(x));
+      const guards = { beforeEach: [], beforeResolve: [], afterEach: [] };
+      const routes = {};
+      const router = {
+        beforeEach: (g) => guards.beforeEach.push(g),
+        beforeResolve: (g) => guards.beforeResolve.push(g),
+        afterEach: (g) => guards.afterEach.push(g),
+        addRoute: (r) => { routes[r.path] = r; },
+        current: { path: "/" },
+        async push(path, depth = 0) {
+          const to = { path, meta: (routes[path] || {}).meta || {}, fullPath: path };
+          const from = router.current;
+          logs.push(`\n▶ router.push('${path}')  （${from.path} → ${path}）`);
+          if (!routes[path]) { logs.push("  ✖ 一致するルートなし"); return; }
+          const run = async (label, fn) => {
+            const r = await fn(to, from);
+            logs.push(`  ${label} → ${r === undefined || r === true ? "続行" : r === false ? "中止（false）" : `リダイレクト ${fmt(r)}`}`);
+            return r;
+          };
+          const steps = [
+            ...(from.path !== path && routes[from.path]?.beforeRouteLeave ? [["beforeRouteLeave（離れるコンポーネント）", routes[from.path].beforeRouteLeave]] : []),
+            ...guards.beforeEach.map((g, i) => [`beforeEach #${i + 1}（グローバル）`, g]),
+            ...(routes[path].beforeEnter ? [["beforeEnter（ルートの設定）", routes[path].beforeEnter]] : []),
+            ...(routes[path].beforeRouteEnter ? [["beforeRouteEnter（入るコンポーネント）", routes[path].beforeRouteEnter]] : []),
+            ...guards.beforeResolve.map((g, i) => [`beforeResolve #${i + 1}（グローバル）`, g])
+          ];
+          for (const [label, fn] of steps) {
+            const r = await run(label, fn);
+            if (r === false) { logs.push("  → ナビゲーションは中止（URL は元のまま）"); return; }
+            if (r !== undefined && r !== true) { if (depth > 5) { logs.push("  ✖ リダイレクトが多すぎる（無限ループ）"); return; } return router.push(typeof r === "string" ? r : r.path, depth + 1); }
+          }
+          router.current = to;
+          logs.push(`  ✓ 確定: 画面が ${path} に切り替わる`);
+          guards.afterEach.forEach((g) => { g(to, from); logs.push("  afterEach（確定後。変更はできない）"); });
+        }
+      };
+      const con = { log: (...a) => { logs.push("  " + a.map(fmt).join(" ")); } };
+      try { await new Function("router", "console", `return (async () => {\n${code}\n})();`)(router, con); }
+      catch (e) { logs.push("エラー: " + e.message); }
+      return logs.join("\n").trim() + "\n\n（ナビゲーションガードの実行順を再現したページ内の模型）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Vue Router 実践ガイド",
+        badge: "Vue Router 5",
+        storageKey: "tg_vue-router_v1",
+        defaultTheme: "dark",
+        accent: "#4ade80",
+        accentWarm: "#42b883",
+        sidebarNote: "Vue 公式のルーター Vue Router を、ルートの定義と照合・動的パラメーター・ナビゲーションガードの実行順・v5 で入ったファイルベースのルーティングまで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M2 5h6.5L16 18 23.5 5H30L16 28z" fill="#42b883"/>
+          <path d="M8.5 5H13l3 5.2L19 5h4.5L16 18z" fill="#35495e"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・v5 とは",
+          titleHtml: "Vue Router とは — Vue 公式のルーター",
+          leadHtml: "Vue Router は、URL と表示するコンポーネントを対応させる Vue 公式のルーターです。<code>&lt;RouterLink&gt;</code> で移動し、<code>&lt;RouterView&gt;</code> の場所に今の URL に合うコンポーネントを表示します。<strong>Vue Router 5（2026 年 1 月）</strong>は、ファイルを置くだけでルートが作られる <strong>unplugin-vue-router を本体に統合</strong>した「退屈な（破壊的変更の無い）」リリースで、v4 の書き方はそのまま使えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ルートの定義方法",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "ルートを配列で書く（v4 から）", "ファイルベース（v5 で本体に統合）", "Nuxt"],
+              rows: [
+                ["<strong>定義</strong>", "<code>routes: [{ path, component }]</code>", "<code>src/pages</code> のファイル構成", "<code>app/pages</code> のファイル構成"],
+                ["<strong>型</strong>", "名前・params は文字列", "ルート名と params が型付き", "型付き"],
+                ["<strong>設定</strong>", "不要", "Vite プラグイン <code>vue-router/vite</code>", "組み込み"],
+                ["<strong>向いている</strong>", "小〜中規模・既存プロジェクト", "ページが多い SPA", "SSR を含むフルスタック"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Vue Router の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "routes", title: "routes", sub: "URL と画面の対応", detailTitle: "パスとコンポーネント", badge: "遅延読み込み", descHtml: "<code>component: () =&gt; import(...)</code> にすると、そのページを開いた時に読み込まれます。", lang: "ts", code: `const routes = [\n  { path: '/', component: Home },\n  { path: '/users/:id', name: 'user', component: () => import('./pages/User.vue') },\n];` },
+                { id: "view", title: "RouterView / RouterLink", sub: "表示と移動", detailTitle: "テンプレートで使う部品", badge: "入れ子も", descHtml: "RouterLink は <code>&lt;a&gt;</code> を描き、クリックでページを再読み込みせずに移動します。", lang: "vue", code: `<RouterLink :to="{ name: 'user', params: { id: 42 } }">プロフィール</RouterLink>\n<RouterView />` },
+                { id: "composables", title: "useRoute / useRouter", sub: "Composition API", detailTitle: "今の場所と移動", badge: "リアクティブ", descHtml: "<code>useRoute()</code> は今のルート（params・query）、<code>useRouter()</code> は移動などの操作。", lang: "ts", code: `const route = useRoute();\nconst router = useRouter();\nwatch(() => route.params.id, load);\nrouter.push({ name: 'home' });` },
+                { id: "guards", title: "ナビゲーションガード", sub: "移動の前後", detailTitle: "認証や確認", badge: "return で制御", descHtml: "移動の前に関数を挟み、<code>false</code> で中止、パスを返すとリダイレクトします。", lang: "ts", code: `router.beforeEach((to) => {\n  if (to.meta.requiresAuth && !auth.loggedIn) return '/login';\n});` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "create", label: "新規作成", cmd: "npm create vue@latest" },
+                { id: "npm", label: "npm", cmd: "npm install vue-router" },
+                { id: "upgrade", label: "v4 から", cmd: "npm install vue-router@5" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ルートの定義",
+          titleHtml: "ルーターを作り、ページを表示する",
+          leadHtml: "<code>createRouter</code> に履歴の方式とルートの配列を渡し、<code>app.use(router)</code> で登録します。履歴は通常 <code>createWebHistory()</code>（きれいな URL、サーバー側で全パスを index.html に返す設定が必要）を使います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "基本の構成",
+              tag: { text: "例", kind: "" },
+              leftTitle: "router.ts / main.ts",
+              rightTitle: "コンポーネント",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "setup", label: "ルーターの作成", summary: "createRouter",
+                  left: [
+                    { t: "// router.ts", d: "" },
+                    { t: "import { createRouter, createWebHistory } from 'vue-router';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "export const router = createRouter({", d: "add" },
+                    { t: "  history: createWebHistory(),", d: "add" },
+                    { t: "  routes: [", d: "" },
+                    { t: "    { path: '/', name: 'home', component: () => import('./pages/Home.vue') },", d: "" },
+                    { t: "    { path: '/users/:id', name: 'user', component: () => import('./pages/User.vue'), props: true },", d: "" },
+                    { t: "    { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('./pages/NotFound.vue') },", d: "add" },
+                    { t: "  ],", d: "" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "// main.ts", d: "" },
+                    { t: "createApp(App).use(router).mount('#app');", d: "add" }
+                  ],
+                  right: [
+                    { t: "<!-- App.vue -->", d: "" },
+                    { t: "<template>", d: "" },
+                    { t: "  <nav>", d: "" },
+                    { t: "    <RouterLink to=\"/\">ホーム</RouterLink>", d: "add" },
+                    { t: "    <RouterLink :to=\"{ name: 'user', params: { id: 1 } }\">ユーザー</RouterLink>", d: "add" },
+                    { t: "  </nav>", d: "" },
+                    { t: "  <RouterView />   <!-- ここにページが入る -->", d: "add" },
+                    { t: "</template>", d: "" }
+                  ]
+                },
+                {
+                  id: "params", label: "params を受け取る", summary: "props: true",
+                  left: [
+                    { t: "// props: true なら params が props になる", d: "" },
+                    { t: "{ path: '/users/:id', component: User, props: true }", d: "add" }
+                  ],
+                  right: [
+                    { t: "<script setup lang=\"ts\">", d: "" },
+                    { t: "const props = defineProps<{ id: string }>();", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// 同じコンポーネントのまま /users/1 → /users/2 に移ると", d: "" },
+                    { t: "// 作り直されないので、変化を watch する", d: "" },
+                    { t: "watch(() => props.id, (id) => load(id), { immediate: true });", d: "add" },
+                    { t: "<\/script>", d: "" }
+                  ]
+                },
+                {
+                  id: "nested", label: "入れ子のルート", summary: "children",
+                  left: [
+                    { t: "{", d: "" },
+                    { t: "  path: '/settings',", d: "" },
+                    { t: "  component: SettingsLayout,", d: "" },
+                    { t: "  children: [", d: "add" },
+                    { t: "    { path: '', component: SettingsGeneral },        // /settings", d: "add" },
+                    { t: "    { path: 'profile', component: SettingsProfile }, // /settings/profile", d: "add" },
+                    { t: "  ],", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "<!-- SettingsLayout.vue -->", d: "" },
+                    { t: "<template>", d: "" },
+                    { t: "  <aside>…設定メニュー…</aside>", d: "" },
+                    { t: "  <RouterView />   <!-- 子ルートがここに入る -->", d: "add" },
+                    { t: "</template>", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "パスの照合",
+          titleHtml: "動的なパスと優先順位",
+          leadHtml: "<code>:id</code> は 1 区間、<code>:id(\\\\d+)</code> は正規表現で制限、<code>?</code> は省略可、<code>*</code> / <code>+</code> は繰り返しです。Vue Router は<strong>書いた順ではなく、より具体的なパスを優先</strong>します。パターンと URL を書き換えて確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "routes.txt",
+              lang: "bash",
+              runLabel: "▶ 照合",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "basic",
+                  label: "params と優先順位",
+                  code: `/:pathMatch(.*)*
+    /users/:id
+    /users/:id(\\d+)
+    /users/new
+    /docs/:chapters+
+    /:lang?/about
+    GET /users/new
+    GET /users/42
+    GET /users/ada?tab=posts
+    GET /docs/guide/advanced/routing
+    GET /about
+    GET /ja/about
+    GET /Users/NEW
+    GET /no/such/page`
+                }
+              ],
+              run: (code) => matchRoutes(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "パスの書き方",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["書き方", "一致する例", "params"],
+              rows: [
+                ["<code>/users/:id</code>", "/users/42", "<code>{ id: '42' }</code>"],
+                ["<code>/users/:id(\\\\d+)</code>", "/users/42（ada は不一致）", "<code>{ id: '42' }</code>"],
+                ["<code>/:lang?/about</code>", "/about・/ja/about", "<code>{ lang: '' }</code> / <code>{ lang: 'ja' }</code>"],
+                ["<code>/docs/:chapters+</code>", "/docs/a/b", "<code>{ chapters: ['a', 'b'] }</code>"],
+                ["<code>/:pathMatch(.*)*</code>", "すべて（404 ページに）", "<code>{ pathMatch: [...] }</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ナビゲーションガード",
+          titleHtml: "ナビゲーションガード — 実行順と戻り値",
+          leadHtml: "移動のたびに、<strong>離れるコンポーネントの beforeRouteLeave → グローバルの beforeEach → ルートの beforeEnter → 入るコンポーネントの beforeRouteEnter → beforeResolve → 確定 → afterEach</strong> の順に呼ばれます。ガードが <code>false</code> を返すと中止、パスを返すとリダイレクトです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "guards.ts",
+              lang: "ts",
+              runLabel: "▶ 移動してみる",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "auth",
+                  label: "認証ガード",
+                  code: `const auth = { loggedIn: false };
+
+    router.addRoute({ path: "/" });
+    router.addRoute({ path: "/login" });
+    router.addRoute({ path: "/admin", meta: { requiresAuth: true } });
+
+    router.beforeEach((to) => {
+      if (to.meta.requiresAuth && !auth.loggedIn) return "/login";
+    });
+    router.afterEach((to) => { document_title = to.path; });
+    let document_title;
+
+    await router.push("/admin");      // ログインしていない → /login へ
+    auth.loggedIn = true;
+    await router.push("/admin");      // 通る`
+                },
+                {
+                  id: "order",
+                  label: "実行順と中止",
+                  code: `router.addRoute({ path: "/" });
+    router.addRoute({
+      path: "/edit",
+      beforeEnter: () => console.log("編集権限を確認"),
+      beforeRouteEnter: () => {},
+      beforeRouteLeave: () => {
+        const ok = false;              // confirm("保存していません。離れますか？") の代わり
+        if (!ok) return false;
+      },
+    });
+
+    router.beforeEach(() => {});
+    router.beforeResolve(() => {});
+
+    await router.push("/edit");       // 全部の順番を見る
+    await router.push("/");           // beforeRouteLeave が false → 中止`
+                },
+                {
+                  id: "loop",
+                  label: "無限ループ",
+                  code: `router.addRoute({ path: "/" });
+    router.addRoute({ path: "/login", meta: { requiresAuth: true } });   // ← login まで保護してしまった
+
+    router.beforeEach((to) => {
+      if (to.meta.requiresAuth) return "/login";   // /login へのリダイレクトがまた保護対象
+    });
+
+    await router.push("/login");`
+                }
+              ],
+              run: (code) => runGuards(code)
+            },
+            {
+              type: "checklist",
+              heading: "ガードのルール",
+              cards: [
+                {
+                  title: "戻り値",
+                  items: [
+                    "何も返さない / <code>true</code> → 続行",
+                    "<code>false</code> → 中止（URL は元のまま）",
+                    "パスやルートの指定（<code>'/login'</code>・<code>{ name: 'login', query: {...} }</code>）→ リダイレクト",
+                    "async 関数にして、API の確認を await してよい"
+                  ]
+                },
+                {
+                  title: "よくある間違い",
+                  items: [
+                    "リダイレクト先も条件に当たって無限ループ（<code>to.name !== 'login'</code> を確認）",
+                    "古い <code>next()</code> の書き方と return を混ぜる（return に統一）",
+                    "params だけ変わる移動ではコンポーネントが再利用される → <code>onBeforeRouteUpdate</code> か watch",
+                    "afterEach では移動を止められない（ログや title の更新用）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ファイルベース（v5）",
+          titleHtml: "v5 のファイルベースのルーティング",
+          leadHtml: "v5 では、以前の unplugin-vue-router が <code>vue-router/vite</code> として本体に入りました。<code>src/pages</code> にファイルを置くとルートが自動生成され、<strong>ルート名と params が型付き</strong>になります。unplugin-vue-router からの移行は、主に import の書き換えです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "ファイルベースの構成",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "設定",
+              rightTitle: "ページ",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "setup", label: "セットアップ", summary: "vue-router/vite",
+                  left: [
+                    { t: "// vite.config.ts", d: "" },
+                    { t: "import VueRouter from 'unplugin-vue-router/vite';   // v4 + unplugin", d: "del" },
+                    { t: "import VueRouter from 'vue-router/vite';            // v5", d: "add" },
+                    { t: "", d: "" },
+                    { t: "export default defineConfig({", d: "" },
+                    { t: "  plugins: [VueRouter({ dts: 'src/route-map.d.ts' }), Vue()],   // Vue() より前", d: "add" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "// router.ts", d: "" },
+                    { t: "import { routes } from 'vue-router/auto-routes';", d: "add" },
+                    { t: "export const router = createRouter({ history: createWebHistory(), routes });", d: "add" }
+                  ],
+                  right: [
+                    { t: "src/pages/", d: "" },
+                    { t: "  index.vue            → /", d: "add" },
+                    { t: "  about.vue            → /about", d: "add" },
+                    { t: "  users/", d: "" },
+                    { t: "    index.vue          → /users", d: "add" },
+                    { t: "    [id].vue           → /users/:id", d: "add" },
+                    { t: "  [...path].vue        → /:path(.*)（404 用）", d: "add" }
+                  ]
+                },
+                {
+                  id: "typed", label: "型付きのルート", summary: "名前と params",
+                  left: [
+                    { t: "router.push({ name: 'user', params: { userId: 1 } });   // 名前も params も文字列で、間違いに気付けない", d: "del" }
+                  ],
+                  right: [
+                    { t: "router.push({ name: '/users/[id]', params: { id: '1' } });   // 型で補完・検査", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// ページ内で", d: "" },
+                    { t: "const route = useRoute('/users/[id]');", d: "add" },
+                    { t: "route.params.id;   // string として型付き", d: "" }
+                  ]
+                },
+                {
+                  id: "definepage", label: "definePage", summary: "ページ側でメタ情報",
+                  left: [
+                    { t: "// 配列で書く場合はルートの設定に meta を書く", d: "" },
+                    { t: "{ path: '/admin', component: Admin, meta: { requiresAuth: true } }", d: "del" }
+                  ],
+                  right: [
+                    { t: "<!-- src/pages/admin.vue -->", d: "" },
+                    { t: "<script setup lang=\"ts\">", d: "" },
+                    { t: "definePage({", d: "add" },
+                    { t: "  meta: { requiresAuth: true },", d: "add" },
+                    { t: "});", d: "add" },
+                    { t: "<\/script>", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "v5 と今後",
+              cards: [
+                {
+                  title: "v5 の要点",
+                  items: [
+                    "ファイルベースを使わない v4 のプロジェクトは、更新するだけで動く（破壊的変更なし）",
+                    "IIFE ビルドに @vue/devtools-api（v8）が含まれなくなった",
+                    "データローダー（<code>vue-router/experimental</code>）は実験的機能",
+                    "5.6: ルートの大文字小文字の区別（<code>caseSensitive</code>）の既定が false に、未指定時は警告"
+                  ]
+                },
+                {
+                  title: "これから",
+                  items: [
+                    "公式の移行ガイドでは、v6 は ESM のみになり非推奨の API を削除する予定",
+                    "v5 の間に非推奨の書き方（<code>next()</code> を使うガードなど）を整理しておく",
+                    "Nuxt ではルーティングは Nuxt が管理（pages ディレクトリ）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Vue Router 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Vue Router 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>/users/new</code> と <code>/users/:id</code> が両方ある時、/users/new に一致するのは？",
+                  options: ["先に書いた方", "/users/new（より具体的な方が優先）", "/users/:id", "両方"],
+                  ans: 1,
+                  exp: "Vue Router はパスの具体性でランク付けするので、書く順番に依存しません。"
+                },
+                {
+                  q: "Q2. 404 ページ用のパスは？",
+                  options: ["'*'", "'/:pathMatch(.*)*'", "'/404'", "'/**'"],
+                  ans: 1,
+                  exp: "v4 以降は '*' ではなく、正規表現付きのパラメーターで「残りすべて」を表します。"
+                },
+                {
+                  q: "Q3. beforeEach で <code>false</code> を返すと？",
+                  options: ["続行", "ナビゲーションを中止", "前のページに戻る", "エラーページへ"],
+                  ans: 1,
+                  exp: "false で中止、パスを返すとリダイレクト、何も返さなければ続行です。"
+                },
+                {
+                  q: "Q4. /users/1 から /users/2 に移動した時、User コンポーネントは？",
+                  options: ["作り直される", "再利用される（params の変化を watch する必要がある）", "表示されない", "エラーになる"],
+                  ans: 1,
+                  exp: "同じルートで params だけ変わる場合はインスタンスが再利用されます。"
+                },
+                {
+                  q: "Q5. Vue Router 5 で入った主な変更は？",
+                  options: ["Options API の廃止", "unplugin-vue-router（ファイルベースのルーティング）を本体に統合", "RouterView の廃止", "Vue 2 対応"],
+                  ans: 1,
+                  exp: "v5 は破壊的変更の無い移行用のリリースで、ファイルベースのルーティングが本体に入りました。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Vue Router 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install vue-router"],
+                ["ルーター", "-", "createRouter({ history: createWebHistory(), routes })"],
+                ["遅延読み込み", "-", "{ path: '/about', component: () => import('./About.vue') }"],
+                ["動的パス", "-", "{ path: '/users/:id', props: true }"],
+                ["404", "-", "{ path: '/:pathMatch(.*)*', component: NotFound }"],
+                ["リンク", "-", "<RouterLink :to=\"{ name: 'user', params: { id } }\">"],
+                ["表示場所", "-", "<RouterView />"],
+                ["今のルート", "-", "const route = useRoute(); route.params.id"],
+                ["移動", "-", "router.push({ name: 'home', query: { q } })"],
+                ["置き換え", "-", "router.replace('/login')"],
+                ["グローバルガード", "-", "router.beforeEach((to) => { if (...) return '/login' })"],
+                ["離れる前の確認", "-", "onBeforeRouteLeave(() => confirm('離れますか？'))"],
+                ["スクロール位置", "-", "scrollBehavior: (to, from, saved) => saved ?? { top: 0 }"],
+                ["ファイルベース", "v5", "import VueRouter from 'vue-router/vite'"],
+                ["自動生成ルート", "v5", "import { routes } from 'vue-router/auto-routes'"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
