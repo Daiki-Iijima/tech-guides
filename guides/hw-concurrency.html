@@ -3,11 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>並行処理と同期の仕組み（ロック・デッドロック・セマフォ・CAS）</title>
-  <meta name="description" content="並行と並列・ロックとクリティカルセクション・デッドロックの条件と防ぎ方・セマフォと生産者消費者・アトミック操作と CAS・チャネルとアクターを、ブラウザで実際に動かして体験する" />
+  <title>並行処理入門 — 競合状態・ロック・デッドロック・アトミック・チャネル</title>
+  <meta name="description" content="複数の処理が同時に動くと何が起きるかを、すべての実行順を調べ尽くすシミュレーターで体験し、競合状態・ロック・デッドロック・アトミック操作・メッセージパッシング、Go の race detector まで学ぶ" />
   <meta name="guide-category" content="computer" />
   <link rel="stylesheet" href="../assets/guide.css" />
-</head>
 </head>
 <body>
   <canvas id="confettiCanvas"></canvas>
@@ -40,427 +39,632 @@
   <div class="toast" id="toast"></div>
 
   <script>
-    const GUIDE_CONFIG = {
-  meta: {
-    title: "並行処理と同期の仕組み 実践ガイド",
-    badge: "Computer · Concurrency",
-    storageKey: "tg_hw_concurrency_v1",
-    defaultTheme: "dark",
-    accent: "#f87171",
-    accentWarm: "#fbbf24",
-    sidebarNote: "デッドロック・セマフォ・CAS・チャネルは、このブラウザの async 関数で実際に動かしています（スレッドの代わりに await で切り替え）。",
-    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
-      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gcc)"/>
-      <path d="M8 10h10a4 4 0 0 1 0 8H14a4 4 0 0 0 0 8h10" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
-      <defs><linearGradient id="gcc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
-    </svg>`
-  },
-
-  chapters: [
-    // ---------------------------------------------------------------
-    {
-      navTitle: "並行と並列",
-      titleHtml: "並行と並列 — 同時に「進める」と同時に「動く」",
-      leadHtml: "<strong>並行（concurrency）</strong>は、複数の仕事を切り替えながら同時に <strong>進めている</strong>状態、<strong>並列（parallelism）</strong>は、複数の CPU コアで同時に <strong>動いている</strong>状態です。1 コアでも並行にはできますが、並列にはできません。どちらでも、複数の流れが同じデータに触ると問題が起きるので、<strong>ロック・セマフォ・アトミック操作・チャネル</strong>などの同期の道具を使います。このページのデモは、スレッドの代わりに JavaScript の <code>await</code> で切り替わる「並行」で、同期の考え方は同じです。",
-      blocks: [
-        {
-          type: "comparison-table",
-          heading: "同期の道具",
-          tag: { text: "整理", kind: "" },
-          headers: ["道具", "何をするか", "例"],
-          rows: [
-            ["<strong>ミューテックス（ロック）</strong>", "同時に 1 つだけが中に入れる", "pthread_mutex, Java の synchronized, Go の sync.Mutex"],
-            ["<strong>読み書きロック</strong>", "読む人は何人でも、書く人は 1 人だけ", "pthread_rwlock, Go の sync.RWMutex"],
-            ["<strong>セマフォ</strong>", "同時に n 個まで中に入れる", "DB 接続数の制限・同時ダウンロード数の制限"],
-            ["<strong>条件変数</strong>", "条件が満たされるまで眠って待つ", "キューが空なら待つ"],
-            ["<strong>アトミック操作</strong>", "1 つの値の読み書きを不可分に（CPU の命令）", "atomic_fetch_add, compare-and-swap"],
-            ["<strong>チャネル / メッセージ</strong>", "データを共有せず、受け渡しする", "Go の chan, Rust の mpsc, Erlang のメッセージ"]
-          ]
+    // ---------------------------------------------------------------------
+    // 実行順の総当たりシミュレーター
+    //   1 行 = 1 スレッド（「名前: 命令; 命令; …」）。共有変数は x（初期値 0）
+    //   命令: load（tmp ← x） / add N（tmp += N） / store（x ← tmp） / inc（x を 1 増やす。不可分）
+    //         lock M / unlock M（ミューテックス M）
+    //   すべてのスレッドの命令の「混ざり方」を全部調べ、最後の x の値とデッドロックを数える
+    // ---------------------------------------------------------------------
+    function explore(src) {
+      const threads = [];
+      for (const raw of src.split("\n")) {
+        const line = raw.replace(/#.*$/, "").trim();
+        if (!line) continue;
+        const [name, body = ""] = line.split(":");
+        const ops = body.split(";").map((s) => s.trim()).filter(Boolean).map((s) => {
+          const [op, arg] = s.split(/\s+/);
+          if (!["load", "add", "store", "inc", "lock", "unlock"].includes(op)) throw new Error("知らない命令: " + s + "（load / add N / store / inc / lock M / unlock M）");
+          return { op, arg, text: s };
+        });
+        threads.push({ name: name.trim(), ops });
+      }
+      if (threads.length < 2) throw new Error("スレッドを 2 行以上書いてください");
+      const results = new Map();
+      let total = 0, deadlocks = 0, deadlockExample = null;
+      function step(pcs, tmps, x, locks, trace) {
+        if (total > 200000) throw new Error("実行順が多すぎます（命令を減らしてください）");
+        const runnable = [];
+        threads.forEach((t, i) => {
+          if (pcs[i] >= t.ops.length) return;
+          const ins = t.ops[pcs[i]];
+          if (ins.op === "lock" && locks[ins.arg] !== undefined && locks[ins.arg] !== i) return;
+          runnable.push(i);
+        });
+        const unfinished = threads.some((t, i) => pcs[i] < t.ops.length);
+        if (!unfinished) {
+          total++;
+          const r = results.get(x) || { count: 0, example: trace };
+          r.count++;
+          results.set(x, r);
+          return;
         }
-      ]
-    },
-
-    // ---------------------------------------------------------------
-    {
-      navTitle: "ロックとクリティカルセクション",
-      titleHtml: "ロック — 1 人ずつしか入れない部屋",
-      leadHtml: "共有データを読み書きする区間（<strong>クリティカルセクション</strong>）を、ロックで「同時に 1 つの流れだけ」にします。下のデモでは、2 つの非同期タスクが「残高を読む → 少し待つ（I/O の代わり）→ 書く」を繰り返します。待っている間に別のタスクが割り込むと、更新が消えます。ロックで囲むと正しくなりますが、ロックの中で待つ時間が長いほど全体は遅くなります。",
-      blocks: [
-        {
-          type: "code-playground",
-          heading: "ロック無しとロックありを実際に動かす",
-          tag: { text: "ライブ", kind: "live" },
-          filename: "mutex.js",
-          lang: "js",
-          autoRunInitial: true,
-          presets: [
-            {
-              id: "mutex",
-              label: "残高の更新",
-              code: `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// Promise でできたミューテックス: 前の人が unlock するまで待つ
-class Mutex {
-  #last = Promise.resolve();
-  lock() {
-    let unlock;
-    const next = new Promise((r) => (unlock = r));
-    const ready = this.#last.then(() => unlock);
-    this.#last = next;
-    return ready;                      // await すると unlock 関数が手に入る
-  }
-}
-
-async function run(useLock) {
-  let balance = 0;
-  const mu = new Mutex();
-  const deposit = async () => {
-    for (let i = 0; i < 5; i++) {
-      const unlock = useLock ? await mu.lock() : null;
-      const read = balance;            // 読む
-      await sleep(1);                  // DB への往復など（ここで他のタスクに切り替わる）
-      balance = read + 100;            // 書く
-      unlock?.();
+        if (!runnable.length) {
+          total++; deadlocks++;
+          if (!deadlockExample) deadlockExample = trace.concat(threads.map((t, i) => pcs[i] < t.ops.length ? t.name + " は「" + t.ops[pcs[i]].text + "」で待ったまま" : null).filter(Boolean));
+          return;
+        }
+        for (const i of runnable) {
+          const ins = threads[i].ops[pcs[i]];
+          const p = [...pcs], tm = [...tmps], lk = { ...locks };
+          let nx = x;
+          if (ins.op === "load") tm[i] = x;
+          else if (ins.op === "add") tm[i] += Number(ins.arg || 1);
+          else if (ins.op === "store") nx = tm[i];
+          else if (ins.op === "inc") nx = x + 1;
+          else if (ins.op === "lock") lk[ins.arg] = i;
+          else if (ins.op === "unlock") delete lk[ins.arg];
+          p[i]++;
+          step(p, tm, nx, lk, trace.concat(threads[i].name + ": " + ins.text + (ins.op === "load" ? "（tmp=" + tm[i] + "）" : ins.op === "store" || ins.op === "inc" ? "（x=" + nx + "）" : "")));
+        }
+      }
+      step(threads.map(() => 0), threads.map(() => 0), 0, {}, []);
+      const out = ["調べた実行順: " + total + " 通り", ""];
+      for (const [x, r] of [...results].sort((a, b) => b[0] - a[0])) {
+        out.push("■ 最後の x = " + x + " … " + r.count + " 通り（" + (r.count / total * 100).toFixed(1) + "%）");
+        out.push("  例: " + r.example.join(" → "));
+      }
+      if (deadlocks) out.push("■ デッドロック … " + deadlocks + " 通り（" + (deadlocks / total * 100).toFixed(1) + "%）", "  例: " + deadlockExample.join(" → "));
+      return out.join("\n");
     }
-  };
-  const t0 = performance.now();
-  await Promise.all([deposit(), deposit()]);
-  return \`残高 \${balance}（期待値 1000）  \${(performance.now() - t0).toFixed(0)} ms\`;
-}
-console.log("ロック無し:", await run(false));
-console.log("ロックあり:", await run(true));
-console.log("\\nロック無しは 2 つのタスクが同じ値を読んで上書きし合う。ロックありは正しいが、待ちが直列になって遅くなる");`
-            }
-          ]
-        }
-      ]
-    },
 
-    // ---------------------------------------------------------------
-    {
-      navTitle: "デッドロック",
-      titleHtml: "デッドロック — お互いが相手を待ち続ける",
-      leadHtml: "タスク A がロック 1 を持ったままロック 2 を待ち、タスク B がロック 2 を持ったままロック 1 を待つと、どちらも永遠に進めません。これが <strong>デッドロック</strong>です。起きる条件は 4 つ（相互排除・保持したまま待つ・横取りできない・循環待ち）がそろうことで、どれか 1 つを崩せば防げます。実務で一番簡単なのは、<strong>ロックを取る順番を全員で統一する</strong>（循環待ちを無くす）ことです。",
-      blocks: [
-        {
-          type: "code-playground",
-          heading: "デッドロックを起こして、順番を揃えて直す",
-          tag: { text: "ライブ", kind: "live" },
-          filename: "deadlock.js",
-          lang: "js",
-          autoRunInitial: true,
-          presets: [
-            {
-              id: "deadlock",
-              label: "送金で起きるデッドロック",
-              code: `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-class Mutex {
-  #last = Promise.resolve(); holder = null;
-  lock(who) {
-    let unlock; const next = new Promise((r) => (unlock = r));
-    const ready = this.#last.then(() => { this.holder = who; return () => { this.holder = null; unlock(); }; });
-    this.#last = next; return ready;
-  }
-}
-// 口座 A から B へ、B から A へ、同時に送金する。各口座にロックがある
-async function scenario(orderByName) {
-  const locks = { A: new Mutex(), B: new Mutex() };
-  const log = [];
-  const transfer = async (who, from, to) => {
-    const [first, second] = orderByName ? [from, to].sort() : [from, to];   // 順番を統一するかどうか
-    const u1 = await locks[first].lock(who); log.push(\`\${who}: \${first} を取った\`);
-    await sleep(5);
-    log.push(\`\${who}: \${second} を待つ（持ち主: \${locks[second].holder ?? "なし"}）\`);
-    const u2 = await locks[second].lock(who); log.push(\`\${who}: \${second} を取った → 送金完了\`);
-    u2(); u1();
-  };
-  const all = Promise.all([transfer("T1", "A", "B"), transfer("T2", "B", "A")]).then(() => "完了");
-  const timeout = sleep(200).then(() => "200ms 経っても終わらない → デッドロック");
-  const result = await Promise.race([all, timeout]);
-  return log.join("\\n  ") + "\\n  結果: " + result;
-}
-console.log("■ 自分の送金元 → 送金先 の順にロック\\n  " + await scenario(false));
-console.log("\\n■ 口座名の順（A → B）に統一してロック\\n  " + await scenario(true));`
-            }
-          ]
-        },
-        {
-          type: "comparison-table",
-          heading: "デッドロックの 4 条件と崩し方",
-          tag: { text: "整理", kind: "" },
-          headers: ["条件", "意味", "崩し方の例"],
-          rows: [
-            ["<strong>相互排除</strong>", "資源を同時に 1 人しか使えない", "読み取りだけなら共有ロックにする・ロックの要らない設計"],
-            ["<strong>保持と待機</strong>", "持ったまま別の物を待つ", "必要なロックを最初に全部まとめて取る"],
-            ["<strong>横取り不可</strong>", "他人のロックを奪えない", "タイムアウト付きで取り、取れなければ全部手放してやり直す（tryLock）"],
-            ["<strong>循環待ち</strong>", "待ちの関係が輪になる", "ロックを取る順番を全体で統一する"]
-          ]
-        }
-      ]
-    },
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "並行処理 — 同時に動くと何が起きるか",
+        badge: "Computer",
+        storageKey: "tg_hw_concurrency_v1",
+        defaultTheme: "dark",
+        accent: "#f472b6",
+        accentWarm: "#a78bfa",
+        sidebarNote: "シミュレーターは、書いた命令のあらゆる実行順をこのページの中で総当たりしています。async のラボはブラウザの JavaScript で本当に動いています。第 7 章のターミナルは Go で実際に実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#cc2)"/>
+          <path d="M8 11h16M8 16h16M8 21h16" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="3 3"/>
+          <defs><linearGradient id="cc2" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f472b6"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+        </svg>`
+      },
 
-    // ---------------------------------------------------------------
-    {
-      navTitle: "セマフォと生産者・消費者",
-      titleHtml: "セマフォと生産者・消費者 — 数を制限して待たせる",
-      leadHtml: "<strong>セマフォ</strong>は「残り n 枚のチケット」で、取るたびに 1 減り、0 なら誰かが返すまで待ちます。外部 API に同時に 3 本までしか投げない、DB の接続を 10 本までにする、といった <strong>同時実行数の制限</strong>に使います。容量に上限のあるキューを挟んで、作る側（<strong>生産者</strong>）と使う側（<strong>消費者</strong>）を待たせ合う形は、並行処理の定番のパターンです。",
-      blocks: [
+      chapters: [
+        // ---------------------------------------------------------------
         {
-          type: "code-playground",
-          heading: "同時実行数をセマフォで制限する",
-          tag: { text: "ライブ", kind: "live" },
-          filename: "semaphore.js",
-          lang: "js",
-          autoRunInitial: true,
-          presets: [
+          navTitle: "並行と並列",
+          titleHtml: "並行と並列 — 「同時に進む」と「同時に実行する」",
+          leadHtml: "<strong>並行（concurrency）</strong>は、複数の処理が「同じ期間に進行している」状態で、1 つの CPU が細かく切り替えながら進めても成り立ちます。<strong>並列（parallelism）</strong>は、複数の CPU コアで「本当に同じ瞬間に実行している」状態です。どちらの場合も、処理どうしが<strong>同じデータを共有</strong>すると、実行の順番の混ざり方しだいで結果が変わる問題が起きます。この解説の主役はそこです。",
+          blocks: [
             {
-              id: "sem",
-              label: "同時 3 本まで",
-              code: `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-class Semaphore {
-  constructor(n) { this.n = n; this.waiters = []; }
-  async acquire() {
-    if (this.n > 0) { this.n--; return; }
-    await new Promise((r) => this.waiters.push(r));   // チケットが返ってくるまで眠る
-  }
-  release() {
-    const next = this.waiters.shift();
-    if (next) next(); else this.n++;                  // 待っている人がいれば直接渡す
-  }
-}
-const LIMIT = 3;   // 1 にすると直列、10 にすると全部同時
-const sem = new Semaphore(LIMIT);
-let running = 0, peak = 0;
-const t0 = performance.now();
-const fetchOne = async (id) => {
-  await sem.acquire();
-  running++; peak = Math.max(peak, running);
-  await sleep(40);                                     // API 呼び出しの代わり
-  running--;
-  sem.release();
-  return id;
-};
-await Promise.all(Array.from({ length: 10 }, (_, i) => fetchOne(i)));
-console.log(\`10 件を同時 \${LIMIT} 本までで処理: \${(performance.now() - t0).toFixed(0)} ms、同時に動いた最大数 \${peak}\`);
-console.log("1 件 40ms × ceil(10 / LIMIT) 回分の時間になる。相手のレート制限や接続数の上限に合わせて決める");`
+              type: "comparison-table",
+              heading: "並行処理の道具",
+              tag: { text: "地図", kind: "" },
+              highlightCol: 0,
+              headers: ["道具", "実体", "得意", "例"],
+              rows: [
+                ["<strong>プロセス</strong>", "OS が管理する独立した実行単位。メモリは別々", "隔離されていて安全。CPU を並列に使える", "Python の multiprocessing、Web サーバーのワーカー"],
+                ["<strong>スレッド</strong>", "1 つのプロセス内で、メモリを共有して並行に動く", "共有データへの速いアクセス、CPU の並列利用", "Java / C++ / Rust のスレッド"],
+                ["<strong>グリーンスレッド・軽量スレッド</strong>", "ランタイムが管理する軽いスレッド", "数万〜数百万個を作れる", "Go の goroutine、Java の仮想スレッド（21〜）、Erlang のプロセス"],
+                ["<strong>async / await（イベントループ）</strong>", "1 つのスレッドで、待ち時間の間に別の処理を進める", "I/O 待ちの多い処理（通信・ファイル）", "JavaScript、Python の asyncio、Rust の tokio"]
+              ]
             },
             {
-              id: "prodcons",
-              label: "生産者・消費者",
-              code: `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// 容量 2 のキュー: 満杯なら put が、空なら take が待つ
-class BoundedQueue {
-  constructor(cap) { this.cap = cap; this.items = []; this.takers = []; this.putters = []; }
-  async put(x) {
-    while (this.items.length >= this.cap) await new Promise((r) => this.putters.push(r));
-    this.items.push(x); this.takers.shift()?.();
-  }
-  async take() {
-    while (!this.items.length) await new Promise((r) => this.takers.push(r));
-    const x = this.items.shift(); this.putters.shift()?.(); return x;
-  }
-}
-const q = new BoundedQueue(2);
-const t0 = performance.now();
-const stamp = () => String(Math.round(performance.now() - t0)).padStart(3) + "ms";
-const producer = async () => {
-  for (let i = 1; i <= 5; i++) { await q.put(i); console.log(\`\${stamp()} 生産 \${i}（キュー \${q.items.length}/2）\`); await sleep(5); }
-  await q.put(null);                                   // 終わりの合図
-};
-const consumer = async () => {
-  for (let x; (x = await q.take()) !== null; ) { await sleep(30); console.log(\`\${stamp()}           消費 \${x}\`); }
-};
-await Promise.all([producer(), consumer()]);
-console.log("\\n生産が速くても、キューが満杯になると put で待たされる（背圧）。メモリを使い果たさない");`
-            }
-          ]
-        }
-      ]
-    },
-
-    // ---------------------------------------------------------------
-    {
-      navTitle: "アトミックと CAS",
-      titleHtml: "アトミック操作と CAS — ロックを使わずに更新する",
-      leadHtml: "CPU には、1 つのメモリの値を <strong>不可分に</strong>読み書きする命令があります。中心になるのが <strong>CAS（compare-and-swap）</strong>: 「値がまだ X なら Y に書き換える、違ったら失敗を返す」という操作です。失敗したら読み直してやり直すループを書けば、ロック無しでカウンタやスタックを安全に更新できます（<strong>ロックフリー</strong>）。JavaScript でも <code>SharedArrayBuffer</code> と <code>Atomics</code> で同じ命令を使えます。",
-      blocks: [
-        {
-          type: "code-playground",
-          heading: "Atomics と CAS ループ",
-          tag: { text: "ライブ", kind: "live" },
-          filename: "atomics.js",
-          lang: "js",
-          autoRunInitial: true,
-          presets: [
-            {
-              id: "cas",
-              label: "CAS で更新する",
-              code: `// Atomics は Int32Array などの上で使える（本来は SharedArrayBuffer を Worker 間で共有して使う）
-const cell = new Int32Array(new ArrayBuffer(4));
-
-// Atomics.compareExchange(配列, 位置, 期待する値, 新しい値) → 実際にあった値を返す
-console.log("値 0 → 期待 0 で 5 に:", Atomics.compareExchange(cell, 0, 0, 5), "→ 今の値", cell[0]);
-console.log("値 5 → 期待 0 で 9 に:", Atomics.compareExchange(cell, 0, 0, 9), "→ 今の値", cell[0], "（期待と違ったので書き換わらない）");
-
-// CAS ループ: 「読む → 計算 → まだ同じなら書く、違ったら読み直す」
-function casUpdate(arr, i, f, interfere) {
-  let tries = 0;
-  while (true) {
-    tries++;
-    const old = Atomics.load(arr, i);
-    if (interfere && tries === 1) Atomics.add(arr, i, 1000);   // 計算中に他のスレッドが書き換えた想定
-    const updated = f(old);
-    if (Atomics.compareExchange(arr, i, old, updated) === old) return tries;
-  }
-}
-cell[0] = 10;
-const tries = casUpdate(cell, 0, (v) => v * 2, true);
-console.log(\`\\n2 倍にする CAS ループ: \${tries} 回目で成功、値 = \${cell[0]}（割り込まれた 1010 を 2 倍した）\`);
-console.log("足し算なら Atomics.add のように 1 命令で済む物もある。CAS は任意の計算を不可分にできる万能の部品");`
-            }
-          ]
-        },
-        {
-          type: "checklist",
-          heading: "アトミックの注意点",
-          cards: [
-            { title: "落とし穴", items: [
-              "<strong>ABA 問題</strong>: 値が A → B → A と戻ると、CAS は「変わっていない」と誤解する（ポインタを使うデータ構造で問題になる）",
-              "競合が激しいと CAS の失敗とやり直しが増え、かえってロックより遅いこともある",
-              "複数の値をまとめて不可分に変えたいなら、素直にロックを使う"
-            ] },
-            { title: "メモリの見え方", items: [
-              "CPU やコンパイラは、速くするために読み書きの順番を入れ替えることがある",
-              "あるスレッドの書き込みが、別のスレッドにいつ・どの順で見えるかを決めるのが <strong>メモリモデル</strong>",
-              "普通の変数でフラグを立てて別スレッドに知らせるのは危険。アトミック変数やロックを使うと、順番の保証（メモリバリア）が付く"
-            ] }
-          ]
-        }
-      ]
-    },
-
-    // ---------------------------------------------------------------
-    {
-      navTitle: "チャネルとアクター",
-      titleHtml: "共有しない並行 — チャネルとアクター",
-      leadHtml: "ロックの問題の多くは、<strong>データを共有している</strong>ことから生まれます。Go の格言「メモリを共有して通信するな、通信してメモリを共有せよ」のとおり、データを持ち主のタスクだけが触り、他のタスクとは <strong>メッセージ（チャネル）</strong>でやり取りする設計にすると、ロックがほとんど要らなくなります。Erlang / Elixir の <strong>アクター</strong>モデルも同じ考え方です。",
-      blocks: [
-        {
-          type: "code-compare",
-          heading: "共有メモリとチャネル（Go）",
-          tag: { text: "比較", kind: "diff" },
-          leftTitle: "共有メモリ＋ロック",
-          rightTitle: "チャネルで受け渡し",
-          lang: "go",
-          tabs: [
-            {
-              id: "go", label: "ワーカーの結果を集める", summary: "持ち主を 1 つにする",
-              left: [
-                { t: "var mu sync.Mutex", d: "" },
-                { t: "results := []int{}", d: "" },
-                { t: "for _, job := range jobs {", d: "" },
-                { t: "    go func(j int) {", d: "" },
-                { t: "        r := work(j)", d: "" },
-                { t: "        mu.Lock()                 // 共有スライスへの追加をロックで守る", d: "del" },
-                { t: "        results = append(results, r)", d: "del" },
-                { t: "        mu.Unlock()", d: "del" },
-                { t: "    }(job)", d: "" },
-                { t: "}", d: "" },
-                { t: "// 全部終わるのを待つ仕組み（WaitGroup）も別に必要", d: "" }
-              ],
-              right: [
-                { t: "out := make(chan int)", d: "add" },
-                { t: "for _, job := range jobs {", d: "" },
-                { t: "    go func(j int) { out <- work(j) }(job)   // 結果を送るだけ", d: "add" },
-                { t: "}", d: "" },
-                { t: "results := []int{}", d: "" },
-                { t: "for range jobs {", d: "" },
-                { t: "    results = append(results, <-out)       // 受け取る側だけがスライスを触る", d: "add" },
-                { t: "}", d: "" }
+              type: "pillars",
+              heading: "並行処理の 4 つの落とし穴",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "race", title: "競合状態", sub: "第 2 章",
+                  detailTitle: "実行順で結果が変わる", badge: "データ競合",
+                  descHtml: "2 つの処理が同じ変数を「読んで、計算して、書く」と、間に割り込まれて更新が失われることがあります。",
+                  lang: "bash",
+                  code: `T1: x を読む(0) → T2: x を読む(0) → T1: x=1 を書く → T2: x=1 を書く\n# 2 回増やしたのに x は 1`
+                },
+                {
+                  id: "deadlock", title: "デッドロック", sub: "第 3 章",
+                  detailTitle: "お互いを待って永遠に止まる", badge: "ロックの順番",
+                  descHtml: "T1 が A を持って B を待ち、T2 が B を持って A を待つと、どちらも二度と進めません。",
+                  lang: "bash",
+                  code: `T1: lock A → (B を待つ…)\nT2: lock B → (A を待つ…)`
+                },
+                {
+                  id: "async", title: "1 スレッドでも競合", sub: "第 4 章",
+                  detailTitle: "await の前後で状態が変わる", badge: "JavaScript でも",
+                  descHtml: "シングルスレッドの JavaScript でも、<code>await</code> の間に別の処理が進むので、読んだ値が古くなることがあります。",
+                  lang: "js",
+                  code: `const stock = await getStock();\n// ← ここで他の注文処理が在庫を減らすかもしれない\nawait setStock(stock - 1);`
+                },
+                {
+                  id: "heisenbug", title: "再現しにくい", sub: "第 7 章",
+                  detailTitle: "たまにしか起きない", badge: "ツールで検出",
+                  descHtml: "実行順が毎回変わるので、テストで 100 回成功しても本番で失敗することがあります。Go や C/C++ の race detector（ThreadSanitizer）などの道具で検出します。",
+                  lang: "bash",
+                  code: `go run -race main.go\n# WARNING: DATA RACE`
+                }
               ]
             }
           ]
         },
+
+        // ---------------------------------------------------------------
         {
-          type: "code-playground",
-          heading: "アクター: 状態を 1 つのタスクに閉じ込める",
-          tag: { text: "ライブ", kind: "live" },
-          filename: "actor.js",
-          lang: "js",
-          autoRunInitial: true,
-          presets: [
+          navTitle: "競合状態",
+          titleHtml: "競合状態 — すべての実行順を調べてみる",
+          leadHtml: "<code>x = x + 1</code> は 1 行ですが、CPU の中では「<strong>x を読む（load）→ 1 足す（add）→ 書き戻す（store）</strong>」の 3 段階です。2 つのスレッドがこれを同時に行うと、段階の間に相手が割り込めます。下のシミュレーターは、書いた命令の<strong>あらゆる混ざり方を総当たり</strong>して、最後の x の値が何通りあるかを数えます。1 行が 1 スレッドで、共有変数 <code>x</code> の初期値は 0 です。",
+          blocks: [
             {
-              id: "actor",
-              label: "口座アクター",
-              code: `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// アクター: 受信箱のメッセージを 1 つずつ順番に処理する。状態（balance）には外から触れない
-function createAccount() {
-  let balance = 0;
-  const inbox = [];
-  let wake = null;
-  (async () => {
-    while (true) {
-      if (!inbox.length) await new Promise((r) => (wake = r));
-      const { type, amount, reply } = inbox.shift();
-      const read = balance;
-      await sleep(1);                                   // 途中で待っても、次のメッセージはまだ処理されない
-      if (type === "deposit") balance = read + amount;
-      reply(balance);
-    }
-  })();
-  return (type, amount) => new Promise((reply) => { inbox.push({ type, amount, reply }); wake?.(); wake = null; });
+              type: "code-playground",
+              filename: "threads.txt",
+              lang: "txt",
+              runLabel: "▶ 全部の実行順を調べる",
+              autoRunInitial: true,
+              run: (code) => explore(code),
+              presets: [
+                { id: "race", label: "ロックなし", code: "# x = x + 1 を 2 つのスレッドで 1 回ずつ\nT1: load; add 1; store\nT2: load; add 1; store" },
+                { id: "lock", label: "ロックで守る", code: "# 読んでから書くまでを、ロック M で他のスレッドから守る（クリティカルセクション）\nT1: lock M; load; add 1; store; unlock M\nT2: lock M; load; add 1; store; unlock M" },
+                { id: "atomic", label: "アトミック命令", code: "# inc は「読んで足して書く」を割り込まれずに 1 命令で行う（CPU のアトミック命令）\nT1: inc\nT2: inc" },
+                { id: "three", label: "3 スレッド", code: "T1: load; add 1; store\nT2: load; add 1; store\nT3: load; add 1; store" },
+                { id: "partial", label: "片方だけロック", code: "# ロックは全員が守って初めて効く\nT1: lock M; load; add 1; store; unlock M\nT2: load; add 1; store" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "競合状態の要点",
+              cards: [
+                {
+                  title: "起きる条件",
+                  items: [
+                    "複数の処理が<strong>同じデータ</strong>にアクセスし",
+                    "少なくとも 1 つが<strong>書き込み</strong>で",
+                    "アクセスの順番を<strong>制御していない</strong>（ロックや不可分操作がない）",
+                    "→ この 3 つがそろうと「データ競合」。読むだけなら何スレッドでも安全"
+                  ]
+                },
+                {
+                  title: "避け方の方針",
+                  items: [
+                    "<strong>共有しない</strong>: データをコピーして渡す、スレッドごとに持つ",
+                    "<strong>変更しない</strong>: 作ったら変えない（イミュータブル）データにする",
+                    "<strong>守る</strong>: ロックやアトミック操作で順番を制御する",
+                    "<strong>任せる</strong>: 1 つの処理だけが持ち、他はメッセージで頼む（第 5 章）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ロックとデッドロック",
+          titleHtml: "ロックとデッドロック — 守りすぎると止まる",
+          leadHtml: "ロック（ミューテックス）は「同時に 1 つの処理しか入れない区間」を作ります。ところが複数のロックを使うと、<strong>互いに相手のロックを待って永遠に止まる</strong>デッドロックが起きえます。典型は、口座 A から B への送金と B から A への送金が、それぞれ「自分の口座 → 相手の口座」の順にロックを取るケースです。シミュレーターで確かめ、ロックを取る<strong>順番をそろえる</strong>と消えることを見てください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "threads.txt",
+              lang: "txt",
+              runLabel: "▶ 全部の実行順を調べる",
+              autoRunInitial: true,
+              run: (code) => explore(code),
+              presets: [
+                { id: "deadlock", label: "逆順にロック", code: "# T1 は A → B、T2 は B → A の順にロックを取る\nT1: lock A; lock B; inc; unlock B; unlock A\nT2: lock B; lock A; inc; unlock A; unlock B" },
+                { id: "ordered", label: "順番をそろえる", code: "# どのスレッドも A → B の順に取る（ロック順序の規則）\nT1: lock A; lock B; inc; unlock B; unlock A\nT2: lock A; lock B; inc; unlock B; unlock A" },
+                { id: "three", label: "3 者の循環", code: "# 食事する哲学者の小さな版: 各自が左 → 右の順にフォークを取る\nP1: lock F1; lock F2; inc; unlock F2; unlock F1\nP2: lock F2; lock F3; inc; unlock F3; unlock F2\nP3: lock F3; lock F1; inc; unlock F1; unlock F3" }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "デッドロックが起きる 4 つの条件（すべてそろうと起きる）",
+              tag: { text: "理論", kind: "" },
+              highlightCol: 2,
+              headers: ["条件", "意味", "崩し方の例"],
+              rows: [
+                ["<strong>相互排除</strong>", "資源を同時に 1 つの処理しか使えない", "読み取り専用にする・コピーを渡す"],
+                ["<strong>保持と待機</strong>", "何かを持ったまま、別のものを待つ", "必要なロックを一度に全部取る、取れなければ全部手放す"],
+                ["<strong>横取り不可</strong>", "他人が持っている資源を奪えない", "<code>tryLock</code> やタイムアウトで諦めてやり直す"],
+                ["<strong>循環待ち</strong>", "待ちの関係が輪になる", "ロックを取る順番を全体で決める（いちばん実用的）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "async でも起きる競合",
+          titleHtml: "シングルスレッドでも競合は起きる — JavaScript の async/await",
+          leadHtml: "JavaScript はシングルスレッドなので、同じ瞬間に 2 つのコードが動くことはありません。それでも <code>await</code> のたびに他の処理へ順番が移るので、「<strong>読む → await → 書く</strong>」の間に別の処理が同じデータを変えると、更新が失われます。在庫の引き当てやポイント加算で起きる典型的なバグです。下のラボはこのブラウザで実際に実行しています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "async-race.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "lost",
+                  label: "在庫の取り合い",
+                  code: `// DB 呼び出しの代わりに、少し待ってから値を返す関数を使う
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const db = { stock: 1 };
+const getStock = async () => { await sleep(10); return db.stock; };
+const setStock = async (v) => { await sleep(10); db.stock = v; };
+
+async function order(name) {
+  const stock = await getStock();          // ① 在庫を読む
+  if (stock <= 0) return name + ": 在庫切れ";
+  await setStock(stock - 1);               // ② 減らして書く（①と②の間に他の注文が割り込める）
+  return name + ": 購入成功";
 }
-const send = createAccount();
-await Promise.all(Array.from({ length: 10 }, () => send("deposit", 100)));
-console.log("10 回の入金を同時に送った後の残高:", await send("deposit", 0), "（ロック無しでも 1000）");
-console.log("メッセージが 1 つずつ処理されるので、状態を触るのは常に 1 つの流れだけ");`
+
+const results = await Promise.all([order("Aさん"), order("Bさん")]);
+console.log(results.join(" / "));
+console.log("在庫 1 個なのに 2 人とも成功。最後の在庫:", db.stock);`
+                },
+                {
+                  id: "lock",
+                  label: "直列化して守る",
+                  code: `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const db = { stock: 1 };
+const getStock = async () => { await sleep(10); return db.stock; };
+const setStock = async (v) => { await sleep(10); db.stock = v; };
+
+// 簡単な非同期ロック: 前の処理の Promise が終わるまで次を始めない
+let last = Promise.resolve();
+const withLock = (fn) => { const run = last.then(fn); last = run.catch(() => {}); return run; };
+
+async function order(name) {
+  return withLock(async () => {
+    const stock = await getStock();
+    if (stock <= 0) return name + ": 在庫切れ";
+    await setStock(stock - 1);
+    return name + ": 購入成功";
+  });
+}
+console.log((await Promise.all([order("Aさん"), order("Bさん")])).join(" / "), "/ 最後の在庫:", db.stock);
+// 本物の DB では、1 文で条件付き更新するのが確実:
+// UPDATE items SET stock = stock - 1 WHERE id = 1 AND stock > 0`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "DB での「読んでから書く」",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "競合する",
+              rightTitle: "DB に任せる",
+              lang: "sql",
+              tabs: [
+                {
+                  id: "update",
+                  label: "条件付き更新",
+                  summary: "1 文で不可分に",
+                  left: [
+                    { t: "SELECT stock FROM items WHERE id = 1;          -- アプリで stock > 0 を確認して", d: "del" },
+                    { t: "UPDATE items SET stock = 4 WHERE id = 1;       -- 読んだ値から計算して書く", d: "del" }
+                  ],
+                  right: [
+                    { t: "UPDATE items SET stock = stock - 1", d: "add" },
+                    { t: "WHERE id = 1 AND stock > 0;                     -- 更新件数 0 なら在庫切れ", d: "add" }
+                  ]
+                },
+                {
+                  id: "forupdate",
+                  label: "行ロック",
+                  summary: "SELECT ... FOR UPDATE",
+                  left: [
+                    { t: "BEGIN;", d: "" },
+                    { t: "SELECT stock FROM items WHERE id = 1;", d: "del" },
+                    { t: "UPDATE items SET stock = ... WHERE id = 1;", d: "" },
+                    { t: "COMMIT;", d: "" }
+                  ],
+                  right: [
+                    { t: "BEGIN;", d: "" },
+                    { t: "SELECT stock FROM items WHERE id = 1 FOR UPDATE;   -- 他のトランザクションを待たせる", d: "add" },
+                    { t: "UPDATE items SET stock = ... WHERE id = 1;", d: "" },
+                    { t: "COMMIT;", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "共有するか、送るか",
+          titleHtml: "メッセージパッシング — 「共有して守る」から「送って任せる」へ",
+          leadHtml: "Go の格言に「<strong>メモリを共有して通信するのではなく、通信によってメモリを共有せよ</strong>」があります。データを 1 つの処理（goroutine やアクター）だけが持ち、他の処理は<strong>チャネルやメッセージ</strong>で「これをして」と頼む設計にすれば、ロックを書かなくても競合が起きません。Go のチャネル、Erlang / Elixir のプロセス、Rust の <code>mpsc</code>、JavaScript の Web Worker の <code>postMessage</code> などがこの考え方です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "カウンタを 2 通りで書く（Go）",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "共有メモリ + ミューテックス",
+              rightTitle: "チャネルで 1 か所に集める",
+              lang: "go",
+              tabs: [
+                {
+                  id: "counter",
+                  label: "カウンタ",
+                  summary: "どちらも正しい。設計の違い",
+                  left: [
+                    { t: "var mu sync.Mutex", d: "" },
+                    { t: "count := 0", d: "" },
+                    { t: "for i := 0; i < 1000; i++ {", d: "" },
+                    { t: "    go func() { mu.Lock(); count++; mu.Unlock() }()", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "incs := make(chan struct{})", d: "add" },
+                    { t: "go func() {                 // count に触るのはこの goroutine だけ", d: "add" },
+                    { t: "    for range incs { count++ }", d: "add" },
+                    { t: "}()", d: "" },
+                    { t: "for i := 0; i < 1000; i++ { go func() { incs <- struct{}{} }() }", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "queue.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "worker",
+                  label: "1 か所で処理するキュー",
+                  code: `// 注文はキュー（メッセージ）として送るだけ。在庫に触るのは worker だけなので競合しない
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const queue = [];
+let wake = null;
+const send = (msg) => new Promise((reply) => { queue.push({ msg, reply }); wake?.(); });
+
+(async function inventoryWorker() {
+  let stock = 2;
+  for (;;) {
+    if (!queue.length) await new Promise((r) => (wake = r));
+    const { msg, reply } = queue.shift();
+    await sleep(5);                                  // DB 書き込みの代わり
+    if (stock > 0) { stock--; reply(msg + ": 成功（残り " + stock + "）"); }
+    else reply(msg + ": 在庫切れ");
+  }
+})();
+
+const results = await Promise.all(["Aさん", "Bさん", "Cさん"].map((name) => send(name)));
+console.log(results.join("\\n"));`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "同期の道具",
+              tag: { text: "表", kind: "" },
+              highlightCol: 0,
+              headers: ["道具", "何をするか", "向いている場面"],
+              rows: [
+                ["<strong>ミューテックス</strong>", "一度に 1 つだけが区間に入れる", "共有データの読み書き全般"],
+                ["<strong>読み書きロック</strong>", "読むだけなら同時に何人でも、書くときは 1 人だけ", "読む方が圧倒的に多いデータ（設定・キャッシュ）"],
+                ["<strong>セマフォ</strong>", "同時に N 個まで入れる", "同時接続数やワーカー数の制限"],
+                ["<strong>アトミック変数</strong>", "1 つの値への不可分な読み書き・加算・比較交換（CAS）", "カウンタ、フラグ。ロックより軽い"],
+                ["<strong>チャネル / キュー</strong>", "処理の間でデータを受け渡す", "生産者と消費者、仕事の分配"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "アトミックと CAS",
+          titleHtml: "アトミック操作と CAS — ロックなしで安全に更新する",
+          leadHtml: "CPU には「読んで、比べて、書く」を<strong>割り込まれずに 1 命令で</strong>行う命令があります。その代表が <strong>CAS</strong>（Compare-And-Swap、比較して交換）で、「x がまだ 5 のままなら 6 にする。違っていたら何もしない」という操作です。失敗したら最新の値を読み直してやり直す、というループで、ロックを使わずに安全な更新ができます。データベースの<strong>楽観的ロック</strong>（バージョン番号を比べて更新）も同じ発想です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cas.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "cas",
+                  label: "CAS のリトライ",
+                  code: `// CAS をまねる: 「期待どおりの値のときだけ」書き換え、成否を返す
+const memory = { x: 0 };
+const cas = (expected, next) => { if (memory.x !== expected) return false; memory.x = next; return true; };
+
+// 2 つの処理の命令が、次の順番で交互に実行されたとする
+// A が読む → B が読む → A が CAS → B が CAS（失敗）→ B が読み直して CAS
+const log = [];
+let a = memory.x; log.push("A: x を読む = " + a);
+let b = memory.x; log.push("B: x を読む = " + b);
+log.push("A: CAS(" + a + " → " + (a + 1) + ") " + (cas(a, a + 1) ? "成功" : "失敗"));
+let ok = cas(b, b + 1);
+log.push("B: CAS(" + b + " → " + (b + 1) + ") " + (ok ? "成功" : "失敗 … 誰かが先に書き換えた"));
+while (!ok) { b = memory.x; ok = cas(b, b + 1); log.push("B: 読み直して CAS(" + b + " → " + (b + 1) + ") " + (ok ? "成功" : "失敗")); }
+console.log(log.join("\\n"));
+console.log("最後の x =", memory.x, "（2 回の加算が両方反映された）");`
+                },
+                {
+                  id: "optimistic",
+                  label: "楽観的ロック（DB）",
+                  code: `// 行にバージョン番号を持たせ、「読んだ時と同じバージョンなら更新」する
+const row = { id: 1, title: "下書き", version: 3 };
+const update = (id, newTitle, readVersion) => {
+  // 実際の SQL: UPDATE posts SET title = ?, version = version + 1 WHERE id = ? AND version = ?
+  if (row.version !== readVersion) return 0;    // 更新件数 0 = 誰かが先に更新した
+  row.title = newTitle; row.version++; return 1;
+};
+
+const aliceRead = row.version, bobRead = row.version;   // 2 人が同じ版を開いた
+console.log("Alice の保存:", update(1, "Alice の修正", aliceRead) ? "成功" : "競合");
+console.log("Bob の保存  :", update(1, "Bob の修正", bobRead) ? "成功" : "競合 → 最新を読み直してマージしてもらう");
+console.log(row);`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "実務: race detector",
+          titleHtml: "実務 — Go の race detector で競合を見つける",
+          leadHtml: "1000 個の goroutine がロックなしで <code>count++</code> する Go のプログラムを動かしてみます。<strong>ターミナルの出力はサンプル出力</strong>で、Apple Silicon の macOS 上の Go 1.26 で実際に実行した結果です（count の値は実行のたびに変わります）。<code>-race</code> を付けると、実行中の読み書きを監視してデータ競合を報告します。報告されるのは<strong>実際にその実行で起きた</strong>競合だけなので、テストで十分にコードを通すことが前提です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "race-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "go run main.go",
+              welcomeButtonLabel: "▶ go run main.go を実行",
+              initialFiles: {
+                "main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n)\n\nfunc main() {\n\tcount := 0\n\tvar wg sync.WaitGroup\n\tfor i := 0; i < 1000; i++ {\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\tcount++ // 複数の goroutine が同時に読み書きする\n\t\t}()\n\t}\n\twg.Wait()\n\tfmt.Println(\"count =\", count)\n}\n"
+              },
+              commands: [
+                {
+                  cmd: "go run main.go",
+                  step: "STEP 1",
+                  stepLabel: "実行",
+                  desc: "1000 回増やしたはずなのに 1000 にならない（3 回実行した結果）",
+                  openFile: "main.go",
+                  output: (files) => files.get("main.go").includes("mu.Lock()") ? ["count = 1000"] : ["count = 955", "count = 943", "count = 934"]
+                },
+                {
+                  cmd: "go run -race main.go",
+                  step: "STEP 2",
+                  stepLabel: "-race",
+                  desc: "データ競合を検出。どの行で、どの goroutine どうしが衝突したかを示す",
+                  output: (files) => files.get("main.go").includes("mu.Lock()") ? ["count = 1000"] : [
+                    "==================",
+                    "<span style=\"color:#f87171;\">WARNING: DATA RACE</span>",
+                    "Read at 0x00c00019a048 by goroutine 6:",
+                    "  main.main.func1()",
+                    "      /tmp/race/main.go:15 +0x68",
+                    "",
+                    "Previous write at 0x00c00019a048 by goroutine 10:",
+                    "  main.main.func1()",
+                    "      /tmp/race/main.go:15 +0x78",
+                    "",
+                    "Goroutine 6 (running) created at:",
+                    "  main.main()",
+                    "      /tmp/race/main.go:13 +0x6c",
+                    "  …（2 件目の報告は省略）",
+                    "==================",
+                    "count = 869",
+                    "<span style=\"color:#f87171;\">Found 2 data race(s)</span>",
+                    "exit status 66"
+                  ]
+                },
+                {
+                  cmd: "git apply mutex.patch",
+                  step: "STEP 3",
+                  stepLabel: "直す",
+                  desc: "sync.Mutex で count++ を守る修正を当てる",
+                  openFile: "main.go",
+                  output: [`<span class="tok-com"># 何も表示されない</span>`],
+                  mutate: (files) => {
+                    files.set("main.go", files.get("main.go")
+                      .replace("\tcount := 0\n", "\tcount := 0\n\tvar mu sync.Mutex\n")
+                      .replace("\t\t\tcount++ // 複数の goroutine が同時に読み書きする\n", "\t\t\tmu.Lock()\n\t\t\tcount++\n\t\t\tmu.Unlock()\n"));
+                  }
+                },
+                {
+                  cmd: "go run -race main.go ",
+                  step: "STEP 4",
+                  stepLabel: "再確認",
+                  desc: "競合の報告が消え、必ず 1000 になる",
+                  output: (files) => files.get("main.go").includes("mu.Lock()") ? ["count = 1000"] : ["（先に STEP 3 で修正を当ててください）"]
+                },
+                {
+                  cmd: "go run deadlock.go",
+                  step: "STEP 5",
+                  stepLabel: "デッドロック",
+                  desc: "受け取り手のいないチャネルに送ると、Go のランタイムが全 goroutine の停止を検出して終了する",
+                  openFile: "deadlock.go",
+                  output: [
+                    "<span style=\"color:#f87171;\">fatal error: all goroutines are asleep - deadlock!</span>",
+                    "",
+                    "goroutine 1 [chan send]:",
+                    "main.main()",
+                    "\t/tmp/dl/main.go:7 +0x38",
+                    "exit status 2"
+                  ],
+                  mutate: (files) => { files.set("deadlock.go", "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tch := make(chan int)\n\tch <- 1 // 受け取る相手がいないので、ここで永遠に待つ\n\tfmt.Println(<-ch)\n}\n"); }
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 並行処理チートシート",
+          leadHtml: "ここまでの振り返りと、言語ごとの同期の書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "並行処理 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 2 つのスレッドがロックなしで <code>x = x + 1</code> を 1 回ずつ実行した（x の初期値は 0）。最後の x になりうる値は？",
+                  options: ["必ず 2", "1 か 2", "0・1・2 のどれか", "必ず 1"],
+                  ans: 1,
+                  exp: "両方が 0 を読んでから書くと 1 になります（更新の消失）。順番に実行されれば 2 です。"
+                },
+                {
+                  q: "Q2. デッドロックを防ぐ、最も実用的な方法は？",
+                  options: ["ロックを使わない", "すべての処理でロックを取る順番をそろえる", "スレッドを増やす", "sleep を入れる"],
+                  ans: 1,
+                  exp: "循環待ちを作らないよう、全体でロックの順序を決めるのが定番です。"
+                },
+                {
+                  q: "Q3. シングルスレッドの JavaScript で競合が起きることはある？",
+                  options: ["絶対に起きない", "await をまたいで「読んでから書く」と、間に別の処理が入って起きうる", "Web Worker を使ったときだけ", "Node.js だけで起きる"],
+                  ans: 1,
+                  exp: "同時実行はしなくても、await のたびに他の処理へ切り替わるので、読んだ値が古くなることがあります。"
+                },
+                {
+                  q: "Q4. CAS（Compare-And-Swap）の動きとして正しいのは？",
+                  options: ["必ず値を書き換える", "値が期待どおりのときだけ書き換え、成否を返す", "ロックを取って書き換える", "値をコピーする"],
+                  ans: 1,
+                  exp: "期待した値から変わっていれば失敗を返すので、読み直してやり直します。"
+                },
+                {
+                  q: "Q5. 「メモリを共有して通信するのではなく、通信によってメモリを共有せよ」が勧める設計は？",
+                  options: ["すべての変数をグローバルにする", "データを 1 つの処理だけが持ち、他はチャネルやメッセージで頼む", "ロックを増やす", "スレッドを使わない"],
+                  ans: 1,
+                  exp: "持ち主を 1 つにすると、そもそも同時アクセスが起きません。"
+                },
+                {
+                  q: "Q6. Go の <code>-race</code> について正しいのは？",
+                  options: ["コンパイル時にすべての競合を証明する", "実行中に実際に起きたデータ競合を検出して報告する", "競合を自動で直す", "本番環境でだけ使う"],
+                  ans: 1,
+                  exp: "実行時の検出なので、テストなどで該当コードを通す必要があります。実行は遅くなるので主にテストで使います。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "並行処理チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["データ競合を検出（Go）", "race detector", "go test -race ./..."],
+                ["ミューテックス（Go）", "sync", "mu.Lock(); defer mu.Unlock()"],
+                ["アトミックな加算（Go）", "sync/atomic", "var n atomic.Int64; n.Add(1)"],
+                ["全部の終了を待つ（Go）", "WaitGroup", "wg.Add(1); go func() { defer wg.Done() }(); wg.Wait()"],
+                ["ミューテックス（Rust）", "Arc + Mutex", "let m = Arc::new(Mutex::new(0)); *m.lock().unwrap() += 1;"],
+                ["ロック（Python）", "threading", "with lock: count += 1"],
+                ["ロック（Java）", "synchronized", "synchronized (this) { count++; }"],
+                ["アトミック（Java）", "AtomicInteger", "counter.incrementAndGet()"],
+                ["並行に待つ（JS）", "Promise.all", "await Promise.all([taskA(), taskB()])"],
+                ["同時実行数を制限（Python asyncio）", "Semaphore", "async with asyncio.Semaphore(10): ..."],
+                ["条件付き更新（SQL）", "不可分な更新", "UPDATE items SET stock = stock - 1 WHERE id = 1 AND stock > 0;"],
+                ["行ロック（SQL）", "悲観的ロック", "SELECT * FROM items WHERE id = 1 FOR UPDATE;"]
+              ]
             }
           ]
         }
       ]
-    },
-
-    // ---------------------------------------------------------------
-    {
-      navTitle: "クイズ & チートシート",
-      titleHtml: "理解度クイズ &amp; チートシート",
-      leadHtml: "ロック・デッドロック・セマフォ・アトミック・チャネルの要点を振り返ります。",
-      blocks: [
-        {
-          type: "quiz",
-          title: "並行処理と同期 理解度クイズ",
-          questions: [
-            { q: "Q1. 1 コアの CPU でもできるのは？", options: ["並列処理", "並行処理", "どちらもできない", "どちらもできる"], ans: 1, exp: "切り替えながら複数の仕事を進める並行はできますが、同時に動かす並列には複数のコアが必要です。" },
-            { q: "Q2. デッドロックを防ぐ最も簡単な実務の方法は？", options: ["ロックを増やす", "ロックを取る順番を全体で統一する", "スリープを入れる", "スレッドを増やす"], ans: 1, exp: "順番が統一されていれば、待ちの関係が輪（循環待ち）になりません。" },
-            { q: "Q3. 外部 API への同時リクエストを 5 本までに制限するのに向いているのは？", options: ["ミューテックス", "カウント 5 のセマフォ", "条件変数だけ", "アトミックな足し算"], ans: 1, exp: "セマフォは残りのチケットの数だけ中に入れ、0 なら返却を待たせます。" },
-            { q: "Q4. CAS（compare-and-swap）の動作は？", options: ["値を無条件に交換する", "値が期待どおりなら書き換え、違えば失敗を返す", "ロックを取る", "値を 2 倍にする"], ans: 1, exp: "失敗したら読み直してやり直すループで、ロック無しの不可分な更新を作れます。" },
-            { q: "Q5. ABA 問題とは？", options: ["2 つのロックの取り合い", "値が A→B→A と戻ったのに、CAS が「変わっていない」と判断してしまう問題", "アルファベット順の問題", "メモリリーク"], ans: 1, exp: "途中で別の変更があったことに気づけず、ポインタを使うロックフリーのデータ構造で不具合になります。" },
-            { q: "Q6. 「メモリを共有して通信するな、通信してメモリを共有せよ」の意味は？", options: ["グローバル変数を使え", "データの持ち主を 1 つにし、他とはメッセージ（チャネル）でやり取りする", "ロックを増やせ", "ネットワークを使え"], ans: 1, exp: "共有をやめれば、データ競合とロックの問題の多くが消えます。" }
-          ]
-        },
-        {
-          type: "cheatsheet",
-          heading: "言語ごとの道具 チートシート",
-          leftHeader: "意味",
-          rightHeader: "API（クリックでコピー）",
-          rows: [
-            ["ミューテックス", "Go", "var mu sync.Mutex; mu.Lock(); defer mu.Unlock()"],
-            ["ミューテックス", "Rust", "let data = Arc::new(Mutex::new(0)); *data.lock().unwrap() += 1;"],
-            ["同期ブロック", "Java", "synchronized (lock) { … }"],
-            ["セマフォ", "Python asyncio", "sem = asyncio.Semaphore(3); async with sem: …"],
-            ["アトミックな加算", "C11", "atomic_fetch_add(&counter, 1)"],
-            ["アトミックな加算", "Go", "atomic.AddInt64(&counter, 1)"],
-            ["CAS", "JavaScript", "Atomics.compareExchange(arr, i, expected, next)"],
-            ["チャネル", "Go", "ch := make(chan int, 10); ch <- v; v := <-ch"],
-            ["チャネル", "Rust", "let (tx, rx) = std::sync::mpsc::channel();"],
-            ["データ競合の検出", "Go", "go test -race ./..."],
-            ["データ競合の検出", "C / C++（Clang・GCC）", "-fsanitize=thread"]
-          ]
-        }
-      ]
-    }
-  ]
-};
+    };
   </script>
   <script src="../assets/guide-engine.js"></script>
 </body>
