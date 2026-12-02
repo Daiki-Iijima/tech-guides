@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>node-cron 実践ガイド — Node.js の中で定期処理を動かす</title>
+  <meta name="description" content="「毎朝 9 時」「5 分ごと」のような定期処理を cron 式で Node.js プロセスの中に書ける node-cron を、cron 式の読み方・重複実行の防止・複数台構成の注意とともに学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "node-cron 実践ガイド",
+        badge: "node-cron 4",
+        storageKey: "tg_node_cron_v1",
+        defaultTheme: "dark",
+        accent: "#14b8a6",
+        accentWarm: "#84cc16",
+        sidebarNote: "出力は node-cron 4.6.0（Node.js 26）で実際に取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gnc)"/>
+          <circle cx="16" cy="16" r="8.5" stroke="#0b0d12" stroke-width="2.4"/>
+          <path d="M16 11v5.5l3.5 2" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="gnc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#14b8a6"/><stop offset="1" stop-color="#84cc16"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "node-cron とは",
+          titleHtml: "node-cron とは — cron 式で書く定期処理",
+          leadHtml: "「毎朝 9 時にレポートを送る」「5 分ごとに期限切れのセッションを消す」といった定期処理は、昔から Linux の <strong>cron</strong> で動かしてきました。node-cron は同じ <strong>cron 式</strong> を使って、<strong>Node.js のプロセスの中で</strong> 関数を定期的に呼び出すライブラリです。サーバーの crontab を触らずにアプリのコードとして管理でき、タイムゾーンの指定・重複実行の防止もできます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "cron 式の読み方（node-cron は先頭に「秒」を付けた 6 項目も可）",
+              tag: { text: "早見表", kind: "" },
+              headers: ["位置", "項目", "範囲", "例"],
+              rows: [
+                ["（1）", "秒（省略可）", "0-59", "<code>*/10</code> = 10 秒ごと"],
+                ["1", "分", "0-59", "<code>*/5</code> = 5 分ごと"],
+                ["2", "時", "0-23", "<code>9</code> = 9 時"],
+                ["3", "日", "1-31", "<code>1</code> = 毎月 1 日"],
+                ["4", "月", "1-12（jan-dec）", "<code>*</code> = 毎月"],
+                ["5", "曜日", "0-7（0 と 7 が日曜、sun-sat）", "<code>mon-fri</code> = 平日"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "node-cron の 3 つの基本",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "schedule", title: "schedule", sub: "登録",
+                  detailTitle: "cron 式と関数を渡す", badge: "すぐ動き始める",
+                  descHtml: "戻り値のタスクで <code>stop()</code> / <code>start()</code> できます。",
+                  lang: "js",
+                  code: `const task = cron.schedule("0 9 * * mon-fri", sendReport, {\n  timezone: "Asia/Tokyo",\n});`
+                },
+                {
+                  id: "validate", title: "validate", sub: "式の確認",
+                  detailTitle: "設定ファイルの式を事前に確認", badge: "true / false",
+                  descHtml: "間違った式で <code>schedule</code> すると例外になるので、外から受け取る式は先に確かめます。",
+                  lang: "js",
+                  code: `cron.validate("*/5 * * * *");   // true\ncron.validate("61 * * * *");    // false`
+                },
+                {
+                  id: "overlap", title: "noOverlap", sub: "重複防止",
+                  detailTitle: "前の実行が終わるまで次を始めない", badge: "前の実行を待つ",
+                  descHtml: "処理が間隔より長くかかると、同じ処理が同時に走ってしまいます。<code>noOverlap: true</code> で防げます。",
+                  lang: "js",
+                  code: `cron.schedule("* * * * *", job, { noOverlap: true });`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install node-cron" },
+                { id: "check", label: "式を確認", cmd: "node -e \"console.log(require('node-cron').validate('0 9 * * mon-fri'))\"" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "最初のタスク",
+          titleHtml: "最初のタスクを動かす",
+          leadHtml: "1 秒ごとに動くタスクと、毎朝 9 時（日本時間）のタスクを登録します。<code>getNextRun()</code> で次の実行時刻、<code>getStatus()</code> で状態が分かります。<strong>9 時（JST）は UTC の 0 時</strong> なので、ISO 形式では <code>T00:00:00.000Z</code> と表示されます。出力は実際のものです。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "cron-demo",
+              runtimeLabel: "node-cron 4",
+              welcomeCommand: "npm install node-cron",
+              welcomeButtonLabel: "▶ インストール",
+              initialFiles: { "package.json": JSON.stringify({ name: "cron-demo", type: "module" }, null, 2) },
+              commands: [
+                {
+                  cmd: "npm install node-cron", step: "STEP 1", stepLabel: "install",
+                  desc: "node-cron を入れる（依存なし）",
+                  openFile: "package.json",
+                  output: [``, `added 1 package in 292ms`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"cron-demo","type":"module"}');
+                    p.dependencies = { "node-cron": "^4.6.0" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code jobs.js", step: "STEP 2", stepLabel: "jobs.js",
+                  desc: "タスクを登録（自動で書き込まれます）",
+                  openFile: "jobs.js",
+                  output: [`<span class="tok-com">jobs.js を作成しました</span>`],
+                  mutate: (files) => files.set("jobs.js", `import cron from "node-cron";\n\nconsole.log("validate", cron.validate("*/5 * * * *"), cron.validate("61 * * * *"));\n\nconst t0 = Date.now();\nlet n = 0;\nconst tick = cron.schedule("* * * * * *", () => {   // 6 項目 = 秒から\n  n++;\n  console.log("tick", n, "at +" + Math.round((Date.now() - t0) / 1000) + "s");\n});\nconsole.log("status", tick.getStatus());\n\nconst daily = cron.schedule("0 9 * * *", () => sendReport(), { timezone: "Asia/Tokyo" });\nconsole.log("next run", daily.getNextRun().toISOString());\n\ntry { cron.schedule("bad expr", () => {}); } catch (e) { console.log("error:", e.message); }\n\nsetTimeout(() => {\n  tick.stop();\n  daily.stop();\n  console.log("status", tick.getStatus());\n}, 3200);`)
+                },
+                {
+                  cmd: "node jobs.js", step: "STEP 3", stepLabel: "実行",
+                  desc: "3 秒動かして止める（12:54 JST に実行）",
+                  openFile: "jobs.js",
+                  output: [
+                    `validate true false`,
+                    `status idle`,
+                    `next run 2026-12-03T00:00:00.000Z   <span class="tok-com">← 翌朝 9:00 JST</span>`,
+                    `<span style="color:#f87171;">error: expected 5 or 6 fields but got 2</span>`,
+                    `tick 1 at +1s`,
+                    `tick 2 at +2s`,
+                    `tick 3 at +3s`,
+                    `status stopped`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "cron 式ラボ",
+          titleHtml: "cron 式ラボ — 次はいつ動く？",
+          leadHtml: "cron 式を書き換えて ▶ を押すと、<strong>2026-12-02 12:54（日本時間）から見た次の 5 回の実行時刻</strong> を計算します（ブラウザで実行。5 項目の式、<code>*</code>・<code>*/n</code>・<code>a-b</code>・<code>a,b</code>・曜日名に対応した小さな計算機です）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "next-runs.js",
+              lang: "js",
+              runLabel: "▶ 計算",
+              autoRunInitial: true,
+              presets: [
+                { id: "weekday", label: "平日 9 時", code: `const EXPR = "0 9 * * mon-fri";\n
+    const START = { y: 2026, mo: 12, d: 2, h: 12, mi: 54 };   // 日本時間 2026-12-02 12:54
+
+    const NAMES = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    function parseField(field, min, max) {
+      const set = new Set();
+      for (const part of field.toLowerCase().split(",")) {
+        const [range, stepText] = part.split("/");
+        const step = stepText === undefined ? 1 : Number(stepText);
+        let lo, hi;
+        if (range === "*") { lo = min; hi = max; }
+        else {
+          const [a, b] = range.split("-").map((x) => (x in NAMES ? NAMES[x] : Number(x)));
+          lo = a; hi = b === undefined ? (stepText === undefined ? a : max) : b;
+        }
+        if ([lo, hi, step].some(Number.isNaN) || step < 1 || lo < min || hi > max || lo > hi) throw new Error("不正な項目: " + part);
+        for (let v = lo; v <= hi; v += step) set.add(v);
+      }
+      return set;
+    }
+
+    const f = EXPR.trim().split(/\\s+/);
+    if (f.length !== 5) throw new Error("この計算機は 5 項目の式だけ対応（" + f.length + " 項目でした）");
+    const minute = parseField(f[0], 0, 59), hour = parseField(f[1], 0, 23), dom = parseField(f[2], 1, 31), month = parseField(f[3], 1, 12), dow = parseField(f[4], 0, 7);
+    if (dow.has(7)) dow.add(0);
+    if (f[2] !== "*" && f[4] !== "*") console.log("※ 日と曜日の両方を指定した式は、どちらかに合えば実行（一般的な cron の扱い）として計算");
+
+    const W = ["日", "月", "火", "水", "木", "金", "土"];
+    const p2 = (n) => String(n).padStart(2, "0");
+    const t = new Date(Date.UTC(START.y, START.mo - 1, START.d, START.h, START.mi + 1));   // 壁時計として扱う
+    const runs = [];
+    for (let i = 0; i < 60 * 24 * 400 && runs.length < 5; i++, t.setUTCMinutes(t.getUTCMinutes() + 1)) {
+      const D = t.getUTCDate(), wd = t.getUTCDay();
+      const dayOk = f[2] === "*" && f[4] === "*" ? true : f[2] === "*" ? dow.has(wd) : f[4] === "*" ? dom.has(D) : dom.has(D) || dow.has(wd);
+      if (minute.has(t.getUTCMinutes()) && hour.has(t.getUTCHours()) && month.has(t.getUTCMonth() + 1) && dayOk) {
+        runs.push(t.getUTCFullYear() + "-" + p2(t.getUTCMonth() + 1) + "-" + p2(D) + " (" + W[wd] + ") " + p2(t.getUTCHours()) + ":" + p2(t.getUTCMinutes()));
+      }
+    }
+    console.log("式: " + EXPR + "   基準: 2026-12-02 (水) 12:54 JST");
+    runs.forEach((r, i) => console.log("  " + (i + 1) + ". " + r));` },
+                { id: "every5", label: "5 分ごと", code: `const EXPR = "*/5 * * * *";\n
+    const START = { y: 2026, mo: 12, d: 2, h: 12, mi: 54 };   // 日本時間 2026-12-02 12:54
+
+    const NAMES = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    function parseField(field, min, max) {
+      const set = new Set();
+      for (const part of field.toLowerCase().split(",")) {
+        const [range, stepText] = part.split("/");
+        const step = stepText === undefined ? 1 : Number(stepText);
+        let lo, hi;
+        if (range === "*") { lo = min; hi = max; }
+        else {
+          const [a, b] = range.split("-").map((x) => (x in NAMES ? NAMES[x] : Number(x)));
+          lo = a; hi = b === undefined ? (stepText === undefined ? a : max) : b;
+        }
+        if ([lo, hi, step].some(Number.isNaN) || step < 1 || lo < min || hi > max || lo > hi) throw new Error("不正な項目: " + part);
+        for (let v = lo; v <= hi; v += step) set.add(v);
+      }
+      return set;
+    }
+
+    const f = EXPR.trim().split(/\\s+/);
+    if (f.length !== 5) throw new Error("この計算機は 5 項目の式だけ対応（" + f.length + " 項目でした）");
+    const minute = parseField(f[0], 0, 59), hour = parseField(f[1], 0, 23), dom = parseField(f[2], 1, 31), month = parseField(f[3], 1, 12), dow = parseField(f[4], 0, 7);
+    if (dow.has(7)) dow.add(0);
+    if (f[2] !== "*" && f[4] !== "*") console.log("※ 日と曜日の両方を指定した式は、どちらかに合えば実行（一般的な cron の扱い）として計算");
+
+    const W = ["日", "月", "火", "水", "木", "金", "土"];
+    const p2 = (n) => String(n).padStart(2, "0");
+    const t = new Date(Date.UTC(START.y, START.mo - 1, START.d, START.h, START.mi + 1));   // 壁時計として扱う
+    const runs = [];
+    for (let i = 0; i < 60 * 24 * 400 && runs.length < 5; i++, t.setUTCMinutes(t.getUTCMinutes() + 1)) {
+      const D = t.getUTCDate(), wd = t.getUTCDay();
+      const dayOk = f[2] === "*" && f[4] === "*" ? true : f[2] === "*" ? dow.has(wd) : f[4] === "*" ? dom.has(D) : dom.has(D) || dow.has(wd);
+      if (minute.has(t.getUTCMinutes()) && hour.has(t.getUTCHours()) && month.has(t.getUTCMonth() + 1) && dayOk) {
+        runs.push(t.getUTCFullYear() + "-" + p2(t.getUTCMonth() + 1) + "-" + p2(D) + " (" + W[wd] + ") " + p2(t.getUTCHours()) + ":" + p2(t.getUTCMinutes()));
+      }
+    }
+    console.log("式: " + EXPR + "   基準: 2026-12-02 (水) 12:54 JST");
+    runs.forEach((r, i) => console.log("  " + (i + 1) + ". " + r));` },
+                { id: "month", label: "毎月 1 日 3:30", code: `const EXPR = "30 3 1 * *";\n
+    const START = { y: 2026, mo: 12, d: 2, h: 12, mi: 54 };   // 日本時間 2026-12-02 12:54
+
+    const NAMES = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    function parseField(field, min, max) {
+      const set = new Set();
+      for (const part of field.toLowerCase().split(",")) {
+        const [range, stepText] = part.split("/");
+        const step = stepText === undefined ? 1 : Number(stepText);
+        let lo, hi;
+        if (range === "*") { lo = min; hi = max; }
+        else {
+          const [a, b] = range.split("-").map((x) => (x in NAMES ? NAMES[x] : Number(x)));
+          lo = a; hi = b === undefined ? (stepText === undefined ? a : max) : b;
+        }
+        if ([lo, hi, step].some(Number.isNaN) || step < 1 || lo < min || hi > max || lo > hi) throw new Error("不正な項目: " + part);
+        for (let v = lo; v <= hi; v += step) set.add(v);
+      }
+      return set;
+    }
+
+    const f = EXPR.trim().split(/\\s+/);
+    if (f.length !== 5) throw new Error("この計算機は 5 項目の式だけ対応（" + f.length + " 項目でした）");
+    const minute = parseField(f[0], 0, 59), hour = parseField(f[1], 0, 23), dom = parseField(f[2], 1, 31), month = parseField(f[3], 1, 12), dow = parseField(f[4], 0, 7);
+    if (dow.has(7)) dow.add(0);
+    if (f[2] !== "*" && f[4] !== "*") console.log("※ 日と曜日の両方を指定した式は、どちらかに合えば実行（一般的な cron の扱い）として計算");
+
+    const W = ["日", "月", "火", "水", "木", "金", "土"];
+    const p2 = (n) => String(n).padStart(2, "0");
+    const t = new Date(Date.UTC(START.y, START.mo - 1, START.d, START.h, START.mi + 1));   // 壁時計として扱う
+    const runs = [];
+    for (let i = 0; i < 60 * 24 * 400 && runs.length < 5; i++, t.setUTCMinutes(t.getUTCMinutes() + 1)) {
+      const D = t.getUTCDate(), wd = t.getUTCDay();
+      const dayOk = f[2] === "*" && f[4] === "*" ? true : f[2] === "*" ? dow.has(wd) : f[4] === "*" ? dom.has(D) : dom.has(D) || dow.has(wd);
+      if (minute.has(t.getUTCMinutes()) && hour.has(t.getUTCHours()) && month.has(t.getUTCMonth() + 1) && dayOk) {
+        runs.push(t.getUTCFullYear() + "-" + p2(t.getUTCMonth() + 1) + "-" + p2(D) + " (" + W[wd] + ") " + p2(t.getUTCHours()) + ":" + p2(t.getUTCMinutes()));
+      }
+    }
+    console.log("式: " + EXPR + "   基準: 2026-12-02 (水) 12:54 JST");
+    runs.forEach((r, i) => console.log("  " + (i + 1) + ". " + r));` },
+                { id: "office", label: "営業時間中 15 分ごと", code: `const EXPR = "*/15 9-17 * * 1-5";\n
+    const START = { y: 2026, mo: 12, d: 2, h: 12, mi: 54 };   // 日本時間 2026-12-02 12:54
+
+    const NAMES = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    function parseField(field, min, max) {
+      const set = new Set();
+      for (const part of field.toLowerCase().split(",")) {
+        const [range, stepText] = part.split("/");
+        const step = stepText === undefined ? 1 : Number(stepText);
+        let lo, hi;
+        if (range === "*") { lo = min; hi = max; }
+        else {
+          const [a, b] = range.split("-").map((x) => (x in NAMES ? NAMES[x] : Number(x)));
+          lo = a; hi = b === undefined ? (stepText === undefined ? a : max) : b;
+        }
+        if ([lo, hi, step].some(Number.isNaN) || step < 1 || lo < min || hi > max || lo > hi) throw new Error("不正な項目: " + part);
+        for (let v = lo; v <= hi; v += step) set.add(v);
+      }
+      return set;
+    }
+
+    const f = EXPR.trim().split(/\\s+/);
+    if (f.length !== 5) throw new Error("この計算機は 5 項目の式だけ対応（" + f.length + " 項目でした）");
+    const minute = parseField(f[0], 0, 59), hour = parseField(f[1], 0, 23), dom = parseField(f[2], 1, 31), month = parseField(f[3], 1, 12), dow = parseField(f[4], 0, 7);
+    if (dow.has(7)) dow.add(0);
+    if (f[2] !== "*" && f[4] !== "*") console.log("※ 日と曜日の両方を指定した式は、どちらかに合えば実行（一般的な cron の扱い）として計算");
+
+    const W = ["日", "月", "火", "水", "木", "金", "土"];
+    const p2 = (n) => String(n).padStart(2, "0");
+    const t = new Date(Date.UTC(START.y, START.mo - 1, START.d, START.h, START.mi + 1));   // 壁時計として扱う
+    const runs = [];
+    for (let i = 0; i < 60 * 24 * 400 && runs.length < 5; i++, t.setUTCMinutes(t.getUTCMinutes() + 1)) {
+      const D = t.getUTCDate(), wd = t.getUTCDay();
+      const dayOk = f[2] === "*" && f[4] === "*" ? true : f[2] === "*" ? dow.has(wd) : f[4] === "*" ? dom.has(D) : dom.has(D) || dow.has(wd);
+      if (minute.has(t.getUTCMinutes()) && hour.has(t.getUTCHours()) && month.has(t.getUTCMonth() + 1) && dayOk) {
+        runs.push(t.getUTCFullYear() + "-" + p2(t.getUTCMonth() + 1) + "-" + p2(D) + " (" + W[wd] + ") " + p2(t.getUTCHours()) + ":" + p2(t.getUTCMinutes()));
+      }
+    }
+    console.log("式: " + EXPR + "   基準: 2026-12-02 (水) 12:54 JST");
+    runs.forEach((r, i) => console.log("  " + (i + 1) + ". " + r));` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う式",
+              tag: { text: "早見表", kind: "" },
+              headers: ["式", "意味"],
+              rows: [
+                ["<code>*/5 * * * *</code>", "5 分ごと"],
+                ["<code>0 * * * *</code>", "毎時 0 分"],
+                ["<code>0 9 * * *</code>", "毎日 9:00"],
+                ["<code>0 9 * * mon-fri</code>", "平日 9:00"],
+                ["<code>30 3 1 * *</code>", "毎月 1 日 3:30"],
+                ["<code>*/10 * * * * *</code>", "10 秒ごと（node-cron の 6 項目）"]
+              ]
+            }
+          ]
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "管理 API",
+          titleHtml: "タスクを止める・再開する管理 API",
+          leadHtml: "メンテナンス中は定期処理を止めたい、ということがよくあります。タスクを名前で持っておき、管理用 API から <code>stop()</code> / <code>start()</code> します。右から送ってみましょう。<code>getStatus()</code> の値（<code>idle</code>・<code>running</code>・<code>stopped</code>）は node-cron 4 のものです。",
+          blocks: (() => {
+            const st = { "cleanup-sessions": "idle", "daily-report": "idle" };
+            const J = "application/json; charset=utf-8";
+            const r = (routeId, label, status, body) => ({ routeId, routeLabel: label, status, contentType: J, body: JSON.stringify(body, null, 2), isJson: true });
+            return [
+              {
+                type: "api-tester",
+                filename: "admin.js",
+                lang: "js",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "tasks", code: `const tasks = {\n  "cleanup-sessions": cron.schedule("*/5 * * * *", cleanupSessions, { noOverlap: true }),\n  "daily-report": cron.schedule("0 9 * * mon-fri", sendReport, { timezone: "Asia/Tokyo" }),\n};\n` },
+                  { id: "list", code: `app.get("/admin/cron", (req, res) => {\n  res.json(Object.entries(tasks).map(([name, t]) => ({ name, status: t.getStatus() })));\n});\n` },
+                  { id: "toggle", code: `app.post("/admin/cron/:name/:action", (req, res) => {\n  const task = tasks[req.params.name];\n  if (!task) return res.status(404).json({ error: "no such task" });\n  if (req.params.action === "stop") task.stop();\n  else if (req.params.action === "start") task.start();\n  else return res.status(400).json({ error: "action must be start or stop" });\n  res.json({ name: req.params.name, status: task.getStatus() });\n});` }
+                ],
+                presets: [
+                  { method: "GET", path: "/admin/cron", label: "一覧" },
+                  { method: "POST", path: "/admin/cron/daily-report/stop", label: "daily-report を止める" },
+                  { method: "POST", path: "/admin/cron/daily-report/start", label: "再開" },
+                  { method: "POST", path: "/admin/cron/unknown/stop", label: "無いタスク" },
+                  { method: "POST", path: "/admin/cron/daily-report/pause", label: "不正な操作" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const p = path.split("?")[0];
+                  if (method === "GET" && p === "/admin/cron") return r("list", "getStatus()", 200, Object.entries(st).map(([name, status]) => ({ name, status })));
+                  const m = p.match(/^\/admin\/cron\/([^/]+)\/([^/]+)$/);
+                  if (method === "POST" && m) {
+                    if (!(m[1] in st)) return r("toggle", "tasks に無い", 404, { error: "no such task" });
+                    if (m[2] === "stop") st[m[1]] = "stopped";
+                    else if (m[2] === "start") st[m[1]] = "idle";
+                    else return r("toggle", "start / stop 以外", 400, { error: "action must be start or stop" });
+                    return r("toggle", `task.${m[2]}()`, 200, { name: m[1], status: st[m[1]] });
+                  }
+                  return r("list", "ルートなし", 404, { error: "not found" });
+                }
+              }
+            ];
+          })()
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "重複と複数台",
+          titleHtml: "重複実行と複数台構成の落とし穴",
+          leadHtml: "node-cron は「このプロセスの中で」動くので、<strong>処理が間隔より長い</strong> と同時に走り、<strong>サーバーが 2 台</strong> あれば 2 回実行されます。左右は実際の動きと対策です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "落とし穴と対策",
+              tag: { text: "実測", kind: "diff" },
+              leftTitle: "起きること",
+              rightTitle: "対策",
+              lang: "js",
+              tabs: [
+                {
+                  id: "overlap",
+                  label: "長い処理",
+                  summary: "1 秒ごとに 2.5 秒かかる処理",
+                  left: [
+                    { t: 'cron.schedule("* * * * * *", async () => {', d: "" },
+                    { t: "  await work();   // 2.5 秒かかる", d: "" },
+                    { t: "});", d: "" },
+                    { t: "// → 前の処理が終わる前に次が始まり、同時に何本も走る", d: "del" }
+                  ],
+                  right: [
+                    { t: 'cron.schedule("* * * * * *", work, { noOverlap: true });', d: "add" },
+                    { t: "// 実際のログ:", d: "" },
+                    { t: "// start 1 +1s", d: "" },
+                    { t: "// [NODE-CRON] [WARN] task still running, new execution blocked by overlap prevention!", d: "" },
+                    { t: "// [NODE-CRON] [WARN] task still running, new execution blocked by overlap prevention!", d: "" },
+                    { t: "// end 1", d: "" },
+                    { t: "// start 2 +4s", d: "add" }
+                  ]
+                },
+                {
+                  id: "multi",
+                  label: "複数台",
+                  summary: "サーバーやプロセスが複数",
+                  left: [
+                    { t: "// PM2 のクラスタモードで 4 プロセス、またはサーバー 2 台", d: "" },
+                    { t: 'cron.schedule("0 9 * * *", sendReport);', d: "" },
+                    { t: "// → 毎朝レポートが 4 通（2 通）届く", d: "del" }
+                  ],
+                  right: [
+                    { t: "// 1) PM2 なら 1 つのインスタンスだけで登録", d: "" },
+                    { t: 'if (process.env.NODE_APP_INSTANCE === "0") cron.schedule(…);', d: "add" },
+                    { t: "// 2) 台数が変わる環境では BullMQ の Job Scheduler（Redis で 1 回だけ）", d: "add" },
+                    { t: "// 3) またはクラウドのスケジューラ（EventBridge など）から API を叩く", d: "" }
+                  ]
+                },
+                {
+                  id: "error",
+                  label: "例外",
+                  summary: "失敗に気づけるように",
+                  left: [
+                    { t: 'cron.schedule("*/5 * * * *", async () => {', d: "" },
+                    { t: "  await cleanup();   // 失敗しても誰も気づかない", d: "del" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: 'cron.schedule("*/5 * * * *", async () => {', d: "" },
+                    { t: "  try { await cleanup(); }", d: "add" },
+                    { t: '  catch (err) { logger.error({ err }, "cleanup failed"); }', d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "schedule オプションビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "expr", label: "いつ", options: [{ value: "0 9 * * mon-fri", label: "平日 9:00" }, { value: "*/5 * * * *", label: "5 分ごと" }, { value: "0 3 * * *", label: "毎日 3:00" }] }
+              ],
+              flags: [
+                { id: "tz", flag: "timezone", desc: "日本時間で解釈する", checked: true },
+                { id: "overlap", flag: "noOverlap", desc: "前の実行中は次を始めない", checked: true },
+                { id: "name", flag: "name", desc: "ログで見分ける名前", checked: false },
+                { id: "max", flag: "maxExecutions", desc: "10 回で終わる", checked: false }
+              ],
+              build: (st) => {
+                const o = [];
+                if (st.tz) o.push('timezone: "Asia/Tokyo"');
+                if (st.overlap) o.push("noOverlap: true");
+                if (st.name) o.push('name: "report"');
+                if (st.max) o.push("maxExecutions: 10");
+                const code = `cron.schedule("${st.expr}", job${o.length ? `, {\n  ${o.join(",\n  ")},\n}` : ""});`;
+                const notes = [];
+                if (!st.tz) notes.push("timezone が無いと、サーバーの OS のタイムゾーン（クラウドでは UTC が多い）で解釈される → 9:00 UTC = 18:00 JST");
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return { tokens: o, plain: code, previewHtml: `<pre style="margin:0 0 6px; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code)}</pre>${notes.map(n => `<span style="color:var(--accent-warm);">⚠ ${n}</span>`).join("<br>")}` };
+              }
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "定期処理の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "node-cron 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>0 9 * * mon-fri</code> の意味は？",
+                  options: ["毎日 9:00", "平日 9:00", "毎月 9 日", "9 分ごと"],
+                  ans: 1,
+                  exp: "分=0、時=9、曜日=月〜金です。"
+                },
+                {
+                  q: "Q2. node-cron で 6 項目の式（<code>* * * * * *</code>）を書くと、先頭の項目は？",
+                  options: ["年", "秒", "ミリ秒", "週"],
+                  ans: 1,
+                  exp: "先頭に秒を足した形で、<code>* * * * * *</code> は毎秒です。"
+                },
+                {
+                  q: "Q3. <code>timezone</code> を指定しないとき、時刻はどう解釈される？",
+                  options: ["常に日本時間", "サーバーの OS のタイムゾーン", "常に UTC 固定", "エラーになる"],
+                  ans: 1,
+                  exp: "クラウドのサーバーは UTC のことが多く、思った時刻とずれる原因になります。"
+                },
+                {
+                  q: "Q4. 処理が間隔より長くかかるとき、同時に走らせないオプションは？",
+                  options: ["maxExecutions", "noOverlap: true", "timezone", "name"],
+                  ans: 1,
+                  exp: "実行中はログに警告を出して次の実行を飛ばします（実際に確認）。"
+                },
+                {
+                  q: "Q5. PM2 のクラスタで 4 プロセス動かしたアプリに node-cron を書くと？",
+                  options: ["1 回だけ動く", "4 回動く", "動かない", "エラー"],
+                  ans: 1,
+                  exp: "それぞれのプロセスで登録されるので 4 回動きます。1 つに絞るか、BullMQ などを使います。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "node-cron チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["登録", "", "const task = cron.schedule(\"*/5 * * * *\", job);"],
+                ["日本時間で", "", "cron.schedule(\"0 9 * * *\", job, { timezone: \"Asia/Tokyo\" });"],
+                ["重複防止", "", "cron.schedule(expr, job, { noOverlap: true });"],
+                ["式の確認", "", "cron.validate(\"0 9 * * mon-fri\")"],
+                ["止める", "", "task.stop();"],
+                ["再開", "", "task.start();"],
+                ["状態", "", "task.getStatus()"],
+                ["次の実行", "", "task.getNextRun()"],
+                ["全タスク", "", "cron.getTasks()"],
+                ["秒から", "6 項目", "cron.schedule(\"*/10 * * * * *\", job);"],
+                ["平日だけ", "", "\"0 9 * * mon-fri\""],
+                ["1 台だけで", "PM2", "if (process.env.NODE_APP_INSTANCE === \"0\") cron.schedule(…);"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
