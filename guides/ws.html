@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ws 実践ガイド — Node.js の素の WebSocket ライブラリ</title>
+  <meta name="description" content="Node.js で WebSocket サーバーを作る定番ライブラリ ws を、ハンドシェイク・ブロードキャスト・切断コード・死活監視・接続時の認証の実際の動きで学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ws 実践ガイド",
+        badge: "ws 8",
+        storageKey: "tg_ws_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "ログと応答は ws 8.23.1（Node.js 26）で実際に取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gws)"/>
+          <path d="M7 12h12l-3-3M25 20H13l3 3" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gws" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "ws とは",
+          titleHtml: "ws とは — WebSocket そのものを扱う小さなライブラリ",
+          leadHtml: "WebSocket は、1 本の接続を開いたままサーバーとブラウザが <strong>いつでも双方向にメッセージを送り合える</strong> 仕組みです（チャット・通知・共同編集など）。<code>ws</code> は Node.js で WebSocket の <strong>サーバー（とクライアント）</strong> を作るための、依存のない小さなライブラリです。Socket.IO のような部屋（room）や自動再接続はありませんが、そのぶん <strong>ブラウザ標準の <code>WebSocket</code> とそのまま話せます</strong>。なお Node.js 22 以降は <strong>クライアント</strong> の <code>WebSocket</code> が標準で使えますが、サーバーは標準にないため ws を使います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ws・Socket.IO・Node.js 標準の違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "ws", "Socket.IO", "Node.js 標準 WebSocket"],
+              rows: [
+                ["<strong>役割</strong>", "サーバー + クライアント", "サーバー + 専用クライアント", "クライアントのみ"],
+                ["<strong>ブラウザ側</strong>", "標準の <code>new WebSocket()</code>", "<code>socket.io-client</code> が必要", "—"],
+                ["<strong>部屋・イベント名</strong>", "なし（自分で作る）", "あり", "なし"],
+                ["<strong>再接続・死活監視</strong>", "自分で作る（ping / pong）", "組み込み", "自分で"],
+                ["<strong>向いている用途</strong>", "軽く・標準どおりに", "機能をまとめて使いたい", "Node からの接続"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "ws の 4 つの部品",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "server", title: "WebSocketServer", sub: "待ち受け",
+                  detailTitle: "接続を受け付ける", badge: "port / server / noServer",
+                  descHtml: "<code>port</code> で単独起動するか、既存の HTTP サーバー（Express など）に相乗りさせます。",
+                  lang: "js",
+                  code: `const wss = new WebSocketServer({ port: 8080 });\nwss.on("connection", (ws, req) => {\n  ws.send("welcome");\n});`
+                },
+                {
+                  id: "message", title: "message", sub: "受信",
+                  detailTitle: "届いたデータは Buffer", badge: "isBinary",
+                  descHtml: "サーバー側の <code>message</code> イベントには <strong>文字列ではなく Buffer</strong> が届きます。テキストなら <code>data.toString()</code> で文字列に。",
+                  lang: "js",
+                  code: `ws.on("message", (data, isBinary) => {\n  const text = data.toString();\n});`
+                },
+                {
+                  id: "clients", title: "wss.clients", sub: "全員に送る",
+                  detailTitle: "接続中のクライアントの Set", badge: "ブロードキャスト",
+                  descHtml: "<code>readyState === WebSocket.OPEN</code> の相手にだけ送ります。",
+                  lang: "js",
+                  code: `for (const c of wss.clients) {\n  if (c.readyState === WebSocket.OPEN) c.send(msg);\n}`
+                },
+                {
+                  id: "ping", title: "ping / pong", sub: "死活監視",
+                  detailTitle: "切れた接続を見つける", badge: "terminate()",
+                  descHtml: "回線が突然切れると <code>close</code> が来ないことがあります。定期的に ping を送り、pong が返らない相手を <code>terminate()</code> します。",
+                  lang: "js",
+                  code: `ws.isAlive = true;\nws.on("pong", () => { ws.isAlive = true; });`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install ws" },
+                { id: "types", label: "TypeScript の型", cmd: "npm install --save-dev @types/ws" },
+                { id: "cli", label: "手で試す（wscat）", cmd: "npx wscat -c ws://localhost:8080" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "最初のサーバー",
+          titleHtml: "チャットサーバーを作って 2 人でつなぐ",
+          leadHtml: "受け取ったメッセージを全員に配るだけのチャットサーバーを作り、2 つのクライアント（aiko は Node.js 標準の <code>WebSocket</code>、ben は ws のクライアント）でつなぎます。<strong>サーバーには Buffer、ブラウザ互換の標準クライアントには文字列</strong> で届く点、<strong>理由なしで閉じると切断コードが 1005</strong> になる点に注目してください。出力は実際のログです（2 つのプロセスの出力を時刻順に並べたもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "ws-chat",
+              runtimeLabel: "ws 8",
+              welcomeCommand: "npm install ws",
+              welcomeButtonLabel: "▶ インストール",
+              initialFiles: { "package.json": JSON.stringify({ name: "ws-chat", type: "module" }, null, 2) },
+              commands: [
+                {
+                  cmd: "npm install ws", step: "STEP 1", stepLabel: "install",
+                  desc: "ws を入れる（依存なしの 1 パッケージ）",
+                  openFile: "package.json",
+                  output: [``, `added 1 package in 406ms`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"ws-chat","type":"module"}');
+                    p.dependencies = { ws: "^8.23.1" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code server.js", step: "STEP 2", stepLabel: "server.js",
+                  desc: "サーバーを書く（自動で書き込まれます）",
+                  openFile: "server.js",
+                  output: [`<span class="tok-com">server.js を作成しました</span>`],
+                  mutate: (files) => files.set("server.js", `import { WebSocketServer, WebSocket } from "ws";\n\nconst wss = new WebSocketServer({ port: 8080 });\n\nwss.on("connection", (ws, req) => {\n  const name = new URL(req.url, "http://localhost").searchParams.get("name") ?? "anon";\n  console.log("connected", name, "clients:", wss.clients.size);\n\n  ws.on("message", (data, isBinary) => {\n    console.log("message from", name, data.constructor.name, isBinary, data.toString());\n    const msg = JSON.stringify({ from: name, text: data.toString() });\n    for (const c of wss.clients) {\n      if (c.readyState === WebSocket.OPEN) c.send(msg);\n    }\n  });\n\n  ws.on("close", (code, reason) => console.log("close", name, code, reason.toString()));\n  ws.send(JSON.stringify({ type: "welcome", id: name }));\n});`)
+                },
+                {
+                  cmd: "code clients.js", step: "STEP 3", stepLabel: "clients.js",
+                  desc: "2 つのクライアント（自動で書き込まれます）",
+                  openFile: "clients.js",
+                  output: [`<span class="tok-com">clients.js を作成しました</span>`],
+                  mutate: (files) => files.set("clients.js", `import { WebSocket as WsClient } from "ws";\n\n// aiko: Node.js 22+ の標準 WebSocket（ブラウザと同じ API）\nconst aiko = new WebSocket("ws://localhost:8080/?name=aiko");\naiko.onmessage = (e) => console.log("aiko got:", typeof e.data, e.data);\nawait new Promise((r) => (aiko.onopen = r));\n\n// ben: ws のクライアント（Node 向け API）\nconst ben = new WsClient("ws://localhost:8080/?name=ben");\nben.on("message", (d) => console.log("ben got:", d.toString()));\nawait new Promise((r) => ben.on("open", r));\n\naiko.send("こんにちは");\nsetTimeout(() => ben.close(1000, "bye"), 100);\nsetTimeout(() => aiko.close(), 300);`)
+                },
+                {
+                  cmd: "node server.js & node clients.js", step: "STEP 4", stepLabel: "実行",
+                  desc: "サーバーとクライアントのログ",
+                  output: [
+                    `connected aiko clients: 1`,
+                    `aiko got: string {"type":"welcome","id":"aiko"}`,
+                    `connected ben clients: 2`,
+                    `ben got: {"type":"welcome","id":"ben"}`,
+                    `message from aiko Buffer false こんにちは   <span class="tok-com">← サーバーには Buffer</span>`,
+                    `<span style="color:#34d399;">aiko got: string {"from":"aiko","text":"こんにちは"}</span>`,
+                    `<span style="color:#34d399;">ben got: {"from":"aiko","text":"こんにちは"}</span>`,
+                    `close ben 1000 bye`,
+                    `close aiko 1005   <span class="tok-com">← close() を引数なしで呼ぶと 1005（コードなし）</span>`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "ハンドシェイク",
+          titleHtml: "接続の始まり — HTTP から WebSocket へ",
+          leadHtml: "WebSocket の接続は、まず普通の HTTP リクエストに <code>Upgrade: websocket</code> と <code>Sec-WebSocket-Key</code> を付けて送り、サーバーが <strong>101 Switching Protocols</strong> を返すと WebSocket に切り替わります。右から送ってみましょう（ヘッダーは URL の <code>#</code> 以降に書いて表しています）。応答は curl で ws サーバーに送った実際のものです。",
+          blocks: (() => {
+            const r = (routeId, label, status, ct, body, headers) => ({ routeId, routeLabel: label + (headers ? "  ｜ " + headers : ""), status, contentType: ct, body, isJson: false });
+            return [
+              {
+                type: "api-tester",
+                filename: "server.js",
+                lang: "js",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "plain", code: `const wss = new WebSocketServer({ port: 8080 });\n// Upgrade ヘッダーの無い普通の GET → 426 Upgrade Required\n` },
+                  { id: "upgrade", code: `// Upgrade: websocket + Sec-WebSocket-Key → 101\n// Sec-WebSocket-Accept = base64(sha1(Key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))\n` },
+                  { id: "path", code: `const wss2 = new WebSocketServer({ port: 8081, path: "/ws" });\n// path が違う → 400 Bad Request\n` },
+                  { id: "auth", code: `server.on("upgrade", (req, socket, head) => {\n  const token = new URL(req.url, "http://x").searchParams.get("token");\n  if (token !== "secret") {\n    socket.write("HTTP/1.1 401 Unauthorized\\r\\n\\r\\n");\n    socket.destroy();\n    return;\n  }\n  wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));\n});` }
+                ],
+                presets: [
+                  { method: "GET", path: "/", label: "普通の GET" },
+                  { method: "GET", path: "/#Upgrade: websocket, Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", label: "Upgrade 付き" },
+                  { method: "GET", path: "/other#Upgrade: websocket (path: /ws のサーバー)", label: "path 違い" },
+                  { method: "GET", path: "/?token=nope#Upgrade: websocket", label: "トークン誤り" },
+                  { method: "GET", path: "/?token=secret#Upgrade: websocket", label: "トークン正しい" }
+                ],
+                handleRequest: ({ path }) => {
+                  const [pq, hash = ""] = path.split("#");
+                  const up = /upgrade:\s*websocket/i.test(decodeURIComponent(hash));
+                  const [p, qs = ""] = pq.split("?");
+                  const token = new URLSearchParams(qs).get("token");
+                  if (token !== null) {
+                    if (!up) return r("plain", "Upgrade なし", 426, "text/plain", "Upgrade Required");
+                    if (token !== "secret") return r("auth", "socket.write(401) → destroy", 401, "（なし）", "", "クライアント側: Unexpected server response: 401 → close 1006");
+                    return r("auth", "handleUpgrade → connection", 101, "（なし）", "", "Upgrade: websocket / Connection: Upgrade / Sec-WebSocket-Accept: …");
+                  }
+                  if (p === "/other") return r("path", "path が /ws と違う", 400, "text/html", "Bad Request", "Connection: close");
+                  if (!up) return r("plain", "WebSocket ではない", 426, "text/plain", "Upgrade Required", "Content-Length: 16");
+                  return r("upgrade", "101 Switching Protocols", 101, "（なし）", "（ここから先は WebSocket のフレームでやり取り）", "Upgrade: websocket / Connection: Upgrade / Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+                }
+              },
+              {
+                type: "code-playground",
+                filename: "accept.js",
+                lang: "js",
+                runLabel: "▶ 計算",
+                autoRunInitial: true,
+                presets: [
+                  {
+                    id: "accept",
+                    label: "Sec-WebSocket-Accept",
+                    code: `// サーバーは Key に決まった GUID をつなげて SHA-1 → Base64 した値を返す（RFC 6455）
+    // ブラウザの Web Crypto で実際に計算します
+    const key = "dGhlIHNhbXBsZSBub25jZQ==";
+    const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+    const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(key + GUID));
+    const accept = btoa(String.fromCharCode(...new Uint8Array(digest)));
+    console.log("Sec-WebSocket-Key:   ", key);
+    console.log("Sec-WebSocket-Accept:", accept);
+    console.log(accept === "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" ? "→ ws サーバーの実際の応答と一致" : "→ 不一致");`
+                  }
+                ]
+              }
+            ];
+          })()
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "切断と死活監視",
+          titleHtml: "切断コードと死活監視",
+          leadHtml: "接続が閉じると <code>close</code> イベントにコードと理由が届きます。ネットワークが突然切れた場合は相手から何も届かず、接続が残り続けることがあるため、<strong>ping を送って pong が返らない相手を切る</strong> 仕組みを入れるのが定番です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "よく見る切断コード",
+              tag: { text: "早見表", kind: "" },
+              headers: ["コード", "意味", "このガイドで見た場面"],
+              rows: [
+                ["<code>1000</code>", "正常終了", "<code>ws.close(1000, \"bye\")</code>"],
+                ["<code>1001</code>", "離脱（ページ移動・サーバー停止）", "—"],
+                ["<code>1005</code>", "コードなしで閉じた（予約値。自分で送るものではない）", "<code>close()</code> を引数なしで呼んだ"],
+                ["<code>1006</code>", "異常切断（close フレームなし。予約値）", "認証で 401 を返されたクライアント"],
+                ["<code>1008</code> / <code>1011</code>", "ポリシー違反 / サーバー内部エラー", "自分で閉じるときに使う"],
+                ["<code>4000〜4999</code>", "アプリが自由に使える", "例: 4001 = トークン期限切れ"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "heartbeat-sim.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "hb",
+                  label: "死活監視",
+                  code: `// ws 公式の死活監視パターンを小さく再現（ブラウザで実行）
+    // 30 秒ごと: isAlive が false のままなら terminate、そうでなければ false にして ping
+    const clients = [
+      { name: "aiko", online: true, isAlive: true },
+      { name: "ben", online: true, isAlive: true },
+    ];
+    function tick(t) {
+      for (const ws of clients) {
+        if (ws.closed) continue;
+        if (!ws.isAlive) { console.log(t + "s", ws.name, "→ pong が来なかった → terminate()"); ws.closed = true; continue; }
+        ws.isAlive = false;
+        if (ws.online) { ws.isAlive = true; console.log(t + "s", ws.name, "→ ping … pong"); }
+        else console.log(t + "s", ws.name, "→ ping …（返事なし）");
+      }
+    }
+    tick(0);
+    clients[1].online = false;            // ben の回線が突然切れた（close は届かない）
+    console.log("--- ben の回線が切れる ---");
+    tick(30);
+    tick(60);
+    console.log("残り:", clients.filter((c) => !c.closed).map((c) => c.name).join(", "));`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "死活監視の実装",
+              tag: { text: "ws 公式パターン", kind: "diff" },
+              leftTitle: "接続ごと",
+              rightTitle: "定期処理",
+              lang: "js",
+              tabs: [
+                {
+                  id: "hb",
+                  label: "ping / pong",
+                  summary: "pong が来たら生きている",
+                  left: [
+                    { t: 'wss.on("connection", (ws) => {', d: "" },
+                    { t: "  ws.isAlive = true;", d: "add" },
+                    { t: '  ws.on("pong", () => { ws.isAlive = true; });', d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "const timer = setInterval(() => {", d: "" },
+                    { t: "  for (const ws of wss.clients) {", d: "" },
+                    { t: "    if (!ws.isAlive) { ws.terminate(); continue; }", d: "add" },
+                    { t: "    ws.isAlive = false;", d: "add" },
+                    { t: "    ws.ping();", d: "add" },
+                    { t: "  }", d: "" },
+                    { t: "}, 30_000);", d: "" },
+                    { t: 'wss.on("close", () => clearInterval(timer));', d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "Express と認証",
+          titleHtml: "Express に相乗りして、接続時に認証する",
+          leadHtml: "本番では HTTP の API と同じポートで WebSocket も受けることが多いです。<code>noServer: true</code> にして HTTP サーバーの <code>upgrade</code> イベントを自分で処理すると、<strong>接続を受け入れる前にトークンを確認</strong> できます（第 3 章の 401 の例）。下で設定を選ぶと <code>WebSocketServer</code> の作り方が組み上がります。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "WebSocketServer 設定ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "mode", label: "待ち受け方", options: [{ value: "port", label: "port（単独）" }, { value: "server", label: "server（Express と同じポート）" }, { value: "noServer", label: "noServer（upgrade を自分で処理）" }] }
+              ],
+              flags: [
+                { id: "path", flag: "path", desc: "/ws だけ受け付ける", checked: false },
+                { id: "max", flag: "maxPayload", desc: "1 メッセージ 64KB まで（既定 100MB）", checked: true },
+                { id: "deflate", flag: "perMessageDeflate", desc: "圧縮を有効にする（既定 false）", checked: false }
+              ],
+              build: (st) => {
+                const o = [];
+                if (st.mode === "port") o.push("port: 8080");
+                if (st.mode === "server") o.push("server");
+                if (st.mode === "noServer") o.push("noServer: true");
+                if (st.path && st.mode !== "noServer") o.push('path: "/ws"');
+                if (st.max) o.push("maxPayload: 64 * 1024");
+                if (st.deflate) o.push("perMessageDeflate: true");
+                let code = "";
+                if (st.mode !== "port") code += `const app = express();\nconst server = http.createServer(app);\n`;
+                code += `const wss = new WebSocketServer({ ${o.join(", ")} });\n`;
+                if (st.mode === "noServer") code += `\nserver.on("upgrade", (req, socket, head) => {\n  if (!isValid(req)) { socket.write("HTTP/1.1 401 Unauthorized\\r\\n\\r\\n"); socket.destroy(); return; }\n  wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));\n});\n`;
+                if (st.mode !== "port") code += `\nserver.listen(3000);   // ← app.listen ではなく server.listen`;
+                const notes = [];
+                if (st.path && st.mode === "noServer") notes.push("noServer では path は使わず、upgrade の中で req.url を見て振り分ける");
+                if (st.path && st.mode !== "noServer") notes.push("別の path への Upgrade は 400 Bad Request（実際に確認）");
+                if (!st.max) notes.push(`<span style="color:var(--accent-warm);">⚠ 既定の 100MB のままだと巨大なメッセージでメモリを圧迫される</span>`);
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return { tokens: o, plain: code, previewHtml: `<pre style="margin:0 0 6px; font-family:var(--mono); font-size:0.76rem; white-space:pre-wrap;">${esc(code)}</pre>${notes.join("<br>")}` };
+              }
+            },
+            {
+              type: "checklist",
+              heading: "本番チェックリスト",
+              cards: [
+                {
+                  title: "接続",
+                  items: [
+                    "認証は upgrade の時点で（Cookie やクエリのトークンを確認）",
+                    "<code>Origin</code> ヘッダーを確認して、想定外のサイトからの接続を拒否",
+                    "本番は <code>wss://</code>（TLS）。リバースプロキシで Upgrade ヘッダーを通す設定を忘れずに"
+                  ]
+                },
+                {
+                  title: "運用",
+                  items: [
+                    "<code>maxPayload</code> を小さめに",
+                    "ping / pong で切れた接続を掃除",
+                    "サーバーが複数台なら、全員への配信に Redis の Pub/Sub などが必要",
+                    "クライアント側で再接続（指数バックオフ）を実装"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "WebSocket と ws の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ws 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. ws サーバーの <code>message</code> イベントで受け取る <code>data</code> の型は？",
+                  options: ["string", "Buffer", "Blob", "object"],
+                  ans: 1,
+                  exp: "Buffer で届くので、テキストなら <code>data.toString()</code> します。"
+                },
+                {
+                  q: "Q2. WebSocket の接続が成立したときの HTTP ステータスは？",
+                  options: ["200", "101 Switching Protocols", "204", "426"],
+                  ans: 1,
+                  exp: "Upgrade 付きのリクエストに 101 を返すと WebSocket に切り替わります。普通の GET には 426 が返ります。"
+                },
+                {
+                  q: "Q3. <code>ws.close()</code> を引数なしで呼ぶと、相手に届く切断コードは？",
+                  options: ["1000", "1001", "1005", "1006"],
+                  ans: 2,
+                  exp: "コードなしを表す 1005 になります。正常終了を伝えたいなら <code>close(1000, \"理由\")</code>。"
+                },
+                {
+                  q: "Q4. 回線が突然切れて close が届かない接続を見つける方法は？",
+                  options: ["何もしなくてよい", "ping を送り、pong が返らない相手を terminate()", "maxPayload を下げる", "perMessageDeflate を有効にする"],
+                  ans: 1,
+                  exp: "ws の公式ドキュメントでも紹介されている死活監視のパターンです。"
+                },
+                {
+                  q: "Q5. 接続を受け入れる前に認証したいときの設定は？",
+                  options: ["port: 8080", "noServer: true と upgrade イベント", "clientTracking: false", "path: \"/auth\""],
+                  ans: 1,
+                  exp: "upgrade で確認し、OK なら <code>handleUpgrade</code>、だめなら 401 を書いてソケットを閉じます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ws チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["単独サーバー", "", "const wss = new WebSocketServer({ port: 8080 });"],
+                ["HTTP と相乗り", "", "const wss = new WebSocketServer({ server });"],
+                ["接続", "", "wss.on(\"connection\", (ws, req) => { … });"],
+                ["受信", "", "ws.on(\"message\", (data, isBinary) => { data.toString(); });"],
+                ["送信", "", "ws.send(JSON.stringify(payload));"],
+                ["全員に", "", "for (const c of wss.clients) if (c.readyState === WebSocket.OPEN) c.send(msg);"],
+                ["正常に閉じる", "", "ws.close(1000, \"bye\");"],
+                ["強制的に切る", "", "ws.terminate();"],
+                ["切断を知る", "", "ws.on(\"close\", (code, reason) => { … });"],
+                ["死活監視", "", "ws.ping(); ws.on(\"pong\", () => { ws.isAlive = true; });"],
+                ["ブラウザから", "", "const ws = new WebSocket(\"wss://example.com/ws\"); ws.onmessage = (e) => e.data;"],
+                ["手で試す", "", "npx wscat -c ws://localhost:8080"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
