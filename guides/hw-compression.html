@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>データ圧縮入門 — ランレングス・LZ77・ハフマン符号から gzip / zstd まで</title>
+  <meta name="description" content="データ圧縮の仕組みを、ランレングス・LZ77・ハフマン符号を自分で動かして理解し、gzip・brotli・zstd の使い分けや非可逆圧縮、HTTP 圧縮の注意点まで学ぶ" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "データ圧縮 — 同じ情報をより少ないバイトで",
+        badge: "Computer",
+        storageKey: "tg_hw_compression_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#2dd4bf",
+        sidebarNote: "ラボのアルゴリズムはエディタに書かれたコードそのものがブラウザで動いています。gzip はブラウザ標準の CompressionStream を使った本物です。第 7 章のターミナルだけはサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#cp1)"/>
+          <path d="M9 10l7 4 7-4M9 22l7-4 7 4M16 14v4" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="cp1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "圧縮とは",
+          titleHtml: "圧縮 — 「偏り」と「繰り返し」を短く書き直す",
+          leadHtml: "圧縮は、データの中の<strong>繰り返し</strong>や<strong>出現頻度の偏り</strong>を見つけて、より短い表現に書き直すことです。元に完全に戻せる<strong>可逆圧縮</strong>（zip、PNG、gzip）と、人が気付きにくい情報を捨てる<strong>非可逆圧縮</strong>（JPEG、MP3、動画）があります。裏返せば、偏りも繰り返しもない<strong>ランダムなデータは圧縮できません</strong>。まずブラウザ標準の gzip で確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "gzip.js",
+              lang: "js",
+              runLabel: "▶ 圧縮",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "kinds",
+                  label: "データの種類で比べる",
+                  code: `// ブラウザ標準の CompressionStream で本当に gzip 圧縮する
+async function gzipSize(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+  return (await new Response(stream).arrayBuffer()).byteLength;
+}
+const enc = new TextEncoder();
+const samples = {
+  "同じ文字の繰り返し": enc.encode("a".repeat(10000)),
+  "ログ風のテキスト": enc.encode(Array.from({ length: 200 }, (_, i) => "2026-12-01 INFO GET /api/items/" + i + " status=200\\n").join("")),
+  "日本語の文章": enc.encode("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。".repeat(40)),
+  "ランダムなバイト": crypto.getRandomValues(new Uint8Array(10000))
+};
+for (const [name, bytes] of Object.entries(samples)) {
+  const size = await gzipSize(bytes);
+  console.log(name.padEnd(10), bytes.length + " → " + size + " バイト", "(" + (size / bytes.length * 100).toFixed(1) + "%)");
+}`
+                },
+                {
+                  id: "entropy",
+                  label: "エントロピーを測る",
+                  code: `// シャノンのエントロピー: 1 バイトあたり最低何ビットあれば表せるかの目安（各バイトを独立に見た場合）
+function entropy(bytes) {
+  const count = new Array(256).fill(0);
+  for (const b of bytes) count[b]++;
+  let h = 0;
+  for (const c of count) if (c) { const p = c / bytes.length; h -= p * Math.log2(p); }
+  return h;
+}
+const enc = new TextEncoder();
+for (const [name, bytes] of [
+  ["aaaa…", enc.encode("a".repeat(1000))],
+  ["ab の交互", enc.encode("ab".repeat(500))],
+  ["英文", enc.encode("the quick brown fox jumps over the lazy dog ".repeat(20))],
+  ["ランダム", crypto.getRandomValues(new Uint8Array(1000))]
+]) console.log(name.padEnd(8), entropy(bytes).toFixed(2), "ビット / バイト（最大 8）");`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "可逆圧縮と非可逆圧縮",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 0,
+              headers: ["種類", "元に戻せるか", "主な形式", "向いているデータ"],
+              rows: [
+                ["<strong>可逆圧縮</strong>", "1 ビットも違わず戻る", "gzip / zip（DEFLATE）、zstd、brotli、xz、PNG、FLAC", "プログラム、テキスト、表計算、ロゴやスクリーンショット"],
+                ["<strong>非可逆圧縮</strong>", "近いものに戻る（情報を捨てる）", "JPEG、WebP / AVIF（非可逆モード）、MP3 / AAC / Opus、H.264 / AV1", "写真、音声、動画（人の知覚に合わせて捨てる）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ランレングス符号化",
+          titleHtml: "ランレングス符号化（RLE） — 「同じものが何個続くか」",
+          leadHtml: "最も単純な圧縮が<strong>ランレングス符号化</strong>です。<code>AAAAABBB</code> を <code>A5 B3</code> のように「文字と連続回数」で書きます。白い背景が続く白黒画像や FAX には効きますが、同じ文字があまり続かない普通の文章では逆に長くなります。圧縮方式は、データの性質に合っていないと効果が出ない、という最初の教訓です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "rle.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "rle",
+                  label: "RLE を作る",
+                  code: `// 入力を書き換えて試す
+const inputs = ["AAAAABBBCCCCCCCCD", "WWWWWWWWWWWWBWWWWWWWWWWWWBBBWWWWWW", "HELLO WORLD"];
+
+function encodeRLE(s) {
+  const out = [];
+  for (let i = 0; i < s.length; ) {
+    let j = i;
+    while (j < s.length && s[j] === s[i]) j++;   // 同じ文字が続く限り進む
+    out.push(s[i] + (j - i));
+    i = j;
+  }
+  return out.join("");
+}
+const decodeRLE = (code) => code.replace(/(\\D)(\\d+)/g, (_, ch, n) => ch.repeat(Number(n)));
+
+for (const s of inputs) {
+  const code = encodeRLE(s);
+  console.log(s, "\\n  →", code, "(" + s.length + " → " + code.length + " 文字)", decodeRLE(code) === s ? "復元 OK" : "復元 NG");
+}`
+                },
+                {
+                  id: "image",
+                  label: "白黒画像",
+                  code: `// 1 行 32 ピクセルの白黒画像（. = 白, # = 黒）を、各行「白の数,黒の数,…」で表す
+const image = [
+  "................................",
+  "..........############..........",
+  "........################........",
+  "..........############..........",
+  "................................"
+];
+let total = 0;
+for (const row of image) {
+  const runs = row.match(/(\\.+|#+)/g).map((r) => r.length);
+  if (row[0] === "#") runs.unshift(0);           // 先頭は必ず白の数から
+  total += runs.length;
+  console.log(row, "→", runs.join(","));
+}
+console.log("ピクセル数", image.length * 32, "→ 数値", total, "個");`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "LZ77 — 過去の繰り返し",
+          titleHtml: "LZ77 — 「さっき出てきたのと同じ」を距離と長さで書く",
+          leadHtml: "1977 年に Lempel と Ziv が発表した <strong>LZ77</strong> は、すでに出てきた文字列が再び現れたら、その部分を「<strong>何文字前から、何文字コピー</strong>」という組（距離, 長さ）に置き換えます。離れた場所の繰り返しも拾えるので、HTML のタグや JSON のキー名、ログの定型部分のような文書に強く効きます。gzip・zip・PNG が使う DEFLATE の前半はこの方式です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "lz77.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "lz77",
+                  label: "LZ77 で符号化",
+                  code: `const input = "<li>apple</li><li>banana</li><li>cherry</li>";
+
+// 直前 4096 文字の中から、今の位置と一番長く一致する場所を探す（3 文字以上なら置き換え）
+function lz77(s, windowSize = 4096, minMatch = 3) {
+  const tokens = [];
+  let i = 0;
+  while (i < s.length) {
+    let bestLen = 0, bestDist = 0;
+    for (let j = Math.max(0, i - windowSize); j < i; j++) {
+      let len = 0;
+      while (i + len < s.length && s[j + len] === s[i + len]) len++;
+      if (len > bestLen) { bestLen = len; bestDist = i - j; }
+    }
+    if (bestLen >= minMatch) { tokens.push({ dist: bestDist, len: bestLen }); i += bestLen; }
+    else { tokens.push(s[i]); i++; }
+  }
+  return tokens;
+}
+function unlz77(tokens) {
+  let out = "";
+  for (const t of tokens) {
+    if (typeof t === "string") out += t;
+    else for (let k = 0; k < t.len; k++) out += out[out.length - t.dist];   // 1 文字ずつコピー（重なりも OK）
+  }
+  return out;
+}
+
+const tokens = lz77(input);
+console.log(tokens.map((t) => typeof t === "string" ? t : "(" + t.dist + "," + t.len + ")").join(""));
+console.log("文字のまま:", tokens.filter((t) => typeof t === "string").length, "個 / コピー指示:", tokens.filter((t) => typeof t !== "string").length, "個");
+console.log("復元:", unlz77(tokens) === input ? "OK" : "NG");`
+                },
+                {
+                  id: "overlap",
+                  label: "重なるコピー",
+                  code: `// 距離 2・長さ 10 の「自分自身を追いかけるコピー」で、繰り返しが一気に表せる
+const tokens = ["a", "b", { dist: 2, len: 10 }, "!"];
+let out = "";
+for (const t of tokens) {
+  if (typeof t === "string") out += t;
+  else for (let k = 0; k < t.len; k++) out += out[out.length - t.dist];
+}
+console.log(out);   // ab + 10 文字 + ! → RLE の役目も LZ77 がこなせる`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ハフマン符号",
+          titleHtml: "ハフマン符号 — よく出る文字ほど短いビット列に",
+          leadHtml: "ASCII は全部の文字に同じ 8 ビットを使いますが、実際の文章では <code>e</code> や空白は多く、<code>q</code> や <code>z</code> は少ないです。<strong>ハフマン符号</strong>は、出現回数の少ない 2 つを繰り返しまとめて木を作り、<strong>よく出る文字に短い符号、まれな文字に長い符号</strong>を割り当てます。どの符号も他の符号の先頭部分にならない（接頭符号）ので、区切り記号なしで一意に読めます。DEFLATE の後半はこれで、LZ77 の出力をさらに縮めます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "huffman.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "huffman",
+                  label: "符号表を作る",
+                  code: `const text = "ABRACADABRA";
+
+// 1. 文字ごとの出現回数
+const freq = {};
+for (const ch of text) freq[ch] = (freq[ch] || 0) + 1;
+
+// 2. 回数の少ない 2 つをまとめる、を 1 つになるまで繰り返す
+let nodes = Object.entries(freq).map(([ch, n]) => ({ ch, n }));
+while (nodes.length > 1) {
+  nodes.sort((a, b) => a.n - b.n);
+  const [a, b] = nodes.splice(0, 2);
+  nodes.push({ n: a.n + b.n, left: a, right: b });
+}
+
+// 3. 木をたどって、左 = 0・右 = 1 で符号を決める
+const codes = {};
+(function walk(node, code) {
+  if (node.ch !== undefined) { codes[node.ch] = code || "0"; return; }
+  walk(node.left, code + "0");
+  walk(node.right, code + "1");
+})(nodes[0], "");
+
+for (const [ch, code] of Object.entries(codes).sort((a, b) => a[1].length - b[1].length)) {
+  console.log(JSON.stringify(ch), "×" + freq[ch], "→", code);
+}
+const bits = [...text].map((ch) => codes[ch]).join("");
+console.log("符号化:", bits);
+console.log("8 ビット固定:", text.length * 8, "ビット → ハフマン:", bits.length, "ビット");`
+                },
+                {
+                  id: "decode",
+                  label: "区切りなしで読める",
+                  code: `// 接頭符号: どの符号も他の符号の先頭になっていないので、左から読むだけで区切れる
+const codes = { A: "0", B: "10", R: "110", C: "1110", D: "1111" };
+const bits = "01011001110011110101100";
+const reverse = Object.fromEntries(Object.entries(codes).map(([k, v]) => [v, k]));
+
+let buf = "", out = "";
+for (const b of bits) {
+  buf += b;
+  if (reverse[buf]) { out += reverse[buf]; buf = ""; }
+}
+console.log(out);`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "DEFLATE（gzip / zip / PNG）の正体",
+              cards: [
+                {
+                  title: "2 段構え",
+                  items: [
+                    "<strong>LZ77</strong>: 直前 32 KB の中の繰り返しを（距離, 長さ）に置き換える",
+                    "<strong>ハフマン符号</strong>: 残った文字と、長さ・距離の数値を、出現頻度に合わせた可変長ビットで書く",
+                    "gzip はこれにファイル名やチェックサム（CRC-32）のヘッダを付けた形式、zip は複数ファイルをまとめる形式"
+                  ]
+                },
+                {
+                  title: "新しい方式の工夫",
+                  items: [
+                    "zstd・brotli は、より大きな窓（遠くの繰り返しも拾う）とより賢い符号化（有限状態エントロピー符号など）を使う",
+                    "brotli は Web でよく出る単語やタグの<strong>組み込み辞書</strong>を持っていて、小さなファイルでも縮みやすい",
+                    "zstd は事前に作った<strong>辞書</strong>を使って、小さな JSON を大量に圧縮する用途にも向く"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "非可逆圧縮",
+          titleHtml: "非可逆圧縮 — 人が気付かない情報を捨てる",
+          leadHtml: "写真や音声は、可逆圧縮ではあまり縮みません。そこで JPEG や MP3 は、データを<strong>周波数の成分</strong>に変換し（JPEG は離散コサイン変換）、人の目や耳が鈍い細かい成分を<strong>量子化</strong>で粗く丸めます。丸めて同じ値が増えたところを、最後に可逆圧縮でまとめます。「品質」の設定は、この丸めの粗さです。下のラボでは、波形を何段階に丸めるかで誤差とデータ量がどう変わるかを見ます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "quantize.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "quant",
+                  label: "量子化の粗さ",
+                  code: `// なめらかな波形（音の代わり）を、何段階の値で表すかを変える
+const N = 64;
+const signal = Array.from({ length: N }, (_, i) => Math.sin(i / 5) * 0.8 + Math.sin(i / 1.7) * 0.15);
+
+for (const levels of [256, 32, 8, 4]) {
+  const step = 2 / (levels - 1);
+  const q = signal.map((v) => Math.round((v + 1) / step) * step - 1);   // 一番近い段に丸める
+  const err = Math.sqrt(q.reduce((s, v, i) => s + (v - signal[i]) ** 2, 0) / N);
+  const distinct = new Set(q.map((v) => v.toFixed(6))).size;
+  console.log(String(levels).padStart(3), "段 =", Math.log2(levels).toFixed(0), "ビット/サンプル", " 誤差(RMS):", err.toFixed(4), " 実際に使われた値:", distinct, "種類");
+}
+// 段を減らすとビット数が減り、同じ値が増えて後段の可逆圧縮も効きやすくなる。代わりに誤差が増える`
+                },
+                {
+                  id: "bars",
+                  label: "波形で見る",
+                  code: `// 4 段に丸めた波形を文字で描く（○ = 元の値、● = 丸めた値）
+const N = 24, H = 9;
+const signal = Array.from({ length: N }, (_, i) => Math.sin(i / 3));
+const step = 2 / 3;
+const q = signal.map((v) => Math.round((v + 1) / step) * step - 1);
+const row = (v) => Math.round((1 - v) / 2 * (H - 1));
+for (let r = 0; r < H; r++) {
+  let line = "";
+  for (let i = 0; i < N; i++) line += row(q[i]) === r ? "●" : row(signal[i]) === r ? "○" : "・";
+  console.log(line);
+}`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "主な非可逆形式",
+              tag: { text: "表", kind: "" },
+              highlightCol: 1,
+              headers: ["分野", "形式", "主な仕組み"],
+              rows: [
+                ["画像", "JPEG / WebP / AVIF", "周波数変換（DCT など）＋ 量子化 ＋ エントロピー符号。AVIF は動画コーデック AV1 の静止画版"],
+                ["音声", "MP3 / AAC / Opus", "周波数変換 ＋ 聴覚心理モデル（大きな音の近くの小さな音は聞こえにくい、などを利用）"],
+                ["動画", "H.264 / H.265 / AV1", "前後のフレームとの差分（動き補償）＋ 各フレームの画像圧縮"],
+                ["参考: 可逆", "PNG / FLAC / WebP（可逆モード）", "予測（隣の値との差）＋ 可逆圧縮。スクリーンショットや線画は PNG が向く"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "形式の使い分け",
+          titleHtml: "gzip・brotli・zstd・xz・lz4 — 速さと圧縮率のトレードオフ",
+          leadHtml: "可逆圧縮の形式は「どれだけ縮むか」と「どれだけ速いか」のトレードオフで選びます。ターミナルの出力は<strong>サンプル出力</strong>で、このサイトの解説ページ 1 枚（約 47 KB の HTML）を macOS 上で各ツールの既定の設定で圧縮した実際の結果です。ファイルの中身や設定（レベル）によって順位は入れ替わります。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "compress-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "wc -c guide.html",
+              welcomeButtonLabel: "▶ wc -c guide.html を実行",
+              initialFiles: {
+                "guide.html": "<!DOCTYPE html>\n<html lang=\"ja\" data-theme=\"dark\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <title>ガベージコレクション入門 …</title>\n  …（約 47 KB の HTML。タグや JavaScript の決まった書き方が何度も繰り返されている）\n"
+              },
+              commands: [
+                {
+                  cmd: "wc -c guide.html",
+                  step: "STEP 1",
+                  stepLabel: "元のサイズ",
+                  desc: "バイト数を数える",
+                  openFile: "guide.html",
+                  output: ["   47009 guide.html"]
+                },
+                {
+                  cmd: "gzip -k guide.html && gzip -l guide.html.gz",
+                  step: "STEP 2",
+                  stepLabel: "gzip",
+                  desc: "-k で元ファイルを残す。gzip -l で圧縮率を見る",
+                  output: ["  compressed uncompressed  ratio uncompressed_name", "       14450        47009  69.2% guide.html"],
+                  mutate: (files) => { files.set("guide.html.gz", "（バイナリ 14450 バイト）"); }
+                },
+                {
+                  cmd: "zstd -q guide.html && brotli guide.html && xz -k guide.html && lz4 -q guide.html",
+                  step: "STEP 3",
+                  stepLabel: "他の形式",
+                  desc: "zstd・brotli・xz・lz4 で同じファイルを圧縮（すべて既定のレベル）",
+                  output: [`<span class="tok-com"># 成功すると何も表示されない</span>`],
+                  mutate: (files) => {
+                    files.set("guide.html.zst", "（バイナリ 16073 バイト）");
+                    files.set("guide.html.br", "（バイナリ 12628 バイト）");
+                    files.set("guide.html.xz", "（バイナリ 13236 バイト）");
+                    files.set("guide.html.lz4", "（バイナリ 20930 バイト）");
+                  }
+                },
+                {
+                  cmd: "wc -c guide.html.*",
+                  step: "STEP 4",
+                  stepLabel: "比べる",
+                  desc: "サイズを並べる。lz4 は圧縮率より速さ重視、brotli・xz は既定でも強めに圧縮する",
+                  output: ["   12628 guide.html.br", "   14450 guide.html.gz", "   20930 guide.html.lz4", "   13236 guide.html.xz", "   16073 guide.html.zst", "   77317 total"]
+                },
+                {
+                  cmd: "head -c 30000 /dev/urandom > random.bin && gzip -k random.bin && wc -c random.bin random.bin.gz",
+                  step: "STEP 5",
+                  stepLabel: "ランダムは縮まない",
+                  desc: "ランダムなバイト列は gzip でむしろ大きくなる（ヘッダの分だけ）",
+                  output: ["   30000 random.bin", "   30039 random.bin.gz", "   60039 total"],
+                  mutate: (files) => { files.set("random.bin", "（バイナリ 30000 バイト）"); files.set("random.bin.gz", "（バイナリ 30039 バイト）"); }
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "主な可逆圧縮形式の性格",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 0,
+              headers: ["形式", "性格", "よく使われる場面"],
+              rows: [
+                ["<strong>gzip</strong>（DEFLATE）", "どこでも使える標準。速さも率もほどほど", "HTTP 圧縮、<code>.tar.gz</code>、ログのローテーション"],
+                ["<strong>brotli</strong>", "Web 向けの組み込み辞書。高レベルは圧縮が遅いが展開は速い", "CDN や静的サイトの配信（事前に圧縮しておく）"],
+                ["<strong>zstd</strong>", "レベル 1〜19（さらに --ultra で 22）まで幅広く、展開が非常に速い", "パッケージ（Arch Linux、Fedora の RPM など）、DB やファイルシステムの圧縮、HTTP"],
+                ["<strong>xz</strong>（LZMA2）", "圧縮率は高いが、圧縮も展開も遅め", "ソースコードの配布アーカイブ"],
+                ["<strong>lz4</strong>", "圧縮率より速さ最優先", "メモリやストレージのリアルタイム圧縮、キャッシュ"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "実務: HTTP とアーカイブ",
+          titleHtml: "実務 — HTTP 圧縮、tar、圧縮してはいけない場面",
+          leadHtml: "Web では、ブラウザが <code>Accept-Encoding: gzip, deflate, br, zstd</code> のように対応形式を伝え、サーバーが <code>Content-Encoding: br</code> などで圧縮して返します。テキスト（HTML・CSS・JS・JSON）は大きく縮みますが、JPEG や PNG、zip のように<strong>すでに圧縮済みのデータを再圧縮しても縮まず CPU の無駄</strong>です。ファイルをまとめて配るときは、Unix では <code>tar</code> でまとめてから圧縮します。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "tar コマンドビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "mode",
+                  label: "操作",
+                  options: [
+                    { value: "c", label: "作る（c）" },
+                    { value: "x", label: "展開する（x）" },
+                    { value: "t", label: "中身の一覧（t）" }
+                  ]
+                },
+                {
+                  id: "algo",
+                  label: "圧縮形式",
+                  options: [
+                    { value: "z", label: "gzip（.tar.gz）" },
+                    { value: "zstd", label: "zstd（.tar.zst）" },
+                    { value: "J", label: "xz（.tar.xz）" },
+                    { value: "none", label: "圧縮しない（.tar）" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "v", flag: "-v", desc: "処理したファイル名を表示する", checked: false }
+              ],
+              build: (st) => {
+                const ext = { z: ".tar.gz", zstd: ".tar.zst", J: ".tar.xz", none: ".tar" }[st.algo];
+                const opt = "-" + st.mode + (st.algo === "z" || st.algo === "J" ? st.algo : "") + (st.v ? "v" : "") + "f";
+                const tokens = ["tar"];
+                if (st.algo === "zstd") tokens.push("--zstd");
+                tokens.push(opt, "backup" + ext);
+                if (st.mode === "c") tokens.push("project/");
+                const note = st.mode === "c" ? "project/ をまとめて backup" + ext + " を作る"
+                  : st.mode === "x" ? "カレントディレクトリに展開する（GNU tar / bsdtar は展開時の形式を自動判別するので -z などは省略できる）"
+                  : "展開せずに中身のファイル一覧だけ表示する";
+                return { tokens, plain: tokens.join(" "), previewHtml: "<strong>動作:</strong> " + note };
+              }
+            },
+            {
+              type: "checklist",
+              heading: "圧縮の注意点",
+              cards: [
+                {
+                  title: "効かない・逆効果",
+                  items: [
+                    "JPEG / PNG / MP4 / zip などは再圧縮してもほぼ縮まない（Web サーバーの圧縮対象から外す）",
+                    "暗号化したデータはランダムに見えるので縮まない → <strong>圧縮してから暗号化</strong>の順にする",
+                    "数百バイトの小さなレスポンスは、ヘッダの分で大きくなることもある",
+                    "高い圧縮レベルは CPU を大きく使う。動的なレスポンスは中くらいのレベル、静的ファイルは事前に最高レベルで"
+                  ]
+                },
+                {
+                  title: "セキュリティ",
+                  items: [
+                    "秘密の値と攻撃者が操作できる文字列を同じレスポンスで圧縮すると、圧縮後のサイズから秘密を推測される攻撃がある（BREACH）",
+                    "TLS 自体の圧縮機能は同種の攻撃（CRIME）のため使われなくなった",
+                    "アップロードされた圧縮ファイルの展開は、展開後のサイズに上限を設ける（数 KB が数 GB に膨らむ zip 爆弾）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 圧縮コマンドチートシート",
+          leadHtml: "ここまでの振り返りと、よく使う圧縮・展開コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "データ圧縮 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. ランダムなバイト列を gzip で圧縮するとどうなる？",
+                  options: ["半分くらいになる", "ほとんど縮まず、ヘッダの分わずかに大きくなる", "0 バイトになる", "エラーになる"],
+                  ans: 1,
+                  exp: "圧縮は偏りや繰り返しを利用するので、それが無いランダムなデータは縮みません。"
+                },
+                {
+                  q: "Q2. LZ77 が置き換えに使う組は？",
+                  options: ["（文字, 出現回数）", "（何文字前から, 何文字コピー）", "（行番号, 列番号）", "（ハッシュ値, 長さ）"],
+                  ans: 1,
+                  exp: "過去に出てきた同じ文字列への距離と、コピーする長さで表します。"
+                },
+                {
+                  q: "Q3. ハフマン符号で短い符号が割り当てられるのは？",
+                  options: ["アルファベット順で先の文字", "出現回数の多い文字", "出現回数の少ない文字", "すべて同じ長さ"],
+                  ans: 1,
+                  exp: "よく出る文字ほど短く、まれな文字ほど長くすることで、全体のビット数を減らします。"
+                },
+                {
+                  q: "Q4. gzip・zip・PNG が共通して使っている圧縮方式 DEFLATE の中身は？",
+                  options: ["RLE だけ", "LZ77 とハフマン符号の組み合わせ", "離散コサイン変換と量子化", "AES 暗号"],
+                  ans: 1,
+                  exp: "LZ77 で繰り返しを置き換え、その結果をハフマン符号で縮めます。DCT と量子化は JPEG（非可逆）の仕組みです。"
+                },
+                {
+                  q: "Q5. 圧縮と暗号化を両方行うときの正しい順番は？",
+                  options: ["暗号化してから圧縮", "圧縮してから暗号化", "どちらでも同じ", "同時にはできない"],
+                  ans: 1,
+                  exp: "暗号文はランダムに見えるので、後から圧縮しても縮みません。"
+                },
+                {
+                  q: "Q6. Web サーバーで圧縮の対象から外すべきものは？",
+                  options: ["HTML", "JSON の API レスポンス", "JPEG 画像や zip ファイル", "CSS と JavaScript"],
+                  ans: 2,
+                  exp: "すでに圧縮されている形式は再圧縮しても縮まず、CPU を無駄に使うだけです。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "圧縮コマンドチートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["gzip で圧縮（元を残す）", "gzip", "gzip -k file.txt"],
+                ["gzip を展開", "gzip", "gunzip file.txt.gz"],
+                ["圧縮率を見る", "gzip", "gzip -l file.txt.gz"],
+                ["圧縮したまま中身を見る", "zcat / zless", "zcat app.log.gz | tail"],
+                ["zstd で圧縮（高レベル）", "zstd", "zstd -19 file.txt"],
+                ["zstd を展開", "zstd", "zstd -d file.txt.zst"],
+                ["ディレクトリをまとめて圧縮", "tar + gzip", "tar -czf backup.tar.gz project/"],
+                ["tar を zstd で", "tar", "tar --zstd -cf backup.tar.zst project/"],
+                ["tar を展開", "tar（形式は自動判別）", "tar -xf backup.tar.gz"],
+                ["zip で圧縮", "zip", "zip -r archive.zip project/"],
+                ["HTTP の圧縮形式を確認", "curl", "curl -sI -H 'Accept-Encoding: br, gzip' https://example.com | grep -i content-encoding"],
+                ["ブラウザで gzip（JS）", "CompressionStream", "new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
