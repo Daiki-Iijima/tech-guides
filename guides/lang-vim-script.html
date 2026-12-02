@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vim script 入門 — Vim9 script で Vim を拡張する</title>
+  <meta name="description" content="legacy と Vim9 script の違い・var と def と型・バッファ操作・コマンドとキー割り当てと autocmd・比較演算子の落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // Vim script はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    const VS = {"basic": "vim9script\n# Vim9 script: def で関数、型を書ける\nvar langs: list<string> = ['vim', 'lua', 'python']\nvar user: dict<any> = {name: 'Ann', age: 30}\n\ndef Square(x: number): number\n  return x * x\nenddef\n\necho Square(5)\necho langs->map((_, v) => toupper(v))\necho range(1, 10)->filter((_, n) => n % 2 == 0)\necho $'{user.name} は {user.age} 歳'\necho 7 / 2 7.0 / 2\necho len('こんにちは') strcharlen('こんにちは')\necho [3, 1, 2]->sort()\necho 'a' .. 'b' == 'ab'", "buf": "vim9script\n# バッファの行を読み書きする\nsetline(1, ['TODO: buy milk', 'DONE: write guide', 'TODO: review PR'])\nvar todos = getline(1, '$')->filter((_, l) => l =~ '^TODO')\necho $'TODO は {len(todos)} 件'\n:%s/^TODO/DOING/\necho getline(1, '$')\necho $'行数: {line(\"$\")}'\nnormal! ggdd\necho getline(1, '$')", "cmd": "vim9script\n# コマンド・キー割り当て・自動コマンド\ndef InsertDate()\n  append(line('.'), strftime('%Y-%m-%d', 1796212800))\nenddef\ncommand! InsertDate InsertDate()\nnnoremap <leader>d <ScriptCmd>InsertDate()<CR>\n\nInsertDate\necho getline(1, '$')\necho exists(':InsertDate') == 2\necho maparg('<leader>d', 'n')\n\naugroup MyGroup\n  autocmd!\n  autocmd FileType markdown setlocal spell\naugroup END\nset filetype=markdown\necho &l:spell", "legacy": "\" 旧来の Vim script（legacy）\nfunction! Square(x)\n  return a:x * a:x\nendfunction\nlet s:total = 0\nfor n in range(1, 5)\n  let s:total += Square(n)\nendfor\necho s:total\necho \"1\" + 2\necho \"abc\" == \"ABC\"\nset ignorecase\necho \"abc\" == \"ABC\"\necho \"abc\" ==# \"ABC\"\necho \"10\" == 10\necho \"abc\" == 0", "pit": "vim9script\n# Vim9 script は型が厳しい\nvar n: number = 10\ntry\n  n = 'ten'\ncatch\n  echo v:exception\nendtry\ntry\n  echo '1' + 2\ncatch\n  echo v:exception\nendtry\necho 'ab' =~ 'A'\necho 'ab' =~? 'A'"};
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const VS_NOTE = "\" サンプル出力（ブラウザでは動きません。Vim 9.1（パッチ 1752）で vim -Nu NONE -Es -c 'source file.vim' を実行し、echo の出力を記録した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Vim script 入門 — Vim9 script で Vim を拡張する",
+        badge: "Language",
+        storageKey: "tg_lang_vim_script_v1",
+        defaultTheme: "dark",
+        accent: "#4ade80",
+        accentWarm: "#22c55e",
+        sidebarNote: "Vim script のコード実行はサンプル出力です（Vim 9.1 で実際に動かした結果を表示）。Vim の操作そのものは「Vim 入門」の解説へ。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 2l14 14-14 14L2 16z" fill="url(#gvim)"/>
+          <path d="M10 10h4l2 8 4-8h3l-6 13h-2z" fill="#0b0d12"/>
+          <defs><linearGradient id="gvim" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#4ade80"/><stop offset="1" stop-color="#22c55e"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Vim script とは",
+          titleHtml: "Vim script とは — 2 つの書き方がある拡張言語",
+          leadHtml: "Vim script は Vim の設定（<code>.vimrc</code>）とプラグインを書くための言語で、<code>:</code> で打つ Ex コマンドがそのまま文になっています。Vim 9.0（2022 年）からは、型があり高速に動く新しい書き方 <strong>Vim9 script</strong> が加わりました。ファイル先頭に <code>vim9script</code> と書くと Vim9、書かなければ従来の書き方（<strong>legacy</strong>）として解釈されます。なお Neovim は主に Lua で拡張し、Vim9 script には対応していません。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "legacy と Vim9 script と Lua（Neovim）",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "legacy Vim script", "Vim9 script", "Lua（Neovim）"],
+              rows: [
+                ["<strong>宣言</strong>", "<code>let x = 1</code>", "<code>var x = 1</code>（<code>const</code> / <code>final</code> も）", "<code>local x = 1</code>"],
+                ["<strong>関数</strong>", "<code>function! F(x)</code> … <code>a:x</code>", "<code>def F(x: number): number</code>", "<code>local function f(x)</code>"],
+                ["<strong>型</strong>", "なし（暗黙変換が多い）", "あり（コンパイル時・実行時に検査）", "動的"],
+                ["<strong>速度</strong>", "1 行ずつ解釈", "関数はコンパイルされ速い", "LuaJIT で速い"],
+                ["<strong>コメント</strong>", "<code>\"</code>", "<code>#</code>", "<code>--</code>"],
+                ["<strong>使える環境</strong>", "Vim / Neovim", "Vim 9 以降のみ", "Neovim"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Vim script でできること",
+              tag: { text: "用途", kind: "" },
+              items: [
+                { id: "vimrc", title: ".vimrc", sub: "設定",
+                  detailTitle: "オプション・キー割り当て", badge: "起動時に読まれる",
+                  descHtml: "<code>set</code> でオプション、<code>nnoremap</code> などでキー割り当てを書きます。",
+                  lang: "vim", code: `vim9script\nset number relativenumber\nset expandtab shiftwidth=2\nnnoremap <Space>w <Cmd>write<CR>` },
+                { id: "cmd", title: "コマンドと関数", sub: "command / def",
+                  detailTitle: "自分の :コマンド を作る", badge: "<ScriptCmd>",
+                  descHtml: "関数を定義し、<code>command</code> で <code>:名前</code> から呼べるようにします（第 4 章）。",
+                  lang: "vim", code: `def Hello()\n  echo 'hello'\nenddef\ncommand! Hello Hello()` },
+                { id: "auto", title: "自動コマンド", sub: "autocmd",
+                  detailTitle: "「〇〇の時に実行」", badge: "FileType / BufWritePre",
+                  descHtml: "ファイルの種類を判定した時・保存する前などに処理を差し込めます。",
+                  lang: "vim", code: `autocmd FileType markdown setlocal spell\nautocmd BufWritePre *.py :%s/\\s\\+$//e` },
+                { id: "plugin", title: "プラグイン", sub: "~/.vim/pack",
+                  detailTitle: "標準のパッケージ機能", badge: "プラグインマネージャ不要",
+                  descHtml: "<code>~/.vim/pack/*/start/</code> に置いたプラグインは起動時に自動で読み込まれます（Vim 8 以降）。",
+                  lang: "bash", code: `mkdir -p ~/.vim/pack/plugins/start\ngit clone https://github.com/tpope/vim-surround ~/.vim/pack/plugins/start/vim-surround` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "スクリプトを試す",
+              tabs: [
+                { id: "source", label: "Vim の中で", cmd: ":source %    \" 開いているファイルを実行" },
+                { id: "headless", label: "画面なしで", cmd: "vim -Nu NONE -Es -c 'source test.vim' -c 'qa!'" },
+                { id: "brew", label: "Homebrew（新しい Vim）", cmd: "brew install vim" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Vim9 script の基本",
+          titleHtml: "Vim9 script の基本 — var・def・型",
+          leadHtml: "<code>var</code> で変数、<code>def</code> で関数を定義し、<code>: number</code> のように型を書けます。リストや辞書には <code>-&gt;</code> でメソッドのように関数をつなげられ、<code>$'...{式}...'</code> で文字列に値を埋め込めます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "basic.vim",
+              lang: "vim",
+              runLabel: "▶ :source basic.vim（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(VS_NOTE),
+              presets: [
+                { id: "basic", label: "基本", code: VS.basic, out: `25\n['VIM', 'LUA', 'PYTHON']\n[2, 4, 6, 8, 10]\nAnn は 30 歳\n3 3.5\n15 5\n[1, 2, 3]\ntrue\n\n# len() はバイト数（日本語 5 文字で 15）、文字数は strcharlen()\n# 文字列の連結は ..（+ ではない）` }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "legacy と Vim9 script の書き方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "legacy Vim script",
+              rightTitle: "Vim9 script",
+              lang: "vim",
+              tabs: [
+                {
+                  id: "fn", label: "関数", summary: "a: が不要になり、型が書ける",
+                  left: [
+                    { t: "function! Square(x)", d: "del" },
+                    { t: "  return a:x * a:x", d: "del" },
+                    { t: "endfunction", d: "del" }
+                  ],
+                  right: [
+                    { t: "vim9script", d: "add" },
+                    { t: "def Square(x: number): number", d: "add" },
+                    { t: "  return x * x", d: "add" },
+                    { t: "enddef", d: "add" }
+                  ]
+                },
+                {
+                  id: "var", label: "変数とループ", summary: "let → var、スコープ接頭辞が要らない",
+                  left: [
+                    { t: "let s:total = 0", d: "del" },
+                    { t: "for n in range(1, 5)", d: "" },
+                    { t: "  let s:total += Square(n)", d: "del" },
+                    { t: "endfor", d: "" }
+                  ],
+                  right: [
+                    { t: "var total = 0", d: "add" },
+                    { t: "for n in range(1, 5)", d: "" },
+                    { t: "  total += Square(n)", d: "add" },
+                    { t: "endfor", d: "" }
+                  ]
+                },
+                {
+                  id: "lambda", label: "ラムダ", summary: "{x -> ...} → (x) => ...",
+                  left: [
+                    { t: "call map(l, {_, v -> toupper(v)})", d: "del" }
+                  ],
+                  right: [
+                    { t: "l->map((_, v) => toupper(v))", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "バッファを操作する",
+          titleHtml: "バッファ操作 — getline・setline・Ex コマンド",
+          leadHtml: "スクリプトから編集中のテキストを読み書きするには <code>getline()</code> / <code>setline()</code> を使います。<code>:%s</code> のような Ex コマンドや、<code>normal!</code> でノーマルモードのキー操作もそのまま書けます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "buf.vim",
+              lang: "vim",
+              runLabel: "▶ :source buf.vim（サンプル出力）",
+              run: sampleRun(VS_NOTE),
+              presets: [
+                { id: "buf", label: "行の読み書き", code: VS.buf, out: `TODO は 2 件\n['DOING: buy milk', 'DONE: write guide', 'DOING: review PR']\n行数: 3\n['DONE: write guide', 'DOING: review PR']\n\n# =~ は正規表現のマッチ。normal! ggdd は「先頭へ移動して 1 行削除」のキー操作をそのまま実行（! は利用者のキー割り当てを無視する）` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う組み込み関数",
+              tag: { text: "一覧", kind: "" },
+              headers: ["関数", "意味"],
+              rows: [
+                ["<code>getline(n)</code> / <code>getline(1, '$')</code>", "n 行目 / 全行をリストで"],
+                ["<code>setline(n, text)</code> / <code>append(n, text)</code>", "行を書き換える / n 行目の後に追加"],
+                ["<code>line('.')</code> / <code>line('$')</code> / <code>col('.')</code>", "カーソル行 / 最終行 / カーソル列"],
+                ["<code>expand('%:p')</code>", "編集中のファイルのフルパス"],
+                ["<code>system('cmd')</code> / <code>systemlist('cmd')</code>", "シェルコマンドの結果"],
+                ["<code>execute 'cmd'</code> / <code>normal! keys</code>", "文字列の Ex コマンドを実行 / キー操作を実行"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "コマンド・マップ・autocmd",
+          titleHtml: "コマンド・キー割り当て・自動コマンド",
+          leadHtml: "関数を作ったら <code>command</code> で <code>:名前</code> に、<code>nnoremap</code> でキーに割り当てます。Vim9 script の関数をキーから呼ぶときは <code>&lt;ScriptCmd&gt;</code> を使います。<code>augroup</code> で囲み、先頭で <code>autocmd!</code> するのは、ファイルを読み直したときに同じ自動コマンドが重複登録されるのを防ぐ定石です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cmd.vim",
+              lang: "vim",
+              runLabel: "▶ :source cmd.vim（サンプル出力）",
+              run: sampleRun(VS_NOTE),
+              presets: [
+                { id: "cmd", label: "コマンドと autocmd", code: VS.cmd, out: `['', '2026-12-02']\ntrue\n<ScriptCmd>InsertDate()<CR>\ntrue\n\n# 空のバッファの 1 行目の後に日付が追加された（日時はデモ用に固定）\n# set filetype=markdown で FileType 自動コマンドが動き、spell が on になった` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: ".vimrc を書くときのコツ",
+              cards: [
+                { title: "キー割り当て", items: [
+                  "基本は <code>noremap</code> 系（<code>nnoremap</code> など）。再帰しない",
+                  "<code>&lt;Cmd&gt;...&lt;CR&gt;</code> を使うとモードを変えずにコマンドを実行できる",
+                  "<code>:verbose nmap &lt;leader&gt;d</code> でどこで定義されたか調べられる",
+                  "<code>mapleader</code> は割り当てより前に設定する"
+                ] },
+                { title: "構成", items: [
+                  "自動コマンドは <code>augroup</code> + <code>autocmd!</code> で囲む",
+                  "ファイルタイプごとの設定は <code>~/.vim/after/ftplugin/&lt;filetype&gt;.vim</code> に分ける",
+                  "重い処理は <code>autoload/</code> に置いて必要になった時に読み込む",
+                  "<code>:help vim9</code> が Vim9 script の一次情報"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Vim script の落とし穴",
+          leadHtml: "とくに legacy Vim script は、<strong>比較の結果が利用者の設定（ignorecase）で変わる</strong>・<strong>文字列が勝手に数値になる</strong>など、意図しない動きが多くありました。Vim9 script ではこれらがエラーになったり、設定に左右されなくなったりしています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pit.vim",
+              lang: "vim",
+              runLabel: "▶ :source（サンプル出力）",
+              run: sampleRun(VS_NOTE),
+              presets: [
+                { id: "legacy", label: "legacy の落とし穴", code: VS.legacy, out: `55\n3\n0\n1\n0\n1\n1\n\n" "1" + 2 は 3（文字列が数値に変換される）\n" "abc" == "ABC" は、set ignorecase の前は 0、後は 1 に変わる！ 区別したいなら ==#、無視したいなら ==?\n" "abc" == 0 は 1。数字で始まらない文字列は数値 0 として比較される` },
+                { id: "vim9", label: "Vim9 script ではエラーに", code: VS.pit, out: `Vim(var):E1012: Type mismatch; expected number but got string\nVim(echo):E1030: Using a String as a Number: "1"\nfalse\ntrue\n\n# 型の合わない代入や、文字列を数値として使う計算はエラーになる\n# =~ は ignorecase に関係なく大文字小文字を区別し、=~? で無視する` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "比較演算子の使い分け（legacy）",
+              tag: { text: "重要", kind: "" },
+              headers: ["演算子", "大文字小文字", "おすすめ度"],
+              rows: [
+                ["<code>==</code> / <code>=~</code>", "<code>ignorecase</code> の設定次第", "スクリプトでは使わない"],
+                ["<code>==#</code> / <code>=~#</code>", "区別する", "基本はこれ"],
+                ["<code>==?</code> / <code>=~?</code>", "区別しない", "わざと無視したいとき"],
+                ["<code>is</code> / <code>isnot</code>", "同じリスト・辞書か（文字列は == と同じ）", "参照の比較に"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Vim script チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Vim script 理解度クイズ",
+              questions: [
+                { q: "Q1. ファイルを Vim9 script として解釈させるには？", options: ["拡張子を .vim9 にする", "先頭に vim9script と書く", "set vim9 する", "Neovim で開く"], ans: 1,
+                  exp: "ファイル先頭の <code>vim9script</code> で Vim9 script になります。無ければ legacy です。" },
+                { q: "Q2. Vim script で文字列を連結する演算子は？", options: ["+", "..", "&", "++"], ans: 1,
+                  exp: "<code>..</code> です（legacy では <code>.</code> も使えました）。<code>+</code> は数値の足し算です。" },
+                { q: "Q3. legacy で <code>\"abc\" == \"ABC\"</code> の結果が変わる原因は？", options: ["文字コード", "ignorecase オプション", "ファイル形式", "Vim のバージョン"], ans: 1,
+                  exp: "<code>==</code> は ignorecase に従います。スクリプトでは <code>==#</code> か <code>==?</code> を使います。" },
+                { q: "Q4. 自動コマンドを augroup で囲み autocmd! を書く理由は？", options: ["速くするため", "読み直したときの重複登録を防ぐため", "Neovim 互換のため", "必須の構文だから"], ans: 1,
+                  exp: "autocmd! でそのグループの既存の登録を消してから登録し直します。" },
+                { q: "Q5. 日本語 5 文字の文字列に len() を使うと（UTF-8）？", options: ["5", "10", "15", "エラー"], ans: 2,
+                  exp: "len() はバイト数です。文字数は strcharlen() を使います。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Vim script チートシート",
+              leftHeader: "legacy",
+              rightHeader: "Vim9 script（クリックでコピー）",
+              rows: [
+                ["宣言", "let x = 1", "var x = 1"],
+                ["定数", "const X = 1", "const X = 1"],
+                ["関数", "function! F(a) ... endfunction", "def F(a: number): number ... enddef"],
+                ["引数の参照", "a:name", "name"],
+                ["ラムダ", "{x -> x * 2}", "(x) => x * 2"],
+                ["文字列埋め込み", "printf('%s', x)", "$'value: {x}'"],
+                ["コメント", "\" comment", "# comment"],
+                ["キーから関数", "nnoremap <leader>d :call F()<CR>", "nnoremap <leader>d <ScriptCmd>F()<CR>"],
+                ["コマンド定義", "command! Hello call Hello()", "command! Hello Hello()"],
+                ["自動コマンド", "autocmd FileType go setlocal noexpandtab", "autocmd FileType go setlocal noexpandtab"],
+                ["比較（区別する）", "a ==# b", "a == b"],
+                ["画面なしで実行", "vim -Es -c 'source x.vim' -c 'qa!'", "vim -Es -c 'source x.vim' -c 'qa!'"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
