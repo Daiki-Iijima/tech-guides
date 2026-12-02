@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>リアルタイム通信の仕組み（ポーリング・SSE・WebSocket・WebRTC）</title>
+  <meta name="description" content="ポーリングとロングポーリング・Server-Sent Events・WebSocket のハンドシェイクとフレーム・常時接続の運用と WebRTC を、ブラウザで実際に計算して体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "リアルタイム通信の仕組み 実践ガイド",
+    badge: "Computer · Realtime",
+    storageKey: "tg_hw_realtime_v1",
+    defaultTheme: "dark",
+    accent: "#e879f9",
+    accentWarm: "#60a5fa",
+    sidebarNote: "SSE の解析・WebSocket のハンドシェイクとフレームのバイト列は、このブラウザで実際に計算しています（RFC の例と一致を確認）。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#grt)"/>
+      <path d="M7 12h14l-3-3M25 20H11l3 3" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="24" cy="10" r="2" fill="#0b0d12"/>
+      <defs><linearGradient id="grt" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#e879f9"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "方式の比較",
+      titleHtml: "サーバーから「今すぐ」届けるには",
+      leadHtml: "HTTP は本来、クライアントが聞いたときだけサーバーが答える仕組みです。チャットの新着・株価・通知のように <strong>サーバー側で起きたことをすぐ届けたい</strong>場合、① 定期的に聞きに行く <strong>ポーリング</strong>、② 返事を保留させておく <strong>ロングポーリング</strong>、③ 応答を開きっぱなしにして流し続ける <strong>Server-Sent Events (SSE)</strong>、④ 双方向の専用の通り道を開く <strong>WebSocket</strong>、⑤ ブラウザ同士を直接つなぐ <strong>WebRTC</strong> のどれかを使います。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "リアルタイム通信の方式",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["方式", "向き", "遅れ", "仕組み", "向いている用途"],
+          rows: [
+            ["<strong>ポーリング</strong>", "クライアント → サーバー", "最大で間隔の分", "数秒おきに普通の HTTP リクエスト", "更新が少ない・作りを単純にしたい"],
+            ["<strong>ロングポーリング</strong>", "疑似的にサーバー → クライアント", "小さい", "新着が出るまで応答を保留し、返したらすぐ次を聞く", "WebSocket が使えない環境の代わり"],
+            ["<strong>SSE</strong>", "サーバー → クライアント", "小さい", "1 本の HTTP 応答をテキストで流し続ける（EventSource）", "通知・進捗・LLM の文字の逐次表示"],
+            ["<strong>WebSocket</strong>", "双方向", "小さい", "HTTP から切り替えた専用の双方向の通り道", "チャット・共同編集・ゲーム"],
+            ["<strong>WebRTC</strong>", "端末同士（P2P）", "最小", "UDP 上で音声・映像・データを直接やり取り", "ビデオ通話・画面共有"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "1 分間のメッセージを届けるコスト",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "cost.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cost",
+              label: "ポーリング vs 常時接続",
+              code: `// 1 分間にサーバー側で新着が 6 件、ばらばらの時刻に起きる（秒）
+const events = [3, 7, 21, 22, 40, 58];
+const HEADER_BYTES = 700;      // HTTP リクエスト + 応答のヘッダの合計（仮定。Cookie が多いともっと増える）
+const WS_FRAME_OVERHEAD = 6;   // WebSocket の 1 フレームの付加情報（クライアント → サーバーで最大 14 バイト程度）
+
+function polling(interval) {
+  let requests = 0, delay = 0;
+  for (let t = interval; t <= 60; t += interval) requests++;
+  for (const e of events) delay += Math.ceil(e / interval) * interval - e;   // 次に聞きに行くまで待つ
+  return { requests, bytes: requests * HEADER_BYTES, avgDelay: delay / events.length };
+}
+for (const iv of [1, 5, 15]) {
+  const r = polling(iv);
+  console.log(\`ポーリング \${String(iv).padStart(2)} 秒ごと: リクエスト \${String(r.requests).padStart(2)} 回  ヘッダ \${String(r.bytes).padStart(6)} B  平均の遅れ \${r.avgDelay.toFixed(1)} 秒\`);
+}
+console.log(\`ロングポーリング     : リクエスト  \${events.length} 回  ヘッダ \${String(events.length * HEADER_BYTES).padStart(6)} B  平均の遅れ ほぼ 0 秒（新着ごとに 1 往復）\`);
+console.log(\`WebSocket / SSE      : 最初の 1 回だけ HTTP、その後は 1 件 \${WS_FRAME_OVERHEAD} B 程度の付加情報  合計 \${HEADER_BYTES + events.length * WS_FRAME_OVERHEAD} B\`);
+console.log("\\n間隔を短くすると遅れは減るが、新着が無い時間もリクエストが飛び続ける");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ロングポーリング",
+      titleHtml: "ロングポーリング — 返事を保留させる",
+      leadHtml: "ロングポーリングでは、クライアントが「新着ある？」と聞くと、サーバーは新着が出るか一定時間（例: 30 秒）経つまで <strong>応答を保留</strong>します。新着が来たらすぐ返し、クライアントは受け取ったら <strong>すぐ次のリクエスト</strong>を出します。普通の HTTP だけで実現できますが、新着のたびに 1 往復とヘッダが必要で、返してから次のリクエストが届くまでの間に起きた新着の取りこぼしにも注意が要ります（「最後に受け取った ID 以降」を聞くことで防ぐ）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ロングポーリングを実際に動かす（このブラウザの中で）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "long-polling.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "lp",
+              label: "保留と取りこぼし防止",
+              code: `// ページ内の模擬サーバー: メッセージに連番 ID を付けて保存。待っている人がいれば即座に返す
+const messages = [];
+let waiter = null;
+function publish(text) {
+  messages.push({ id: messages.length + 1, text });
+  if (waiter) { const w = waiter; waiter = null; w(); }
+}
+// GET /poll?after=ID 相当: after より新しいものが無ければ、来るまで（最大 timeoutMs）保留
+function poll(after, timeoutMs) {
+  return new Promise((resolve) => {
+    const respond = () => resolve(messages.filter((m) => m.id > after));
+    if (messages.some((m) => m.id > after)) return respond();
+    const timer = setTimeout(() => { waiter = null; respond(); }, timeoutMs);
+    waiter = () => { clearTimeout(timer); respond(); };
+  });
+}
+// 送信側: 50ms 後と、少し間を空けて 2 件連続
+setTimeout(() => publish("こんにちは"), 50);
+setTimeout(() => { publish("新着 1"); publish("新着 2"); }, 120);
+
+const t0 = performance.now();
+let lastId = 0;
+for (let round = 1; round <= 3; round++) {
+  const got = await poll(lastId, 300);
+  const ms = (performance.now() - t0).toFixed(0);
+  console.log(\`\${ms.padStart(4)}ms 応答 #\${round}: \${got.length ? got.map((m) => \`[\${m.id}] \${m.text}\`).join(", ") : "（タイムアウト、新着なし）"}\`);
+  if (got.length) lastId = got[got.length - 1].id;   // 次は「最後に受け取った ID より後」を聞く
+}
+console.log("\\n「新着 2」は応答 #2 を返した直後（次のリクエストが届く前）に起きたが、after=ID で聞くので取りこぼさなかった");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Server-Sent Events",
+      titleHtml: "Server-Sent Events — HTTP の応答を流し続ける",
+      leadHtml: "SSE は、<code>Content-Type: text/event-stream</code> の応答を閉じずに、<code>data: …</code> の行を空行区切りで送り続ける仕組みです。ブラウザは <code>new EventSource(url)</code> で受け取り、<strong>切れたら自動で再接続</strong>し、そのとき最後に受け取った <code>id</code> を <code>Last-Event-ID</code> ヘッダで伝えるので、サーバーは続きから送れます。サーバーからクライアントへの一方向だけですが、普通の HTTP なのでプロキシや認証との相性が良く、ChatGPT のような LLM の逐次表示にも使われています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "SSE のストリームを解析する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "sse-parser.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "parse",
+              label: "text/event-stream の中身",
+              code: `// サーバーから届くテキスト（チャンクの切れ目は行の途中でもよい）
+const chunks = [
+  "retry: 3000\\n\\n",
+  "id: 1\\ndata: こんにちは\\n\\n",
+  "event: progress\\nid: 2\\ndata: {\\"percent\\": 40}\\n\\nid: 3\\nda",
+  "ta: 1 行目\\ndata: 2 行目\\n\\n",
+  ": これはコメント（接続維持のために定期的に送ることがある）\\n\\n",
+];
+
+// 仕様（HTML Living Standard）の手順を簡略化した解析器
+let buffer = "", ev = { event: "message", data: [], id: null }, lastEventId = null;
+function feed(chunk) {
+  buffer += chunk;
+  let nl;
+  while ((nl = buffer.indexOf("\\n")) >= 0) {
+    const line = buffer.slice(0, nl); buffer = buffer.slice(nl + 1);
+    if (line === "") {                              // 空行 = 1 件のイベントの終わり
+      if (ev.data.length) {
+        if (ev.id !== null) lastEventId = ev.id;
+        console.log(\`イベント "\${ev.event}" id=\${lastEventId}: \${ev.data.join("\\\\n")}\`);
+      }
+      ev = { event: "message", data: [], id: null };
+      continue;
+    }
+    if (line.startsWith(":")) continue;             // コメント
+    const i = line.indexOf(":");
+    const field = i < 0 ? line : line.slice(0, i);
+    const value = i < 0 ? "" : line.slice(i + 1).replace(/^ /, "");
+    if (field === "data") ev.data.push(value);
+    else if (field === "event") ev.event = value;
+    else if (field === "id") ev.id = value;
+    else if (field === "retry") console.log(\`（切れたら \${value}ms 後に再接続するよう指示された）\`);
+  }
+}
+chunks.forEach(feed);
+console.log(\`\\n切れたら再接続時に Last-Event-ID: \${lastEventId} を送り、id=\${lastEventId} の続きから受け取る\`);`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "SSE のサーバーとクライアント（Node.js / ブラウザ）",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "サーバー（Node.js）",
+          rightTitle: "クライアント（ブラウザ）",
+          lang: "js",
+          tabs: [
+            {
+              id: "sse", label: "最小の例", summary: "ライブラリ不要",
+              left: [
+                { t: "import http from \"node:http\";", d: "" },
+                { t: "http.createServer((req, res) => {", d: "" },
+                { t: "  res.writeHead(200, {", d: "" },
+                { t: "    \"Content-Type\": \"text/event-stream\",", d: "add" },
+                { t: "    \"Cache-Control\": \"no-cache\",", d: "add" },
+                { t: "  });", d: "" },
+                { t: "  let id = Number(req.headers[\"last-event-id\"] ?? 0);", d: "add" },
+                { t: "  const timer = setInterval(() => {", d: "" },
+                { t: "    res.write(`id: ${++id}\\ndata: tick ${id}\\n\\n`);", d: "add" },
+                { t: "  }, 1000);", d: "" },
+                { t: "  req.on(\"close\", () => clearInterval(timer));", d: "" },
+                { t: "}).listen(3000);", d: "" }
+              ],
+              right: [
+                { t: "const es = new EventSource(\"/events\");", d: "add" },
+                { t: "", d: "" },
+                { t: "es.onmessage = (e) => {", d: "add" },
+                { t: "  console.log(e.lastEventId, e.data);", d: "" },
+                { t: "};", d: "" },
+                { t: "es.addEventListener(\"progress\", (e) => {", d: "add" },
+                { t: "  console.log(JSON.parse(e.data).percent);", d: "" },
+                { t: "});", d: "" },
+                { t: "// 切れても自動で再接続し、Last-Event-ID を送る", d: "" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "WebSocket のハンドシェイク",
+      titleHtml: "WebSocket のハンドシェイク — HTTP から乗り換える",
+      leadHtml: "WebSocket（RFC 6455）は、最初に普通の HTTP/1.1 のリクエストで <code>Upgrade: websocket</code> を頼み、サーバーが <strong>101 Switching Protocols</strong> を返したら、同じ TCP 接続をそのまま <strong>双方向のメッセージの通り道</strong>として使い続けます。サーバーは、クライアントが送ったランダムな <code>Sec-WebSocket-Key</code> に決まった文字列をつなげて SHA-1 → Base64 した値を <code>Sec-WebSocket-Accept</code> として返し、WebSocket を理解していることを示します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "Sec-WebSocket-Accept を計算する（RFC 6455 の例で検証）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "ws-handshake.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "accept",
+              label: "ハンドシェイク",
+              code: `// RFC 6455 に載っている例のキー
+const key = "dGhlIHNhbXBsZSBub25jZQ==";
+const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";   // 仕様で決まった固定の文字列
+
+const digest = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(key + GUID));
+const accept = btoa(String.fromCharCode(...new Uint8Array(digest)));
+
+console.log("--- クライアント → サーバー");
+console.log("GET /chat HTTP/1.1");
+console.log("Host: server.example.com");
+console.log("Upgrade: websocket");
+console.log("Connection: Upgrade");
+console.log("Sec-WebSocket-Key: " + key);
+console.log("Sec-WebSocket-Version: 13");
+console.log("\\n--- サーバー → クライアント");
+console.log("HTTP/1.1 101 Switching Protocols");
+console.log("Upgrade: websocket");
+console.log("Connection: Upgrade");
+console.log("Sec-WebSocket-Accept: " + accept);
+console.log(\`\\nRFC の値 s3pPLMBiTxaQ9kYGzzhZRbK+xOo= と\${accept === "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" ? "一致" : "不一致"}。以後この TCP 接続は WebSocket のフレームでやり取りする\`);`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "ハンドシェイクで知っておくこと",
+          cards: [
+            { title: "仕組み", items: [
+              "URL は <code>ws://</code>（平文）と <code>wss://</code>（TLS）。本番では wss を使う",
+              "Accept の計算は認証ではない。キャッシュやプロキシが誤って普通の HTTP 応答を返していないかの確認",
+              "ブラウザは <code>Origin</code> ヘッダを付けるので、サーバーは許可したサイトからの接続か確かめる（クロスサイトの WebSocket ハイジャック対策）"
+            ] },
+            { title: "認証", items: [
+              "ブラウザの WebSocket API は任意のヘッダを付けられないので、Cookie（SameSite と Origin の確認と併用）か、接続後の最初のメッセージでトークンを送る",
+              "URL のクエリにトークンを入れるとログに残りやすいので注意",
+              "HTTP/2・HTTP/3 の上で WebSocket を動かす拡張（RFC 8441・RFC 9220）もある"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "WebSocket のフレーム",
+      titleHtml: "WebSocket のフレーム — 数バイトの付加情報で送る",
+      leadHtml: "ハンドシェイクの後は、メッセージを <strong>フレーム</strong>という小さな単位で送ります。先頭の 2 バイトに「最後の断片か (FIN)」「種類 (opcode: テキスト・バイナリ・ping・pong・close)」「マスクの有無」「長さ」が入り、長さが 126 以上なら追加のバイトで表します。<strong>クライアントからサーバーへのフレームは、毎回ランダムな 4 バイトでマスク（XOR）する</strong>決まりで、これは中継のプロキシのキャッシュを汚染する攻撃を防ぐためです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "フレームのバイト列を作って読む",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "ws-frame.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "frame",
+              label: "\"Hello\" を送る",
+              code: `const OPCODES = { 0x1: "text", 0x2: "binary", 0x8: "close", 0x9: "ping", 0xa: "pong" };
+const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join(" ");
+
+function encode(text, mask) {
+  const payload = new TextEncoder().encode(text);
+  const len = payload.length;
+  const head = [0x80 | 0x1];                                  // FIN=1, opcode=1（テキスト）
+  if (len < 126) head.push((mask ? 0x80 : 0) | len);
+  else if (len < 65536) head.push((mask ? 0x80 : 0) | 126, len >> 8, len & 255);
+  else throw new Error("この例では 64 KiB 未満だけ扱う");
+  const key = mask ? [...crypto.getRandomValues(new Uint8Array(4))] : [];
+  const body = payload.map((b, i) => (mask ? b ^ key[i % 4] : b));
+  return new Uint8Array([...head, ...key, ...body]);
+}
+function decode(frame) {
+  const fin = frame[0] >> 7, opcode = frame[0] & 0x0f;
+  const masked = frame[1] >> 7;
+  let len = frame[1] & 0x7f, p = 2;
+  if (len === 126) { len = (frame[2] << 8) | frame[3]; p = 4; }
+  const key = masked ? frame.slice(p, p + 4) : null;
+  if (masked) p += 4;
+  const body = frame.slice(p, p + len).map((b, i) => (masked ? b ^ key[i % 4] : b));
+  return \`FIN=\${fin} opcode=\${OPCODES[opcode]} masked=\${masked} len=\${len} → "\${new TextDecoder().decode(body)}"\`;
+}
+
+const fromServer = encode("Hello", false);
+console.log("サーバー → クライアント（マスクなし）:", hex(fromServer));
+console.log("  RFC 6455 の例と同じ:", hex(fromServer) === "81 05 48 65 6c 6c 6f");
+console.log("  読む:", decode(fromServer));
+const fromClient = encode("Hello", true);
+console.log("\\nクライアント → サーバー（マスクあり）:", hex(fromClient));
+console.log("  読む:", decode(fromClient));
+console.log(\`\\n200 文字なら長さは 126 + 2 バイトで表す: \${hex(encode("x".repeat(200), false).slice(0, 4))} …\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "運用と WebRTC",
+      titleHtml: "常時接続の運用と WebRTC",
+      leadHtml: "WebSocket や SSE は接続を開きっぱなしにするので、普通の HTTP とは違う運用の注意があります。また、ビデオ通話のようにブラウザ同士で直接やり取りしたいときは <strong>WebRTC</strong> を使います。",
+      blocks: [
+        {
+          type: "checklist",
+          heading: "常時接続の運用",
+          cards: [
+            { title: "接続を保つ・張り直す", items: [
+              "途中のロードバランサやプロキシは、無通信の接続を数十秒〜数分で切ることがある → 定期的に ping / pong（SSE ならコメント行）を送る",
+              "切れたら指数バックオフ＋ジッターで再接続（全員が同時に再接続してサーバーを倒さないように）",
+              "再接続したときに、切れていた間のメッセージをどう取り戻すか（最後の ID を送る）を決めておく"
+            ] },
+            { title: "複数台にスケールする", items: [
+              "ユーザー A はサーバー 1、B はサーバー 2 に接続しているので、A から B へのメッセージは Redis Pub/Sub などでサーバー間に配る",
+              "1 台が抱えられる接続数はメモリとファイルディスクリプタの上限で決まる（<code>ulimit -n</code>）",
+              "デプロイでサーバーを入れ替えると全接続が切れるので、クライアント側の再接続は必須"
+            ] }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "WebRTC の部品",
+          tag: { text: "整理", kind: "" },
+          headers: ["部品", "役割"],
+          rows: [
+            ["<strong>シグナリング</strong>", "接続の条件（SDP: 使えるコーデックなど）と候補の経路を交換する。WebRTC 自体は方法を決めていないので、WebSocket などで自前で作る"],
+            ["<strong>ICE</strong>", "通れる経路の候補を集めて、実際に試して一番良いものを選ぶ手順"],
+            ["<strong>STUN サーバー</strong>", "NAT の外から見た自分のアドレスとポートを教えてくれる（直接つなぐための情報）"],
+            ["<strong>TURN サーバー</strong>", "どうしても直接つながらないとき、データを中継する（帯域を食うので最後の手段）"],
+            ["<strong>DTLS / SRTP</strong>", "WebRTC の通信は必ず暗号化される"],
+            ["<strong>DataChannel</strong>", "音声・映像以外の任意のデータを P2P で送る"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "ポーリング・SSE・WebSocket・WebRTC の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "リアルタイム通信 理解度クイズ",
+          questions: [
+            { q: "Q1. サーバーからクライアントへの一方向の通知だけでよく、普通の HTTP の仕組みを活かしたい。向いているのは？", options: ["WebRTC", "Server-Sent Events", "UDP", "ポーリング 0.1 秒ごと"], ans: 1, exp: "SSE は 1 本の HTTP 応答を流し続ける仕組みで、自動再接続と Last-Event-ID も標準で備えています。" },
+            { q: "Q2. WebSocket の接続はどう始まる？", options: ["専用のポートに TCP で直接つなぐ", "HTTP/1.1 の Upgrade リクエストに 101 Switching Protocols が返る", "DNS で切り替える", "UDP で始める"], ans: 1, exp: "最初は普通の HTTP で、サーバーが 101 を返した後に同じ TCP 接続を WebSocket として使います。" },
+            { q: "Q3. クライアントからサーバーへの WebSocket フレームをマスクする理由は？", options: ["暗号化のため", "中継するプロキシのキャッシュを汚染する攻撃を防ぐため", "圧縮のため", "速くするため"], ans: 1, exp: "マスクは暗号化ではありません（鍵はフレームに書いてある）。攻撃者が中身を予測して悪用できないようにするためです。" },
+            { q: "Q4. ロングポーリングで、返してから次のリクエストが届くまでの間の新着を取りこぼさない方法は？", options: ["間隔を短くする", "「最後に受け取った ID より後」を聞く", "WebRTC を使う", "サーバーを増やす"], ans: 1, exp: "サーバーはメッセージを ID 付きで保存し、after=ID 以降をまとめて返します。SSE の Last-Event-ID も同じ考え方です。" },
+            { q: "Q5. WebSocket サーバーを複数台にしたとき必要になりやすいのは？", options: ["何もいらない", "サーバー間でメッセージを配る仕組み（Redis Pub/Sub など）", "DNS の変更", "HTTP/1.0"], ans: 1, exp: "送り手と受け手が別のサーバーに接続していることがあるので、サーバー同士で中継します。" },
+            { q: "Q6. WebRTC で、直接つながらないときにデータを中継するのは？", options: ["STUN サーバー", "TURN サーバー", "DNS サーバー", "シグナリングサーバー"], ans: 1, exp: "STUN は外から見た自分のアドレスを調べるだけ。TURN は実際にデータを中継します。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "API & 用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "API / 用語（クリックでコピー）",
+          rows: [
+            ["SSE を受け取る", "ブラウザ", "new EventSource(\"/events\")"],
+            ["SSE の応答の型", "サーバー", "Content-Type: text/event-stream"],
+            ["SSE の 1 件", "空行で区切る", "id: 1\\ndata: hello\\n\\n"],
+            ["WebSocket に接続", "ブラウザ", "new WebSocket(\"wss://example.com/chat\")"],
+            ["送る / 受け取る", "WebSocket", "ws.send(\"hi\"); ws.onmessage = (e) => …"],
+            ["切り替えの応答", "HTTP", "101 Switching Protocols"],
+            ["WebSocket を手で試す", "Node.js の wscat", "npx wscat -c wss://example.com/chat"],
+            ["SSE を手で試す", "curl（-N でバッファしない）", "curl -N https://example.com/events"],
+            ["外から見た自分のアドレス", "WebRTC", "STUN"],
+            ["直接つながらないときの中継", "WebRTC", "TURN"],
+            ["接続の生存確認", "WebSocket", "ping / pong フレーム"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
