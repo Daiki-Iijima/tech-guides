@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SeaORM 実践ガイド — 非同期で動く Rust の ORM</title>
+  <meta name="description" content="Rust の非同期 ORM「SeaORM」を、Entity / Model / ActiveModel の役割・find と filter・関連の読み込み・エラー判定・トランザクションを SeaORM 2.0 の実際の出力で理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "SeaORM 実践ガイド",
+        badge: "Rust · SeaORM 2.0",
+        storageKey: "tg_seaorm_v1",
+        defaultTheme: "dark",
+        accent: "#2563eb",
+        accentWarm: "#22d3ee",
+        sidebarNote: "Rust のコードはブラウザでは実行できないため、SQL や出力は「実際に実行した時のサンプル出力」です（SeaORM 2.0.4 + SQLite で取得）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#sog1)"/>
+          <path d="M6 18c3-3 5-3 8 0s5 3 8 0 4-2 4-2M6 23c3-3 5-3 8 0s5 3 8 0 4-2 4-2" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <circle cx="16" cy="10" r="3" stroke="#0b0d12" stroke-width="2.2"/>
+          <defs><linearGradient id="sog1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#2563eb"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "SeaORM の全体像",
+          titleHtml: "SeaORM とは — async ファーストの Rust ORM",
+          leadHtml: "SeaORM は Rust の<strong>非同期 ORM</strong>。内部で SQLx を使って DB に接続し、クエリはクエリビルダー SeaQuery で組み立てます。テーブルごとに <strong>Entity（テーブル）・Model（読んだ行）・ActiveModel（書き込む行）</strong>の 3 つの型を持ち、<code>Entity::find().filter(…).all(&amp;db).await</code> のように書きます。axum・actix-web・Loco などの非同期 Web フレームワークと組み合わせて使われます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Rust の DB ライブラリとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "SeaORM", "Diesel", "SQLx"],
+              rows: [
+                ["<strong>種類</strong>", "ORM（ActiveRecord 風）", "ORM + クエリビルダー", "SQL を書くライブラリ"],
+                ["<strong>非同期</strong>", "標準", "diesel-async で", "標準"],
+                ["<strong>型の検査</strong>", "主に実行時（列は enum で補完）", "コンパイル時（schema.rs）", "<code>query!</code> でビルド時"],
+                ["<strong>エンティティ</strong>", "derive マクロで定義 / DB から生成", "<code>table!</code> + 構造体", "なし（構造体に詰めるだけ）"],
+                ["<strong>マイグレーション</strong>", "<code>sea-orm-cli</code>（Rust で書く）", "<code>diesel</code> CLI（SQL）", "<code>sqlx-cli</code>（SQL）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "SeaORM の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "entity", title: "Entity / Model", sub: "DeriveEntityModel",
+                  detailTitle: "Model 構造体から全部生成", badge: "Column enum も",
+                  descHtml: "<code>Model</code> に <code>#[derive(DeriveEntityModel)]</code> を付けると、<code>Entity</code>・<code>Column</code>（列の enum）・<code>ActiveModel</code> が生成されます。",
+                  lang: "rust",
+                  code: `#[derive(Clone, Debug, PartialEq, DeriveEntityModel)]\n#[sea_orm(table_name = "users")]\npub struct Model {\n    #[sea_orm(primary_key)]\n    pub id: i32,\n    pub name: String,\n    #[sea_orm(unique)]\n    pub email: String,\n}`
+                },
+                {
+                  id: "active", title: "ActiveModel", sub: "書き込み用",
+                  detailTitle: "Set した列だけを送る", badge: "Set / NotSet",
+                  descHtml: "各列が <code>Set(値)</code> か <code>NotSet</code> かを持ちます。<code>id</code> を NotSet のまま <code>insert</code> すると DB が採番します。",
+                  lang: "rust",
+                  code: `let aiko = user::ActiveModel {\n    name: Set("Aiko".into()),\n    email: Set("aiko@example.com".into()),\n    ..Default::default()\n};\nlet aiko: user::Model = aiko.insert(&db).await?;`
+                },
+                {
+                  id: "find", title: "find", sub: "検索",
+                  detailTitle: "filter に Column の式", badge: "all / one",
+                  descHtml: "<code>user::Column::Name.starts_with(\"A\")</code> のように列の enum で条件を書くので、列名の打ち間違いはコンパイルエラーになります。",
+                  lang: "rust",
+                  code: `let list = user::Entity::find()\n    .filter(user::Column::Name.starts_with("A"))\n    .order_by_asc(user::Column::Id)\n    .all(&db).await?;`
+                },
+                {
+                  id: "rel", title: "Relation", sub: "has_many / belongs_to",
+                  detailTitle: "関連を enum で宣言", badge: "find_with_related",
+                  descHtml: "<code>Relation</code> enum と <code>Related</code> トレイトで関連を宣言すると、<code>find_with_related</code> や <code>find_related</code> が使えます（4 章）。",
+                  lang: "rust",
+                  code: `#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]\npub enum Relation {\n    #[sea_orm(has_many = "super::post::Entity")]\n    Post,\n}`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入（DB とランタイムを features で選ぶ）",
+              tabs: [
+                { id: "sqlite", label: "SQLite", cmd: "cargo add sea-orm --features sqlx-sqlite,runtime-tokio-rustls,macros" },
+                { id: "pg", label: "PostgreSQL", cmd: "cargo add sea-orm --features sqlx-postgres,runtime-tokio-rustls,macros" },
+                { id: "cli", label: "CLI", cmd: "cargo install sea-orm-cli" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "動かしてみる",
+          titleHtml: "エンティティを定義して、テーブルを作り、保存する",
+          leadHtml: "学習用に <code>Schema::create_table_from_entity</code> でエンティティからテーブルを作ります（本番はマイグレーション）。<strong>出力は SeaORM 2.0.4 + SQLite で実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-seaorm",
+              runtimeLabel: "Rust + SeaORM",
+              initialExpanded: ["src"],
+              welcomeCommand: "cargo new hello-seaorm",
+              welcomeButtonLabel: "▶ cargo new を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "cargo new hello-seaorm",
+                  step: "STEP 1", stepLabel: "new",
+                  desc: "プロジェクト作成",
+                  openFile: "Cargo.toml",
+                  output: [`    Creating binary (application) \`hello-seaorm\` package`],
+                  mutate: (f) => { f.set("Cargo.toml", `[package]\nname = "hello-seaorm"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\n`); f.set("src/main.rs", `fn main() {\n    println!("Hello, world!");\n}\n`); }
+                },
+                {
+                  cmd: "cargo add sea-orm --features sqlx-sqlite,runtime-tokio-rustls,macros && cargo add tokio --features full",
+                  step: "STEP 2", stepLabel: "cargo add",
+                  desc: "SeaORM と tokio",
+                  openFile: "Cargo.toml",
+                  output: [`    Adding sea-orm v2.0.4 to dependencies`, `    Adding tokio v1.54.1 to dependencies`],
+                  mutate: (f) => { f.set("Cargo.toml", `[package]\nname = "hello-seaorm"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\nsea-orm = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }\ntokio = { version = "1.54.1", features = ["full"] }\n`); }
+                },
+                {
+                  cmd: "code src/user.rs",
+                  step: "STEP 3", stepLabel: "エンティティ",
+                  desc: "user.rs（post.rs も同様に作る）",
+                  openFile: "src/user.rs",
+                  output: [`<span class="tok-com">user.rs / post.rs を作成しました</span>`],
+                  mutate: (f) => {
+                    f.set("src/user.rs", `use sea_orm::entity::prelude::*;\n\n#[derive(Clone, Debug, PartialEq, DeriveEntityModel)]\n#[sea_orm(table_name = "users")]\npub struct Model {\n    #[sea_orm(primary_key)]\n    pub id: i32,\n    pub name: String,\n    #[sea_orm(unique)]\n    pub email: String,\n}\n\n#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]\npub enum Relation {\n    #[sea_orm(has_many = "super::post::Entity")]\n    Post,\n}\n\nimpl Related<super::post::Entity> for Entity {\n    fn to() -> RelationDef { Relation::Post.def() }\n}\n\nimpl ActiveModelBehavior for ActiveModel {}\n`);
+                    f.set("src/post.rs", `use sea_orm::entity::prelude::*;\n\n#[derive(Clone, Debug, PartialEq, DeriveEntityModel)]\n#[sea_orm(table_name = "posts")]\npub struct Model {\n    #[sea_orm(primary_key)]\n    pub id: i32,\n    pub title: String,\n    pub user_id: i32,\n}\n\n#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]\npub enum Relation {\n    #[sea_orm(belongs_to = "super::user::Entity", from = "Column::UserId", to = "super::user::Column::Id")]\n    User,\n}\n\nimpl Related<super::user::Entity> for Entity {\n    fn to() -> RelationDef { Relation::User.def() }\n}\n\nimpl ActiveModelBehavior for ActiveModel {}\n`);
+                  }
+                },
+                {
+                  cmd: "code src/main.rs",
+                  step: "STEP 4", stepLabel: "main.rs",
+                  desc: "接続・テーブル作成・insert",
+                  openFile: "src/main.rs",
+                  output: [`<span class="tok-com">main.rs を書き換えました</span>`],
+                  mutate: (f) => { f.set("src/main.rs", `mod post;\nmod user;\n\nuse sea_orm::*;\n\n#[tokio::main]\nasync fn main() -> Result<(), DbErr> {\n    let db = Database::connect("sqlite::memory:").await?;\n    let backend = db.get_database_backend();\n    let schema = Schema::new(backend);\n    db.execute(&schema.create_table_from_entity(user::Entity)).await?;\n    db.execute(&schema.create_table_from_entity(post::Entity)).await?;\n    println!("SQL: {}", backend.build(&schema.create_table_from_entity(user::Entity)));\n\n    let aiko = user::ActiveModel {\n        name: Set("Aiko".into()),\n        email: Set("aiko@example.com".into()),\n        ..Default::default()\n    };\n    let aiko: user::Model = aiko.insert(&db).await?;\n    println!("insert -> {aiko:?}");\n    Ok(())\n}\n`); }
+                },
+                {
+                  cmd: "cargo run",
+                  step: "STEP 5", stepLabel: "run",
+                  desc: "実行",
+                  output: [
+                    `SQL: CREATE TABLE "users" ( "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "name" varchar NOT NULL, "email" varchar NOT NULL UNIQUE )`,
+                    `<span style="color:#34d399;">insert -> Model { id: 1, name: "Aiko", email: "aiko@example.com" }</span>`
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "3 つの型の役割",
+              cards: [
+                {
+                  title: "Entity / Model / ActiveModel",
+                  items: [
+                    "<code>user::Entity</code>: テーブルそのもの。<code>find()</code> などの入口",
+                    "<code>user::Model</code>: 読んだ 1 行（普通の構造体）",
+                    "<code>user::ActiveModel</code>: 書き込む 1 行。各列が Set / NotSet を持つ"
+                  ]
+                },
+                {
+                  title: "生成と移行",
+                  items: [
+                    "既存 DB からは <code>sea-orm-cli generate entity</code> でエンティティを生成できる",
+                    "マイグレーションは <code>sea-orm-cli migrate init</code> で作る専用クレートに Rust で書く",
+                    "<code>create_table_from_entity</code> はテストや学習向け"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "検索と更新",
+          titleHtml: "find・update・delete",
+          leadHtml: "クエリは <code>build(DbBackend::Sqlite)</code> で SQL として確認できます。選ぶと<strong>実際の SQL と結果</strong>が表示されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/main.rs",
+              lang: "rust",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [
+                { id: "filter", label: "filter + order", code: `let q = user::Entity::find()\n    .filter(user::Column::Name.starts_with("A"))\n    .order_by_asc(user::Column::Id);\nprintln!("SQL: {}", q.build(DbBackend::Sqlite));\nprintln!("{:?}", q.all(&db).await?);` },
+                { id: "byid", label: "find_by_id（なし）", code: `println!("find_by_id(99) = {:?}", user::Entity::find_by_id(99).one(&db).await?);` },
+                { id: "update", label: "update", code: `let ren = user::Entity::find_by_id(2).one(&db).await?.unwrap();\nlet mut ren: user::ActiveModel = ren.into();  // Model → ActiveModel\nren.name = Set("Ren2".into());\nlet ren = ren.update(&db).await?;\nprintln!("update -> {ren:?}");` },
+                { id: "delete", label: "delete_by_id", code: `let res = user::Entity::delete_by_id(3).exec(&db).await?;\nprintln!("deleted = {}", res.rows_affected);` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（SeaORM 2.0.4 + SQLite）\n\n";
+                if (code.includes("starts_with")) return h + "SQL: SELECT \"users\".\"id\", \"users\".\"name\", \"users\".\"email\" FROM \"users\" WHERE \"users\".\"name\" LIKE 'A%' ORDER BY \"users\".\"id\" ASC\n[Model { id: 1, name: \"Aiko\", email: \"aiko@example.com\" }]\n\n// build() の表示は値を埋め込んでいるが、実行時はパラメーターで渡される";
+                if (code.includes("find_by_id(99)")) return h + "find_by_id(99) = None\n\n// one() は Option<Model> を返す。0 件はエラーではない";
+                if (code.includes("Ren2")) return h + "update -> Model { id: 2, name: \"Ren2\", email: \"ren@example.com\" }\n\n// 変更した列（name）が Set になり、それが UPDATE される";
+                if (code.includes("delete_by_id")) return h + "deleted = 1";
+                return h + "（プリセットを選んでください）";
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う条件（Column のメソッド）",
+              tag: { text: "対応表", kind: "" },
+              headers: ["SeaORM", "SQL"],
+              rows: [
+                ["<code>Column::Id.eq(1)</code>", "<code>id = 1</code>"],
+                ["<code>Column::Name.starts_with(\"A\")</code>", "<code>name LIKE 'A%'</code>（実測）"],
+                ["<code>Column::Name.contains(\"e\")</code>", "<code>name LIKE '%e%'</code>"],
+                ["<code>Column::Id.is_in([1, 3])</code>", "<code>id IN (1, 3)</code>"],
+                ["<code>Column::Id.gt(10)</code>", "<code>id &gt; 10</code>"],
+                ["<code>Condition::any().add(…).add(…)</code>", "<code>(… OR …)</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "関連・エラー・Tx",
+          titleHtml: "関連の読み込み・エラー判定・トランザクション",
+          leadHtml: "<code>find_with_related</code> はユーザーと投稿を<strong>まとめて</strong>読み、ユーザーごとに分けて返します。<strong>すべて実際の出力</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使う 3 つの場面",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "サンプル出力",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "rel", label: "関連", summary: "find_with_related / find_related",
+                  left: [
+                    { t: "let with_posts = user::Entity::find()", d: "" },
+                    { t: "    .find_with_related(post::Entity)", d: "add" },
+                    { t: "    .all(&db).await?;  // Vec<(user::Model, Vec<post::Model>)>", d: "" },
+                    { t: "for (u, ps) in with_posts { … }", d: "" },
+                    { t: "", d: "" },
+                    { t: "let posts_of_aiko = aiko.find_related(post::Entity).all(&db).await?;", d: "add" }
+                  ],
+                  right: [
+                    { t: "Aiko: [\"Hello SeaORM\", \"Rust\"]", d: "add" },
+                    { t: "Ren2: [\"Hi\"]", d: "add" },
+                    { t: "Mio: []", d: "add" },
+                    { t: "aiko posts = 2", d: "add" }
+                  ]
+                },
+                {
+                  id: "err", label: "一意制約違反", summary: "sql_err() で種類を判定",
+                  left: [
+                    { t: "let dup = user::ActiveModel { name: Set(\"A2\".into()),", d: "" },
+                    { t: "    email: Set(\"aiko@example.com\".into()), ..Default::default() }", d: "" },
+                    { t: "    .insert(&db).await.unwrap_err();", d: "" },
+                    { t: "println!(\"dup = {dup}\");", d: "" },
+                    { t: "println!(\"sql_err = {:?}\", dup.sql_err());", d: "add" }
+                  ],
+                  right: [
+                    { t: "dup = Query Error: error returned from database: (code: 2067) UNIQUE constraint failed: users.email", d: "del" },
+                    { t: "sql_err = Some(UniqueConstraintViolation(\"UNIQUE constraint failed: users.email\"))", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// DB の種類によらず SqlErr::UniqueConstraintViolation で判定できる → 409 に", d: "" }
+                  ]
+                },
+                {
+                  id: "tx", label: "トランザクション", summary: "begin → rollback",
+                  left: [
+                    { t: "let txn = db.begin().await?;", d: "add" },
+                    { t: "user::Entity::update_many()", d: "" },
+                    { t: "    .col_expr(user::Column::Name, sea_query::Expr::value(\"X\"))", d: "" },
+                    { t: "    .filter(user::Column::Id.eq(1))", d: "" },
+                    { t: "    .exec(&txn).await?;  // db ではなく txn を渡す", d: "add" },
+                    { t: "txn.rollback().await?;  // 確定は txn.commit()", d: "add" }
+                  ],
+                  right: [
+                    { t: "after rollback = Aiko", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// commit せずに drop してもロールバック", d: "" },
+                    { t: "// db.transaction(|txn| Box::pin(async move { … })) の形もある", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Web フレームワークと使うとき",
+              cards: [
+                {
+                  title: "共有のしかた",
+                  items: [
+                    "<code>DatabaseConnection</code> は内部に接続プールを持つ。起動時に 1 つ作って State に入れる",
+                    "<code>clone()</code> しても同じプールを指す",
+                    "Loco は SeaORM を標準の ORM として採用している"
+                  ]
+                },
+                {
+                  title: "応答の形",
+                  items: [
+                    "Model に <code>serde::Serialize</code> を derive すれば JSON で返せる（<code>with-json</code> feature）",
+                    "N+1 を避けるため、一覧では <code>find_with_related</code> や <code>LoaderTrait</code> を使う",
+                    "SQL を確認したい時は <code>debug-print</code> feature と tracing のログ"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; SeaORM チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "SeaORM 理解度クイズ",
+              questions: [
+                { q: "Q1. 書き込みに使う型は？", options: ["Entity", "Model", "ActiveModel", "Column"], ans: 2, exp: "ActiveModel の各列が Set / NotSet を持ち、Set した列が書き込まれます。" },
+                { q: "Q2. find_by_id(99).one(&db) で見つからない時は（実測）？", options: ["Err(RecordNotFound)", "Ok(None)", "panic", "空の Model"], ans: 1, exp: "one() は Option<Model> を返し、0 件は None でした。" },
+                { q: "Q3. ユーザーと投稿をまとめて読むのは？", options: ["ループで find_related", "find_with_related", "Include", "Preload"], ans: 1, exp: "Vec<(user::Model, Vec<post::Model>)> が返りました。" },
+                { q: "Q4. 一意制約違反を DB に依存せず判定するのは？", options: ["エラーメッセージの文字列比較", "err.sql_err() が UniqueConstraintViolation か", "エラーコード 2067 を直書き", "判定できない"], ans: 1, exp: "SqlErr に変換されるので、DB の種類に依存しない判定ができます。" },
+                { q: "Q5. 既存の DB からエンティティを作るには？", options: ["手で全部書くしかない", "sea-orm-cli generate entity", "cargo sqlx prepare", "diesel print-schema"], ans: 1, exp: "DB のスキーマを読んで user.rs などを生成します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "SeaORM チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード / コマンド（クリックでコピー）",
+              rows: [
+                ["接続", "", "let db = Database::connect(\"sqlite::memory:\").await?;"],
+                ["全件", "", "user::Entity::find().all(&db).await?"],
+                ["主キー", "", "user::Entity::find_by_id(1).one(&db).await?"],
+                ["条件", "", ".filter(user::Column::Name.starts_with(\"A\"))"],
+                ["並べ替え", "", ".order_by_asc(user::Column::Id)"],
+                ["追加", "", "user::ActiveModel { name: Set(\"x\".into()), ..Default::default() }.insert(&db).await?"],
+                ["更新", "", "let mut a: user::ActiveModel = m.into(); a.name = Set(\"y\".into()); a.update(&db).await?"],
+                ["削除", "", "user::Entity::delete_by_id(1).exec(&db).await?"],
+                ["関連", "", "user::Entity::find().find_with_related(post::Entity).all(&db).await?"],
+                ["Tx", "", "let txn = db.begin().await?; /* … */ txn.commit().await?;"],
+                ["エンティティ生成", "", "sea-orm-cli generate entity -o src/entities"],
+                ["マイグレーション", "", "sea-orm-cli migrate init && sea-orm-cli migrate up"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
