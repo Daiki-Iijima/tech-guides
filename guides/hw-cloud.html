@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>クラウドの仕組み（リージョン・ストレージ・サーバーレス・IaC）</title>
+  <meta name="description" content="IaaS から SaaS まで・リージョンと AZ と可用性・オブジェクトストレージとイレイジャーコーディング・サーバーレス・IAM・Terraform を、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "クラウドの仕組み 実践ガイド",
+    badge: "Computer · Cloud",
+    storageKey: "tg_hw_cloud_v1",
+    defaultTheme: "dark",
+    accent: "#38bdf8",
+    accentWarm: "#fbbf24",
+    sidebarNote: "可用性の計算・イレイジャーコーディング・コールドスタート・費用の比較はページ内のシミュレータで動きます。単価は説明用の仮の値です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gcl)"/>
+      <path d="M10 22a5 5 0 0 1-.6-9.96A7 7 0 0 1 22.8 12 4.5 4.5 0 0 1 22 22H10z" fill="#0b0d12"/>
+      <defs><linearGradient id="gcl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クラウドとは",
+      titleHtml: "クラウド — コンピュータを「借りる」から「API で呼ぶ」へ",
+      leadHtml: "クラウドは、巨大なデータセンターのコンピュータ・ストレージ・ネットワークを、<strong>API を呼ぶだけで数秒〜数分で用意でき、使った分だけ払う</strong>形で提供するものです。どこまでをクラウド事業者が面倒を見て、どこからを自分で管理するかによって、<strong>IaaS・PaaS・SaaS・FaaS</strong> と呼び分けます。下の層ほど自由度が高く、上の層ほど手間が少なくなります。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "サービスの形と、自分で管理する範囲",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["形", "借りるもの", "自分で管理するもの", "例"],
+          rows: [
+            ["<strong>IaaS</strong>", "仮想マシン・ディスク・ネットワーク", "OS・ミドルウェア・アプリ・データ", "Amazon EC2, Google Compute Engine, Azure VM"],
+            ["<strong>コンテナ基盤</strong>", "コンテナを動かす仕組み", "コンテナイメージ・アプリ・データ", "Amazon ECS / EKS, Google Cloud Run, GKE"],
+            ["<strong>PaaS</strong>", "アプリの実行環境", "アプリ・データ", "Heroku, Google App Engine, Azure App Service"],
+            ["<strong>FaaS（サーバーレス）</strong>", "関数を呼ばれたときだけ実行", "関数のコード", "AWS Lambda, Cloud Functions, Azure Functions"],
+            ["<strong>マネージドサービス</strong>", "DB・キュー・ストレージなど", "設定とデータ", "Amazon RDS, S3, SQS, Cloud SQL"],
+            ["<strong>SaaS</strong>", "完成したアプリ", "使い方とデータ", "Gmail, Slack, Salesforce"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "リージョンと AZ",
+      titleHtml: "リージョンとアベイラビリティゾーン — 壊れる範囲を分ける",
+      leadHtml: "クラウドのデータセンターは、地理的な地域ごとの <strong>リージョン</strong>（東京・大阪・バージニア北部 など）に分かれ、リージョンの中はさらに、電源やネットワークが独立した <strong>アベイラビリティゾーン（AZ）</strong>に分かれています。1 つの AZ が停電や災害で止まっても動き続けるよう、サーバーやデータベースを <strong>複数の AZ に分散</strong>するのが基本です。リージョンをまたぐと、光の速さによる遅延が避けられません。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "冗長化した可用性と、距離による遅延",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "availability.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "avail",
+              label: "台数を増やすと",
+              code: `// 1 台（1 AZ）が動いている確率を a とする（仮定）。n 台のどれか 1 台が動けばよい場合
+const a = 0.99;
+const minutesPerYear = 365 * 24 * 60;
+for (const n of [1, 2, 3]) {
+  const up = 1 - (1 - a) ** n;      // 全部が同時に止まる確率を引く（故障が独立と仮定）
+  console.log(\`\${n} 台: 可用性 \${(up * 100).toFixed(4)}%  年間の停止 \${((1 - up) * minutesPerYear).toFixed(1)} 分\`);
+}
+console.log("※ 同じ AZ に並べると停電などで同時に止まる（独立でない）ので、AZ を分けることが前提");
+
+// 直列につながった部品は、全部が動かないと動かない → 掛け算で下がる
+const chain = [0.999, 0.999, 0.9995];   // LB・アプリ・DB
+console.log(\`\\n直列（LB → アプリ → DB）: \${(chain.reduce((x, y) => x * y) * 100).toFixed(3)}%（一番弱い部品より低くなる）\`);
+
+// 光ファイバー中の光は約 20 万 km/秒 → 1000 km で片道 5 ms
+const routes = [["東京 ↔ 大阪", 400], ["東京 ↔ シンガポール", 5300], ["東京 ↔ バージニア", 10900]];
+console.log("\\n直線距離から見た往復遅延の下限（実際は経路が曲がるのでもっと長い）:");
+for (const [name, km] of routes) console.log(\`  \${name.padEnd(12, "　")} \${km} km → 往復 \${(2 * km / 200000 * 1000).toFixed(0)} ms 以上\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "オブジェクトストレージ",
+      titleHtml: "オブジェクトストレージ — 壊れても消えない保存の仕組み",
+      leadHtml: "Amazon S3 に代表される <strong>オブジェクトストレージ</strong>は、ファイルを「キー（名前）→ 中身＋メタデータ」として保存し、HTTP の API で読み書きします。ファイルシステムと違って <strong>一部だけの上書きはできず</strong>、丸ごと置き換えます。その代わり容量は事実上無制限で、データを複数の AZ・多数のディスクに分散して保存します（S3 Standard の設計上の耐久性は 99.999999999%、いわゆる「イレブンナイン」）。分散の方法には、丸ごとのコピーを複数持つ <strong>レプリケーション</strong>と、データを分割して計算した <strong>パリティ</strong>を足す <strong>イレイジャーコーディング</strong>があります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "XOR パリティで失われた断片を復元する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "erasure.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "parity",
+              label: "3 分割 + パリティ 1",
+              code: `// データを 3 つの断片に分け、XOR したパリティを 1 つ足して 4 台のディスクに置く
+const data = new TextEncoder().encode("CLOUD-STORAGE-DEMO!!");   // 20 バイト
+const k = 3, size = Math.ceil(data.length / k);
+const shards = Array.from({ length: k }, (_, i) => {
+  const s = new Uint8Array(size);
+  s.set(data.slice(i * size, (i + 1) * size));
+  return s;
+});
+const parity = shards.reduce((p, s) => p.map((b, i) => b ^ s[i]), new Uint8Array(size));
+const disks = [...shards, parity];
+console.log("ディスク 0〜2 = データの断片、ディスク 3 = パリティ");
+
+// ディスク 1 が壊れた → 残りを全部 XOR すれば復元できる（a ^ b ^ c ^ (a^b^c) の性質）
+const LOST = 1;
+const recovered = disks.filter((_, i) => i !== LOST).reduce((p, s) => p.map((b, i) => b ^ s[i]), new Uint8Array(size));
+const restored = disks.map((d, i) => (i === LOST ? recovered : d)).slice(0, k);
+const text = new TextDecoder().decode(new Uint8Array(restored.flatMap((s) => [...s])).slice(0, data.length));
+console.log(\`ディスク \${LOST} を失ったが、復元結果: "\${text}"\`);
+
+console.log("\\n保存に必要な容量（元のデータに対して）:");
+console.log("  3 重レプリケーション          : 3.0 倍（2 台まで壊れても OK）");
+console.log(\`  この例（3 + パリティ 1）       : \${((k + 1) / k).toFixed(2)} 倍（1 台まで）\`);
+console.log("  リード・ソロモン符号 10 + 4   : 1.4 倍（14 台中 4 台まで壊れても OK）");
+console.log("実際のサービスは、リード・ソロモン符号などで複数の故障に耐える形を使う");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "ブロック・ファイル・オブジェクト",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["種類", "見え方", "使い方", "例"],
+          rows: [
+            ["<strong>ブロックストレージ</strong>", "生のディスク", "OS がファイルシステムを作って 1 台の VM から使う", "Amazon EBS, Persistent Disk"],
+            ["<strong>ファイルストレージ</strong>", "共有フォルダ（NFS / SMB）", "複数のサーバーから同時にマウント", "Amazon EFS, Filestore"],
+            ["<strong>オブジェクトストレージ</strong>", "キー → オブジェクト（HTTP API）", "画像・動画・バックアップ・ログ・データレイク", "Amazon S3, Cloud Storage, Azure Blob"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "サーバーレス",
+      titleHtml: "サーバーレス — 呼ばれたときだけ動く",
+      leadHtml: "<strong>FaaS（AWS Lambda など）</strong>では、関数のコードを置いておくと、リクエストやイベントが来たときだけクラウドが実行環境を用意して動かし、使った時間（とリクエスト数）だけ課金されます。アクセスが無い時間はほぼ無料で、急に増えれば自動で並列に増えます。代わりに、しばらく使われていないと最初の 1 回は環境の準備に時間がかかる <strong>コールドスタート</strong>や、実行時間の上限があります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "コールドスタートと費用の比較",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "serverless.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cold",
+              label: "コールドスタート",
+              code: `// 実行環境は使われないまま IDLE_TIMEOUT 秒たつと片付けられる（値はすべて仮定）
+const IDLE_TIMEOUT = 300, COLD_MS = 800, WARM_MS = 30;
+const arrivals = [0, 2, 3, 10, 200, 210, 900, 905, 906, 2000];   // リクエストの到着時刻（秒）
+let lastUsed = -Infinity;
+for (const t of arrivals) {
+  const cold = t - lastUsed > IDLE_TIMEOUT;
+  lastUsed = t;
+  console.log(\`t=\${String(t).padStart(4)}s \${cold ? "コールド" : "ウォーム"}  応答 \${cold ? COLD_MS + WARM_MS : WARM_MS} ms\`);
+}
+console.log("\\n間が空くと最初の 1 回だけ遅い。対策: 軽い起動処理・小さなパッケージ・事前に温めておく機能（有料のことが多い）");
+console.log("同時に 2 件来ると、2 つ目は別の実行環境で動くので、そちらもコールドになりうる");`
+            },
+            {
+              id: "cost",
+              label: "VM と FaaS の費用（仮の単価）",
+              code: `// 単価はすべて説明用の仮の値。実際の料金は各社の料金ページで確認すること
+const VM_PER_HOUR = 0.05;                 // 小さな VM 1 台の時間単価（ドル、仮）
+const FAAS_PER_MILLION_REQ = 0.2;         // 100 万リクエストあたり（仮）
+const FAAS_PER_GB_SECOND = 0.0000167;     // メモリ GB × 実行秒 あたり（仮）
+const MEMORY_GB = 0.5, DURATION_S = 0.1;  // 1 回 0.1 秒、512 MB
+
+const vmMonthly = VM_PER_HOUR * 24 * 30;
+for (const perMonth of [100_000, 1_000_000, 10_000_000, 100_000_000]) {
+  const faas = (perMonth / 1e6) * FAAS_PER_MILLION_REQ + perMonth * MEMORY_GB * DURATION_S * FAAS_PER_GB_SECOND;
+  console.log(\`月 \${perMonth.toLocaleString().padStart(11)} 回: FaaS $\${faas.toFixed(2).padStart(8)} / VM 1 台 $\${vmMonthly.toFixed(2)}  → \${faas < vmMonthly ? "FaaS が安い" : "VM が安い"}\`);
+}
+console.log("\\n少ない・波があるなら FaaS、常に一定以上の負荷なら VM やコンテナが安くなりやすい（運用の手間も含めて判断）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "責任共有と IAM",
+      titleHtml: "責任共有モデルと IAM — 鍵の管理は利用者の仕事",
+      leadHtml: "クラウドのセキュリティは <strong>責任共有モデル</strong>で分担します。データセンターの建物・ハードウェア・仮想化の層は事業者の責任、その上で <strong>誰に何を許すか（IAM）・データの公開範囲・OS やアプリの更新</strong>は利用者の責任です。クラウドの事故の多くは、ストレージの公開設定の誤りや、強すぎる権限を持った鍵の漏えいなど、利用者側の設定から起きています。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: "IAM ポリシー（AWS）: 最小権限にする",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "危ない（何でもできる）",
+          rightTitle: "最小権限",
+          lang: "json",
+          tabs: [
+            {
+              id: "iam", label: "S3 の読み取りだけ", summary: "必要な操作・必要な場所だけ",
+              left: [
+                { t: "{", d: "" },
+                { t: "  \"Version\": \"2012-10-17\",", d: "" },
+                { t: "  \"Statement\": [{", d: "" },
+                { t: "    \"Effect\": \"Allow\",", d: "" },
+                { t: "    \"Action\": \"*\",", d: "del" },
+                { t: "    \"Resource\": \"*\"", d: "del" },
+                { t: "  }]", d: "" },
+                { t: "}", d: "" }
+              ],
+              right: [
+                { t: "{", d: "" },
+                { t: "  \"Version\": \"2012-10-17\",", d: "" },
+                { t: "  \"Statement\": [{", d: "" },
+                { t: "    \"Effect\": \"Allow\",", d: "" },
+                { t: "    \"Action\": [\"s3:GetObject\"],", d: "add" },
+                { t: "    \"Resource\": \"arn:aws:s3:::my-app-assets/public/*\"", d: "add" },
+                { t: "  }]", d: "" },
+                { t: "}", d: "" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "利用者側の基本",
+          cards: [
+            { title: "鍵と権限", items: [
+              "長期間有効なアクセスキーをコードやリポジトリに置かない。サーバーには IAM ロール、CI には OIDC 連携の一時的な認証情報を使う",
+              "人のアカウントは多要素認証を必須に。root（管理者の大元）は普段使わない",
+              "権限は最小限から始めて、足りないものを足す"
+            ] },
+            { title: "公開範囲と記録", items: [
+              "ストレージはアカウント全体で「公開を禁止」を既定にし、公開が必要な物だけ CDN 経由で出す",
+              "操作の記録（AWS なら CloudTrail）を有効にして残す",
+              "請求額のアラートを設定する（鍵の漏えいは、暗号資産の採掘などで高額請求として発覚することがある）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Infrastructure as Code",
+      titleHtml: "Infrastructure as Code — 画面を手で操作しない",
+      leadHtml: "管理画面をクリックして作った環境は、誰が何をしたか残らず、同じものをもう 1 つ作るのも大変です。<strong>Infrastructure as Code（IaC）</strong>は、サーバーやネットワークの構成をコード（Terraform、AWS CloudFormation、Pulumi など）で書き、Git で管理して、変更は <strong>差分を確認してから適用</strong>します。Terraform なら <code>plan</code> で何が作られ・変わり・消えるかを確認し、<code>apply</code> で反映します。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: "Terraform で S3 バケットを作る",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "手作業",
+          rightTitle: "main.tf（Terraform）",
+          lang: "hcl",
+          tabs: [
+            {
+              id: "tf", label: "バケット", summary: "レビューでき、何度でも同じものを作れる",
+              left: [
+                { t: "1. 管理画面にログイン", d: "del" },
+                { t: "2. S3 → バケットを作成 → 名前を入力", d: "del" },
+                { t: "3. パブリックアクセスのブロック → 4 つともオン（のはず…）", d: "del" },
+                { t: "4. 本番用にも同じ手順を繰り返す", d: "del" }
+              ],
+              right: [
+                { t: "resource \"aws_s3_bucket\" \"assets\" {", d: "add" },
+                { t: "  bucket = \"my-app-assets-prod\"", d: "add" },
+                { t: "}", d: "add" },
+                { t: "", d: "" },
+                { t: "resource \"aws_s3_bucket_public_access_block\" \"assets\" {", d: "add" },
+                { t: "  bucket                  = aws_s3_bucket.assets.id", d: "add" },
+                { t: "  block_public_acls       = true", d: "add" },
+                { t: "  block_public_policy     = true", d: "add" },
+                { t: "  ignore_public_acls      = true", d: "add" },
+                { t: "  restrict_public_buckets = true", d: "add" },
+                { t: "}", d: "add" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "flag-builder",
+          heading: "terraform コマンドを組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "cmd", label: "サブコマンド", options: [
+              { value: "plan", label: "plan（差分を確認）" }, { value: "apply", label: "apply（反映）" }, { value: "init", label: "init（初期化）" }, { value: "destroy", label: "destroy（全部削除）" }
+            ] },
+            { id: "env", label: "環境", options: [
+              { value: "staging", label: "staging" }, { value: "prod", label: "prod" }
+            ] }
+          ],
+          flags: [
+            { id: "varfile", flag: "-var-file", desc: "環境ごとの変数ファイルを読む", checked: true },
+            { id: "out", flag: "-out=tfplan", desc: "plan の結果を保存し、apply でその通りに反映する", checked: true },
+            { id: "auto", flag: "-auto-approve", desc: "確認の入力を省略する（CI 向け。手元では危険）", checked: false }
+          ],
+          build: (st) => {
+            const tokens = ["terraform", st.cmd];
+            const notes = [];
+            if (st.cmd !== "init" && st.varfile) tokens.push(`-var-file=${st.env}.tfvars`);
+            if (st.cmd === "plan" && st.out) tokens.push("-out=tfplan");
+            if ((st.cmd === "apply" || st.cmd === "destroy") && st.auto) tokens.push("-auto-approve");
+            if (st.cmd === "apply" && st.out) { tokens.length = 2; tokens.push("tfplan"); notes.push("保存した plan を適用するので、確認した差分と違うものは反映されない（変数ファイルは plan 時に読み込み済み）"); }
+            if (st.cmd === "init") notes.push("プロバイダのプラグインのダウンロードと、状態ファイル（state）の保存先の設定");
+            if (st.cmd === "plan") notes.push("出力の + は作成、~ は変更、- は削除、-/+ は作り直し。- が出たら特に注意");
+            if (st.cmd === "destroy") notes.push('<span style="color:#f87171;">管理しているリソースを全部削除する。本番では使わない・削除保護を設定しておく</span>');
+            if (st.auto && st.env === "prod") notes.push('<span style="color:#f87171;">本番で -auto-approve は、レビュー済みの plan を CI から適用する場合に限る</span>');
+            return {
+              tokens,
+              plain: tokens.join(" "),
+              previewHtml: notes.map((n) => "・" + n).join("<br>") || "・確認のプロンプトで yes と入力すると実行される"
+            };
+          }
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "サービスの形・リージョンと AZ・ストレージ・サーバーレス・IAM・IaC の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "クラウド 理解度クイズ",
+          questions: [
+            { q: "Q1. IaaS で利用者が管理しなければならないのは？", options: ["データセンターの建物", "物理サーバー", "OS の更新とアプリ", "仮想化の層"], ans: 2, exp: "IaaS は仮想マシンまでを借りる形なので、OS から上は利用者の責任です。" },
+            { q: "Q2. 1 台の可用性が 99% のサーバーを、独立に壊れる 2 つの AZ に置いた（どちらか動けばよい）。可用性は？", options: ["99%", "99.5%", "99.99%", "98%"], ans: 2, exp: "両方が同時に止まる確率は 0.01 × 0.01 = 0.0001 なので、1 − 0.0001 = 99.99% です。" },
+            { q: "Q3. オブジェクトストレージの特徴は？", options: ["ファイルの一部だけを上書きできる", "キーで丸ごと読み書きし、HTTP の API で扱う", "1 台の VM にしかつなげない", "容量に厳しい上限がある"], ans: 1, exp: "オブジェクトは丸ごと置き換えます。部分的な書き換えが必要ならブロックストレージやファイルストレージを使います。" },
+            { q: "Q4. イレイジャーコーディングの利点は？", options: ["読み出しが必ず速い", "3 重のコピーより少ない容量で、複数台の故障に耐えられる", "暗号化される", "設定が要らない"], ans: 1, exp: "データを分割してパリティを足すので、例えば 10 + 4 なら 1.4 倍の容量で 4 台の故障に耐えます。" },
+            { q: "Q5. サーバーレス（FaaS）のコールドスタートとは？", options: ["冬に遅くなる", "しばらく使われなかった後の最初の呼び出しで、実行環境の準備に時間がかかること", "DB の初期化", "料金の初期費用"], ans: 1, exp: "実行環境が片付けられていると、起動からやり直すため最初の 1 回が遅くなります。" },
+            { q: "Q6. Terraform で反映前に変更内容を確認するコマンドは？", options: ["terraform init", "terraform plan", "terraform destroy", "terraform show-me"], ans: 1, exp: "plan で作成・変更・削除される物を確認し、保存した plan を apply で適用します。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド & 用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド / 用語（クリックでコピー）",
+          rows: [
+            ["今の認証情報は誰か", "AWS CLI", "aws sts get-caller-identity"],
+            ["バケットの中身", "AWS CLI", "aws s3 ls s3://my-bucket/"],
+            ["フォルダを同期", "AWS CLI", "aws s3 sync ./dist s3://my-bucket/"],
+            ["今の設定（プロジェクト）", "gcloud", "gcloud config list"],
+            ["初期化", "Terraform", "terraform init"],
+            ["差分を保存", "Terraform", "terraform plan -out=tfplan"],
+            ["保存した差分を適用", "Terraform", "terraform apply tfplan"],
+            ["独立した電源・網のデータセンター群", "", "アベイラビリティゾーン（AZ）"],
+            ["分割＋パリティで冗長化", "", "イレイジャーコーディング"],
+            ["必要な権限だけ与える", "", "最小権限の原則"],
+            ["事業者と利用者のセキュリティの分担", "", "責任共有モデル"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
