@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>React Hook Form 実践ガイド</title>
+  <meta name="description" content="React のフォームを少ないコードと少ない再描画で作る React Hook Form を、register・検証ルールの模型・Controller・Zod 連携・サーバーエラーの扱いまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- register のルールで値を検証する小さな模型（React Hook Form の組み込みルールを真似る） ----
+    function validateRHF(code) {
+      let spec;
+      try { spec = new Function(`return (${code});`)(); } catch (e) { return "読み込みエラー: " + e.message; }
+      const { values = {}, rules = {} } = spec;
+      const lines = [];
+      const errors = {};
+      for (const [name, r] of Object.entries(rules)) {
+        const v = values[name] ?? "";
+        const msg = (rule, fallback) => (typeof rule === "object" && rule && "message" in rule ? rule.message : typeof rule === "string" ? rule : fallback);
+        const val = (rule) => (typeof rule === "object" && rule && "value" in rule ? rule.value : rule);
+        let err = null;
+        const empty = v === "" || v === undefined || v === null || v === false;
+        if (r.required && empty) err = { type: "required", message: msg(r.required, "") };
+        else if (!empty) {
+          const num = r.valueAsNumber ? Number(v) : v;
+          // RHF と同じ順: required → min/max → maxLength/minLength → pattern → validate
+          if (r.max !== undefined && Number(num) > val(r.max)) err = { type: "max", message: msg(r.max, "") };
+          else if (r.min !== undefined && Number(num) < val(r.min)) err = { type: "min", message: msg(r.min, "") };
+          else if (r.maxLength !== undefined && String(v).length > val(r.maxLength)) err = { type: "maxLength", message: msg(r.maxLength, "") };
+          else if (r.minLength !== undefined && String(v).length < val(r.minLength)) err = { type: "minLength", message: msg(r.minLength, "") };
+          else if (r.pattern && !val(r.pattern).test(String(v))) err = { type: "pattern", message: msg(r.pattern, "") };
+          else if (r.validate) {
+            const fns = typeof r.validate === "function" ? { validate: r.validate } : r.validate;
+            for (const [k, fn] of Object.entries(fns)) { const res = fn(num, values); if (res !== true && res !== undefined) { err = { type: k, message: typeof res === "string" ? res : "" }; break; } }
+          }
+        }
+        if (err) { errors[name] = err; lines.push(`✖ ${name.padEnd(10)} type: ${err.type.padEnd(10)} message: ${JSON.stringify(err.message)}`); }
+        else lines.push(`✓ ${name.padEnd(10)} OK`);
+      }
+      const ok = !Object.keys(errors).length;
+      return lines.join("\n") + `\n\n${ok ? "→ handleSubmit が onSubmit(data) を呼ぶ" : "→ onSubmit は呼ばれない（errors に入る。最初のエラー欄にフォーカス）"}\nformState.errors = ${JSON.stringify(errors, null, 2)}\n\n（register の組み込みルールを真似たページ内の模型）`;
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "React Hook Form 実践ガイド",
+        badge: "RHF v7",
+        storageKey: "tg_react-hook-form_v1",
+        defaultTheme: "dark",
+        accent: "#f472b6",
+        accentWarm: "#ec5990",
+        sidebarNote: "React のフォームを少ないコードと少ない再描画で作る React Hook Form を、register・検証ルール・Controller・Zod 連携まで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="3" y="3" width="26" height="26" rx="6" fill="#ec5990"/>
+          <rect x="8" y="9" width="16" height="3" rx="1.5" fill="#fff"/>
+          <rect x="8" y="15" width="16" height="3" rx="1.5" fill="#fff"/>
+          <rect x="8" y="21" width="9" height="3" rx="1.5" fill="#fff"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・なぜ速いか",
+          titleHtml: "React Hook Form とは — 再描画の少ないフォーム",
+          leadHtml: "React Hook Form（RHF）は、フォームの値を React の state ではなく<strong>入力要素そのもの（非制御コンポーネント）</strong>に持たせ、<code>ref</code> 経由で読み取るライブラリです。<strong>1 文字打つたびにフォーム全体を再描画しない</strong>ので大きなフォームでも軽く、<code>register</code> 1 つで値の取得と検証の設定が済みます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "フォームの作り方の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "useState で手書き", "React Hook Form", "React 19 の form action"],
+              rows: [
+                ["<strong>値の置き場所</strong>", "state（制御）", "入力要素（非制御、必要なら制御も）", "送信時の FormData"],
+                ["<strong>入力中の再描画</strong>", "1 文字ごとに", "購読している所だけ", "なし"],
+                ["<strong>検証</strong>", "自前", "組み込みルール + スキーマ（Zod など）", "サーバー側などで自前"],
+                ["<strong>エラー表示・フォーカス</strong>", "自前", "<code>formState.errors</code>・自動フォーカス", "自前（useActionState）"],
+                ["<strong>向いている</strong>", "小さな入力", "入力中の検証が必要なフォーム全般", "単純な送信・サーバー処理中心"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "React Hook Form の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "useform", title: "useForm", sub: "フォーム全体", detailTitle: "設定と道具を返す", badge: "1 フォーム 1 回", descHtml: "既定値・検証のタイミング・リゾルバーを設定し、<code>register</code> などを受け取ります。", lang: "tsx", code: `const { register, handleSubmit, formState: { errors } } = useForm<Inputs>({\n  defaultValues: { email: '' },\n  mode: 'onBlur',\n});` },
+                { id: "register", title: "register", sub: "入力をつなぐ", detailTitle: "name・ref・onChange をまとめて渡す", badge: "検証ルールも", descHtml: "戻り値を入力要素に展開するだけ。第 2 引数で required などのルールを指定します。", lang: "tsx", code: `<input {...register('email', { required: '必須です' })} />` },
+                { id: "submit", title: "handleSubmit", sub: "送信", detailTitle: "検証が通った時だけ呼ぶ", badge: "型付きの data", descHtml: "検証に失敗するとエラーを設定し、最初のエラー欄にフォーカスします。", lang: "tsx", code: `<form onSubmit={handleSubmit((data) => save(data))}>` },
+                { id: "controller", title: "Controller", sub: "外部 UI と", detailTitle: "制御コンポーネントをつなぐ", badge: "MUI・日付選択など", descHtml: "ref を受け取れない UI 部品は Controller（または useController）で包みます。", lang: "tsx", code: `<Controller name="date" control={control}\n  render={({ field }) => <DatePicker {...field} />} />` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install react-hook-form" },
+                { id: "zod", label: "+ Zod", cmd: "npm install react-hook-form zod @hookform/resolvers" },
+                { id: "devtools", label: "DevTools", cmd: "npm install -D @hookform/devtools" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最初のフォーム",
+          titleHtml: "register と handleSubmit で最初のフォーム",
+          leadHtml: "useState を使う書き方と比べると、state と onChange が消えます。<code>errors.email?.message</code> にはルールで指定したメッセージが入ります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "ログインフォーム",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "useState で手書き",
+              rightTitle: "React Hook Form",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "login", label: "ログイン", summary: "state と onChange が消える",
+                  left: [
+                    { t: "const [email, setEmail] = useState('');", d: "del" },
+                    { t: "const [password, setPassword] = useState('');", d: "del" },
+                    { t: "const [error, setError] = useState('');", d: "del" },
+                    { t: "", d: "" },
+                    { t: "function onSubmit(e) {", d: "del" },
+                    { t: "  e.preventDefault();", d: "del" },
+                    { t: "  if (!email) return setError('メールは必須です');", d: "del" },
+                    { t: "  login({ email, password });", d: "del" },
+                    { t: "}", d: "del" },
+                    { t: "", d: "" },
+                    { t: "<form onSubmit={onSubmit}>", d: "" },
+                    { t: "  <input value={email} onChange={(e) => setEmail(e.target.value)} />", d: "del" },
+                    { t: "  <input type=\"password\" value={password} onChange={(e) => setPassword(e.target.value)} />", d: "del" },
+                    { t: "  {error && <p>{error}</p>}", d: "del" },
+                    { t: "</form>", d: "" }
+                  ],
+                  right: [
+                    { t: "type Inputs = { email: string; password: string };", d: "add" },
+                    { t: "const { register, handleSubmit, formState: { errors } } = useForm<Inputs>();", d: "add" },
+                    { t: "", d: "" },
+                    { t: "", d: "" },
+                    { t: "", d: "" },
+                    { t: "", d: "" },
+                    { t: "", d: "" },
+                    { t: "", d: "" },
+                    { t: "", d: "" },
+                    { t: "", d: "" },
+                    { t: "<form onSubmit={handleSubmit((data) => login(data))}>", d: "add" },
+                    { t: "  <input {...register('email', { required: 'メールは必須です' })} />", d: "add" },
+                    { t: "  <input type=\"password\" {...register('password', { minLength: { value: 8, message: '8 文字以上' } })} />", d: "add" },
+                    { t: "  {errors.email && <p role=\"alert\">{errors.email.message}</p>}", d: "add" },
+                    { t: "</form>", d: "" }
+                  ]
+                },
+                {
+                  id: "defaults", label: "既定値と編集", summary: "defaultValues / reset",
+                  left: [
+                    { t: "// 編集画面: 取得したデータで初期化したい", d: "" },
+                    { t: "useEffect(() => {", d: "" },
+                    { t: "  setName(user.name); setEmail(user.email);", d: "del" },
+                    { t: "}, [user]);", d: "" }
+                  ],
+                  right: [
+                    { t: "const { register, reset } = useForm<User>({ defaultValues: { name: '', email: '' } });", d: "add" },
+                    { t: "", d: "" },
+                    { t: "useEffect(() => {", d: "" },
+                    { t: "  if (user) reset(user);   // 値と「変更済み」状態をまとめて初期化", d: "add" },
+                    { t: "}, [user, reset]);", d: "" },
+                    { t: "// あるいは useForm({ values: user }) で外部データに追従", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "formState でよく使う値",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["プロパティ", "意味"],
+              rows: [
+                ["<code>errors</code>", "欄ごとのエラー（<code>type</code> と <code>message</code>）"],
+                ["<code>isSubmitting</code>", "onSubmit（async）の実行中。送信ボタンの無効化に"],
+                ["<code>isDirty</code> / <code>dirtyFields</code>", "既定値から変更されたか"],
+                ["<code>touchedFields</code>", "一度フォーカスを外した欄"],
+                ["<code>isValid</code>", "全体が検証を通るか"],
+                ["<code>isSubmitSuccessful</code>", "送信が例外なく終わったか"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "検証ルール",
+          titleHtml: "組み込みの検証ルールを試す",
+          leadHtml: "<code>register</code> の第 2 引数に <code>required</code>・<code>minLength</code>・<code>maxLength</code>・<code>min</code>・<code>max</code>・<code>pattern</code>・<code>validate</code> を指定できます。値は <code>{ value, message }</code> の形でも、メッセージだけの文字列でも書けます。値とルールを変えて、<code>errors</code> がどうなるか試しましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "rules.ts",
+              lang: "ts",
+              runLabel: "▶ 送信（handleSubmit）",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "signup",
+                  label: "会員登録",
+                  code: `{
+      values: { name: "", email: "ada@example", age: "12", password: "pass1234", confirm: "pass123" },
+      rules: {
+        name: { required: "名前は必須です" },
+        email: { required: true, pattern: { value: /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/, message: "メールの形式が不正です" } },
+        age: { valueAsNumber: true, min: { value: 13, message: "13 歳以上が対象です" } },
+        password: { minLength: { value: 8, message: "8 文字以上" } },
+        confirm: { validate: (v, all) => v === all.password || "パスワードが一致しません" },
+      },
+    }`
+                },
+                {
+                  id: "ok",
+                  label: "全部通る",
+                  code: `{
+      values: { name: "Ada", email: "ada@example.com", age: "36" },
+      rules: {
+        name: { required: "名前は必須です", maxLength: { value: 20, message: "20 文字まで" } },
+        email: { required: true, pattern: { value: /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/, message: "メールの形式が不正です" } },
+        age: { valueAsNumber: true, min: { value: 13, message: "13 歳以上" }, max: { value: 120, message: "120 歳まで" } },
+      },
+    }`
+                },
+                {
+                  id: "multi",
+                  label: "validate を複数",
+                  code: `{
+      values: { username: "admin" },
+      rules: {
+        username: {
+          validate: {
+            noSpace: (v) => !/\\s/.test(v) || "空白は使えません",
+            notReserved: (v) => !["admin", "root"].includes(v) || "その名前は使えません",
+          },
+        },
+      },
+    }`
+                }
+              ],
+              run: (code) => validateRHF(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "検証のタイミング（useForm の mode）",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["mode", "最初の検証", "向いている場面"],
+              rows: [
+                ["<code>onSubmit</code>（既定）", "送信時", "再描画を最小にしたい"],
+                ["<code>onBlur</code>", "欄から離れた時", "入力中に赤くならない方が親切な場合"],
+                ["<code>onChange</code>", "入力のたび", "即時のフィードバック（再描画は増える）"],
+                ["<code>onTouched</code>", "最初の blur 以降は入力のたび", "バランス型"],
+                ["<code>all</code>", "blur と change の両方", "-"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Zod と外部 UI",
+          titleHtml: "スキーマ検証（Zod）と UI ライブラリの部品",
+          leadHtml: "ルールが増えたら、検証を <strong>Zod などのスキーマ</strong>に任せると型と検証を 1 か所で管理できます。MUI のように ref を受け取れない部品は <code>Controller</code> でつなぎます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使う組み合わせ",
+              tag: { text: "例", kind: "" },
+              leftTitle: "前",
+              rightTitle: "後",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "zod", label: "zodResolver", summary: "スキーマで検証",
+                  left: [
+                    { t: "<input {...register('email', { required: '必須', pattern: { value: /.../, message: '形式' } })} />", d: "del" },
+                    { t: "<input {...register('age', { min: { value: 13, message: '13 歳以上' } })} />", d: "del" }
+                  ],
+                  right: [
+                    { t: "import { zodResolver } from '@hookform/resolvers/zod';", d: "add" },
+                    { t: "import * as z from 'zod';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const schema = z.object({", d: "add" },
+                    { t: "  email: z.email({ error: 'メールの形式が不正です' }),", d: "add" },
+                    { t: "  age: z.coerce.number().int().min(13, { error: '13 歳以上' }),", d: "add" },
+                    { t: "});", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const { register, handleSubmit } = useForm({ resolver: zodResolver(schema) });", d: "add" },
+                    { t: "<input {...register('email')} />   // ルールは書かない", d: "add" }
+                  ]
+                },
+                {
+                  id: "controller", label: "Controller", summary: "ref の無い部品",
+                  left: [
+                    { t: "<DatePicker value={date} onChange={setDate} />   // register できない", d: "del" }
+                  ],
+                  right: [
+                    { t: "<Controller", d: "add" },
+                    { t: "  name=\"date\"", d: "add" },
+                    { t: "  control={control}", d: "add" },
+                    { t: "  rules={{ required: '日付を選んでください' }}", d: "add" },
+                    { t: "  render={({ field, fieldState }) => (", d: "add" },
+                    { t: "    <DatePicker {...field} error={!!fieldState.error} />", d: "add" },
+                    { t: "  )}", d: "add" },
+                    { t: "/>", d: "add" }
+                  ]
+                },
+                {
+                  id: "array", label: "useFieldArray", summary: "行の追加・削除",
+                  left: [
+                    { t: "// 「明細を追加」ボタンで行が増えるフォーム", d: "" },
+                    { t: "const [rows, setRows] = useState([{ name: '', qty: 1 }]);   // id 管理も自前", d: "del" }
+                  ],
+                  right: [
+                    { t: "const { fields, append, remove } = useFieldArray({ control, name: 'items' });", d: "add" },
+                    { t: "", d: "" },
+                    { t: "{fields.map((f, i) => (", d: "" },
+                    { t: "  <div key={f.id}>   {/* key は field.id（index は不可） */}", d: "add" },
+                    { t: "    <input {...register(`items.${i}.name`)} />", d: "add" },
+                    { t: "    <button type=\"button\" onClick={() => remove(i)}>削除</button>", d: "" },
+                    { t: "  </div>", d: "" },
+                    { t: "))}", d: "" },
+                    { t: "<button type=\"button\" onClick={() => append({ name: '', qty: 1 })}>行を追加</button>", d: "add" }
+                  ]
+                },
+                {
+                  id: "watch", label: "値の監視", summary: "watch / useWatch",
+                  left: [
+                    { t: "// 「その他」を選んだ時だけ入力欄を出したい", d: "" },
+                    { t: "const reason = watch('reason');   // フォームのルートで再描画される", d: "" }
+                  ],
+                  right: [
+                    { t: "function OtherField({ control, register }) {", d: "" },
+                    { t: "  const reason = useWatch({ control, name: 'reason' });   // この部品だけ再描画", d: "add" },
+                    { t: "  return reason === 'other' ? <input {...register('reasonText')} /> : null;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "サーバーとの連携",
+          titleHtml: "送信・サーバーエラー・アクセシビリティ",
+          leadHtml: "サーバーで「そのメールは登録済み」などのエラーが返った時は <code>setError</code> で欄に紐づけます。エラー表示は支援技術にも伝わるようにしましょう。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "送信の実装",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "server", label: "サーバーエラー", summary: "setError",
+                  left: [
+                    { t: "const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm<Inputs>();", d: "" },
+                    { t: "", d: "" },
+                    { t: "const onSubmit = async (data: Inputs) => {", d: "" },
+                    { t: "  const res = await fetch('/api/signup', { method: 'POST', body: JSON.stringify(data) });", d: "" },
+                    { t: "  if (res.status === 409) {", d: "" },
+                    { t: "    setError('email', { type: 'server', message: 'このメールは登録済みです' });", d: "add" },
+                    { t: "    return;", d: "" },
+                    { t: "  }", d: "" },
+                    { t: "  if (!res.ok) setError('root.server', { message: '時間をおいて再度お試しください' });", d: "add" },
+                    { t: "};", d: "" },
+                    { t: "", d: "" },
+                    { t: "<button disabled={isSubmitting}>登録</button>", d: "add" },
+                    { t: "{errors.root?.server && <p role=\"alert\">{errors.root.server.message}</p>}", d: "add" }
+                  ],
+                  right: [
+                    { t: "欄に紐づくエラーは setError('欄名', ...)", d: "" },
+                    { t: "フォーム全体のエラーは root.xxx に", d: "" },
+                    { t: "async な onSubmit の間は isSubmitting が true（二重送信を防ぐ）", d: "" },
+                    { t: "サーバー側でも同じ検証を必ず行う", d: "" }
+                  ]
+                },
+                {
+                  id: "a11y", label: "アクセシビリティ", summary: "aria-invalid",
+                  left: [
+                    { t: "<label htmlFor=\"email\">メール</label>", d: "" },
+                    { t: "<input", d: "" },
+                    { t: "  id=\"email\"", d: "" },
+                    { t: "  aria-invalid={errors.email ? 'true' : 'false'}", d: "add" },
+                    { t: "  aria-describedby=\"email-error\"", d: "add" },
+                    { t: "  {...register('email', { required: 'メールは必須です' })}", d: "" },
+                    { t: "/>", d: "" },
+                    { t: "{errors.email && <p id=\"email-error\" role=\"alert\">{errors.email.message}</p>}", d: "add" }
+                  ],
+                  right: [
+                    { t: "label と id を対応させる", d: "" },
+                    { t: "aria-invalid でエラー状態を伝える", d: "" },
+                    { t: "role=\"alert\" でエラー文を読み上げ", d: "" },
+                    { t: "検証失敗時は最初のエラー欄に自動でフォーカス（shouldFocusError 既定 true）", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "よくあるハマりどころ",
+              cards: [
+                {
+                  title: "値と型",
+                  items: [
+                    "input の値は文字列。数値にしたい時は <code>valueAsNumber: true</code> か Zod の <code>z.coerce.number()</code>",
+                    "<code>defaultValues</code> を指定しておく（undefined からの切り替えで警告や不整合が起きる）",
+                    "非同期で取得した初期値は <code>reset(data)</code> か <code>values</code> オプション",
+                    "<code>useFieldArray</code> の key には <code>field.id</code>"
+                  ]
+                },
+                {
+                  title: "再描画",
+                  items: [
+                    "<code>watch</code> はフォーム全体を再描画しうる → 一部だけなら <code>useWatch</code>",
+                    "<code>formState</code> は使うプロパティだけ読む（読んだものだけ購読される）",
+                    "大きなフォームは部品に分けて <code>useFormContext</code> で共有"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; React Hook Form 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "React Hook Form 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. React Hook Form が入力のたびにフォーム全体を再描画しない理由は？",
+                  options: ["Web Worker で動くから", "値を入力要素（非制御）に持たせ、ref で読むから", "仮想 DOM を使わないから", "React を使っていないから"],
+                  ans: 1,
+                  exp: "既定では state に値を持たないため、入力のたびの再描画が起きません。"
+                },
+                {
+                  q: "Q2. <code>handleSubmit(onSubmit)</code> で検証に失敗すると？",
+                  options: ["onSubmit がエラー付きで呼ばれる", "onSubmit は呼ばれず errors が設定される", "ページが再読み込みされる", "何も起きない"],
+                  ans: 1,
+                  exp: "検証が通った時だけ onSubmit(data) が呼ばれ、失敗時は最初のエラー欄にフォーカスします。"
+                },
+                {
+                  q: "Q3. MUI の DatePicker のような ref を受け取れない部品をつなぐには？",
+                  options: ["register", "Controller / useController", "useFieldArray", "reset"],
+                  ans: 1,
+                  exp: "Controller の render で field（value・onChange・onBlur・ref）を部品に渡します。"
+                },
+                {
+                  q: "Q4. 「このメールは登録済み」というサーバーのエラーを欄に表示するには？",
+                  options: ["throw する", "setError('email', { message })", "reset()", "trigger('email')"],
+                  ans: 1,
+                  exp: "setError で任意のエラーを欄（または root）に設定できます。"
+                },
+                {
+                  q: "Q5. 検証の既定のタイミング（mode）は？",
+                  options: ["onChange", "onBlur", "onSubmit", "all"],
+                  ans: 2,
+                  exp: "既定は onSubmit。送信後は reValidateMode（既定 onChange）で再検証されます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "React Hook Form 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install react-hook-form"],
+                ["フォームを作る", "-", "const { register, handleSubmit, formState: { errors } } = useForm<Inputs>()"],
+                ["入力をつなぐ", "-", "<input {...register('email')} />"],
+                ["必須", "ルール", "register('email', { required: '必須です' })"],
+                ["文字数", "ルール", "{ minLength: { value: 8, message: '8 文字以上' } }"],
+                ["独自の検証", "ルール", "{ validate: (v, all) => v === all.password || '不一致' }"],
+                ["数値で受け取る", "-", "register('age', { valueAsNumber: true })"],
+                ["送信", "-", "<form onSubmit={handleSubmit(onSubmit)}>"],
+                ["エラー表示", "-", "{errors.email?.message}"],
+                ["サーバーエラー", "-", "setError('email', { type: 'server', message })"],
+                ["初期化", "-", "reset(data)"],
+                ["Zod で検証", "-", "useForm({ resolver: zodResolver(schema) })"],
+                ["外部 UI", "-", "<Controller name control render={({ field }) => ...} />"],
+                ["行の追加・削除", "-", "useFieldArray({ control, name: 'items' })"],
+                ["値の監視", "-", "useWatch({ control, name: 'reason' })"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
