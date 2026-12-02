@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>暗号とハッシュ入門 — SHA-256・HMAC・AES・公開鍵・署名を触って理解</title>
+  <meta name="description" content="ハッシュ、パスワード保存、HMAC、共通鍵暗号 AES-GCM、公開鍵暗号と電子署名、鍵交換を、ブラウザの Web Crypto API で実際に動かしながら使い分けを学ぶ" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "暗号とハッシュ — 4 つの道具の使い分け",
+        badge: "Computer",
+        storageKey: "tg_hw_crypto_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#60a5fa",
+        sidebarNote: "ラボはブラウザ標準の Web Crypto API（crypto.subtle）で本物の暗号処理をしています。鍵は実行のたびにその場で作られ、どこにも送られません。第 7 章のターミナルだけはサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#cr1)"/>
+          <rect x="10" y="15" width="12" height="9" rx="2" fill="#0b0d12"/>
+          <path d="M12.5 15v-3a3.5 3.5 0 0 1 7 0v3" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="cr1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "全体像: 4 つの道具",
+          titleHtml: "暗号の道具箱 — ハッシュ・MAC・共通鍵暗号・公開鍵暗号",
+          leadHtml: "「暗号化しておけば安全」と一言で言っても、守りたいものによって使う道具が違います。<strong>改ざんされていないか</strong>を確かめたいのか、<strong>中身を読まれたくない</strong>のか、<strong>誰が作ったか</strong>を証明したいのか。この章で地図を作ってから、1 つずつブラウザで動かしていきます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "何を守る道具か",
+              tag: { text: "地図", kind: "" },
+              highlightCol: 2,
+              headers: ["道具", "代表的なアルゴリズム", "守れるもの", "鍵", "身近な使われ方"],
+              rows: [
+                ["<strong>ハッシュ関数</strong>", "SHA-256, SHA-3", "完全性（1 ビットでも変われば分かる）", "なし", "ファイルのチェックサム、Git のコミット ID"],
+                ["<strong>MAC</strong>（メッセージ認証コード）", "HMAC-SHA256", "完全性 + 送り主が鍵を知っていること", "共通鍵", "Webhook の署名、Cookie の改ざん防止、JWT（HS256）"],
+                ["<strong>共通鍵暗号</strong>", "AES-GCM, ChaCha20-Poly1305", "機密性（+ 認証付きなら完全性）", "共通鍵（両者が同じ鍵）", "HTTPS の通信本体、ディスク暗号化"],
+                ["<strong>公開鍵暗号・署名</strong>", "RSA, ECDSA, Ed25519, ECDH", "鍵の受け渡し、作成者の証明（否認防止）", "公開鍵と秘密鍵のペア", "HTTPS の証明書と鍵交換、SSH、コード署名"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "ありがちな勘違い",
+              tag: { text: "注意", kind: "" },
+              items: [
+                {
+                  id: "hash-not-enc", title: "ハッシュ ≠ 暗号化", sub: "元に戻せない",
+                  detailTitle: "ハッシュは「復号」できない", badge: "一方向",
+                  descHtml: "ハッシュは入力から決まった長さの値を作る<strong>一方向</strong>の関数で、鍵もなく元に戻す手段もありません。「パスワードを SHA-256 で暗号化」という言い方は誤りです。",
+                  lang: "bash",
+                  code: `sha256("hello") → 2cf24dba...938b9824   # 何文字入れても 64 桁\n2cf24dba...938b9824 → ???              # 逆算する方法はない`
+                },
+                {
+                  id: "base64", title: "Base64 ≠ 暗号化", sub: "ただの表記変換",
+                  detailTitle: "Base64 は誰でも戻せる", badge: "鍵なし",
+                  descHtml: "Base64 はバイト列を英数字で書くための<strong>表記変換</strong>です。HTTP の Basic 認証や JWT の中身は Base64 なので、誰でも読めます。",
+                  lang: "js",
+                  code: `btoa("admin:password")      // "YWRtaW46cGFzc3dvcmQ="\natob("YWRtaW46cGFzc3dvcmQ=") // "admin:password" 鍵なしで戻る`
+                },
+                {
+                  id: "enc-not-auth", title: "暗号化 ≠ 改ざん防止", sub: "モードによる",
+                  detailTitle: "読めなくても書き換えられることがある", badge: "AEAD を使う",
+                  descHtml: "古い暗号モード（CBC や CTR 単体）は、中身を読めなくても暗号文を書き換えられる場合があります。今は暗号化と改ざん検知を同時に行う <strong>AEAD</strong>（AES-GCM など）を使うのが基本です。",
+                  lang: "bash",
+                  code: `AES-CBC / AES-CTR 単体 → 機密性のみ（別途 MAC が必要）\nAES-GCM / ChaCha20-Poly1305 → 機密性 + 完全性（AEAD）`
+                },
+                {
+                  id: "diy", title: "自作しない", sub: "標準ライブラリを使う",
+                  detailTitle: "暗号は「動く」と「安全」が別物", badge: "鉄則",
+                  descHtml: "自作の暗号やプロトコルは、正しく暗号化・復号できても安全とは限りません。乱数・比較・パディングなどの細部で破られます。OS や言語の標準ライブラリ、実績のあるライブラリを使います。",
+                  lang: "js",
+                  code: `// ✗ Math.random() で鍵やトークンを作る\n// ○ crypto.getRandomValues(new Uint8Array(32))\n// ○ crypto.subtle.generateKey(...)`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ハッシュ関数",
+          titleHtml: "ハッシュ関数 — どんな入力も固定長の「指紋」に",
+          leadHtml: "SHA-256 はどんな長さの入力からも 256 ビット（16 進 64 桁）の値を作ります。良いハッシュ関数は ①同じ入力なら必ず同じ出力、②1 文字変えると出力が全く別物になる（雪崩効果）、③出力から入力を求められない、④同じ出力になる 2 つの入力（衝突）を見つけられない、という性質を持ちます。MD5 と SHA-1 は④が破られており、安全性が必要な用途には使えません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "hash.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "sha256",
+                  label: "SHA-256 を計算",
+                  code: `// 入力を書き換えて「▶ 実行」(Cmd/Ctrl + Enter)
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function sha256(text) {
+  return hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+}
+
+for (const text of ["hello", "hellp", "Hello", "", "長い文章を入れても、出力の長さは必ず 64 桁"]) {
+  console.log(JSON.stringify(text), "\\n  →", await sha256(text));
+}`
+                },
+                {
+                  id: "avalanche",
+                  label: "雪崩効果を数える",
+                  code: `// 1 文字違いの入力で、256 ビット中いくつのビットが変わるか
+const digest = async (t) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)));
+const a = await digest("transfer 1000 yen");
+const b = await digest("transfer 9000 yen");
+
+let diff = 0;
+for (let i = 0; i < a.length; i++) {
+  let x = a[i] ^ b[i];
+  while (x) { diff += x & 1; x >>= 1; }
+}
+console.log("変わったビット数:", diff, "/ 256", "（理想はおよそ半分）");`
+                },
+                {
+                  id: "algos",
+                  label: "アルゴリズム比較",
+                  code: `// Web Crypto が対応しているハッシュ（MD5 は危険なので対応していない）
+const data = new TextEncoder().encode("hello");
+for (const algo of ["SHA-1", "SHA-256", "SHA-384", "SHA-512"]) {
+  const out = new Uint8Array(await crypto.subtle.digest(algo, data));
+  console.log(algo.padEnd(8), (out.length * 8) + " ビット", [...out].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32) + "…");
+}
+console.log("※ SHA-1 は衝突が実際に作られている（2017 年 SHAttered）。新しい用途には使わない");`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ハッシュの使いどころ",
+              cards: [
+                {
+                  title: "向いている用途",
+                  items: [
+                    "ダウンロードしたファイルが壊れていない・すり替わっていないかの確認（公式のハッシュ値と比較）",
+                    "Git のオブジェクト ID（内容のハッシュ。同じ内容なら同じ ID）",
+                    "重複ファイルの検出、キャッシュのキー",
+                    "電子署名の前処理（大きなデータを署名する代わりにハッシュに署名する）"
+                  ]
+                },
+                {
+                  title: "ハッシュだけでは足りない用途",
+                  items: [
+                    "<strong>パスワードの保存</strong> … 速すぎて総当たりされる → 次の章",
+                    "<strong>改ざん検知で、相手も改ざんできる場合</strong> … 攻撃者がハッシュも計算し直せる → MAC か署名",
+                    "<strong>秘密の値の隠蔽</strong> … 候補が少ない値（電話番号など）は全部試せば逆算される",
+                    "<code>hash(秘密 + データ)</code> の自作 MAC … SHA-256 は length extension 攻撃を受ける → HMAC を使う"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "パスワードの保存",
+          titleHtml: "パスワードの保存 — ソルト付きの「遅い」ハッシュ",
+          leadHtml: "データベースが漏れても元のパスワードが分からないよう、パスワードはハッシュにして保存します。ただし SHA-256 は<strong>速すぎる</strong>ため、漏れたハッシュに対して辞書の単語を片っ端から試されてしまいます。そこで ①ユーザーごとにランダムな<strong>ソルト</strong>を混ぜ、②わざと計算を<strong>遅く</strong>した専用の関数（Argon2id・scrypt・bcrypt・PBKDF2）を使います。OWASP は Argon2id（メモリ 19 MiB 以上・反復 2・並列 1）を第一候補に、FIPS 準拠が必要なら PBKDF2-HMAC-SHA256 を 600,000 回以上、と推奨しています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "password.js",
+              lang: "js",
+              runLabel: "▶ 計測",
+              presets: [
+                {
+                  id: "speed",
+                  label: "速いハッシュ vs 遅いハッシュ",
+                  code: `// このブラウザで実測する（数字は PC によって変わる）
+const enc = new TextEncoder();
+const N = 2000;
+let t0 = performance.now();
+for (let i = 0; i < N; i++) await crypto.subtle.digest("SHA-256", enc.encode("password" + i));
+const shaMs = (performance.now() - t0) / N;
+
+async function pbkdf2(password, salt, iterations) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  return crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
+}
+const salt = crypto.getRandomValues(new Uint8Array(16));
+t0 = performance.now();
+await pbkdf2("password", salt, 600000);
+const pbkdfMs = performance.now() - t0;
+
+console.log("SHA-256 1 回        :", shaMs.toFixed(4), "ms → 1 秒に約", Math.round(1000 / shaMs).toLocaleString(), "回試せる");
+console.log("PBKDF2 60 万回反復  :", pbkdfMs.toFixed(1), "ms → 1 秒に約", (1000 / pbkdfMs).toFixed(1), "回しか試せない");
+console.log("※ 攻撃者は GPU で並列に試すので、実際の差はもっと大きく効いてくる");`
+                },
+                {
+                  id: "salt",
+                  label: "ソルトの効果",
+                  code: `// 同じパスワードでも、ソルトが違えば保存される値は別物になる
+const enc = new TextEncoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function hashPassword(password, salt) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 100000 }, key, 256));
+}
+
+for (const user of ["alice", "bob"]) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  console.log(user, "salt=" + hex(salt).slice(0, 12) + "…", "hash=" + (await hashPassword("password123", salt)).slice(0, 24) + "…");
+}
+// ソルトが無いと、同じパスワードの人が一目で分かり、事前計算した表（レインボーテーブル）も使われる
+const plain = hex(await crypto.subtle.digest("SHA-256", enc.encode("password123")));
+console.log("ソルトなし SHA-256 は誰が計算しても:", plain.slice(0, 24) + "…");`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "パスワードハッシュ関数の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 0,
+              headers: ["関数", "特徴", "OWASP の最低設定（Password Storage Cheat Sheet）"],
+              rows: [
+                ["<strong>Argon2id</strong>", "メモリも大量に使うので GPU での並列攻撃に強い", "メモリ 19 MiB・反復 2・並列 1"],
+                ["<strong>scrypt</strong>", "メモリを使う設計の先駆け", "N = 2<sup>17</sup>・r = 8・p = 1"],
+                ["<strong>bcrypt</strong>", "長年の実績。入力は 72 バイトまで", "work factor 10 以上（既存システム向け）"],
+                ["<strong>PBKDF2</strong>", "HMAC を何度も繰り返すだけ。FIPS で認められている", "HMAC-SHA-256 で 600,000 回以上"],
+                ["<strong>SHA-256 / MD5 単体</strong>", "速すぎる", "<strong>パスワードには使わない</strong>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "HMAC と Webhook 署名",
+          titleHtml: "HMAC — 秘密の鍵を知っている人だけが作れるハッシュ",
+          leadHtml: "ハッシュだけでは、攻撃者がデータを書き換えてハッシュも計算し直せば気付けません。<strong>HMAC</strong> は共通の秘密鍵を混ぜてハッシュを作るので、鍵を知らない人には正しい値を作れません。GitHub や Stripe の Webhook は、リクエスト本文の HMAC-SHA256 をヘッダに付けて送ってきます。受け取った側は同じ鍵で計算し直して一致を確かめます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "webhook.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "webhook",
+                  label: "Webhook を検証",
+                  code: `// 送信側（例: GitHub）と受信側（自分のサーバー）が同じ秘密鍵を持っている
+const enc = new TextEncoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const secret = "my-webhook-secret";
+const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+
+// 送信側: 本文の HMAC をヘッダに付ける（GitHub なら X-Hub-Signature-256: sha256=...）
+const body = JSON.stringify({ action: "opened", number: 42 });
+const sig = await crypto.subtle.sign("HMAC", key, enc.encode(body));
+console.log("X-Hub-Signature-256: sha256=" + hex(sig));
+
+// 受信側: 届いた本文で計算し直して照合する
+console.log("本物の本文      :", await crypto.subtle.verify("HMAC", key, sig, enc.encode(body)));
+const tampered = body.replace("42", "43");
+console.log("書き換えた本文  :", await crypto.subtle.verify("HMAC", key, sig, enc.encode(tampered)));`
+                },
+                {
+                  id: "wrongkey",
+                  label: "鍵が違うと",
+                  code: `const enc = new TextEncoder();
+const hmacKey = (s) => crypto.subtle.importKey("raw", enc.encode(s), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+const body = enc.encode("amount=1000");
+
+const real = await hmacKey("correct-secret");
+const fake = await hmacKey("guessed-secret");
+const forged = await crypto.subtle.sign("HMAC", fake, body);   // 攻撃者が自分の鍵で作った署名
+console.log("偽の鍵で作った署名を検証:", await crypto.subtle.verify("HMAC", real, forged, body));
+// 文字列の === で比べると、一致する長さで処理時間が変わり手がかりになる（タイミング攻撃）
+// verify() や各言語の定数時間比較（Node: crypto.timingSafeEqual / Python: hmac.compare_digest）を使う`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "サーバー側での検証コード",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "危ない書き方",
+              rightTitle: "安全な書き方（Node.js）",
+              lang: "js",
+              tabs: [
+                {
+                  id: "node",
+                  label: "比較のしかた",
+                  summary: "定数時間で比較する",
+                  left: [
+                    { t: "const expected = \"sha256=\" + hmacHex(secret, body);", d: "" },
+                    { t: "if (req.headers[\"x-hub-signature-256\"] === expected) {", d: "del" },
+                    { t: "  // === は先頭から 1 文字ずつ比べて途中で止まる", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "import { createHmac, timingSafeEqual } from \"node:crypto\";", d: "add" },
+                    { t: "const expected = Buffer.from(\"sha256=\" + createHmac(\"sha256\", secret).update(rawBody).digest(\"hex\"));", d: "" },
+                    { t: "const actual = Buffer.from(req.headers[\"x-hub-signature-256\"] ?? \"\");", d: "" },
+                    { t: "if (actual.length === expected.length && timingSafeEqual(actual, expected)) {", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "raw",
+                  label: "どの本文で計算するか",
+                  summary: "受け取った生のバイト列で",
+                  left: [
+                    { t: "app.use(express.json());", d: "" },
+                    { t: "const body = JSON.stringify(req.body);  // 再シリアライズ", d: "del" },
+                    { t: "// 空白やキー順が変わると HMAC が一致しない", d: "del" }
+                  ],
+                  right: [
+                    { t: "app.post(\"/webhook\", express.raw({ type: \"application/json\" }), (req, res) => {", d: "add" },
+                    { t: "  const rawBody = req.body;  // Buffer のまま HMAC を計算", d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "共通鍵暗号 AES-GCM",
+          titleHtml: "共通鍵暗号 — AES-GCM で暗号化と改ざん検知を同時に",
+          leadHtml: "共通鍵暗号は、暗号化と復号に<strong>同じ鍵</strong>を使います。高速なので、HTTPS の通信本体やディスクの暗号化など大量のデータに使われます。現在の定番は <strong>AES-GCM</strong>（CPU に専用命令がある）と <strong>ChaCha20-Poly1305</strong>（専用命令のない環境でも速い）で、どちらも暗号文の改ざんを検知できる AEAD です。注意点は、同じ鍵で<strong>同じ IV（nonce）を二度使ってはいけない</strong>こと。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "aes-gcm.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "roundtrip",
+                  label: "暗号化と復号",
+                  code: `const enc = new TextEncoder(), dec = new TextDecoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+const iv = crypto.getRandomValues(new Uint8Array(12));   // 96 ビットの nonce。毎回新しく作る
+const plaintext = "口座番号 1234-567 の暗証番号は 0000";
+
+const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(plaintext));
+console.log("鍵  :", hex(await crypto.subtle.exportKey("raw", key)));
+console.log("IV  :", hex(iv));
+console.log("暗号文:", hex(ciphertext));
+console.log("長さ:", enc.encode(plaintext).length, "バイト →", ciphertext.byteLength, "バイト（末尾 16 バイトは改ざん検知用のタグ）");
+
+const back = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
+console.log("復号:", dec.decode(back));`
+                },
+                {
+                  id: "tamper",
+                  label: "1 ビット改ざんすると",
+                  code: `const enc = new TextEncoder();
+const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+const iv = crypto.getRandomValues(new Uint8Array(12));
+const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode("送金額: 1000 円")));
+
+ct[10] ^= 0x01;   // 暗号文の 1 ビットだけ反転させる
+try {
+  await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+  console.log("復号できてしまった");
+} catch (e) {
+  console.log("復号失敗:", e.name, "→ 改ざんを検知して、壊れた平文を一切返さない");
+}`
+                },
+                {
+                  id: "ivreuse",
+                  label: "IV の使い回し",
+                  code: `// 同じ鍵 + 同じ IV で 2 つのメッセージを暗号化すると…
+const enc = new TextEncoder(), dec = new TextDecoder();
+const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+const iv = new Uint8Array(12);   // ✗ 固定の IV（全部 0）
+const p1 = "PUBLIC: hello everyone!";
+const p2 = "SECRET: launch at 09:00";
+const c1 = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(p1)));
+const c2 = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(p2)));
+
+// 攻撃者は鍵を知らないが、p1 の中身は知っている（公開メッセージ）とする
+const known = enc.encode(p1);
+const recovered = c1.slice(0, known.length).map((b, i) => b ^ c2[i] ^ known[i]);
+console.log("鍵なしで復元した p2:", dec.decode(recovered));
+// GCM の中身は CTR モード。同じ鍵と IV なら同じ鍵ストリームで XOR されるので、こうして漏れる`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "公開鍵・署名・鍵交換",
+          titleHtml: "公開鍵暗号 — 署名と鍵交換で「会ったことのない相手」と安全に",
+          leadHtml: "共通鍵暗号の弱点は、最初に鍵をどう渡すかです。公開鍵暗号では、<strong>秘密鍵</strong>（自分だけが持つ）と<strong>公開鍵</strong>（誰に配ってもよい）のペアを使います。主な使い方は 3 つ。①<strong>電子署名</strong>: 秘密鍵で署名し、誰でも公開鍵で検証できる。②<strong>鍵交換</strong>（ECDH）: 互いの公開鍵から、盗聴者には分からない共通の秘密を作る。③<strong>公開鍵暗号化</strong>（RSA-OAEP）: 公開鍵で暗号化し、秘密鍵の持ち主だけが復号できる。HTTPS は ①と②を組み合わせ、データ本体は共通鍵暗号で送ります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pubkey.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "sign",
+                  label: "電子署名（ECDSA）",
+                  code: `const enc = new TextEncoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const algo = { name: "ECDSA", hash: "SHA-256" };
+
+// 鍵ペアを作る（P-256 曲線）。秘密鍵は自分だけ、公開鍵は配る
+const { privateKey, publicKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+const message = "リリース v2.0.0 のハッシュ: 3f9a…";
+const signature = await crypto.subtle.sign(algo, privateKey, enc.encode(message));
+
+console.log("公開鍵 :", hex(await crypto.subtle.exportKey("raw", publicKey)).slice(0, 40) + "…");
+console.log("署名   :", hex(signature).slice(0, 40) + "…", "(" + signature.byteLength + " バイト)");
+console.log("検証（本物）     :", await crypto.subtle.verify(algo, publicKey, signature, enc.encode(message)));
+console.log("検証（書き換え） :", await crypto.subtle.verify(algo, publicKey, signature, enc.encode(message + "!")));
+// HMAC と違い、検証する人は署名を作れない（秘密鍵を持っていないから）`
+                },
+                {
+                  id: "ecdh",
+                  label: "鍵交換（ECDH）",
+                  code: `// アリスとボブが公開鍵だけを交換して、同じ秘密を手に入れる
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const gen = () => crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+const alice = await gen();
+const bob = await gen();
+
+// 盗聴者に見えるのは公開鍵だけ
+const aliceSecret = await crypto.subtle.deriveBits({ name: "ECDH", public: bob.publicKey }, alice.privateKey, 256);
+const bobSecret = await crypto.subtle.deriveBits({ name: "ECDH", public: alice.publicKey }, bob.privateKey, 256);
+
+console.log("アリスが計算した秘密:", hex(aliceSecret));
+console.log("ボブが計算した秘密  :", hex(bobSecret));
+console.log("一致:", hex(aliceSecret) === hex(bobSecret));
+// 実際の TLS 1.3 はこの秘密から HKDF で AES-GCM などの鍵を作る`
+                },
+                {
+                  id: "rsa",
+                  label: "公開鍵で暗号化（RSA）",
+                  code: `const enc = new TextEncoder(), dec = new TextDecoder();
+const { publicKey, privateKey } = await crypto.subtle.generateKey(
+  { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+  false, ["encrypt", "decrypt"]
+);
+const ct = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, publicKey, enc.encode("共通鍵: 7f3c…"));
+console.log("暗号文の長さ:", ct.byteLength, "バイト（鍵長 2048 ビット = 256 バイト）");
+console.log("秘密鍵で復号:", dec.decode(await crypto.subtle.decrypt({ name: "RSA-OAEP" }, privateKey, ct)));
+// RSA で直接暗号化できるのは鍵長より短いデータだけ。大きなデータは共通鍵で暗号化し、その鍵を RSA で包む`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "公開鍵アルゴリズムの比較（約 128 ビット安全性の目安）",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 3,
+              headers: ["項目", "RSA-3072", "ECDSA P-256", "Ed25519"],
+              rows: [
+                ["<strong>公開鍵のサイズ</strong>", "384 バイト（法の長さ）", "65 バイト（圧縮形式なら 33）", "32 バイト"],
+                ["<strong>署名のサイズ</strong>", "384 バイト", "64 バイト（DER 形式だと約 70）", "64 バイト"],
+                ["<strong>できること</strong>", "署名・暗号化", "署名（鍵交換は ECDH）", "署名（鍵交換は X25519）"],
+                ["<strong>主な出番</strong>", "古くからの証明書、互換性重視", "Web の証明書、Apple / Google の各種署名", "SSH 鍵（ssh-keygen -t ed25519）、新しいプロトコル"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "実務: OpenSSL と HTTPS",
+          titleHtml: "実務 — OpenSSL で触る、HTTPS の中で使われる暗号",
+          leadHtml: "ここまでの道具を OpenSSL コマンドで確かめます。<strong>ターミナルの出力はサンプル出力</strong>で、macOS 上の OpenSSL 4.1 で実際に実行した結果を写したものです（鍵や乱数は実行するたびに変わります。ここに出ている秘密鍵はこの解説のためだけに作ったものです）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "crypto-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "printf 'hello' | openssl dgst -sha256",
+              welcomeButtonLabel: "▶ printf 'hello' | openssl dgst -sha256 を実行",
+              initialFiles: {
+                "msg.txt": "振込: 10,000 円 → 山田さん\n"
+              },
+              commands: [
+                {
+                  cmd: "printf 'hello' | openssl dgst -sha256",
+                  step: "STEP 1",
+                  stepLabel: "ハッシュ",
+                  desc: "SHA-256 を計算（第 2 章のラボの hello と同じ値になる）",
+                  output: ["SHA2-256(stdin)= 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
+                },
+                {
+                  cmd: "openssl rand -hex 16",
+                  step: "STEP 2",
+                  stepLabel: "乱数",
+                  desc: "暗号用の乱数で 16 バイト（128 ビット）のトークンを作る。毎回変わる",
+                  output: ["b2f05116d0798b9e6a1a496cf7dcd7fc"]
+                },
+                {
+                  cmd: "openssl genpkey -algorithm ed25519 -out key.pem",
+                  step: "STEP 3",
+                  stepLabel: "鍵ペア生成",
+                  desc: "Ed25519 の秘密鍵を作る（公開鍵は秘密鍵から計算できる）",
+                  openFile: "key.pem",
+                  output: [`<span class="tok-com"># 成功すると何も表示されない</span>`],
+                  mutate: (files) => { files.set("key.pem", "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIIIZePxGMXgxKfmQq7+wcNGVr2PDqiGVS8oi6868imPy\n-----END PRIVATE KEY-----\n"); }
+                },
+                {
+                  cmd: "openssl pkey -in key.pem -pubout -out pub.pem",
+                  step: "STEP 4",
+                  stepLabel: "公開鍵",
+                  desc: "秘密鍵から公開鍵を取り出す。こちらは誰に渡してもよい",
+                  openFile: "pub.pem",
+                  output: [`<span class="tok-com"># 成功すると何も表示されない</span>`],
+                  mutate: (files) => { files.set("pub.pem", "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEArB6A5hSWScMdMSrOm7aIk/qLfqTKDZgkqbxgwsBUnUU=\n-----END PUBLIC KEY-----\n"); }
+                },
+                {
+                  cmd: "openssl pkeyutl -sign -rawin -in msg.txt -inkey key.pem -out msg.sig",
+                  step: "STEP 5",
+                  stepLabel: "署名",
+                  desc: "秘密鍵で msg.txt に署名（Ed25519 の署名は 64 バイト）",
+                  output: [`<span class="tok-com"># 成功すると何も表示されない。msg.sig（64 バイトのバイナリ）ができる</span>`],
+                  mutate: (files) => { files.set("msg.sig", "（バイナリ 64 バイト: a3fd41fba0dea91a922c57ddd183a4e1…）"); }
+                },
+                {
+                  cmd: "openssl pkeyutl -verify -rawin -in msg.txt -sigfile msg.sig -pubin -inkey pub.pem",
+                  step: "STEP 6",
+                  stepLabel: "検証",
+                  desc: "公開鍵だけで署名を検証する",
+                  output: [`<span style="color:#34d399;">Signature Verified Successfully</span>`]
+                },
+                {
+                  cmd: "openssl pkeyutl -verify -rawin -in msg2.txt -sigfile msg.sig -pubin -inkey pub.pem",
+                  step: "STEP 7",
+                  stepLabel: "改ざん検知",
+                  desc: "金額を 99,000 円に書き換えた msg2.txt で検証すると失敗する",
+                  openFile: "msg2.txt",
+                  output: [
+                    `<span style="color:#f87171;">C0E17CF001000000:error:030000EA:digital envelope routines:EVP_DigestVerify:provider signature failure:crypto/evp/m_sigver.c:570:ED25519 digest_verify:</span>`,
+                    `<span style="color:#f87171;">Signature Verification Failure</span>`
+                  ],
+                  mutate: (files) => { files.set("msg2.txt", "振込: 99,000 円 → 山田さん\n"); }
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "HTTPS（TLS 1.3）の中で使われているもの",
+              cards: [
+                {
+                  title: "接続の最初（ハンドシェイク）",
+                  items: [
+                    "<strong>鍵交換</strong>: ECDHE（X25519 など）で通信ごとの共通の秘密を作る。後で秘密鍵が漏れても過去の通信は読めない（前方秘匿性）",
+                    "<strong>証明書</strong>: サーバーの公開鍵に、認証局（CA）が<strong>署名</strong>したもの。ブラウザは手元の CA の公開鍵で検証する",
+                    "<strong>サーバーの署名</strong>: サーバーは証明書の秘密鍵でハンドシェイクに署名し、本物であることを示す"
+                  ]
+                },
+                {
+                  title: "データの送受信",
+                  items: [
+                    "<strong>共通鍵暗号</strong>: TLS 1.3 の暗号スイートは <code>TLS_AES_128_GCM_SHA256</code> / <code>TLS_AES_256_GCM_SHA384</code> / <code>TLS_CHACHA20_POLY1305_SHA256</code> など、すべて AEAD",
+                    "<strong>鍵の導出</strong>: 鍵交換の結果から HKDF（HMAC ベース）で暗号鍵を作る",
+                    "つまり HTTPS は、この解説の 4 つの道具をすべて組み合わせている"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 暗号の使い分けチートシート",
+          leadHtml: "ここまでの振り返りと、「この場面ではこれを使う」の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "暗号とハッシュ 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. ユーザーのパスワードを保存する方法として適切なのは？",
+                  options: ["AES で暗号化して保存", "SHA-256 でハッシュして保存", "ユーザーごとのソルト付きで Argon2id などの遅いハッシュ関数を使う", "Base64 にして保存"],
+                  ans: 2,
+                  exp: "暗号化は鍵が漏れれば戻せ、SHA-256 は速すぎて総当たりされます。Base64 は誰でも戻せます。パスワード専用の遅いハッシュ＋ソルトが正解です。"
+                },
+                {
+                  q: "Q2. Webhook の送り主が本物か（本文が改ざんされていないか）を確かめるのによく使われるのは？",
+                  options: ["本文の SHA-256 をヘッダに付ける", "共通の秘密鍵を使った HMAC-SHA256 をヘッダに付ける", "本文を Base64 にする", "本文を AES-ECB で暗号化する"],
+                  ans: 1,
+                  exp: "ただの SHA-256 は攻撃者も計算し直せます。HMAC は鍵を知っている送り主にしか作れません。"
+                },
+                {
+                  q: "Q3. AES-GCM で絶対にやってはいけないことは？",
+                  options: ["鍵を 256 ビットにする", "同じ鍵で同じ IV（nonce）を使い回す", "毎回ランダムな IV を使う", "暗号文と一緒に IV を送る"],
+                  ans: 1,
+                  exp: "IV の再利用で、2 つの平文の XOR が漏れ、改ざん検知用の鍵まで推測されます。IV は秘密ではないので暗号文と一緒に送って構いません。"
+                },
+                {
+                  q: "Q4. 電子署名が HMAC と違う点は？",
+                  options: ["署名の方が必ず速い", "検証する人は公開鍵しか持たないので、検証できても署名は作れない", "署名には鍵が要らない", "HMAC は改ざんを検知できない"],
+                  ans: 1,
+                  exp: "HMAC は検証する人も同じ鍵を持つので、検証者も値を作れます。署名は秘密鍵の持ち主だけが作れるので「誰が作ったか」の証明になります。"
+                },
+                {
+                  q: "Q5. ECDH 鍵交換で盗聴者に見えるものは？",
+                  options: ["両者の秘密鍵", "できあがった共通の秘密", "両者の公開鍵だけ", "何も見えない"],
+                  ans: 2,
+                  exp: "やり取りされるのは公開鍵だけで、共通の秘密は両者が手元で計算します。ただし相手が本物かは別途（証明書や署名で）確かめる必要があります。"
+                },
+                {
+                  q: "Q6. API トークンを生成するのに使うべきものは？",
+                  options: ["Math.random()", "現在時刻のハッシュ", "crypto.getRandomValues() や OS の暗号用乱数", "ユーザー名の SHA-256"],
+                  ans: 2,
+                  exp: "Math.random() や時刻は予測できる可能性があります。暗号用の乱数生成器（Node: crypto.randomBytes、Python: secrets）を使います。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "暗号の使い分けチートシート",
+              leftHeader: "やりたいこと（使う道具）",
+              rightHeader: "コード / コマンド（クリックでコピー）",
+              rows: [
+                ["ファイルのハッシュを確認（SHA-256）", "macOS / Linux", "shasum -a 256 file.zip"],
+                ["ファイルのハッシュを確認（SHA-256）", "OpenSSL", "openssl dgst -sha256 file.zip"],
+                ["安全なランダムトークン（乱数）", "OpenSSL", "openssl rand -hex 32"],
+                ["安全なランダムトークン（乱数）", "Python", "secrets.token_urlsafe(32)"],
+                ["安全なランダム値（乱数）", "ブラウザ / Node", "crypto.getRandomValues(new Uint8Array(32))"],
+                ["UUID を作る（乱数）", "ブラウザ / Node", "crypto.randomUUID()"],
+                ["HMAC-SHA256（MAC）", "Node.js", "createHmac('sha256', secret).update(body).digest('hex')"],
+                ["定数時間で比較（MAC の検証）", "Python", "hmac.compare_digest(a, b)"],
+                ["パスワードハッシュ（遅いハッシュ）", "Python（argon2-cffi）", "PasswordHasher().hash(password)"],
+                ["SSH 鍵を作る（署名）", "OpenSSH", "ssh-keygen -t ed25519 -C you@example.com"],
+                ["証明書の中身を見る（署名）", "OpenSSL", "openssl x509 -in cert.pem -noout -text"],
+                ["サイトの TLS を確認（全部入り）", "OpenSSL", "openssl s_client -connect example.com:443 -brief"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
