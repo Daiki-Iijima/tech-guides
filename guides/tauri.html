@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tauri 実践ガイド — Web 技術 + Rust で作るデスクトップ・モバイルアプリ</title>
+  <meta name="description" content="Web のフロントエンドと Rust のバックエンドで小さなネイティブアプリを作る Tauri 2 を、invoke・権限（capabilities）・ビルドのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Tauri 実践ガイド",
+        badge: "Rust + Web · Tauri 2",
+        storageKey: "tg_tauri_v1",
+        defaultTheme: "dark",
+        accent: "#24c8db",
+        accentWarm: "#ffc131",
+        sidebarNote: "Rust 側のコードはブラウザでは実行できないため、出力は「サンプル出力」です。3 章の JS デモだけは（Rust 側を模した関数で）本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#tg1)"/>
+          <circle cx="12.5" cy="12.5" r="4.5" stroke="#0b0d12" stroke-width="2.6"/>
+          <circle cx="19.5" cy="19.5" r="4.5" stroke="#0b0d12" stroke-width="2.6"/>
+          <defs><linearGradient id="tg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#24c8db"/><stop offset="1" stop-color="#ffc131"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Tauri の全体像",
+          titleHtml: "Tauri とは — Electron より小さく、Rust で守る",
+          leadHtml: "Tauri は <strong>画面を HTML / CSS / JS で、裏側を Rust で</strong>書くアプリフレームワーク。Electron と違って Chromium を同梱せず、<strong>OS 標準の WebView</strong>（Windows は WebView2、macOS は WKWebView、Linux は WebKitGTK）を使うので、アプリが小さくなります。v2 からは iOS / Android にも対応し、JS から呼べる機能を<strong>権限（capabilities）</strong>で細かく絞る設計になりました。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Electron・PWA との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Tauri 2", "Electron", "PWA"],
+              rows: [
+                ["<strong>描画エンジン</strong>", "OS の WebView（同梱しない）", "Chromium を同梱", "ユーザーのブラウザ"],
+                ["<strong>裏側の言語</strong>", "Rust", "Node.js", "なし（Service Worker）"],
+                ["<strong>アプリの大きさ</strong>", "小さい", "大きい（Chromium 分）", "インストール不要"],
+                ["<strong>OS 機能へのアクセス</strong>", "プラグイン + 権限で許可したものだけ", "Node の API をほぼ何でも", "Web API の範囲"],
+                ["<strong>対応 OS</strong>", "Windows / macOS / Linux / iOS / Android", "Windows / macOS / Linux", "ブラウザ次第"],
+                ["<strong>注意点</strong>", "WebView の差で表示が OS ごとに少し違う", "メモリ・容量が重め", "できることが限られる"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Tauri の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "front", title: "フロントエンド", sub: "好きな Web フレームワーク",
+                  detailTitle: "Vite + React / Vue / Svelte / 素の JS …", badge: "src/",
+                  descHtml: "画面は普通の Web アプリとして作ります。開発中は Vite などの開発サーバー（<code>devUrl</code>）を表示し、ビルド時は出力フォルダ（<code>frontendDist</code>）を同梱します。",
+                  lang: "json",
+                  code: `"build": {\n  "beforeDevCommand": "npm run dev",\n  "devUrl": "http://localhost:1420",\n  "beforeBuildCommand": "npm run build",\n  "frontendDist": "../dist"\n}`
+                },
+                {
+                  id: "command", title: "コマンド", sub: "#[tauri::command]",
+                  detailTitle: "JS から Rust の関数を呼ぶ", badge: "invoke()",
+                  descHtml: "Rust の関数に <code>#[tauri::command]</code> を付けて登録すると、JS から <code>invoke(\"greet\", { name })</code> で呼べます。引数と戻り値は JSON（serde）でやりとりされます。",
+                  lang: "rust",
+                  code: `#[tauri::command]\nfn greet(name: &str) -> String {\n    format!("Hello, {}! You've been greeted from Rust!", name)\n}`
+                },
+                {
+                  id: "perm", title: "権限", sub: "capabilities/*.json",
+                  detailTitle: "JS に許す操作を宣言する", badge: "既定では何もできない",
+                  descHtml: "ファイル読み書き・ダイアログ・HTTP などはプラグインとして提供され、<code>src-tauri/capabilities/default.json</code> に書いた権限だけがフロントから使えます。XSS が起きても被害を絞れる設計です。",
+                  lang: "json",
+                  code: `{\n  "identifier": "default",\n  "windows": ["main"],\n  "permissions": ["core:default", "opener:default"]\n}`
+                },
+                {
+                  id: "bundle", title: "バンドラー", sub: "tauri build",
+                  detailTitle: "OS ごとのインストーラーを作る", badge: ".dmg / .msi / .deb / .AppImage …",
+                  descHtml: "<code>npm run tauri build</code> で Rust をリリースビルドし、OS に合ったインストーラー形式でまとめます。署名や自動アップデート（updater プラグイン）にも対応しています。",
+                  lang: "bash",
+                  code: `npm run tauri build\n# → src-tauri/target/release/bundle/ 以下に成果物`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "準備（Rust + OS ごとの依存）",
+              tabs: [
+                { id: "rust", label: "Rust", cmd: "curl --proto '=https' --tlsv1.2 https://sh.rustup.rs -sSf | sh" },
+                { id: "mac", label: "macOS", cmd: "xcode-select --install" },
+                { id: "linux", label: "Linux (Debian/Ubuntu)", cmd: "sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "プロジェクトを作る",
+          titleHtml: "<code>create-tauri-app</code> で作って <code>tauri dev</code>",
+          leadHtml: "対話形式で名前・パッケージマネージャー・フロントエンドを選ぶと雛形ができます。ここでは素の JavaScript（vanilla）テンプレートを選んだ場合です。<strong>出力はサンプル</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "tauri-app",
+              runtimeLabel: "Tauri 2",
+              initialExpanded: ["src", "src-tauri", "src-tauri/src", "src-tauri/capabilities"],
+              welcomeCommand: "npm create tauri-app@latest",
+              welcomeButtonLabel: "▶ npm create tauri-app を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "npm create tauri-app@latest",
+                  step: "STEP 1", stepLabel: "create",
+                  desc: "対話形式で雛形を作る（vanilla / JavaScript を選択）",
+                  openFile: "src-tauri/src/lib.rs",
+                  output: [
+                    `✔ Project name · tauri-app`,
+                    `✔ Identifier · com.tauri-app.app`,
+                    `✔ Choose which language to use for your frontend · TypeScript / JavaScript - (pnpm, yarn, npm, deno, bun)`,
+                    `✔ Choose your package manager · npm`,
+                    `✔ Choose your UI template · Vanilla`,
+                    `✔ Choose your UI flavor · JavaScript`,
+                    ``,
+                    `Template created! To get started run:`,
+                    `  cd tauri-app`,
+                    `  npm install`,
+                    `  npm run tauri android init`,
+                    `  npm run tauri ios init`,
+                    ``,
+                    `For Desktop development, run:`,
+                    `  npm run tauri dev`
+                  ],
+                  mutate: (f) => {
+                    f.set("package.json", `{\n  "name": "tauri-app",\n  "private": true,\n  "version": "0.1.0",\n  "type": "module",\n  "scripts": {\n    "tauri": "tauri"\n  },\n  "devDependencies": {\n    "@tauri-apps/cli": "^2"\n  }\n}\n`);
+                    f.set("src/index.html", `<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <title>Tauri App</title>\n  </head>\n  <body>\n    <main class="container">\n      <h1>Welcome to Tauri</h1>\n      <form class="row" id="greet-form">\n        <input id="greet-input" placeholder="Enter a name..." />\n        <button type="submit">Greet</button>\n      </form>\n      <p id="greet-msg"></p>\n    </main>\n  </body>\n</html>\n`);
+                    f.set("src/main.js", `const { invoke } = window.__TAURI__.core;\n\nlet greetInputEl;\nlet greetMsgEl;\n\nasync function greet() {\n  greetMsgEl.textContent = await invoke("greet", { name: greetInputEl.value });\n}\n\nwindow.addEventListener("DOMContentLoaded", () => {\n  greetInputEl = document.querySelector("#greet-input");\n  greetMsgEl = document.querySelector("#greet-msg");\n  document.querySelector("#greet-form").addEventListener("submit", (e) => {\n    e.preventDefault();\n    greet();\n  });\n});\n`);
+                    f.set("src/styles.css", "/* 画面のスタイル */");
+                    f.set("src-tauri/Cargo.toml", `[package]\nname = "tauri-app"\nversion = "0.1.0"\ndescription = "A Tauri App"\nedition = "2024"\n\n[lib]\nname = "tauri_app_lib"\ncrate-type = ["staticlib", "cdylib", "rlib"]\n\n[build-dependencies]\ntauri-build = { version = "2", features = [] }\n\n[dependencies]\ntauri = { version = "2", features = [] }\ntauri-plugin-opener = "2"\nserde = { version = "1", features = ["derive"] }\nserde_json = "1"\n`);
+                    f.set("src-tauri/src/lib.rs", `// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/\n#[tauri::command]\nfn greet(name: &str) -> String {\n    format!("Hello, {}! You've been greeted from Rust!", name)\n}\n\n#[cfg_attr(mobile, tauri::mobile_entry_point)]\npub fn run() {\n    tauri::Builder::default()\n        .plugin(tauri_plugin_opener::init())\n        .invoke_handler(tauri::generate_handler![greet])\n        .run(tauri::generate_context!())\n        .expect("error while running tauri application");\n}\n`);
+                    f.set("src-tauri/src/main.rs", `// Prevents additional console window on Windows in release, DO NOT REMOVE!!\n#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]\n\nfn main() {\n    tauri_app_lib::run()\n}\n`);
+                    f.set("src-tauri/tauri.conf.json", `{\n  "$schema": "https://schema.tauri.app/config/2",\n  "productName": "tauri-app",\n  "version": "0.1.0",\n  "identifier": "com.tauri-app.app",\n  "build": {\n    "frontendDist": "../src"\n  },\n  "app": {\n    "withGlobalTauri": true,\n    "windows": [\n      { "title": "tauri-app", "width": 800, "height": 600 }\n    ],\n    "security": { "csp": null }\n  },\n  "bundle": {\n    "active": true,\n    "targets": "all",\n    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico"]\n  }\n}\n`);
+                    f.set("src-tauri/capabilities/default.json", `{\n  "$schema": "../gen/schemas/desktop-schema.json",\n  "identifier": "default",\n  "description": "Capability for the main window",\n  "windows": ["main"],\n  "permissions": [\n    "core:default",\n    "opener:default"\n  ]\n}\n`);
+                    f.set("src-tauri/build.rs", "fn main() {\n    tauri_build::build()\n}\n");
+                  }
+                },
+                {
+                  cmd: "npm install",
+                  step: "STEP 2", stepLabel: "install",
+                  desc: "Tauri CLI（@tauri-apps/cli）を入れる",
+                  output: [`added … packages in 3s`]
+                },
+                {
+                  cmd: "npm run tauri dev",
+                  step: "STEP 3", stepLabel: "dev",
+                  desc: "Rust をビルドしてウィンドウを開く（初回は時間がかかる）",
+                  output: [
+                    `&gt; tauri-app@0.1.0 tauri`,
+                    `&gt; tauri dev`,
+                    ``,
+                    `     <span style="color:#34d399;">Running</span> DevCommand (\`cargo  run --no-default-features --color always --\`)`,
+                    `   <span style="color:#34d399;">Compiling</span> tauri v2.x`,
+                    `   <span class="tok-com">...（依存のコンパイル）</span>`,
+                    `   <span style="color:#34d399;">Compiling</span> tauri-app v0.1.0 (~/tauri-app/src-tauri)`,
+                    `    <span style="color:#34d399;">Finished</span> \`dev\` profile [unoptimized + debuginfo] target(s)`,
+                    `     <span style="color:#34d399;">Running</span> \`target/debug/tauri-app\``,
+                    `<span style="color:#fde047;">（「Welcome to Tauri」のウィンドウが開く）</span>`
+                  ]
+                },
+                { cmd: "cat src-tauri/capabilities/default.json", desc: "権限の設定を見る" },
+                { cmd: "cat src-tauri/tauri.conf.json", desc: "アプリの設定を見る" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "フォルダ構成の読み方",
+              cards: [
+                {
+                  title: "2 つの世界",
+                  items: [
+                    "<code>src/</code> … フロントエンド（WebView に表示される）",
+                    "<code>src-tauri/</code> … Rust の Cargo プロジェクト（ウィンドウ・コマンド・プラグイン）",
+                    "<code>src-tauri/src/lib.rs</code> … 本体。<code>main.rs</code> はデスクトップ用の入口、モバイルは <code>mobile_entry_point</code> から入る"
+                  ]
+                },
+                {
+                  title: "設定ファイル",
+                  items: [
+                    "<code>tauri.conf.json</code> … アプリ名・識別子・ウィンドウ・ビルド・バンドル設定",
+                    "<code>capabilities/default.json</code> … どのウィンドウにどの権限を与えるか",
+                    "<code>withGlobalTauri: true</code> … <code>window.__TAURI__</code> を有効にする（npm の <code>@tauri-apps/api</code> を使うなら不要）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "invoke を体験（実行可）",
+          titleHtml: "JS から Rust を呼ぶ — <code>invoke</code> の約束ごと",
+          leadHtml: "<code>invoke(コマンド名, 引数オブジェクト)</code> は Promise を返します。Rust 側が <code>Result</code> の <code>Err</code> を返すと Promise は reject されます。下では Rust 側を JS の関数で模して<strong>本当に実行</strong>します（引数名のルールも再現）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "greet", label: "greet を呼ぶ",
+                  code: `// --- Rust 側（を模したもの）---
+// #[tauri::command] fn greet(name: &str) -> String
+const rust = {
+  greet: ({ name }) => "Hello, " + name + "! You've been greeted from Rust!",
+};
+// --- Tauri のブリッジ（を模したもの）: 引数は JSON でシリアライズされて渡る ---
+const invoke = async (cmd, args = {}) => {
+  if (!rust[cmd]) throw "Command " + cmd + " not found";
+  return rust[cmd](JSON.parse(JSON.stringify(args)));
+};
+
+// --- フロントエンド ---
+const msg = await invoke("greet", { name: "Aiko" });
+console.log(msg);`
+                },
+                {
+                  id: "error", label: "Result の Err",
+                  code: `// #[tauri::command]
+// fn divide(a: f64, b: f64) -> Result<f64, String> {
+//     if b == 0.0 { return Err("division by zero".into()); }
+//     Ok(a / b)
+// }
+const rust = {
+  divide: ({ a, b }) => { if (b === 0) throw "division by zero"; return a / b; },
+};
+const invoke = async (cmd, args = {}) => rust[cmd](JSON.parse(JSON.stringify(args)));
+
+console.log("10 / 4 =", await invoke("divide", { a: 10, b: 4 }));
+try {
+  await invoke("divide", { a: 1, b: 0 });
+} catch (e) {
+  console.log("reject されたので catch:", e);   // Err の中身がそのまま届く
+}`
+                },
+                {
+                  id: "case", label: "引数名は camelCase",
+                  code: `// Rust: #[tauri::command] fn save_note(note_title: String) -> String
+// Tauri は Rust の snake_case 引数を、JS 側では camelCase で受け取る
+const rust = {
+  save_note: (args) => {
+    if (!("noteTitle" in args)) throw "invalid args \`noteTitle\` for command \`save_note\`: command save_note missing required key noteTitle";
+    return "saved: " + args.noteTitle;
+  },
+};
+const invoke = async (cmd, args = {}) => rust[cmd](args);
+
+try { await invoke("save_note", { note_title: "memo" }); }
+catch (e) { console.log("NG:", e); }
+console.log("OK:", await invoke("save_note", { noteTitle: "memo" }));
+// Rust 側で #[tauri::command(rename_all = "snake_case")] と書けば snake_case でも受けられる`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "コマンドの書き方",
+          titleHtml: "async コマンド・状態・イベント",
+          leadHtml: "重い処理は async コマンドに、アプリ全体の状態は <code>manage</code> で登録した <code>State</code> に、Rust から JS への通知は<strong>イベント</strong>で行います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使う 3 パターン",
+              tag: { text: "パターン", kind: "" },
+              leftTitle: "Rust（src-tauri/src/lib.rs）",
+              rightTitle: "JS（フロントエンド）",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "async", label: "async コマンド", summary: "メインスレッドを止めない",
+                  left: [
+                    { t: "#[tauri::command]", d: "" },
+                    { t: "async fn fetch_title(url: String) -> Result<String, String> {", d: "add" },
+                    { t: "    let body = reqwest::get(&url).await.map_err(|e| e.to_string())?", d: "add" },
+                    { t: "        .text().await.map_err(|e| e.to_string())?;", d: "add" },
+                    { t: "    Ok(extract_title(&body))", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "import { invoke } from \"@tauri-apps/api/core\";", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const title = await invoke(\"fetch_title\", {", d: "" },
+                    { t: "  url: \"https://tauri.app\",", d: "" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "state", label: "State", summary: ".manage() で登録して引数で受け取る",
+                  left: [
+                    { t: "struct Counter(std::sync::Mutex<u32>);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "#[tauri::command]", d: "" },
+                    { t: "fn increment(counter: tauri::State<Counter>) -> u32 {", d: "add" },
+                    { t: "    let mut n = counter.0.lock().unwrap();", d: "" },
+                    { t: "    *n += 1;", d: "" },
+                    { t: "    *n", d: "" },
+                    { t: "}", d: "" },
+                    { t: "// Builder::default().manage(Counter(Default::default()))", d: "add" }
+                  ],
+                  right: [
+                    { t: "// State 引数は JS からは渡さない（Tauri が注入する）", d: "" },
+                    { t: "const n = await invoke(\"increment\");", d: "add" },
+                    { t: "console.log(n); // 1, 2, 3 ...", d: "" }
+                  ]
+                },
+                {
+                  id: "event", label: "イベント", summary: "Rust → JS の通知",
+                  left: [
+                    { t: "use tauri::{AppHandle, Emitter};", d: "add" },
+                    { t: "", d: "" },
+                    { t: "#[tauri::command]", d: "" },
+                    { t: "fn download(app: AppHandle, url: String) {", d: "" },
+                    { t: "    for pct in [25, 50, 75, 100] {", d: "" },
+                    { t: "        app.emit(\"download-progress\", pct).unwrap();", d: "add" },
+                    { t: "    }", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "import { listen } from \"@tauri-apps/api/event\";", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const unlisten = await listen(\"download-progress\", (e) => {", d: "add" },
+                    { t: "  bar.value = e.payload;", d: "" },
+                    { t: "});", d: "" },
+                    { t: "await invoke(\"download\", { url });", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "コマンドのルール",
+              cards: [
+                {
+                  title: "型と登録",
+                  items: [
+                    "引数は serde の <code>Deserialize</code>、戻り値は <code>Serialize</code> できる型",
+                    "エラーは <code>Result&lt;T, E&gt;</code> の <code>E</code> も <code>Serialize</code> が必要（<code>String</code> が手軽）",
+                    "<code>generate_handler![a, b, c]</code> に全部まとめて 1 回だけ登録する（複数回呼ぶと最後のものだけ有効）"
+                  ]
+                },
+                {
+                  title: "注意点",
+                  items: [
+                    "同期コマンドはメインスレッドで動く。重い処理は <code>async fn</code> にする",
+                    "async コマンドで <code>&amp;str</code> や <code>State</code> などの借用引数を使うなら、戻り値を <code>Result</code> にする（または <code>String</code> で受ける）",
+                    "<code>State</code>・<code>AppHandle</code>・<code>Window</code> は引数に書くだけで注入される"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "権限とプラグイン",
+          titleHtml: "capabilities — フロントに何を許すか",
+          leadHtml: "ファイル・ダイアログ・通知などの機能はプラグインとして追加し、<strong>権限を書いたものだけ</strong>が JS から使えます。使いたい機能を選んで、追加コマンドと <code>default.json</code> を組み立てましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "プラグイン & 権限ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "pm", label: "パッケージマネージャー", options: [{ value: "npm run", label: "npm" }, { value: "pnpm", label: "pnpm" }, { value: "bun", label: "bun" }] }
+              ],
+              flags: [
+                { id: "fs", flag: "fs", desc: "ファイルの読み書き（@tauri-apps/plugin-fs）", checked: false },
+                { id: "dialog", flag: "dialog", desc: "ファイル選択・確認ダイアログ", checked: true },
+                { id: "notification", flag: "notification", desc: "OS の通知", checked: false },
+                { id: "store", flag: "store", desc: "設定などのキー・バリュー保存", checked: false },
+                { id: "http", flag: "http", desc: "Rust 経由の HTTP リクエスト（接続先の許可リストが必要）", checked: false }
+              ],
+              build: (st) => {
+                const names = ["fs", "dialog", "notification", "store", "http"].filter(k => st[k]);
+                const tokens = names.map(n => `${st.pm} tauri add ${n}`);
+                const perms = ["core:default", "opener:default", ...names.map(n => n === "http" ? `{ "identifier": "http:default", "allow": [{ "url": "https://api.example.com/*" }] }` : `${n}:default`)];
+                const json = `{\n  "identifier": "default",\n  "windows": ["main"],\n  "permissions": [\n    ${perms.map(p => p.startsWith("{") ? p : `"${p}"`).join(",\n    ")}\n  ]\n}`;
+                return {
+                  tokens: tokens.length ? tokens : ["# 追加するプラグインを選んでください"],
+                  plain: tokens.join(" && "),
+                  previewHtml: `<strong>tauri add がすること:</strong> Cargo.toml と package.json に依存を追加し、lib.rs に <code>.plugin(tauri_plugin_xxx::init())</code> を足し、権限を capabilities に追記<br><strong>capabilities/default.json（結果のイメージ）:</strong><pre style="margin:6px 0 0; font-size:0.75rem; white-space:pre-wrap;">${json.replace(/</g, "&lt;")}</pre>${st.fs ? "<span style=\"color:var(--accent-warm)\">fs:default は読み書きできる場所が限られる。任意の場所を許す scope は慎重に</span>" : ""}`
+                };
+              }
+            },
+            {
+              type: "checklist",
+              heading: "権限の考え方",
+              cards: [
+                {
+                  title: "仕組み",
+                  items: [
+                    "<strong>permission</strong> … 1 つの操作の許可（例 <code>fs:allow-read-text-file</code>）。<code>xxx:default</code> は無難な組み合わせ",
+                    "<strong>scope</strong> … 許可する範囲（パスや URL）",
+                    "<strong>capability</strong> … 「このウィンドウにこの権限たち」を束ねたもの"
+                  ]
+                },
+                {
+                  title: "よくあるエラー",
+                  items: [
+                    "JS で <code>xxx not allowed</code> と出たら、capabilities に権限が足りない",
+                    "自作コマンド（<code>#[tauri::command]</code>）はアプリ自身のコマンドとして既定で呼べる（制限したい時は build.rs で設定）",
+                    "リモートの URL を表示するウィンドウに強い権限を与えない"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドと配布",
+          titleHtml: "<code>tauri build</code> とモバイル",
+          leadHtml: "デスクトップはビルドするとインストーラーまで作られます。モバイルは <code>android init</code> / <code>ios init</code> でネイティブプロジェクトを生成してから動かします。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "ビルドコマンドビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "target", label: "対象", options: [{ value: "desktop", label: "デスクトップ（今の OS）" }, { value: "android", label: "Android" }, { value: "ios", label: "iOS（macOS が必要）" }] },
+                { id: "bundle", label: "形式（デスクトップ）", options: [{ value: "", label: "既定（その OS の全形式）" }, { value: "dmg", label: "dmg（macOS）" }, { value: "nsis", label: "nsis（Windows .exe インストーラー）" }, { value: "msi", label: "msi（Windows）" }, { value: "deb", label: "deb（Debian/Ubuntu）" }, { value: "appimage", label: "appimage（Linux）" }] }
+              ],
+              flags: [
+                { id: "dev", flag: "dev（ビルドでなく開発起動）", desc: "変更を監視しながら起動", checked: false },
+                { id: "debug", flag: "--debug", desc: "デバッグビルド（開発者ツールを開ける）", checked: false }
+              ],
+              build: (st) => {
+                const t = ["npm", "run", "tauri"];
+                if (st.target !== "desktop") t.push(st.target);
+                t.push(st.dev ? "dev" : "build");
+                if (!st.dev && st.debug) t.push("--debug");
+                if (!st.dev && st.target === "desktop" && st.bundle) t.push("--bundles", st.bundle);
+                const out = st.dev ? "開発用に起動（モバイルはエミュレーター / 実機）" : st.target === "desktop" ? `src-tauri/target/${st.debug ? "debug" : "release"}/bundle/${st.bundle || "（形式ごとのフォルダ）"}` : st.target === "android" ? "src-tauri/gen/android/app/build/outputs/ 以下に APK / AAB" : "src-tauri/gen/apple/build/ 以下（Xcode プロジェクトから）";
+                const pre = st.target === "desktop" ? "" : `<br><strong>最初に 1 回:</strong> <code>npm run tauri ${st.target} init</code>（${st.target === "android" ? "Android Studio と SDK / NDK が必要" : "Xcode が必要"}）`;
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>成果物:</strong> <code>${out}</code>${pre}<br>別の OS 向けのインストーラーは基本的にその OS 上でビルドする（CI のマトリクスを使うのが定番）` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Tauri チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Tauri 理解度クイズ",
+              questions: [
+                { q: "Q1. Tauri のアプリが Electron より小さくなりやすい理由は？", options: ["Rust で画面を描くから", "OS 標準の WebView を使い Chromium を同梱しないから", "画像を圧縮するから", "ネットから毎回ダウンロードするから"], ans: 1, exp: "描画は OS の WebView に任せ、アプリに含めるのは自分のコードと Rust のバイナリだけです。" },
+                { q: "Q2. JS から Rust の greet を呼ぶには？", options: ["fetch(\"/greet\")", "invoke(\"greet\", { name })", "require(\"greet\")", "window.greet()"], ans: 1, exp: "<code>@tauri-apps/api/core</code> の <code>invoke</code>（または <code>window.__TAURI__.core.invoke</code>）を使います。" },
+                { q: "Q3. Rust の fn save(note_title: String) を JS から呼ぶ時の引数名は（既定）？", options: ["note_title", "noteTitle", "NoteTitle", "どちらでも良い"], ans: 1, exp: "既定では JS 側は camelCase です。" },
+                { q: "Q4. Rust のコマンドが Err を返すと JS 側は？", options: ["null が返る", "Promise が reject される", "アプリが落ちる", "無視される"], ans: 1, exp: "<code>try / catch</code> で受け取れます。" },
+                { q: "Q5. JS からファイルを読むプラグインを入れたのに \"not allowed\" と出る。直すのは？", options: ["tauri.conf.json の windows", "capabilities の permissions", "Cargo.lock", "package.json の scripts"], ans: 1, exp: "Tauri 2 では capabilities に書いた権限だけがフロントから使えます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Tauri 2 チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド / コード（クリックでコピー）",
+              rows: [
+                ["雛形", "", "npm create tauri-app@latest"],
+                ["既存の Web アプリに追加", "", "npm install -D @tauri-apps/cli@latest && npx tauri init"],
+                ["開発起動", "", "npm run tauri dev"],
+                ["ビルド", "", "npm run tauri build"],
+                ["プラグイン追加", "", "npm run tauri add dialog"],
+                ["コマンド定義", "Rust", "#[tauri::command] fn greet(name: &str) -> String { ... }"],
+                ["コマンド登録", "Rust", ".invoke_handler(tauri::generate_handler![greet])"],
+                ["呼び出し", "JS", "import { invoke } from \"@tauri-apps/api/core\"; await invoke(\"greet\", { name })"],
+                ["状態", "Rust", ".manage(Counter(Default::default()))"],
+                ["イベント送信", "Rust", "app.emit(\"progress\", 50)?;"],
+                ["イベント受信", "JS", "import { listen } from \"@tauri-apps/api/event\"; await listen(\"progress\", e => ...)"],
+                ["Android", "", "npm run tauri android init && npm run tauri android dev"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
