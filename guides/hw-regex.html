@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>正規表現入門 — パターンの書き方からエンジンの仕組み・ReDoS まで</title>
+  <meta name="description" content="正規表現の文字クラス・量指定子・グループ・先読みを試せるテスターで覚え、バックトラック型エンジンの仕組みと ReDoS、grep / sed での実務まで学ぶ" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // 正規表現テスター: 1 行目に /パターン/フラグ、2 行目以降にテスト文字列（# で始まる行はメモ）
+    function regexLab(src) {
+      const lines = src.split("\n");
+      const head = lines[0].trim();
+      const m = head.match(/^\/(.*)\/([a-z]*)$/);
+      if (!m) throw new Error("1 行目に /パターン/フラグ の形で書いてください（例: /\\d+/g）");
+      const userFlags = m[2];
+      const re = new RegExp(m[1], userFlags.includes("g") ? userFlags : userFlags + "g");
+      const out = ["パターン: " + re.source + "   フラグ: " + (userFlags || "（なし）"), ""];
+      for (const line of lines.slice(1)) {
+        if (!line.trim() || line.trim().startsWith("#")) continue;
+        const matches = [...line.matchAll(re)];
+        if (!matches.length) { out.push("✗ " + line); continue; }
+        let marked = "", last = 0;
+        for (const mt of matches) {
+          marked += line.slice(last, mt.index) + (mt[0] === "" ? "｜" : "【" + mt[0] + "】");
+          last = mt.index + mt[0].length;
+        }
+        out.push("✓ " + marked + line.slice(last));
+        const shown = userFlags.includes("g") ? matches : matches.slice(0, 1);
+        shown.forEach((mt) => {
+          const groups = mt.slice(1).map((g, i) => "$" + (i + 1) + "=" + (g === undefined ? "（なし）" : JSON.stringify(g)));
+          const named = mt.groups ? Object.entries(mt.groups).map(([k, v]) => k + "=" + JSON.stringify(v)) : [];
+          if (groups.length) out.push("    " + JSON.stringify(mt[0]) + " → " + groups.concat(named).join(", "));
+        });
+        if (!userFlags.includes("g") && matches.length > 1) out.push("    （g フラグなしの match / exec が返すのは最初の 1 つだけ）");
+      }
+      return out.join("\n");
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "正規表現 — 書き方とエンジンの仕組み",
+        badge: "Computer",
+        storageKey: "tg_hw_regex_v1",
+        defaultTheme: "dark",
+        accent: "#f472b6",
+        accentWarm: "#a78bfa",
+        sidebarNote: "テスターはブラウザの JavaScript の正規表現エンジンで本当にマッチさせています。1 行目のパターンや 2 行目以降の文字列を書き換えて試してください。第 6 章のターミナルだけはサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#rx1)"/>
+          <text x="16" y="21" text-anchor="middle" font-family="Menlo, monospace" font-weight="800" font-size="12" fill="#0b0d12">.*</text>
+          <defs><linearGradient id="rx1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f472b6"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "正規表現とは",
+          titleHtml: "正規表現 — 「こういう形の文字列」を 1 行で書く言語",
+          leadHtml: "正規表現は、文字列のパターンを記述する小さな言語です。「数字が 3 つ、ハイフン、数字が 4 つ」を <code>\\d{3}-\\d{4}</code> と書けば、郵便番号を探す・形式をチェックする・一部を置き換える、が 1 行でできます。エディタの検索、<code>grep</code>、ほぼすべてのプログラミング言語で使えます。まずは下のテスターで基本の記号を試しましょう。✓ の行の【】がマッチした部分です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pattern.txt",
+              lang: "txt",
+              runLabel: "▶ マッチ",
+              autoRunInitial: true,
+              run: (code) => regexLab(code),
+              presets: [
+                { id: "zip", label: "郵便番号", code: String.raw`/\d{3}-\d{4}/g
+# 2 行目以降がテスト文字列
+〒150-0002 東京都渋谷区
+電話 03-1234-5678
+1500002（ハイフンなし）
+# 電話番号の途中にもマッチしてしまう → 第 2 章の \b（単語の境界）で防げる` },
+                { id: "dot", label: ". と * と +", code: String.raw`/c.t/g
+cat cut c-t
+ct coat
+# . は「任意の 1 文字」。c と t の間にちょうど 1 文字` },
+                { id: "anchor", label: "^ と $", code: String.raw`/^ERROR/g
+ERROR: disk full
+[app] ERROR: timeout
+# ^ は行頭、$ は行末にだけマッチする` },
+                { id: "alt", label: "| で選択", code: String.raw`/(jpe?g|png|gif)$/gi
+photo.JPG
+icon.png
+doc.pdf
+image.jpeg` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "まず覚える記号",
+              tag: { text: "基本", kind: "" },
+              highlightCol: 0,
+              headers: ["記号", "意味", "例", "マッチする例"],
+              rows: [
+                ["<code>.</code>", "改行以外の任意の 1 文字", "<code>c.t</code>", "cat, cut, c-t"],
+                ["<code>*</code> / <code>+</code> / <code>?</code>", "直前を 0 回以上 / 1 回以上 / 0 か 1 回", "<code>colou?r</code>", "color, colour"],
+                ["<code>{n,m}</code>", "直前を n〜m 回", "<code>\\d{2,4}</code>", "12, 2026"],
+                ["<code>[abc]</code> / <code>[^abc]</code>", "a・b・c のどれか / それ以外", "<code>[A-Fa-f0-9]+</code>", "ff00aa"],
+                ["<code>^</code> / <code>$</code>", "行頭 / 行末（文字ではなく位置）", "<code>^#</code>", "行頭の #"],
+                ["<code>|</code>", "または", "<code>cat|dog</code>", "cat, dog"],
+                ["<code>\\</code>", "記号を文字として扱う（エスケープ）", "<code>\\.</code>", "ピリオドそのもの"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "文字クラスと量指定子",
+          titleHtml: "文字クラスと量指定子 — 欲張り（greedy）と控えめ（lazy）",
+          leadHtml: "<code>\\d</code>（数字）・<code>\\w</code>（英数字と _）・<code>\\s</code>（空白）は、よく使う文字の集まりの略記です。大文字にすると否定（<code>\\D</code> は数字以外）。量指定子の <code>*</code> や <code>+</code> は<strong>できるだけ長く</strong>マッチしようとする「欲張り」がデフォルトで、後ろに <code>?</code> を付けると<strong>できるだけ短く</strong>なります。HTML タグを <code>&lt;.*&gt;</code> で取ろうとして全部つながってしまうのは、この欲張りのせいです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pattern.txt",
+              lang: "txt",
+              runLabel: "▶ マッチ",
+              autoRunInitial: true,
+              run: (code) => regexLab(code),
+              presets: [
+                { id: "greedy", label: "欲張り .*", code: String.raw`/<.*>/g
+<b>太字</b>と<i>斜体</i>
+# 最初の < から最後の > まで、1 つにつながってしまう` },
+                { id: "lazy", label: "控えめ .*?", code: String.raw`/<.*?>/g
+<b>太字</b>と<i>斜体</i>
+# ? を付けると、最初に見つかった > で止まる` },
+                { id: "negclass", label: "否定クラス [^>]", code: String.raw`/<[^>]+>/g
+<b>太字</b>と<i>斜体</i>
+# 「> 以外の文字の繰り返し」と書くと、意図がはっきりしてバックトラックも少ない` },
+                { id: "shorthand", label: "\\d \\w \\s", code: String.raw`/\w+@\w+\.\w+/g
+連絡先: taro@example.com / hanako@test.jp
+user_01@mail.co.jp
+# \w は [A-Za-z0-9_]。ドットやハイフンを含むドメインには足りない` },
+                { id: "count", label: "{n,m}", code: String.raw`/\b\d{4}-\d{2}-\d{2}\b/g
+リリース日 2026-12-02、締切 2026-1-5
+ID 12026-12-020 は日付ではない
+# \b は単語の境界。前後に数字が続く場合を除ける` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "文字クラスの注意点",
+              cards: [
+                {
+                  title: "日本語と Unicode",
+                  items: [
+                    "JavaScript の <code>\\w</code> や <code>\\d</code> は ASCII だけ（全角数字 １２３ や漢字は含まない）",
+                    "Python 3 の <code>\\d</code> / <code>\\w</code> は既定で Unicode 対応（全角数字もマッチする）",
+                    "JS で日本語を扱うなら <code>u</code> フラグと Unicode プロパティ: <code>/\\p{Script=Hiragana}+/u</code>",
+                    "絵文字など BMP 外の文字を <code>.</code> で 1 文字として扱うにも <code>u</code> フラグが要る"
+                  ]
+                },
+                {
+                  title: "よくある取り違え",
+                  items: [
+                    "<code>[a-z]</code> の中の <code>.</code> や <code>*</code> はただの文字（エスケープ不要）",
+                    "<code>[^...]</code> の <code>^</code> は否定、外の <code>^</code> は行頭",
+                    "<code>^</code> / <code>$</code> は既定では文字列全体の先頭・末尾。行ごとにしたいなら <code>m</code> フラグ",
+                    "<code>.</code> は既定で改行にマッチしない。改行も含めたいなら <code>s</code> フラグ"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "グループとキャプチャ",
+          titleHtml: "グループとキャプチャ — 一部を取り出す・置き換える",
+          leadHtml: "<code>( )</code> で囲んだ部分は<strong>キャプチャ</strong>され、後から <code>$1</code>・<code>$2</code> のように取り出せます。<code>(?&lt;year&gt;\\d{4})</code> のように名前を付けると読みやすくなり、<code>(?: )</code> はまとめるだけでキャプチャしません。置換で順番を入れ替えたり、<code>\\1</code>（後方参照）で「さっきと同じ文字列」を探したりもできます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pattern.txt",
+              lang: "txt",
+              runLabel: "▶ マッチ",
+              autoRunInitial: true,
+              run: (code) => regexLab(code),
+              presets: [
+                { id: "capture", label: "番号付きキャプチャ", code: String.raw`/(\d{4})-(\d{2})-(\d{2})/g
+作成: 2026-12-02 更新: 2027-01-15` },
+                { id: "named", label: "名前付き", code: String.raw`/(?<key>\w+)=(?<value>[^&]*)/g
+page=2&sort=price&q=` },
+                { id: "backref", label: "後方参照 \\1", code: String.raw`/\b(\w+) \1\b/gi
+This is is a pen.
+the the end
+# 同じ単語が 2 回続く誤字を探す` },
+                { id: "noncap", label: "(?: ) はキャプチャしない", code: String.raw`/(?:https?|ftp):\/\/([^\/\s]+)/g
+https://example.com/docs と ftp://files.example.org/pub
+# $1 に入るのはホスト名だけ` }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "replace.js",
+              lang: "js",
+              presets: [
+                {
+                  id: "replace",
+                  label: "置換で並べ替え",
+                  code: String.raw`// JavaScript の replace。置換文字列では $1 や $<名前> でキャプチャを参照できる
+const text = "締切: 2026-12-02、公開: 2027-01-15";
+
+console.log(text.replace(/(\d{4})-(\d{2})-(\d{2})/g, "$2/$3/$1"));
+console.log(text.replace(/(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2})/g, "$<y>年$<m>月$<d>日"));
+
+// 関数を渡すと、マッチごとに計算して置き換えられる
+console.log("price: 1200, tax: 120".replace(/\d+/g, (n) => Number(n).toLocaleString("ja-JP") + " 円"));`
+                },
+                {
+                  id: "mask",
+                  label: "個人情報をマスク",
+                  code: String.raw`const log = "user=taro@example.com card=4111111111111111 tel=090-1234-5678";
+
+const masked = log
+  .replace(/([\w.+-]+)@/g, (_, name) => name[0] + "***@")       // メールのローカル部
+  .replace(/\b(\d{4})\d{8}(\d{4})\b/g, "$1********$2")           // カード番号の中央
+  .replace(/(\d{2,4})-(\d{2,4})-(\d{4})/g, "$1-****-$3");         // 電話番号の中央
+console.log(masked);`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "先読みと後読み",
+          titleHtml: "先読み・後読み — 「位置」の条件を書く",
+          leadHtml: "<code>(?=…)</code> は「この後ろに … が続く位置」、<code>(?!…)</code> は「続かない位置」、<code>(?&lt;=…)</code> と <code>(?&lt;!…)</code> は前側の条件です。条件の部分は<strong>マッチ結果に含まれない</strong>ので、「円の前の数字だけ」「3 桁ごとの位置」のような取り出し方ができます。便利ですが、Go や Rust の標準的な正規表現エンジンは先読み・後読みに対応していません（理由は第 5 章）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pattern.txt",
+              lang: "txt",
+              runLabel: "▶ マッチ",
+              autoRunInitial: true,
+              run: (code) => regexLab(code),
+              presets: [
+                { id: "ahead", label: "(?= ) 先読み", code: String.raw`/\d+(?=円)/g
+りんご 120円、みかん 80 個、ぶどう 450円
+# 「円」はマッチに含まれない` },
+                { id: "behind", label: "(?<= ) 後読み", code: String.raw`/(?<=\$)\d+(\.\d+)?/g
+Total: $42.50 (tax $3) and 100 points` },
+                { id: "comma", label: "3 桁区切りの位置", code: String.raw`/\B(?=(\d{3})+(?!\d))/g
+1234567
+1000
+999
+# ｜ が「カンマを入れる位置」。幅 0 のマッチ` },
+                { id: "password", label: "パスワード条件", code: String.raw`/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/g
+password
+Password1
+Pass1
+pAssw0rd!
+# 先読みを並べて「小文字・大文字・数字をすべて含む 8 文字以上」` }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "comma.js",
+              lang: "js",
+              presets: [
+                {
+                  id: "replace",
+                  label: "位置に挿入する",
+                  code: String.raw`// 幅 0 のマッチを "," に置き換える = その位置にカンマを挿入
+const withComma = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+for (const n of [1234567, 1000, 999, 1234567890]) console.log(n, "→", withComma(n));
+
+// 実務では表示用の API を使う方が確実
+console.log(new Intl.NumberFormat("ja-JP").format(1234567890));`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "エンジンの仕組みと ReDoS",
+          titleHtml: "エンジンの仕組み — バックトラックと ReDoS",
+          leadHtml: "JavaScript・Python・Java・PHP（PCRE）・Perl など多くの言語の正規表現エンジンは<strong>バックトラック型</strong>です。パターンを左から試し、行き詰まったら分岐点まで戻って別の選択肢を試します。表現力は高い（後方参照・先読みができる）一方、<code>(a+)+$</code> のような入れ子の繰り返しに「最後でマッチしない文字列」を与えると、試す組み合わせが指数的に増えて止まらなくなります。これを悪用したサービス妨害が <strong>ReDoS</strong> です。2016 年の Stack Overflow、2019 年の Cloudflare の大規模障害も、正規表現のバックトラックが CPU を使い切ったことが原因でした。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "redos.js",
+              lang: "js",
+              runLabel: "▶ 計測",
+              presets: [
+                {
+                  id: "boom",
+                  label: "破滅的バックトラック",
+                  code: String.raw`// /^(a+)+$/ に「a が n 個 + 最後に !」を与える。数字はこのブラウザでの実測
+const evil = /^(a+)+$/;
+for (let n = 14; n <= 24; n += 2) {
+  const input = "a".repeat(n) + "!";
+  const t0 = performance.now();
+  evil.test(input);
+  console.log("n =", n, "→", (performance.now() - t0).toFixed(1), "ms");
+}
+// a が 2 個増えるごとに約 4 倍。n = 40 なら n = 24 の約 6 万倍（2 の 16 乗）の時間がかかる計算`
+                },
+                {
+                  id: "safe",
+                  label: "安全な書き方",
+                  code: String.raw`// 意味は同じ「a が 1 個以上で終わる」でも、入れ子をやめれば一瞬
+const safe = /^a+$/;
+const input = "a".repeat(100000) + "!";
+const t0 = performance.now();
+console.log(safe.test(input), (performance.now() - t0).toFixed(2), "ms（10 万文字でも）");`
+                },
+                {
+                  id: "steps",
+                  label: "バックトラックを数える",
+                  code: String.raw`// (a|aa)+$ の動きを手書きのバックトラックで再現し、試した回数を数える
+function count(s) {
+  let steps = 0;
+  function match(i) {            // 位置 i から (a|aa)+$ を試す
+    steps++;
+    if (i === s.length) return true;
+    for (const len of [1, 2]) {   // まず "a"、ダメなら "aa" を試す（分岐点）
+      if (s.slice(i, i + len) === "a".repeat(len) && match(i + len)) return true;
+    }
+    return false;                // どちらもダメ → 呼び出し元へ戻る（バックトラック）
+  }
+  match(0);
+  return steps;
+}
+for (const n of [5, 10, 15, 20, 25]) console.log("a×" + n + "+!", "→ 試行", count("a".repeat(n) + "!").toLocaleString(), "回");`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "言語ごとのエンジンの方式",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["言語・ライブラリ", "方式", "後方参照・先読み", "ReDoS への強さ"],
+              rows: [
+                ["JavaScript / Python re / Java / PHP (PCRE) / Perl", "バックトラック", "使える", "パターン次第で指数時間"],
+                ["Ruby（Onigmo）", "バックトラック", "使える", "3.2 からメモ化で多くのケースを線形時間に抑える"],
+                [".NET", "バックトラック（既定）", "使える", "<code>RegexOptions.NonBacktracking</code>（.NET 7〜）とタイムアウト指定がある"],
+                ["Go <code>regexp</code> / RE2 / Rust <code>regex</code>", "オートマトン（有限状態機械）", "<strong>使えない</strong>", "入力の長さに比例する時間で必ず終わる"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "grep と sed で使う",
+          titleHtml: "コマンドラインで使う — grep・sed とログ調査",
+          leadHtml: "正規表現が一番活躍するのは、ログやテキストを調べるときです。<code>grep</code> は「マッチする行」を出し、<code>sed</code> は置換します。どちらも既定は古い<strong>基本正規表現（BRE）</strong>で、<code>+</code> や <code>|</code> や <code>( )</code> の扱いが違うので、<code>-E</code>（拡張正規表現 ERE）を付けると他の言語に近い書き方になります。<strong>ターミナルの出力はサンプル出力</strong>（macOS の grep / sed で実際に実行した結果）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "log-search",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "grep -E 'ERROR|WARN' app.log",
+              welcomeButtonLabel: "▶ grep -E 'ERROR|WARN' app.log を実行",
+              initialFiles: {
+                "app.log": "2026-12-01 09:00:01 INFO  ip=192.168.0.10 user=alice GET /api/items status=200 12ms\n2026-12-01 09:00:03 WARN  ip=10.0.0.5 user=bob GET /api/items?page=999 status=200 870ms\n2026-12-01 09:00:04 ERROR ip=203.0.113.7 user=carol POST /api/orders status=500 31ms\n2026-12-01 09:00:09 INFO  ip=192.168.0.10 user=alice POST /api/orders status=201 25ms\n2026-12-01 09:00:12 ERROR ip=203.0.113.7 user=carol POST /api/orders status=503 30ms\n2026-12-01 09:01:00 INFO  ip=10.0.0.5 user=bob DELETE /api/items/3 status=204 8ms\n"
+              },
+              commands: [
+                {
+                  cmd: "grep -E 'ERROR|WARN' app.log",
+                  step: "STEP 1",
+                  stepLabel: "絞り込み",
+                  desc: "ERROR または WARN を含む行だけを出す",
+                  openFile: "app.log",
+                  output: [
+                    "2026-12-01 09:00:03 <span style=\"color:#f472b6;\">WARN</span>  ip=10.0.0.5 user=bob GET /api/items?page=999 status=200 870ms",
+                    "2026-12-01 09:00:04 <span style=\"color:#f472b6;\">ERROR</span> ip=203.0.113.7 user=carol POST /api/orders status=500 31ms",
+                    "2026-12-01 09:00:12 <span style=\"color:#f472b6;\">ERROR</span> ip=203.0.113.7 user=carol POST /api/orders status=503 30ms"
+                  ]
+                },
+                {
+                  cmd: "grep -nE 'status=5[0-9]{2}' app.log",
+                  step: "STEP 2",
+                  stepLabel: "5xx を行番号付きで",
+                  desc: "-n で行番号を付ける。5 の後に数字 2 つ = 500 番台のステータス",
+                  output: [
+                    "3:2026-12-01 09:00:04 ERROR ip=203.0.113.7 user=carol POST /api/orders <span style=\"color:#f472b6;\">status=500</span> 31ms",
+                    "5:2026-12-01 09:00:12 ERROR ip=203.0.113.7 user=carol POST /api/orders <span style=\"color:#f472b6;\">status=503</span> 30ms"
+                  ]
+                },
+                {
+                  cmd: "grep -oE '[0-9]{1,3}(\\.[0-9]{1,3}){3}' app.log | sort | uniq -c",
+                  step: "STEP 3",
+                  stepLabel: "IP を集計",
+                  desc: "-o でマッチ部分だけを取り出し、sort と uniq -c で回数を数える",
+                  output: ["      2 10.0.0.5", "      2 192.168.0.10", "      2 203.0.113.7"]
+                },
+                {
+                  cmd: "sed -E 's/(user=)[a-z]+/\\1***/' app.log > masked.log",
+                  step: "STEP 4",
+                  stepLabel: "sed でマスク",
+                  desc: "user= の後ろの名前を *** に置換して別ファイルへ。\\1 はキャプチャした user=",
+                  openFile: "masked.log",
+                  output: [`<span class="tok-com"># 成功すると何も表示されない</span>`],
+                  mutate: (files) => {
+                    files.set("masked.log", files.get("app.log").replace(/(user=)[a-z]+/g, "$1***"));
+                  }
+                },
+                {
+                  cmd: "grep -oE '[0-9]+ms$' app.log | sort -n | tail -1",
+                  step: "STEP 5",
+                  stepLabel: "最遅を探す",
+                  desc: "行末の「数字 + ms」を取り出して数値順に並べ、最大を出す",
+                  output: ["870ms"]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "grep オプションビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "pattern",
+                  label: "パターン",
+                  options: [
+                    { value: "'ERROR|WARN'", label: "ERROR|WARN（どちらか）" },
+                    { value: "'status=5[0-9]{2}'", label: "status=5xx" },
+                    { value: "'^[0-9-]+ [0-9:]+ INFO'", label: "INFO の行" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "E", flag: "-E", desc: "拡張正規表現（| や {n} をそのまま書ける）", checked: true },
+                { id: "i", flag: "-i", desc: "大文字小文字を区別しない", checked: false },
+                { id: "v", flag: "-v", desc: "マッチしない行を出す（反転）", checked: false },
+                { id: "c", flag: "-c", desc: "行を出さず件数だけ", checked: false },
+                { id: "n", flag: "-n", desc: "行番号を付ける", checked: false },
+                { id: "r", flag: "-r", desc: "ディレクトリを再帰的に検索", checked: false }
+              ],
+              build: (st) => {
+                const tokens = ["grep"];
+                for (const f of ["E", "i", "v", "c", "n", "r"]) if (st[f]) tokens.push("-" + f);
+                tokens.push(st.pattern, st.r ? "logs/" : "app.log");
+                const counts = { "'ERROR|WARN'": 3, "'status=5[0-9]{2}'": 2, "'^[0-9-]+ [0-9:]+ INFO'": 3 };
+                const hit = st.v ? 6 - counts[st.pattern] : counts[st.pattern];
+                const note = !st.E && st.pattern !== "'^[0-9-]+ [0-9:]+ INFO'"
+                  ? "-E なし（BRE）では | や {2} がただの文字として扱われる（GNU grep は \\| や \\{2\\} と書けば同じ意味）"
+                  : st.c ? "出力は件数だけ: " + hit + (st.r ? "（ファイルごと）" : "")
+                  : "app.log の 6 行中 " + hit + " 行が出力される" + (st.n ? "（先頭に 行番号:）" : "");
+                return { tokens, plain: tokens.join(" "), previewHtml: "<strong>結果:</strong> " + note };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "言語ごとの違いと実務",
+          titleHtml: "言語ごとの書き方の違いと、実務の作法",
+          leadHtml: "正規表現の文法は言語間でほぼ共通ですが、<strong>呼び出し方</strong>がそれぞれ違います。Python は <code>re.match</code>（先頭から）・<code>re.search</code>（どこでも）・<code>re.fullmatch</code>（全体）を使い分け、バックスラッシュが二重にならないよう <code>r\"…\"</code>（raw 文字列）で書きます。また「メールアドレスの完全な正規表現」のような複雑すぎるパターンは保守できないので、目的に足りる程度にとどめるのが実務のコツです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "同じ処理を JavaScript と Python で",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "JavaScript",
+              rightTitle: "Python",
+              lang: "py",
+              tabs: [
+                {
+                  id: "find",
+                  label: "探す",
+                  summary: "全部取り出す",
+                  left: [
+                    { t: "const s = \"a1 b22 c333\";", d: "" },
+                    { t: "s.match(/\\d+/g);            // [\"1\", \"22\", \"333\"]", d: "" },
+                    { t: "/^\\d+$/.test(\"123\");       // true（全体チェックは ^ と $）", d: "" }
+                  ],
+                  right: [
+                    { t: "import re", d: "" },
+                    { t: "s = \"a1 b22 c333\"", d: "" },
+                    { t: "re.findall(r\"\\d+\", s)      # ['1', '22', '333']", d: "" },
+                    { t: "re.fullmatch(r\"\\d+\", \"123\") # マッチオブジェクト（全体一致）", d: "add" }
+                  ]
+                },
+                {
+                  id: "replace",
+                  label: "置き換える",
+                  summary: "$1 と \\1",
+                  left: [
+                    { t: "\"2026-12-02\".replace(/(\\d+)-(\\d+)-(\\d+)/, \"$3/$2/$1\");", d: "" },
+                    { t: "// \"02/12/2026\"", d: "" }
+                  ],
+                  right: [
+                    { t: "re.sub(r\"(\\d+)-(\\d+)-(\\d+)\", r\"\\3/\\2/\\1\", \"2026-12-02\")", d: "" },
+                    { t: "# '02/12/2026'", d: "" }
+                  ]
+                },
+                {
+                  id: "escape",
+                  label: "ユーザー入力を埋め込む",
+                  summary: "必ずエスケープ",
+                  left: [
+                    { t: "new RegExp(userInput);  // \"a.b\" の . が任意の文字になる", d: "del" },
+                    { t: "new RegExp(RegExp.escape(userInput));  // ES2025 の新 API", d: "add" },
+                    { t: "// 古い環境: s.replace(/[.*+?^${}()|[\\]\\\\]/g, \"\\\\$&\")", d: "" }
+                  ],
+                  right: [
+                    { t: "re.compile(user_input)  # 同じく危険", d: "del" },
+                    { t: "re.compile(re.escape(user_input))", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "pattern.txt",
+              lang: "txt",
+              runLabel: "▶ マッチ",
+              autoRunInitial: true,
+              run: (code) => regexLab(code),
+              presets: [
+                { id: "unicode", label: "日本語を扱う", code: String.raw`/\p{Script=Han}+/gu
+東京タワーは高さ333メートル
+# u フラグ + Unicode プロパティで「漢字の連続」` },
+                { id: "kana", label: "カタカナ語", code: String.raw`/[\p{Script=Katakana}ー]+/gu
+コンピューターとソフトウェアのアーキテクチャ` },
+                { id: "email", label: "メールは緩く", code: String.raw`/^[^\s@]+@[^\s@]+\.[^\s@]+$/g
+taro@example.com
+taro@example
+taro example@com
+# 完璧を目指さず「@ があってドメインに . がある」程度。本当の確認は確認メールで` },
+                { id: "multiline", label: "m フラグ", code: String.raw`/^\d+\./gm
+# このテスターは 1 行ずつ試すので m の有無で差は出ないが、複数行の文字列では必須
+1. はじめに
+2. インストール` }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 正規表現チートシート",
+          leadHtml: "ここまでの振り返りと、よく使うパターン・書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "正規表現 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>&lt;b&gt;太字&lt;/b&gt;</code> に <code>/&lt;.*&gt;/</code> を使うと何がマッチする？",
+                  options: ["<code>&lt;b&gt;</code> だけ", "<code>&lt;b&gt;太字&lt;/b&gt;</code> 全体", "何もマッチしない", "<code>太字</code> だけ"],
+                  ans: 1,
+                  exp: "<code>.*</code> は欲張りなので、最後の <code>&gt;</code> まで伸びます。<code>&lt;.*?&gt;</code> か <code>&lt;[^&gt;]+&gt;</code> にすると 1 タグずつになります。"
+                },
+                {
+                  q: "Q2. <code>/\\d+(?=円)/</code> を「120円」に使うとマッチするのは？",
+                  options: ["120円", "120", "円", "マッチしない"],
+                  ans: 1,
+                  exp: "先読み <code>(?=円)</code> は条件だけで、マッチ結果には含まれません。"
+                },
+                {
+                  q: "Q3. <code>/^(a+)+$/</code> が危険と言われる理由は？",
+                  options: ["構文エラーになるから", "マッチしない入力で、バックトラックの組み合わせが指数的に増えるから", "a 以外にマッチするから", "ブラウザでしか動かないから"],
+                  ans: 1,
+                  exp: "入れ子の量指定子は、同じ文字列を分ける方法が膨大にあり、失敗が確定するまで全部試します（ReDoS）。"
+                },
+                {
+                  q: "Q4. Go の <code>regexp</code> パッケージで使えないものは？",
+                  options: ["文字クラス [a-z]", "量指定子 {2,4}", "先読み (?=...) と後方参照 \\1", "選択 a|b"],
+                  ans: 2,
+                  exp: "Go（RE2 構文）は線形時間を保証するために、先読み・後読みや後方参照をサポートしていません。"
+                },
+                {
+                  q: "Q5. ユーザーが入力した文字列をそのまま検索パターンに使うときに必要なことは？",
+                  options: ["何もしなくてよい", "正規表現の特殊文字をエスケープする（re.escape / RegExp.escape など）", "Base64 にする", "大文字に変換する"],
+                  ans: 1,
+                  exp: "<code>.</code> や <code>*</code> が特殊な意味を持つので、意図しないマッチや ReDoS の原因になります。"
+                },
+                {
+                  q: "Q6. <code>grep</code> で <code>ERROR|WARN</code> をそのまま「どちらか」の意味で書くには？",
+                  options: ["-v を付ける", "-E を付ける（拡張正規表現）", "-c を付ける", "何も付けなくてよい"],
+                  ans: 1,
+                  exp: "既定の基本正規表現（BRE）では <code>|</code> は特別な意味を持ちません。<code>-E</code> で ERE にします。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "正規表現チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "パターン / コマンド（クリックでコピー）",
+              rows: [
+                ["数字の連続", "\\d は ASCII の数字", "\\d+"],
+                ["空白で区切られた単語", "\\S は空白以外", "\\S+"],
+                ["行全体が数字だけ", "^ と $ で全体", "^\\d+$"],
+                ["日付 YYYY-MM-DD", "形式だけのチェック", "\\b\\d{4}-\\d{2}-\\d{2}\\b"],
+                ["HTML タグ 1 つずつ", "否定クラス", "<[^>]+>"],
+                ["key=value を取り出す", "名前付きキャプチャ", "(?<key>\\w+)=(?<value>[^&\\s]*)"],
+                ["円の前の数字だけ", "先読み", "\\d+(?=円)"],
+                ["同じ単語の重複", "後方参照", "\\b(\\w+) \\1\\b"],
+                ["漢字の連続（JS）", "u フラグ必須", "/\\p{Script=Han}+/u"],
+                ["ログから ERROR と WARN", "grep -E", "grep -E 'ERROR|WARN' app.log"],
+                ["マッチ部分だけ取り出す", "grep -o", "grep -oE '[0-9]+ms' app.log"],
+                ["ファイル内を置換（GNU sed）", "-i でその場で書き換え", "sed -i -E 's/foo([0-9]+)/bar\\1/g' file.txt"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
