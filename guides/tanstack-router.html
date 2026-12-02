@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TanStack Router 実践ガイド</title>
+  <meta name="description" content="型安全な React のルーター TanStack Router を、ファイル名とルートの対応の模型・型付きの Link と params・検索パラメーターの検証・loader と先読みまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- ファイル名 → URL パスの対応と URL の照合（TanStack Router のファイル規約を簡略化した模型） ----
+    function fileRoutes(code) {
+      const lines = code.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+      const files = lines.filter((l) => !l.startsWith("GET "));
+      const urls = lines.filter((l) => l.startsWith("GET ")).map((l) => l.slice(4).trim());
+      const out = [];
+      const routes = [];
+      for (const f of files) {
+        const p = f.replace(/^src\/routes\//, "").replace(/\.(tsx|ts|jsx|js)$/, "");
+        if (p === "__root") { out.push(`${f.padEnd(34)} → ルート（全ページの外枠）`); continue; }
+        if (p.split("/").some((s) => s.startsWith("-"))) { out.push(`${f.padEnd(34)} → 無視（- で始まる名前はルートにしない）`); continue; }
+        const segs = p.split("/").flatMap((s) => s.split(".")).filter((s) => s !== "route");
+        const url = [];
+        const notes = [];
+        for (const s of segs) {
+          if (/^\(.+\)$/.test(s)) { notes.push(`${s} はグループ（URL に出ない）`); continue; }
+          if (s.startsWith("_")) { notes.push(`${s} はパスなしレイアウト`); continue; }
+          if (s === "index") { notes.push("index"); continue; }
+          const seg = s.endsWith("_") ? s.slice(0, -1) : s;
+          if (s.endsWith("_")) notes.push(`${s} は親のレイアウトから外れる`);
+          url.push(seg);
+        }
+        const isLayoutOnly = segs.length && segs[segs.length - 1].startsWith("_") && !segs[segs.length - 1].endsWith("_");
+        const path = "/" + url.join("/");
+        out.push(`${f.padEnd(34)} → ${isLayoutOnly ? `（レイアウト）${path}` : path}${notes.length ? `   ※ ${notes.join("・")}` : ""}`);
+        if (!isLayoutOnly) routes.push({ f, path, segs: url, index: segs[segs.length - 1] === "index" });
+      }
+      if (urls.length) {
+        out.push("", "--- URL の照合（静的 > 動的 > $ の順に優先）---");
+        for (const u of urls) {
+          const parts = u.replace(/\?.*$/, "").split("/").filter(Boolean);
+          const cands = routes.map((r) => {
+            const params = {};
+            let score = 0;
+            if (r.segs.length && r.segs[r.segs.length - 1] === "$") {
+              const head = r.segs.slice(0, -1);
+              if (parts.length < head.length) return null;
+              for (let i = 0; i < head.length; i++) { if (head[i].startsWith("$")) { params[head[i].slice(1)] = parts[i]; score += 2; } else if (head[i] === parts[i]) score += 3; else return null; }
+              params._splat = parts.slice(head.length).join("/");
+              return { r, params, score: score + 1 };
+            }
+            if (r.segs.length !== parts.length) return null;
+            for (let i = 0; i < parts.length; i++) { const s = r.segs[i]; if (s.startsWith("$")) { params[s.slice(1)] = decodeURIComponent(parts[i]); score += 2; } else if (s === parts[i]) score += 3; else return null; }
+            return { r, params, score: score + 1 };
+          }).filter(Boolean).sort((a, b) => b.score - a.score);
+          const q = u.includes("?") ? Object.fromEntries(new URLSearchParams(u.split("?")[1])) : null;
+          const chain = cands.filter((c) => c.r.path === (cands[0] || {}).r?.path && c.score === cands[0].score).sort((a, b) => a.r.index - b.r.index).map((c) => c.r.f.replace(/^src\/routes\//, "") + (c.r.index ? "" : cands.some((d) => d.r.index && d.r.path === c.r.path) ? "（レイアウト）" : ""));
+          out.push(cands.length ? `GET ${u.padEnd(24)} → ${chain.join(" > ")}  params ${JSON.stringify(cands[0].params)}${q ? `  search ${JSON.stringify(q)}` : ""}` : `GET ${u.padEnd(24)} → 一致なし（notFoundComponent）`);
+        }
+      }
+      return out.join("\n") + "\n\n（TanStack Router のファイル名の規約を簡略化したページ内の模型）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "TanStack Router 実践ガイド",
+        badge: "TanStack Router v1",
+        storageKey: "tg_tanstack-router_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#10b981",
+        sidebarNote: "型安全な React のルーター TanStack Router を、ファイルベースのルーティング・型付きの Link とパラメーター・検索パラメーターの検証・loader まで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="13" fill="#064e3b" stroke="#34d399" stroke-width="1.6"/>
+          <path d="M9 20h6l3-8h5" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="23" cy="12" r="2" fill="#34d399"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・特徴",
+          titleHtml: "TanStack Router とは — 型安全なルーター",
+          leadHtml: "TanStack Router は TanStack Query などと同じ作者陣による React 向けのルーターです。最大の特徴は<strong>完全な型安全</strong>で、存在しないパスへの <code>&lt;Link&gt;</code> やパラメーターの付け忘れが<strong>コンパイル時のエラー</strong>になります。URL の<strong>検索パラメーター（?page=2 など）を検証付きの状態</strong>として扱え、ページごとのデータ読み込み（loader）とキャッシュも組み込まれています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "React のルーターの比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "React Router", "TanStack Router", "Next.js App Router"],
+              rows: [
+                ["<strong>型安全</strong>", "型生成（typegen）で対応", "パス・params・search まで推論", "型付きルート（設定で有効化）"],
+                ["<strong>検索パラメーター</strong>", "URLSearchParams を自前で", "スキーマで検証・型付き・JSON も可", "文字列として受け取る"],
+                ["<strong>データ読み込み</strong>", "loader", "loader + 組み込みのキャッシュ", "サーバーコンポーネント"],
+                ["<strong>ルート定義</strong>", "設定 / ファイル", "ファイル（推奨）/ コード", "ファイル"],
+                ["<strong>前提</strong>", "SPA もフルスタックも", "SPA（フルスタックは TanStack Start）", "Next.js"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "TanStack Router の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "files", title: "ファイルベース", sub: "src/routes", detailTitle: "ファイルを置くとルートに", badge: "ルートツリーを自動生成", descHtml: "Vite プラグインがファイルを見て <code>routeTree.gen.ts</code> を生成し、型もそこから作られます。", lang: "tsx", code: `// src/routes/posts.$postId.tsx\nexport const Route = createFileRoute('/posts/$postId')({\n  component: PostPage,\n});` },
+                { id: "link", title: "型付きの Link", sub: "to と params", detailTitle: "間違えるとコンパイルエラー", badge: "補完が効く", descHtml: "<code>to</code> には存在するパスだけが書け、必要な params が無いとエラーになります。", lang: "tsx", code: `<Link to="/posts/$postId" params={{ postId: '42' }}>記事</Link>` },
+                { id: "search", title: "検索パラメーター", sub: "validateSearch", detailTitle: "URL を型付きの状態に", badge: "スキーマで検証", descHtml: "<code>?page=2&amp;sort=new</code> を検証して型付きで受け取り、更新もできます。", lang: "tsx", code: `validateSearch: z.object({ page: z.number().catch(1) }),\n// コンポーネント内\nconst { page } = Route.useSearch();` },
+                { id: "loader", title: "loader", sub: "データ読み込み", detailTitle: "表示前に取得", badge: "キャッシュ付き", descHtml: "ページの表示前（リンクにホバーした時の先読みも可）にデータを取得します。", lang: "tsx", code: `loader: ({ params }) => fetchPost(params.postId),\n// コンポーネント内\nconst post = Route.useLoaderData();` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "create", label: "新規作成", cmd: "npx create-tsrouter-app@latest my-app" },
+                { id: "npm", label: "既存の Vite に", cmd: "npm install @tanstack/react-router && npm install -D @tanstack/router-plugin" },
+                { id: "devtools", label: "DevTools", cmd: "npm install @tanstack/react-router-devtools" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "セットアップ",
+          titleHtml: "Vite プラグインとルーターの作成",
+          leadHtml: "Vite の設定にプラグインを足すと、<code>src/routes</code> のファイルから <code>src/routeTree.gen.ts</code> が自動生成されます。ルーターを作り、<code>Register</code> で型を登録すると、アプリ全体で型安全になります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "最小のセットアップ",
+              tag: { text: "例", kind: "" },
+              leftTitle: "設定",
+              rightTitle: "エントリー",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "setup", label: "vite.config と main", summary: "plugin → router → Provider",
+                  left: [
+                    { t: "// vite.config.ts", d: "" },
+                    { t: "import { tanstackRouter } from '@tanstack/router-plugin/vite';", d: "add" },
+                    { t: "import react from '@vitejs/plugin-react';", d: "" },
+                    { t: "", d: "" },
+                    { t: "export default defineConfig({", d: "" },
+                    { t: "  plugins: [", d: "" },
+                    { t: "    tanstackRouter({ target: 'react', autoCodeSplitting: true }),   // react() より前", d: "add" },
+                    { t: "    react(),", d: "" },
+                    { t: "  ],", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "// src/main.tsx", d: "" },
+                    { t: "import { RouterProvider, createRouter } from '@tanstack/react-router';", d: "add" },
+                    { t: "import { routeTree } from './routeTree.gen';   // 自動生成", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const router = createRouter({ routeTree });", d: "add" },
+                    { t: "", d: "" },
+                    { t: "declare module '@tanstack/react-router' {", d: "add" },
+                    { t: "  interface Register { router: typeof router }   // 型を登録", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "", d: "" },
+                    { t: "createRoot(root).render(<RouterProvider router={router} />);", d: "add" }
+                  ]
+                },
+                {
+                  id: "root", label: "__root.tsx", summary: "全体の外枠",
+                  left: [
+                    { t: "// src/routes/__root.tsx", d: "" },
+                    { t: "import { createRootRoute, Link, Outlet } from '@tanstack/react-router';", d: "" },
+                    { t: "", d: "" },
+                    { t: "export const Route = createRootRoute({", d: "add" },
+                    { t: "  component: () => (", d: "" },
+                    { t: "    <>", d: "" },
+                    { t: "      <nav><Link to=\"/\">ホーム</Link> <Link to=\"/posts\">記事</Link></nav>", d: "" },
+                    { t: "      <Outlet />   {/* 子ルートがここに入る */}", d: "add" },
+                    { t: "    </>", d: "" },
+                    { t: "  ),", d: "" },
+                    { t: "  notFoundComponent: () => <p>ページが見つかりません</p>,", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "全ページ共通のレイアウトを書く", d: "" },
+                    { t: "Link はアクティブ時に data-status=\"active\" などが付く", d: "" },
+                    { t: "（activeProps でクラスを変えられる）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ファイルの規約",
+          titleHtml: "ファイル名とルートの対応",
+          leadHtml: "<code>$</code> で動的なパラメーター、<code>.</code> でフォルダの代わりの区切り、<code>_</code> で始まる名前は URL に出ないレイアウト、<code>(名前)</code> はグループ、<code>-</code> で始まる名前は無視されます。ファイルや URL を書き換えて試しましょう（GET の行は照合する URL）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/routes",
+              lang: "bash",
+              runLabel: "▶ ルートを計算",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "blog",
+                  label: "ブログ",
+                  code: `src/routes/__root.tsx
+    src/routes/index.tsx
+    src/routes/about.tsx
+    src/routes/posts.tsx
+    src/routes/posts.index.tsx
+    src/routes/posts.$postId.tsx
+    src/routes/posts.new.tsx
+    src/routes/posts/-components/PostCard.tsx
+    src/routes/files.$.tsx
+    GET /
+    GET /posts
+    GET /posts/new
+    GET /posts/42?tab=comments
+    GET /files/docs/2026/report.pdf
+    GET /unknown/page`
+                },
+                {
+                  id: "layout",
+                  label: "レイアウトとグループ",
+                  code: `src/routes/_auth.tsx
+    src/routes/_auth/dashboard.tsx
+    src/routes/_auth/settings.tsx
+    src/routes/(marketing)/pricing.tsx
+    src/routes/posts.$postId.tsx
+    src/routes/posts_.$postId.edit.tsx
+    GET /dashboard
+    GET /pricing
+    GET /posts/7/edit`
+                }
+              ],
+              run: (code) => fileRoutes(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "ファイル名の規約",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["書き方", "意味", "例"],
+              rows: [
+                ["<code>__root.tsx</code>", "ルート（全体の外枠）", "-"],
+                ["<code>index.tsx</code>", "そのフォルダのパスそのもの", "<code>posts.index.tsx</code> → <code>/posts/</code>"],
+                ["<code>$name</code>", "動的なパラメーター", "<code>posts.$postId.tsx</code> → <code>/posts/42</code>"],
+                ["<code>$</code>", "残りすべて（splat）", "<code>files.$.tsx</code> → <code>/files/a/b/c</code>"],
+                ["<code>.</code>", "フォルダの代わりの区切り（フラット）", "<code>posts.new.tsx</code> = <code>posts/new.tsx</code>"],
+                ["<code>_name</code>", "パスなしレイアウト（URL に出ない）", "<code>_auth/dashboard.tsx</code> → <code>/dashboard</code>"],
+                ["<code>name_</code>", "親のレイアウトの外に出す", "<code>posts_.$postId.edit.tsx</code>"],
+                ["<code>(name)</code> / <code>-name</code>", "グループ / ルートにしないファイル", "-"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "params と search",
+          titleHtml: "型付きのパラメーターと検索パラメーター",
+          leadHtml: "パスのパラメーターは <code>Route.useParams()</code>、検索パラメーターは <code>Route.useSearch()</code> で型付きで受け取ります。検索パラメーターは <code>validateSearch</code> で検証し、<code>navigate</code> や <code>Link</code> の <code>search</code> で前の値をもとに更新できます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "URL を状態として扱う",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "一般的なルーター",
+              rightTitle: "TanStack Router",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "search", label: "一覧のページング", summary: "validateSearch",
+                  left: [
+                    { t: "const [params, setParams] = useSearchParams();", d: "del" },
+                    { t: "const page = Number(params.get('page') ?? 1);   // NaN の可能性", d: "del" },
+                    { t: "const sort = params.get('sort') ?? 'new';        // 何でも入る", d: "del" },
+                    { t: "setParams({ page: String(page + 1), sort });", d: "del" }
+                  ],
+                  right: [
+                    { t: "export const Route = createFileRoute('/products')({", d: "" },
+                    { t: "  validateSearch: z.object({", d: "add" },
+                    { t: "    page: z.number().int().min(1).catch(1),", d: "add" },
+                    { t: "    sort: z.enum(['new', 'price']).catch('new'),", d: "add" },
+                    { t: "  }),", d: "add" },
+                    { t: "  component: Products,", d: "" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "function Products() {", d: "" },
+                    { t: "  const { page, sort } = Route.useSearch();   // number と 'new' | 'price'", d: "add" },
+                    { t: "  return <Link to=\".\" search={(prev) => ({ ...prev, page: prev.page + 1 })}>次へ</Link>;", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "params", label: "パスのパラメーター", summary: "useParams",
+                  left: [
+                    { t: "const { postId } = useParams();   // string | undefined", d: "del" },
+                    { t: "<Link to={`/post/${id}`}>   // タイプミスに気付けない", d: "del" }
+                  ],
+                  right: [
+                    { t: "const { postId } = Route.useParams();   // string（必ずある）", d: "add" },
+                    { t: "<Link to=\"/posts/$postId\" params={{ postId: id }}>   // 存在しないパスはエラー", d: "add" }
+                  ]
+                },
+                {
+                  id: "navigate", label: "コードで移動", summary: "useNavigate",
+                  left: [
+                    { t: "navigate(`/posts/${id}?tab=comments`);", d: "del" }
+                  ],
+                  right: [
+                    { t: "const navigate = useNavigate();", d: "" },
+                    { t: "navigate({", d: "add" },
+                    { t: "  to: '/posts/$postId',", d: "add" },
+                    { t: "  params: { postId: id },", d: "add" },
+                    { t: "  search: { tab: 'comments' },", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "loader とデータ",
+          titleHtml: "loader・先読み・TanStack Query との連携",
+          leadHtml: "<code>loader</code> はページを表示する前に実行され、結果は <code>Route.useLoaderData()</code> で受け取ります。読み込みの結果はキャッシュされ、<code>Link</code> にホバーした時に先読み（preload）もできます。大きなアプリでは TanStack Query と組み合わせて、キャッシュを Query に任せる構成もよく使われます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "データの読み込み",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "loader", label: "loader", summary: "表示前に取得",
+                  left: [
+                    { t: "export const Route = createFileRoute('/posts/$postId')({", d: "" },
+                    { t: "  loader: async ({ params }) => {", d: "add" },
+                    { t: "    const res = await fetch(`/api/posts/${params.postId}`);", d: "add" },
+                    { t: "    if (res.status === 404) throw notFound();", d: "add" },
+                    { t: "    return res.json() as Promise<Post>;", d: "add" },
+                    { t: "  },", d: "add" },
+                    { t: "  pendingComponent: () => <p>読み込み中…</p>,", d: "add" },
+                    { t: "  errorComponent: ({ error }) => <p>{error.message}</p>,", d: "add" },
+                    { t: "  component: () => <h1>{Route.useLoaderData().title}</h1>,", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "useEffect での取得と違い、表示前に始まる（ウォーターフォールを避ける）", d: "" },
+                    { t: "notFound() で notFoundComponent を表示", d: "" },
+                    { t: "読み込み中・エラーの表示もルートごとに指定", d: "" }
+                  ]
+                },
+                {
+                  id: "preload", label: "先読み", summary: "defaultPreload",
+                  left: [
+                    { t: "const router = createRouter({", d: "" },
+                    { t: "  routeTree,", d: "" },
+                    { t: "  defaultPreload: 'intent',   // ホバー / フォーカスで loader を先に実行", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "クリックした時にはデータが揃っていることが多い", d: "" },
+                    { t: "Link ごとに preload=\"intent\" とも書ける", d: "" }
+                  ]
+                },
+                {
+                  id: "query", label: "TanStack Query と", summary: "ensureQueryData",
+                  left: [
+                    { t: "const postQuery = (id: string) => queryOptions({", d: "add" },
+                    { t: "  queryKey: ['post', id],", d: "add" },
+                    { t: "  queryFn: () => fetchPost(id),", d: "add" },
+                    { t: "});", d: "add" },
+                    { t: "", d: "" },
+                    { t: "export const Route = createFileRoute('/posts/$postId')({", d: "" },
+                    { t: "  loader: ({ context, params }) =>", d: "" },
+                    { t: "    context.queryClient.ensureQueryData(postQuery(params.postId)),", d: "add" },
+                    { t: "  component: () => {", d: "" },
+                    { t: "    const { postId } = Route.useParams();", d: "" },
+                    { t: "    const { data } = useSuspenseQuery(postQuery(postId));", d: "add" },
+                    { t: "    return <h1>{data.title}</h1>;", d: "" },
+                    { t: "  },", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "queryClient はルーターの context で渡す", d: "" },
+                    { t: "（createRootRouteWithContext と createRouter({ context })）", d: "" },
+                    { t: "loader で先に取得し、コンポーネントは Query のキャッシュを読む", d: "" },
+                    { t: "更新後の再取得などは Query の仕組みに任せる", d: "" }
+                  ]
+                },
+                {
+                  id: "auth", label: "認証ガード", summary: "beforeLoad",
+                  left: [
+                    { t: "// src/routes/_auth.tsx", d: "" },
+                    { t: "export const Route = createFileRoute('/_auth')({", d: "" },
+                    { t: "  beforeLoad: ({ context, location }) => {", d: "add" },
+                    { t: "    if (!context.auth.isLoggedIn) {", d: "add" },
+                    { t: "      throw redirect({ to: '/login', search: { redirect: location.href } });", d: "add" },
+                    { t: "    }", d: "add" },
+                    { t: "  },", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "_auth/ 以下の全ページに効く", d: "" },
+                    { t: "beforeLoad は子の loader より先に実行", d: "" },
+                    { t: "ログイン後に元のページへ戻すため redirect を search に", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; TanStack Router 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "TanStack Router 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>&lt;Link to=\"/post/$id\"&gt;</code> のように存在しないパスを書くと？",
+                  options: ["実行時に 404", "TypeScript のコンパイル時にエラー", "自動で修正される", "何も起きない"],
+                  ans: 1,
+                  exp: "ルートツリーから型が作られるので、存在しないパスや足りない params はエラーになります。"
+                },
+                {
+                  q: "Q2. <code>posts.$postId.tsx</code> が対応する URL は？",
+                  options: ["/posts.$postId", "/posts/:postId（例 /posts/42）", "/postId", "/posts?postId="],
+                  ans: 1,
+                  exp: ". はフォルダの区切り、$ は動的なパラメーターです。"
+                },
+                {
+                  q: "Q3. <code>_auth/dashboard.tsx</code> の URL は？",
+                  options: ["/_auth/dashboard", "/auth/dashboard", "/dashboard", "ルートにならない"],
+                  ans: 2,
+                  exp: "_ で始まる名前は URL に出ないレイアウトです（認証ガードなどに使う）。"
+                },
+                {
+                  q: "Q4. 検索パラメーター <code>?page=2</code> を数値として検証して受け取るには？",
+                  options: ["useSearchParams + Number()", "validateSearch でスキーマを指定し Route.useSearch()", "loader で parseInt", "URL を自分で分解"],
+                  ans: 1,
+                  exp: "validateSearch の結果が型付きで useSearch から得られます。"
+                },
+                {
+                  q: "Q5. リンクにホバーした時にデータを先読みする設定は？",
+                  options: ["defaultPreload: 'intent'", "prefetch: true", "eager: true", "preload: 'always'"],
+                  ans: 0,
+                  exp: "createRouter({ defaultPreload: 'intent' }) で、ホバーやフォーカス時に loader を実行します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "TanStack Router 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["新規作成", "-", "npx create-tsrouter-app@latest my-app"],
+                ["Vite プラグイン", "-", "tanstackRouter({ target: 'react', autoCodeSplitting: true })"],
+                ["ルーター", "-", "const router = createRouter({ routeTree })"],
+                ["型の登録", "-", "declare module '@tanstack/react-router' { interface Register { router: typeof router } }"],
+                ["ルートを定義", "-", "export const Route = createFileRoute('/posts/$postId')({ component })"],
+                ["リンク", "-", "<Link to=\"/posts/$postId\" params={{ postId }}>"],
+                ["パラメーター", "-", "const { postId } = Route.useParams()"],
+                ["検索の検証", "-", "validateSearch: z.object({ page: z.number().catch(1) })"],
+                ["検索を読む", "-", "const { page } = Route.useSearch()"],
+                ["検索を更新", "-", "<Link to=\".\" search={(prev) => ({ ...prev, page: 2 })}>"],
+                ["コードで移動", "-", "navigate({ to: '/posts/$postId', params: { postId } })"],
+                ["データ読み込み", "-", "loader: ({ params }) => fetchPost(params.postId)"],
+                ["データを読む", "-", "Route.useLoaderData()"],
+                ["ガード", "-", "beforeLoad: () => { throw redirect({ to: '/login' }) }"],
+                ["先読み", "-", "createRouter({ routeTree, defaultPreload: 'intent' })"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
