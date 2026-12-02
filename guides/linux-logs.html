@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ログを読む — journalctl・/var/log・logrotate</title>
+  <meta name="description" content="journal と /var/log の関係、journalctl の絞り込み（ビルダー付き）、logrotate の動き（シミュレーター付き）、アプリのログの出し方" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+    // ---- logrotate の動きを日ごとに再現（logrotate 3.21 と結果を突き合わせ済み） ----
+    const simulateLogrotate = ({ days, rotate, compress, delaycompress, notifempty, emptyDay }) => {
+      let files = new Map([["app.log", 1]]); // 名前 → 中身の「何日目のログか」（0 = 空）
+      const log = [];
+      for (let d = 1; d <= days; d++) {
+        files.set("app.log", d === emptyDay ? 0 : d);
+        if (notifempty && files.get("app.log") === 0) { log.push(`${d} 日目: app.log が空なので回さない（notifempty）`); continue; }
+        const name = (i) => [...files.keys()].find(k => k === `app.log.${i}` || k === `app.log.${i}.gz`);
+        const next = new Map();
+        for (const [k, v] of files) {
+          const m = k.match(/^app\.log\.(\d+)(\.gz)?$/);
+          if (!m) continue;
+          const i = Number(m[1]);
+          if (i >= rotate) continue; // 一番古いものは消える
+          next.set(`app.log.${i + 1}${m[2] || ""}`, v);
+        }
+        next.set("app.log.1", files.get("app.log"));
+        if (compress) {
+          const target = delaycompress ? "app.log.2" : "app.log.1";
+          if (next.has(target)) { next.set(target + ".gz", next.get(target)); next.delete(target); }
+        }
+        next.set("app.log", 0);
+        files = next;
+        log.push(`${d} 日目: 回した → ${[...files.keys()].filter(k => k !== "app.log").sort((a, b) => Number(a.split(".")[2]) - Number(b.split(".")[2])).join(", ")}`);
+      }
+      return { files, log };
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ログを読む — journalctl・/var/log・logrotate",
+        badge: "Linux · Logs",
+        storageKey: "tg_linux_logs_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "logrotate のシミュレーターは logrotate 3.21 で同じ設定を実際に回した結果と突き合わせ済みです。ターミナルの出力は Ubuntu 24.04 での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgl)"/>
+          <path d="M9 7h14v18H9z" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M12 12h8M12 16h8M12 20h5" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ログはどこにある",
+          titleHtml: "ログはどこにある — journal と /var/log",
+          leadHtml: "今の多くのディストリでは、カーネルとサービスのログはまず <strong>systemd-journald</strong> が集めてバイナリ形式の <strong>journal</strong> に保存し、<code>journalctl</code> で読みます。Ubuntu などでは <strong>rsyslog</strong> が同じ内容をテキストの <code>/var/log/syslog</code> にも書きます。アプリが自分で書くログ（nginx など）は <code>/var/log/アプリ名/</code> にあります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "/var/log の主なファイル（Ubuntu）",
+              tag: { text: "場所", kind: "" },
+              highlightCol: 0,
+              headers: ["ファイル", "中身", "journalctl なら"],
+              rows: [
+                ["<code>/var/log/syslog</code>", "システム全体のメッセージ（rsyslog）", "<code>journalctl</code>"],
+                ["<code>/var/log/auth.log</code>", "ログイン・sudo・SSH の認証", "<code>journalctl -u ssh</code> / <code>_COMM=sudo</code>"],
+                ["<code>/var/log/kern.log</code>", "カーネルのメッセージ", "<code>journalctl -k</code>"],
+                ["<code>/var/log/dpkg.log</code> / <code>apt/history.log</code>", "パッケージの導入・削除の履歴", "—"],
+                ["<code>/var/log/nginx/</code> など", "アプリ自身が書くログ", "（アプリの設定次第）"],
+                ["<code>/var/log/journal/</code>", "journal 本体（永続化されている場合）", "—"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "ログの流れ",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "stdout", title: "サービスの標準出力", sub: "systemd 配下",
+                  detailTitle: "print するだけで journal に入る", badge: "おすすめ",
+                  descHtml: "systemd で動かすサービスは、標準出力・標準エラーに書くだけで journal に集まります。ファイルの置き場所やローテーションを考えなくて済みます。",
+                  lang: "bash",
+                  code: `journalctl -u myapp -f`
+                },
+                {
+                  id: "logger", title: "logger コマンド", sub: "シェルから書く",
+                  detailTitle: "スクリプトからログを残す", badge: "logger",
+                  descHtml: "<code>logger -t backup \"done\"</code> で journal（と syslog）に 1 行書けます。cron のスクリプトに便利です。",
+                  lang: "bash",
+                  code: `logger -t backup "バックアップ完了"\njournalctl -t backup -n 1`
+                },
+                {
+                  id: "file", title: "アプリのファイル", sub: "/var/log/アプリ",
+                  detailTitle: "アプリが直接書く", badge: "logrotate で管理",
+                  descHtml: "nginx・PostgreSQL などは自分でファイルに書きます。放っておくと増え続けるので <strong>logrotate</strong> が定期的に回して古い物を消します。",
+                  lang: "bash",
+                  code: `ls /var/log/nginx/\n# access.log  access.log.1  access.log.2.gz  error.log`
+                },
+                {
+                  id: "kernel", title: "カーネル", sub: "dmesg / journalctl -k",
+                  detailTitle: "ハードウェア・ドライバ・OOM", badge: "-k",
+                  descHtml: "ディスクのエラーや OOM killer の記録はカーネルのログに出ます。",
+                  lang: "bash",
+                  code: `journalctl -k -p warning -b`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "journalctl を使う",
+          titleHtml: "統合ターミナルで <code>journalctl</code>",
+          leadHtml: "journal は全部のログが 1 か所に入っているので、<strong>絞り込み</strong> が使い方の中心です。一般ユーザーは自分の分しか見られないことがあるので、<code>sudo</code> を付けるか <code>adm</code> / <code>systemd-journal</code> グループに入ります。※ 出力はシミュレーション（サンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "devbox",
+              runtimeLabel: "サンプル出力 · systemd 255",
+              initialFiles: {},
+              welcomeCommand: "journalctl -u nginx -n 3 --no-pager",
+              welcomeButtonLabel: "▶ journalctl -u nginx",
+              commands: [
+                { cmd: "journalctl -u nginx -n 3 --no-pager", step: "STEP 1", stepLabel: "-u", desc: "サービスを指定して最新 3 行", output: lines("Dec 02 09:00:03 devbox systemd[1]: Starting nginx.service - A high performance web server and a reverse proxy server...\nDec 02 09:00:03 devbox systemd[1]: Started nginx.service - A high performance web server and a reverse proxy server.\nDec 02 11:40:12 devbox systemd[1]: Reloading nginx.service - A high performance web server and a reverse proxy server...") },
+                { cmd: "journalctl -p err -b --no-pager", step: "STEP 2", stepLabel: "-p err", desc: "今回の起動以降のエラー以上（err・crit・alert・emerg）", output: lines("Dec 02 09:00:04 devbox kernel: ACPI BIOS Error (bug): Could not resolve symbol [\\_SB.PCI0.GPP0], AE_NOT_FOUND\nDec 02 11:12:40 devbox myapp[2101]: Error: connect ECONNREFUSED 127.0.0.1:5432") },
+                { cmd: "journalctl -u myapp --since '10 min ago' --no-pager", step: "STEP 3", stepLabel: "--since", desc: "時間で絞る（'2026-12-02 11:00' や yesterday も使える）", output: lines("Dec 02 11:45:01 devbox myapp[2345]: listening on :3000\nDec 02 11:50:20 devbox myapp[2345]: GET / 200 3ms") },
+                { cmd: "journalctl -u myapp -f", step: "STEP 4", stepLabel: "-f", desc: "新しい行を追いかけて表示（Ctrl + C で終了）", output: lines("Dec 02 11:52:10 devbox myapp[2345]: GET /api/users 200 12ms\n（待機中…）") },
+                { cmd: "logger -t backup 'バックアップ完了' && journalctl -t backup -n 1 --no-pager", desc: "自分でログを書いて、タグで探す", output: lines("Dec 02 11:53:00 devbox backup[5120]: バックアップ完了") },
+                { cmd: "journalctl --list-boots | tail -n 2", desc: "過去の起動の一覧（-b -1 で 1 つ前の起動のログ）", output: lines("IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY\n -1 2f5c0a1e8b7d4e3fa9c8d7e6f5a4b3c2 Tue 2026-12-01 09:00:01 JST Tue 2026-12-01 23:58:44 JST\n  0 9a8b7c6d5e4f40312a1b0c9d8e7f6a5b Wed 2026-12-02 09:00:01 JST Wed 2026-12-02 11:53:00 JST") },
+                { cmd: "journalctl -u myapp -n 1 -o json-pretty --no-pager", desc: "1 行を構造化データで（フィールドで絞り込める理由）", output: lines("{\n        \"_SYSTEMD_UNIT\" : \"myapp.service\",\n        \"_PID\" : \"2345\",\n        \"PRIORITY\" : \"6\",\n        \"_HOSTNAME\" : \"devbox\",\n        \"MESSAGE\" : \"GET /api/users 200 12ms\",\n        …\n}") },
+                { cmd: "journalctl --disk-usage", desc: "journal が使っている容量", output: lines("Archived and active journals take up 1.2G in the file system.") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "絞り込みビルダー",
+          titleHtml: "journalctl の絞り込みを組み立てる",
+          leadHtml: "条件を選ぶとコマンドができあがります。複数の条件は「かつ」で絞り込まれます。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "journalctl ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "unit", label: "対象", options: [{ value: "", label: "全部" }, { value: "-u nginx", label: "nginx サービス" }, { value: "-k", label: "カーネル" }, { value: "-t backup", label: "タグ backup（logger）" }] },
+                { id: "prio", label: "重要度", options: [{ value: "", label: "全部" }, { value: "-p err", label: "err 以上" }, { value: "-p warning", label: "warning 以上" }] },
+                { id: "since", label: "期間", options: [{ value: "", label: "全期間" }, { value: "-b", label: "今回の起動から" }, { value: "-b -1", label: "1 つ前の起動" }, { value: "--since '1 hour ago'", label: "1 時間以内" }, { value: "--since yesterday --until today", label: "昨日" }] }
+              ],
+              flags: [
+                { id: "f", flag: "-f", desc: "新しい行を追いかける", checked: false },
+                { id: "n", flag: "-n 50", desc: "最新 50 行だけ", checked: true },
+                { id: "r", flag: "-r", desc: "新しい順に", checked: false },
+                { id: "np", flag: "--no-pager", desc: "less を使わずそのまま出力（パイプやスクリプト向け）", checked: false },
+                { id: "json", flag: "-o json", desc: "1 行 1 JSON で出力（jq で加工できる）", checked: false }
+              ],
+              build: (st) => {
+                const t = ["journalctl"];
+                for (const k of ["unit", "prio", "since"]) if (st[k]) t.push(...st[k].match(/'[^']*'|\S+/g));
+                if (st.n) t.push("-n", "50");
+                if (st.r) t.push("-r");
+                if (st.f) t.push("-f");
+                if (st.np) t.push("--no-pager");
+                if (st.json) t.push("-o", "json");
+                const desc = [];
+                desc.push(st.unit === "-u nginx" ? "nginx.service の" : st.unit === "-k" ? "カーネルの" : st.unit === "-t backup" ? "backup というタグの" : "すべての");
+                desc.push(st.prio === "-p err" ? "エラー以上の" : st.prio === "-p warning" ? "警告以上の" : "");
+                desc.push(st.since === "-b" ? "今回の起動以降の" : st.since === "-b -1" ? "1 つ前の起動中の" : st.since.includes("hour") ? "直近 1 時間の" : st.since.includes("yesterday") ? "昨日の" : "");
+                const extra = [];
+                if (st.f && st.since === "-b -1") extra.push("⚠ 過去の起動のログは増えないので -f の意味がありません");
+                if (st.json) extra.push("例: <code>" + escH(t.join(" ")) + " | jq -r .MESSAGE</code>");
+                return {
+                  tokens: t,
+                  plain: t.join(" "),
+                  previewHtml: `<strong>${escH(desc.join("") + "ログ")}${st.n ? "（最新 50 行）" : ""}${st.f ? "を表示し、その後も追いかける" : "を表示"}</strong>${extra.length ? "<br>" + extra.join("<br>") : ""}`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "重要度（-p）",
+              tag: { text: "一覧", kind: "" },
+              headers: ["数字", "名前", "例"],
+              rows: [
+                ["0〜2", "emerg / alert / crit", "システムが使えない・すぐ対応"],
+                ["3", "err", "処理の失敗"],
+                ["4", "warning", "注意"],
+                ["5〜6", "notice / info", "通常の記録"],
+                ["7", "debug", "デバッグ用"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "logrotate",
+          titleHtml: "logrotate — ログファイルを回して古い物を消す",
+          leadHtml: "logrotate は（Ubuntu では systemd の <code>logrotate.timer</code> で毎日）<code>/etc/logrotate.d/</code> の設定に従って、<code>app.log</code> → <code>app.log.1</code> → <code>app.log.2.gz</code>… と名前をずらし、決まった数より古い物を消します。下のシミュレーターは、設定を変えると何日後にどのファイルが残るかを計算します（logrotate 3.21 で実際に回した結果と一致することを確認済み）。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "logrotate シミュレーター",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "days", label: "回した日数", options: [{ value: "5", label: "5 日" }, { value: "2", label: "2 日" }, { value: "8", label: "8 日" }] },
+                { id: "rotate", label: "rotate（残す数）", options: [{ value: "3", label: "3" }, { value: "1", label: "1" }, { value: "7", label: "7" }] }
+              ],
+              flags: [
+                { id: "compress", flag: "compress", desc: "回した物を gzip で圧縮", checked: true },
+                { id: "delaycompress", flag: "delaycompress", desc: "直近の .1 だけは圧縮しない（まだ書き込み中のプロセスがあっても安全）", checked: true },
+                { id: "notifempty", flag: "notifempty", desc: "空なら回さない", checked: true },
+                { id: "empty", flag: "（3 日目はログが空だった）", desc: "notifempty の効果を見る", checked: false }
+              ],
+              build: (st) => {
+                const days = Number(st.days), rotate = Number(st.rotate);
+                const { files, log } = simulateLogrotate({ days, rotate, compress: !!st.compress, delaycompress: !!st.delaycompress, notifempty: !!st.notifempty, emptyDay: st.empty ? 3 : 0 });
+                const conf = ["/var/log/myapp/app.log {", "    daily", `    rotate ${rotate}`, ...(st.compress ? ["    compress"] : []), ...(st.delaycompress ? ["    delaycompress"] : []), "    missingok", ...(st.notifempty ? ["    notifempty"] : []), "    create 0640 app adm", "}"].join("\n");
+                const listing = [...files.keys()].sort((a, b) => (Number(a.split(".")[2]) || 0) - (Number(b.split(".")[2]) || 0)).map(k => `${k.padEnd(16)} ${files.get(k) ? files.get(k) + " 日目のログ" : "（空）"}`).join("\n");
+                return {
+                  tokens: ["/etc/logrotate.d/myapp"],
+                  plain: conf,
+                  previewHtml: `<div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;"><pre style="margin:0; font-family:var(--mono); font-size:0.76rem;">${escH(conf)}</pre><pre style="margin:0; font-family:var(--mono); font-size:0.76rem;">${days} 日後の /var/log/myapp/\n${escH(listing)}</pre></div><pre style="margin:8px 0 0; font-family:var(--mono); font-size:0.74rem; color:var(--text-muted); white-space:pre-wrap;">${escH(log.join("\n"))}</pre>`
+                };
+              }
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "debug", label: "-d で試す", code: "# 何をするかだけ表示（実際には回さない）\nsudo logrotate -d /etc/logrotate.d/myapp" },
+                { id: "force", label: "-f で今すぐ", code: "sudo logrotate -f /etc/logrotate.d/myapp\nls /var/log/myapp/" },
+                { id: "timer", label: "いつ動く", code: "systemctl list-timers logrotate.timer --no-pager" },
+                { id: "vacuum", label: "journal を減らす", code: "sudo journalctl --vacuum-size=500M\n# 恒久的には /etc/systemd/journald.conf の SystemMaxUse=500M" }
+              ],
+              run: sampleRun([
+                ["-d", "warning: logrotate in debug mode does nothing except printing debug messages!  Consider using verbose mode (-v) instead if this is not what you want.\n\nreading config file /etc/logrotate.d/myapp\nReading state from file: /var/lib/logrotate/status\n…\nHandling 1 logs\n\nrotating pattern: /var/log/myapp/app.log  after 1 days (3 rotations)\nempty log files are not rotated, old logs are removed\nconsidering log /var/log/myapp/app.log\n  Now: 2026-12-02 12:02\n  Last rotated at 2026-12-02 00:00\n  log does not need rotating (log has already been rotated)\n\n→ 今日はもう回したので何もしない、と分かります。強制するなら -f。"],
+                ["-f", "app.log  app.log.1  app.log.2.gz  app.log.3.gz"],
+                ["list-timers", "NEXT                        LEFT LAST                        PASSED UNIT            ACTIVATES\nThu 2026-12-03 00:00:00 JST  12h Wed 2026-12-02 00:00:04 JST 11h ago logrotate.timer logrotate.service\n\n1 timers listed."],
+                ["vacuum", "Vacuuming done, freed 712.0M of archived journals from /var/log/journal/…"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "アプリのログの出し方",
+          titleHtml: "自分のアプリのログ — ファイルに書くか、標準出力か",
+          leadHtml: "systemd やコンテナで動かすなら、<strong>ログは標準出力に書き、集めるのは外に任せる</strong> のが今の定番です（The Twelve-Factor App の考え方）。ファイルに書くなら、logrotate の後にファイルを開き直す仕組みが要ります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "ファイルに書く vs 標準出力",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "自分でファイルに書く",
+              rightTitle: "標準出力に書く",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "write", label: "書き方",
+                  summary: "標準出力なら場所・回転・権限をアプリが気にしなくてよい",
+                  left: [
+                    { t: "# アプリが /var/log/myapp/app.log を開いて書く", d: "del" },
+                    { t: "# logrotate の設定・権限・ディスク容量を自分で管理", d: "del" },
+                    { t: "# 回した後に開き直す: postrotate で kill -HUP", d: "del" }
+                  ],
+                  right: [
+                    { t: "# console.log / print するだけ", d: "add" },
+                    { t: "journalctl -u myapp -f        # systemd の場合", d: "add" },
+                    { t: "docker logs -f myapp          # コンテナの場合", d: "add" }
+                  ]
+                },
+                {
+                  id: "reopen", label: "回した後",
+                  summary: "ファイルを開いたままのプロセスは古いファイル（.1）に書き続ける",
+                  left: [
+                    { t: "/var/log/myapp/app.log {", d: "" },
+                    { t: "    daily", d: "" },
+                    { t: "    rotate 7", d: "" },
+                    { t: "}", d: "" },
+                    { t: "# → アプリは app.log.1 に書き続け、新しい app.log は空のまま", d: "del" }
+                  ],
+                  right: [
+                    { t: "/var/log/myapp/app.log {", d: "" },
+                    { t: "    daily", d: "" },
+                    { t: "    rotate 7", d: "" },
+                    { t: "    postrotate", d: "add" },
+                    { t: "        systemctl kill -s HUP myapp.service", d: "add" },
+                    { t: "    endscript", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "# 開き直せないアプリなら copytruncate（コピーして元を空にする）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ログ チートシート",
+          leadHtml: "ログの場所と読み方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ログ クイズ",
+              questions: [
+                {
+                  q: "Q1. nginx サービスのログを追いかけて表示するのは？",
+                  options: ["<code>journalctl -u nginx -f</code>", "<code>journalctl -k</code>", "<code>dmesg -f nginx</code>", "<code>systemctl log nginx</code>"],
+                  ans: 0,
+                  exp: "<code>-u</code> でユニットを指定し、<code>-f</code> で追いかけます。"
+                },
+                {
+                  q: "Q2. 前回の起動中（クラッシュする前）のログを見たい。",
+                  options: ["<code>journalctl -b</code>", "<code>journalctl -b -1</code>", "<code>journalctl -r</code>", "見られない"],
+                  ans: 1,
+                  exp: "<code>-b</code> が今回、<code>-b -1</code> が 1 つ前の起動です（journal が永続化されている場合）。"
+                },
+                {
+                  q: "Q3. <code>rotate 3</code> + <code>compress</code> + <code>delaycompress</code> で毎日回した 5 日後、残る過去のログは？",
+                  options: ["app.log.1 〜 app.log.5.gz", "app.log.1、app.log.2.gz、app.log.3.gz", "app.log.1.gz だけ", "何も残らない"],
+                  ans: 1,
+                  exp: "3 世代を残し、直近の .1 だけ圧縮しません。"
+                },
+                {
+                  q: "Q4. logrotate の後、アプリが新しい app.log に書かず .1 に書き続ける。原因は？",
+                  options: ["logrotate のバグ", "アプリがファイルを開いたまま（名前が変わっても同じファイル）", "ディスク不足", "権限"],
+                  ans: 1,
+                  exp: "postrotate で開き直させる（SIGHUP など）か、copytruncate を使います。"
+                },
+                {
+                  q: "Q5. systemd で動かす自作アプリのログで一番手間が少ないのは？",
+                  options: ["/tmp に書く", "標準出力に書いて journalctl で読む", "メールで送る", "ログを出さない"],
+                  ans: 1,
+                  exp: "journald が時刻・ユニット名付きで集め、容量も管理してくれます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ログ チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["サービスのログ", "最新 100 行", "journalctl -u nginx -n 100"],
+                ["追いかける", "", "journalctl -u nginx -f"],
+                ["エラーだけ", "今回の起動", "journalctl -p err -b"],
+                ["時間で", "", "journalctl --since '1 hour ago'"],
+                ["前回の起動", "", "journalctl -b -1"],
+                ["カーネル", "", "journalctl -k"],
+                ["自分で書く", "", "logger -t mytag 'message'"],
+                ["タグで探す", "", "journalctl -t mytag"],
+                ["JSON で", "", "journalctl -u myapp -o json | jq -r .MESSAGE"],
+                ["容量", "", "journalctl --disk-usage"],
+                ["減らす", "", "sudo journalctl --vacuum-size=500M"],
+                ["テキストのログ", "Ubuntu", "sudo tail -f /var/log/syslog"],
+                ["認証のログ", "", "sudo tail /var/log/auth.log"],
+                ["logrotate を試す", "", "sudo logrotate -d /etc/logrotate.d/myapp"],
+                ["今すぐ回す", "", "sudo logrotate -f /etc/logrotate.d/myapp"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
