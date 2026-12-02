@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>名前解決 — /etc/hosts・nsswitch・systemd-resolved</title>
+  <meta name="description" content="名前から IP までの道、/etc/hosts と DNS のどちらが答えるか（シミュレーター付き）、systemd-resolved、引けない時の切り分け、netplan での DNS 設定" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- 名前解決のシミュレーター: /etc/hosts と nsswitch の順番、DNS の答え（固定の例）から本当に計算する ----
+    const DNS_ZONE = {
+      "example.com": { A: ["104.20.23.154", "172.66.147.243"] },
+      "www.example.com": { CNAME: "example.com" },
+      "api.example.com": { A: ["203.0.113.10"] },
+      "db.internal.example.com": { A: ["10.0.0.5"] }
+    };
+    const dnsLookup = (name, search) => {
+      const tries = name.endsWith(".") ? [name.slice(0, -1)] : name.includes(".") ? [name, ...search.map(s => `${name}.${s}`)] : [...search.map(s => `${name}.${s}`), name];
+      for (const n of tries) {
+        let cur = n, chain = [];
+        for (let i = 0; i < 5 && DNS_ZONE[cur]?.CNAME; i++) { chain.push(`${cur} は ${DNS_ZONE[cur].CNAME} の別名（CNAME）`); cur = DNS_ZONE[cur].CNAME; }
+        if (DNS_ZONE[cur]?.A) return { name: n, canon: cur, ips: DNS_ZONE[cur].A, chain, tried: tries.slice(0, tries.indexOf(n) + 1) };
+      }
+      return { name: null, ips: [], chain: [], tried: tries };
+    };
+    const resolveRun = (code) => {
+      const hosts = [], queries = []; let order = ["files", "dns"], search = [];
+      let section = "hosts";
+      for (const raw of code.split("\n")) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (/^#\s*\/etc\/hosts/.test(line)) { section = "hosts"; continue; }
+        if (/^#\s*問い合わせ/.test(line)) { section = "q"; continue; }
+        if (line.startsWith("#")) continue;
+        const ns = line.match(/^hosts:\s+(.*)$/);
+        if (ns) { order = ns[1].split(/\s+/).filter(w => w === "files" || w === "dns"); continue; }
+        const sm = line.match(/^search\s+(.*)$/);
+        if (sm) { search = sm[1].split(/\s+/); continue; }
+        if (section === "hosts") { const [ip, ...names] = line.split(/\s+/); hosts.push({ ip, names }); }
+        else queries.push(line);
+      }
+      const out = [`nsswitch の順番: hosts: ${order.join(" ")}${search.length ? `   resolv.conf の search: ${search.join(" ")}` : ""}`, ""];
+      for (const q of queries) {
+        const m = q.match(/^(getent hosts|dig \+short|ping -c1|curl)\s+(\S+)/);
+        if (!m) { out.push(`$ ${q}`, "  （getent hosts / dig +short / ping -c1 / curl に対応）", ""); continue; }
+        const [, cmd, name0] = m;
+        const name = name0.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+        out.push(`$ ${q}`);
+        if (cmd === "dig +short") {
+          const r = dnsLookup(name.endsWith(".") ? name : name + ".", []);
+          if (r.ips.length) { if (r.chain.length) out.push(`  ${r.canon}.`); out.push(...r.ips.map(ip => "  " + ip)); }
+          else out.push("  （何も出ない = DNS には無い）");
+          out.push("  → dig は DNS サーバーに直接聞くので /etc/hosts と search は使わない", "");
+          continue;
+        }
+        let found = null, how = "", shown = name;
+        for (const src of order) {
+          if (src === "files") {
+            const h = hosts.find(e => e.names.includes(name));
+            if (h) { found = [h.ip]; how = `/etc/hosts の「${h.ip} ${h.names.join(" ")}」`; break; }
+          } else {
+            const r = dnsLookup(name, search);
+            if (r.ips.length) { found = r.ips; shown = r.canon === name ? name : `${r.canon}${r.name !== r.canon ? " " + r.name : ""}`; how = `DNS（${r.tried.length > 1 ? `${r.tried.join(" → ")} の順に試して ${r.name}` : r.name}${r.chain.length ? "、" + r.chain.join("、") : ""}）`; break; }
+          }
+        }
+        if (!found) {
+          out.push(cmd === "getent hosts" ? "  （何も出ない。終了ステータス 2）" : cmd === "curl" ? `  curl: (6) Could not resolve host: ${name}` : `  ping: ${name}: Name or service not known`, "");
+          continue;
+        }
+        if (cmd === "getent hosts") out.push(...found.map(ip => `  ${ip.padEnd(15)} ${shown}`));
+        else if (cmd === "ping -c1") out.push(`  PING ${shown.split(" ")[0]} (${found[0]}) 56(84) bytes of data.`);
+        else out.push(`  → ${found[0]} に接続する`);
+        out.push(`  → 見つけた場所: ${how}`, "");
+      }
+      return out.join("\n");
+    };
+    const RESOLVE_BASE = `# /etc/hosts
+127.0.0.1    localhost
+192.168.1.60 myapp.local
+10.9.9.9     api.example.com
+
+# 問い合わせ
+getent hosts api.example.com
+dig +short api.example.com
+curl http://www.example.com/`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "名前解決 — /etc/hosts・nsswitch・systemd-resolved",
+        badge: "Linux · DNS",
+        storageKey: "tg_linux_resolve_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#818cf8",
+        sidebarNote: "名前解決のシミュレーターは、書いた /etc/hosts と nsswitch の順番、例の DNS の答えからブラウザ内で計算しています。ターミナルの出力は Ubuntu 24.04 での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgrs)"/>
+          <path d="M7 12h10M7 20h10" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M19 12l6 4-6 4" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxgrs" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "名前解決の流れ",
+          titleHtml: "名前から IP へ — 1 つの問い合わせが通る道",
+          leadHtml: "<code>curl https://api.example.com</code> と打つと、プログラムは C ライブラリ（glibc）の <code>getaddrinfo()</code> に IP を尋ねます。glibc は <code>/etc/nsswitch.conf</code> の順番で <strong>/etc/hosts → DNS</strong> と探し、DNS への問い合わせは <code>/etc/resolv.conf</code> に書かれたサーバー（Ubuntu では手元の <strong>systemd-resolved</strong>、127.0.0.53）に送られます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "登場するファイルとプログラム",
+              tag: { text: "構成", kind: "" },
+              highlightCol: 0,
+              headers: ["名前", "役割", "見る"],
+              rows: [
+                ["<code>/etc/nsswitch.conf</code>", "どこを、どの順番で探すか（<code>hosts: files dns</code>）", "<code>grep hosts /etc/nsswitch.conf</code>"],
+                ["<code>/etc/hosts</code>", "手で書く「名前 → IP」の表。DNS より先に見られる", "<code>cat /etc/hosts</code>"],
+                ["<code>/etc/resolv.conf</code>", "DNS の問い合わせ先と search ドメイン", "<code>cat /etc/resolv.conf</code>"],
+                ["<code>systemd-resolved</code>", "手元の DNS キャッシュと転送役（127.0.0.53）", "<code>resolvectl status</code>"],
+                ["上流の DNS サーバー", "ルーター・社内 DNS・1.1.1.1 など", "<code>resolvectl dns</code>"]
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "調べる道具の違い",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["コマンド", "/etc/hosts を見る", "使い方"],
+              rows: [
+                ["<code>getent hosts 名前</code>", "見る（アプリと同じ道を通る）", "「アプリからどう見えるか」の確認に一番正確"],
+                ["<code>resolvectl query 名前</code>", "見る（resolved 経由）", "どのインターフェースの DNS が答えたかも分かる"],
+                ["<code>dig 名前</code> / <code>host</code> / <code>nslookup</code>", "<strong>見ない</strong>（DNS サーバーに直接聞く）", "DNS サーバーの答えそのものを確認"],
+                ["<code>ping 名前</code>", "見る", "名前解決の確認にも使えるが ICMP が止められていることも"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "シミュレーター",
+          titleHtml: "/etc/hosts と DNS、どちらが答えるか",
+          leadHtml: "下の <code>/etc/hosts</code> と問い合わせを書き換えて実行すると、<strong>アプリ（getent・curl・ping）と dig でどう結果が変わるか</strong> を計算します。DNS には例として <code>example.com</code>・<code>www.example.com</code>（CNAME）・<code>api.example.com</code>（203.0.113.10）・<code>db.internal.example.com</code> があります。<code>hosts:</code> 行で nsswitch の順番、<code>search</code> 行で検索ドメインも変えられます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "resolve.txt",
+              lang: "bash",
+              runLabel: "▶ 解決する",
+              autoRunInitial: true,
+              presets: [
+                { id: "hosts", label: "hosts が勝つ", code: RESOLVE_BASE },
+                { id: "order", label: "順番を逆に", code: "hosts: dns files\n" + RESOLVE_BASE },
+                { id: "search", label: "search ドメイン", code: "search internal.example.com\n# /etc/hosts\n127.0.0.1 localhost\n\n# 問い合わせ\ngetent hosts db\ndig +short db\nping -c1 db" },
+                { id: "missing", label: "どこにも無い", code: "# /etc/hosts\n127.0.0.1 localhost\n\n# 問い合わせ\ncurl http://nope.example.com\ngetent hosts nope.example.com" },
+                { id: "local", label: "検証用の上書き", code: "# 新サーバーを DNS を変えずに試す\n# /etc/hosts\n127.0.0.1    localhost\n192.168.1.80 www.example.com\n\n# 問い合わせ\ncurl https://www.example.com/\ndig +short www.example.com" }
+              ],
+              run: resolveRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "systemd-resolved",
+          titleHtml: "systemd-resolved — Ubuntu の DNS の窓口",
+          leadHtml: "Ubuntu では <code>/etc/resolv.conf</code> は <code>/run/systemd/resolve/stub-resolv.conf</code> へのリンクで、中身は <code>nameserver 127.0.0.53</code> です。本当の問い合わせ先は <strong>インターフェースごと</strong> に resolved が持っています。<strong>/etc/resolv.conf を直接書き換えても上書きされる</strong> ので、設定は netplan や resolved の設定ファイルで行います。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "devbox",
+              runtimeLabel: "サンプル出力 · systemd 255",
+              initialFiles: {},
+              welcomeCommand: "ls -l /etc/resolv.conf",
+              welcomeButtonLabel: "▶ resolv.conf を見る",
+              commands: [
+                { cmd: "ls -l /etc/resolv.conf", step: "STEP 1", stepLabel: "リンク", desc: "resolved が管理するファイルへのリンク", output: lines("lrwxrwxrwx 1 root root 39 Nov 20 09:05 /etc/resolv.conf -> ../run/systemd/resolve/stub-resolv.conf") },
+                { cmd: "grep -v '^#' /etc/resolv.conf", step: "STEP 2", stepLabel: "中身", desc: "アプリは 127.0.0.53（手元の resolved）に聞く", output: lines("nameserver 127.0.0.53\noptions edns0 trust-ad\nsearch .") },
+                { cmd: "resolvectl status", step: "STEP 3", stepLabel: "status", desc: "本当の問い合わせ先（インターフェースごと）", output: lines("Global\n         Protocols: -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\n  resolv.conf mode: stub\n\nLink 2 (eth0)\n    Current Scopes: DNS\n         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\nCurrent DNS Server: 192.168.1.1\n       DNS Servers: 192.168.1.1") },
+                { cmd: "resolvectl query example.com", step: "STEP 4", stepLabel: "query", desc: "resolved 経由で引く（キャッシュから答えたかも出る）", output: lines("example.com: 104.20.23.154                    -- link: eth0\n             172.66.147.243                   -- link: eth0\n\n-- Information acquired via protocol DNS in 21.3ms.\n-- Data is authenticated: no; Data was acquired via local or encrypted transport: no\n-- Data from: network") },
+                { cmd: "resolvectl statistics | grep -A3 Cache", desc: "キャッシュの効き具合", output: lines("Cache\n                  Current Cache Size: 41\n                          Cache Hits: 1208\n                        Cache Misses: 377") },
+                { cmd: "sudo resolvectl flush-caches", desc: "キャッシュを消す（DNS を変えた直後に古い答えが返る時）", output: [] },
+                {
+                  cmd: "sudo code /etc/systemd/resolved.conf.d/dns.conf", desc: "全体の DNS を指定する（netplan で指定するのが普通）", openFile: "dns.conf", output: [],
+                  mutate: (files) => files.set("dns.conf", "[Resolve]\nDNS=1.1.1.1 8.8.8.8\nFallbackDNS=9.9.9.9\nDomains=~.\n")
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "よくあるトラブル",
+          titleHtml: "「名前が引けない」を切り分ける",
+          leadHtml: "IP では届くのに名前では届かない時の調べ方です。<strong>アプリと同じ道（getent）</strong> と <strong>DNS サーバーそのもの（dig @サーバー）</strong> を比べると、どこで止まっているかが分かります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "切り分けの手順",
+              tag: { text: "手順", kind: "diff" },
+              leftTitle: "症状",
+              rightTitle: "確かめること",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "flow", label: "順番",
+                  summary: "手元 → resolved → 上流の DNS の順に",
+                  left: [
+                    { t: "curl: (6) Could not resolve host: api.example.com", d: "del" }
+                  ],
+                  right: [
+                    { t: "getent hosts api.example.com        # アプリから見て引けるか", d: "add" },
+                    { t: "resolvectl query api.example.com    # resolved は答えられるか", d: "add" },
+                    { t: "dig @192.168.1.1 api.example.com    # 上流の DNS は答えるか", d: "add" },
+                    { t: "dig @1.1.1.1 api.example.com        # 外の DNS なら答えるか", d: "add" }
+                  ]
+                },
+                {
+                  id: "stale", label: "古い IP が返る",
+                  summary: "キャッシュや /etc/hosts の書き忘れ",
+                  left: [
+                    { t: "# DNS を変えたのに古いサーバーにつながる", d: "del" }
+                  ],
+                  right: [
+                    { t: "grep api /etc/hosts                 # 昔書いた行が残っていないか", d: "add" },
+                    { t: "sudo resolvectl flush-caches", d: "add" },
+                    { t: "dig api.example.com | grep -A1 'ANSWER SECTION'   # TTL を確認", d: "add" }
+                  ]
+                },
+                {
+                  id: "docker", label: "コンテナの中だけ引けない",
+                  summary: "コンテナは 127.0.0.53 を使えない",
+                  left: [
+                    { t: "# ホストでは引けるがコンテナの中では引けない", d: "del" }
+                  ],
+                  right: [
+                    { t: "docker run --rm alpine cat /etc/resolv.conf   # 何が渡されているか", d: "add" },
+                    { t: "# Docker はホストの 127.0.0.53 の代わりに上流の DNS を渡す", d: "" },
+                    { t: "docker run --dns 192.168.1.1 …                # 明示する", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "/etc/hosts の使いどころ",
+              cards: [
+                {
+                  title: "便利な使い方",
+                  items: [
+                    "DNS を切り替える前に、新しいサーバーを自分だけ試す",
+                    "社内の固定 IP のサーバーに短い名前を付ける",
+                    "開発用に <code>myapp.local</code> などを 127.0.0.1 に向ける",
+                    "書き方は <code>IP 名前 別名…</code>（1 行 1 つの IP）"
+                  ]
+                },
+                {
+                  title: "注意",
+                  items: [
+                    "書いたことを忘れて、後で「DNS を変えたのに反映されない」原因になる",
+                    "サーバーが増えると管理しきれない → 社内 DNS を用意する",
+                    "ブラウザは独自の DNS（DNS over HTTPS）を使うことがあり、/etc/hosts を見ない設定もある",
+                    "<code>.local</code> は mDNS（Avahi）用に予約されているので、DNS の名前には使わない"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "netplan で DNS",
+          titleHtml: "サーバーの DNS 設定を変える（netplan）",
+          leadHtml: "Ubuntu Server のネットワーク設定は <code>/etc/netplan/*.yaml</code> に書き、<code>netplan apply</code> で反映します。DNS サーバーと検索ドメインもここに書きます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "DHCP のまま DNS だけ指定",
+              tag: { text: "設定", kind: "diff" },
+              leftTitle: "変更前",
+              rightTitle: "変更後",
+              lang: "yaml",
+              tabs: [
+                {
+                  id: "netplan", label: "/etc/netplan/50-cloud-init.yaml",
+                  summary: "書いたら sudo netplan try（120 秒で自動的に元に戻る）→ 問題なければ Enter",
+                  left: [
+                    { t: "network:", d: "" },
+                    { t: "  version: 2", d: "" },
+                    { t: "  ethernets:", d: "" },
+                    { t: "    eth0:", d: "" },
+                    { t: "      dhcp4: true", d: "" }
+                  ],
+                  right: [
+                    { t: "network:", d: "" },
+                    { t: "  version: 2", d: "" },
+                    { t: "  ethernets:", d: "" },
+                    { t: "    eth0:", d: "" },
+                    { t: "      dhcp4: true", d: "" },
+                    { t: "      dhcp4-overrides:", d: "add" },
+                    { t: "        use-dns: false", d: "add" },
+                    { t: "      nameservers:", d: "add" },
+                    { t: "        addresses: [192.168.1.53, 1.1.1.1]", d: "add" },
+                    { t: "        search: [internal.example.com]", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 名前解決チートシート",
+          leadHtml: "名前解決の道筋を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "名前解決クイズ",
+              questions: [
+                {
+                  q: "Q1. /etc/hosts に書いた名前が dig で引けない。理由は？",
+                  options: ["/etc/hosts の書き間違い", "dig は DNS サーバーに直接聞くので /etc/hosts を見ない", "キャッシュ", "IPv6 のせい"],
+                  ans: 1,
+                  exp: "アプリと同じ道で確かめるなら getent hosts を使います。"
+                },
+                {
+                  q: "Q2. Ubuntu の /etc/resolv.conf の nameserver 127.0.0.53 は何？",
+                  options: ["Google の DNS", "手元の systemd-resolved", "ルーター", "間違った設定"],
+                  ans: 1,
+                  exp: "resolved が受け取り、インターフェースごとの本当の DNS サーバーに転送します。"
+                },
+                {
+                  q: "Q3. <code>hosts: files dns</code> の意味は？",
+                  options: ["DNS だけを使う", "/etc/hosts を先に見て、無ければ DNS", "DNS を先に見る", "両方の結果を混ぜる"],
+                  ans: 1,
+                  exp: "nsswitch.conf の hosts 行は左から順に探します。"
+                },
+                {
+                  q: "Q4. resolv.conf に <code>search internal.example.com</code> がある時、<code>ping db</code> が問い合わせるのは？",
+                  options: ["db だけ", "db.internal.example.com（を先に）", "internal.example.com", "何も問い合わせない"],
+                  ans: 1,
+                  exp: "ドットの無い短い名前には search のドメインを付けて試します。"
+                },
+                {
+                  q: "Q5. Ubuntu で DNS サーバーを恒久的に変える正しい場所は？",
+                  options: ["/etc/resolv.conf を直接編集", "netplan（または resolved.conf）", "/etc/hosts", "~/.bashrc"],
+                  ans: 1,
+                  exp: "/etc/resolv.conf は resolved が管理していて上書きされます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "名前解決チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["アプリと同じ道で", "", "getent hosts example.com"],
+                ["resolved 経由", "", "resolvectl query example.com"],
+                ["DNS に直接", "", "dig +short example.com"],
+                ["特定の DNS に", "", "dig @1.1.1.1 example.com"],
+                ["探す順番", "", "grep hosts /etc/nsswitch.conf"],
+                ["今の DNS サーバー", "", "resolvectl status"],
+                ["キャッシュを消す", "", "sudo resolvectl flush-caches"],
+                ["キャッシュの統計", "", "resolvectl statistics"],
+                ["hosts を編集", "", "sudo nano /etc/hosts"],
+                ["netplan を試す", "自動で戻る", "sudo netplan try"],
+                ["netplan を適用", "", "sudo netplan apply"],
+                ["逆引き", "", "dig -x 1.1.1.1 +short"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
