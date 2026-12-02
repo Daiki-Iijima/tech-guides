@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>トラブル調査 — strace・lsof・/proc</title>
+  <meta name="description" content="システムコールを外から覗く strace（出力を読み解くツール付き）、lsof と /proc で開いているファイルと接続を調べる、起動してすぐ終わるアプリの調べ方" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- strace の出力を 1 行ずつ読み解く（本当にパースして説明する） ----
+    const SYSCALL_JA = {
+      openat: "ファイルを開く", open: "ファイルを開く", read: "読む", write: "書く", close: "閉じる", execve: "プログラムを起動する",
+      connect: "ネットワークの相手に接続する", accept: "接続を受け付ける", stat: "ファイルの情報を調べる", newfstatat: "ファイルの情報を調べる", fstat: "開いたファイルの情報を調べる",
+      mmap: "メモリを割り当てる / ファイルをメモリに対応させる", clone: "プロセス・スレッドを作る", clone3: "プロセス・スレッドを作る", wait4: "子プロセスの終了を待つ",
+      clock_nanosleep: "眠る（sleep）", getdents64: "ディレクトリの中身を読む", sendto: "データを送る", recvfrom: "データを受け取る", poll: "複数の入出力を待つ", epoll_wait: "複数の入出力を待つ", access: "ファイルがあるか調べる", faccessat: "ファイルがあるか調べる"
+    };
+    const ERRNO_JA = {
+      ENOENT: "そんなファイル・ディレクトリは無い", EACCES: "権限が無い", EPERM: "操作が許されていない", ECONNREFUSED: "相手が接続を拒否（そのポートで誰も待っていない）",
+      EINPROGRESS: "接続を開始した（非同期。結果は後で分かる）", EAGAIN: "今はデータが無い（後でもう一度）", ETIMEDOUT: "時間切れ", EEXIST: "既にある", EISDIR: "ディレクトリだった", EMFILE: "開けるファイル数の上限"
+    };
+    const explainStrace = (code) => {
+      const out = [];
+      for (const raw of code.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        out.push(line);
+        if (line.startsWith("+++")) { const m = line.match(/exited with (\d+)/); out.push(`  → プロセスが終了。終了ステータス ${m ? m[1] : "?"}${m && m[1] !== "0" ? "（失敗）" : ""}`, ""); continue; }
+        if (line.startsWith("---")) { out.push("  → シグナルを受け取った", ""); continue; }
+        const m = line.match(/^(?:\[pid\s+(\d+)\]\s+)?(\w+)\((.*)\)\s+=\s+(-?\w+)(?:\s+(\w+)\s+\((.*)\))?(?:\s+<([\d.]+)>)?$/);
+        if (!m) { out.push("  （strace の 1 行として読めませんでした）", ""); continue; }
+        const [, pid, name, args, ret, errno, , dur] = m;
+        out.push(`  ${pid ? `[PID ${pid}] ` : ""}${name} = ${SYSCALL_JA[name] || "システムコール"}`);
+        const path = args.match(/"([^"]*)"/);
+        if (path && /^(openat|open|execve|stat|newfstatat|access|faccessat)$/.test(name)) out.push(`  対象: ${path[1]}`);
+        const fd = args.match(/^(\d+),/);
+        if (fd && /^(read|write|close|connect|fstat|sendto|recvfrom)$/.test(name)) out.push(`  ファイルディスクリプタ ${fd[1]}${fd[1] === "0" ? "（標準入力）" : fd[1] === "1" ? "（標準出力）" : fd[1] === "2" ? "（標準エラー）" : ""}`);
+        const addr = args.match(/sin_port=htons\((\d+)\), sin_addr=inet_addr\("([\d.]+)"\)/);
+        if (addr) out.push(`  相手: ${addr[2]}:${addr[1]}`);
+        if (errno) out.push(`  結果: 失敗 ${errno} — ${ERRNO_JA[errno] || "（エラー）"}`);
+        else if (/^(openat|open)$/.test(name)) out.push(`  結果: 成功。番号 ${ret} で開いた`);
+        else if (/^(read|write)$/.test(name)) out.push(`  結果: ${ret} バイト${ret === "0" && name === "read" ? "（0 = ファイルの終わり）" : ""}`);
+        else out.push(`  結果: ${ret}`);
+        if (dur) out.push(`  かかった時間: ${dur} 秒（-T）`);
+        out.push("");
+      }
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "トラブル調査 — strace・lsof・/proc",
+        badge: "Linux · Debug",
+        storageKey: "tg_linux_debug_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#fb923c",
+        sidebarNote: "strace の行の解説はブラウザ内で本当に分解しています。ターミナルの出力は Ubuntu 24.04 で実行した結果を元にしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgdb)"/>
+          <ellipse cx="16" cy="17" rx="5" ry="7" fill="#0b0d12"/>
+          <path d="M16 10V7M11 14H7M21 14h4M11 20H7M21 20h4M12 9l-2-2M20 9l2-2" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgdb" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "道具の全体像",
+          titleHtml: "「動かない」「遅い」をプログラムの外から覗く",
+          leadHtml: "ログに何も出ない時でも、プログラムは必ずカーネルに頼みごと（<strong>システムコール</strong>）をしています。<code>strace</code> でその頼みごとを、<code>lsof</code> や <code>/proc</code> で開いているファイルや接続を、ソースコードを読まずに外から確かめられます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "症状と道具",
+              tag: { text: "対応表", kind: "" },
+              highlightCol: 1,
+              headers: ["症状", "まず使う道具", "分かること"],
+              rows: [
+                ["設定ファイルを読んでいない気がする", "<code>strace -e trace=openat</code>", "実際にどのパスを開こうとしたか"],
+                ["固まっている・何を待っている？", "<code>strace -p PID</code> / <code>cat /proc/PID/stack</code>", "今止まっているシステムコール"],
+                ["どこにつないでいる？", "<code>strace -e trace=connect</code> / <code>ss -tnp</code>", "接続先の IP とポート"],
+                ["ファイルが消せない・ディスクが空かない", "<code>lsof +L1</code> / <code>lsof ファイル</code>", "そのファイルを開いているプロセス"],
+                ["どのポートを誰が使っている？", "<code>sudo lsof -i :8080</code> / <code>ss -ltnp</code>", "待ち受けているプロセス"],
+                ["遅い・CPU を食う", "<code>strace -c</code> / <code>perf top</code>", "時間のかかっている呼び出し・関数"]
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "ubuntu", label: "Ubuntu / Debian", cmd: "sudo apt install strace lsof" },
+                { id: "fedora", label: "Fedora / RHEL", cmd: "sudo dnf install strace lsof" },
+                { id: "docker", label: "コンテナの中を調べる", cmd: "docker run --rm -it --pid=container:myapp --cap-add SYS_PTRACE ubuntu:24.04 bash" }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "strace の基本",
+          titleHtml: "strace — システムコールを 1 つずつ見る",
+          leadHtml: "<code>strace コマンド</code> で起動から見る、<code>strace -p PID</code> で動いているプロセスに途中から付く、のどちらかです。出力は <strong>標準エラー</strong> に出るので、プログラム自身の出力と混ざります。※ 出力は Ubuntu 24.04 で実行した結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "debug",
+              runtimeLabel: "サンプル出力 · strace 6.8",
+              initialFiles: { "a.txt": "hi\n" },
+              commands: [
+                { cmd: "strace -e trace=openat,read,write cat a.txt", step: "STEP 1", stepLabel: "絞って見る", desc: "ファイルを開く・読む・書くだけに絞る（先頭はライブラリの読み込み）", output: lines("openat(AT_FDCWD, \"/lib/aarch64-linux-gnu/libc.so.6\", O_RDONLY|O_CLOEXEC) = 3\nread(3, \"\\177ELF\\2\\1\\1\\3\\0\\0\\0\\0\\0\\0\\0\\0\\3\\0\\267\\0\\1\\0\\0\\0\\360\\206\\2\\0\\0\\0\\0\\0\"..., 832) = 832\nopenat(AT_FDCWD, \"a.txt\", O_RDONLY) = 3\nread(3, \"hi\\n\", 131072)                 = 3\nwrite(1, \"hi\\n\", 3hi\n)                     = 3\nread(3, \"\", 131072)                     = 0\n+++ exited with 0 +++") },
+                { cmd: "strace -f -e trace=openat bash -c 'cat /nope'", step: "STEP 2", stepLabel: "-f", desc: "-f で子プロセスも追う。失敗した呼び出しは -1 とエラー名", output: lines("openat(AT_FDCWD, \"/nope\", O_RDONLY)     = -1 ENOENT (No such file or directory)\ncat: /nope: No such file or directory\n+++ exited with 1 +++") },
+                { cmd: "strace -c ls / > /dev/null", step: "STEP 3", stepLabel: "-c", desc: "-c で回数と時間の集計（どの呼び出しが多い・遅いか）", output: lines("% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ----------------\n 37.74    0.000020          10         2           getdents64\n 13.21    0.000007           3         2         2 statfs\n 13.21    0.000007           1         6           openat\n  7.55    0.000004           0         8           close\n…") },
+                { cmd: "sudo strace -p $(pgrep -o python3)", step: "STEP 4", stepLabel: "-p", desc: "動いているプロセスに付く（Ctrl + C で外れる。プロセスは止まらない）", output: lines("strace: Process 1935 attached\nclock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, {tv_sec=45496, tv_nsec=505047635}, ^C\nstrace: Process 1935 detached\n <detached ...>\n\n→ sleep 中だった。固まっているように見えたら、何で待っているかがここで分かる。") },
+                { cmd: "strace -f -e trace=connect curl -s http://127.0.0.1:9", desc: "どこに接続しようとしているか", output: lines("connect(5, {sa_family=AF_INET, sin_port=htons(9), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = -1 EINPROGRESS (Operation now in progress)\n+++ exited with 7 +++") },
+                { cmd: "strace -f -tt -T -o trace.log ./app", desc: "時刻（-tt）と所要時間（-T）付きでファイルに保存", output: [], mutate: (files) => files.set("trace.log", "4120  12:30:01.102938 openat(AT_FDCWD, \"/etc/myapp/config.yaml\", O_RDONLY) = -1 ENOENT (No such file or directory) <0.000021>\n4120  12:30:01.103102 openat(AT_FDCWD, \"/home/dev/.config/myapp/config.yaml\", O_RDONLY) = 3 <0.000015>\n4121  12:30:01.250011 connect(7, {sa_family=AF_INET, sin_port=htons(5432), sin_addr=inet_addr(\"10.0.0.5\")}, 16) = -1 ETIMEDOUT (Connection timed out) <5.003114>\n"), openFile: "trace.log" }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "strace を読む",
+          titleHtml: "strace の 1 行を読み解く",
+          leadHtml: "<code>名前(引数…) = 戻り値 エラー名 (説明)</code> が基本の形です。下に strace の出力を貼って実行すると、1 行ずつ日本語で分解します（ブラウザ内で解析）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "trace.log",
+              lang: "bash",
+              runLabel: "▶ 読み解く",
+              autoRunInitial: true,
+              presets: [
+                { id: "config", label: "設定ファイル探し", code: "openat(AT_FDCWD, \"/etc/myapp/config.yaml\", O_RDONLY) = -1 ENOENT (No such file or directory)\nopenat(AT_FDCWD, \"/home/dev/.config/myapp/config.yaml\", O_RDONLY) = 3\nread(3, \"port: 8080\\n\", 4096) = 11" },
+                { id: "perm", label: "権限エラー", code: "openat(AT_FDCWD, \"/var/log/myapp/app.log\", O_WRONLY|O_CREAT|O_APPEND, 0644) = -1 EACCES (Permission denied)\n+++ exited with 1 +++" },
+                { id: "conn", label: "接続の失敗", code: "connect(7, {sa_family=AF_INET, sin_port=htons(5432), sin_addr=inet_addr(\"10.0.0.5\")}, 16) = -1 ETIMEDOUT (Connection timed out) <5.003114>\nconnect(7, {sa_family=AF_INET, sin_port=htons(6379), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = -1 ECONNREFUSED (Connection refused) <0.000043>" },
+                { id: "fork", label: "-f の出力", code: "[pid  4121] execve(\"/usr/bin/git\", [\"git\", \"status\"], 0x7ffd /* 20 vars */) = 0\n[pid  4121] openat(AT_FDCWD, \".git/HEAD\", O_RDONLY) = 3\n+++ exited with 0 +++" }
+              ],
+              run: explainStrace
+            },
+            {
+              type: "comparison-table",
+              heading: "よく見るエラー",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["エラー", "意味", "次に確かめること"],
+              rows: [
+                ["<code>ENOENT</code>", "ファイルが無い", "パスの打ち間違い・今いるディレクトリ・設定ファイルの探索順"],
+                ["<code>EACCES</code>", "権限が無い", "<code>namei -l パス</code> で途中のディレクトリまで権限を確認"],
+                ["<code>ECONNREFUSED</code>", "相手のポートで誰も待っていない", "相手の <code>ss -ltnp</code>"],
+                ["<code>ETIMEDOUT</code>", "応答が無い", "ファイアウォール・経路"],
+                ["<code>EAGAIN</code>", "今はデータが無い（ノンブロッキング）", "多くは正常。エラーではない"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "lsof と /proc",
+          titleHtml: "lsof と /proc — 開いているファイルと接続を見る",
+          leadHtml: "「このファイルを誰が使っている？」「このポートは誰？」には <code>lsof</code> が答えます。<code>lsof</code> が無い環境でも、<code>/proc/PID/</code> の下を見れば同じ情報が分かります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "lsofp", label: "lsof -p", code: "lsof -p $(pgrep -o python3) | tail -n 4" },
+                { id: "port", label: "ポートの持ち主", code: "sudo lsof -i :8080" },
+                { id: "busy", label: "umount できない", code: "sudo lsof +D /mnt/usb" },
+                { id: "proc", label: "/proc で見る", code: "ls -l /proc/1935/fd\ncat /proc/1935/cmdline | tr '\\0' ' '; echo\nreadlink /proc/1935/cwd" }
+              ],
+              run: sampleRun([
+                ["lsof -p", "python3 1935 root    0r   CHR    1,3      0t0      5 /dev/null\npython3 1935 root    1w  FIFO   0,15      0t0  91788 pipe\npython3 1935 root    2w  FIFO   0,15      0t0  91789 pipe\npython3 1935 root    3r   REG   0,57        3 923468 /tmp/a.txt\n\n→ FD 列: 番号 + r（読む）/ w（書く）/ u（両方）。TYPE: REG 普通のファイル、FIFO パイプ、IPv4 ソケット。"],
+                ["-i :8080", "COMMAND  PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\nnode    2345  dev   21u  IPv6  48211      0t0  TCP *:8080 (LISTEN)"],
+                ["+D", "COMMAND  PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\nbash    3010  dev  cwd    DIR   8,17     4096    2 /mnt/usb\nvlc     3122  dev   14r   REG   8,17 52428800   12 /mnt/usb/video.mp4\n\n→ cwd（今いるディレクトリ）として使っているだけでも外せない。"],
+                ["/proc/1935", "total 0\nlr-x------ 1 root root 64 Dec  2 12:20 0 -> /dev/null\nl-wx------ 1 root root 64 Dec  2 12:20 1 -> pipe:[91788]\nl-wx------ 1 root root 64 Dec  2 12:20 2 -> pipe:[91789]\nlr-x------ 1 root root 64 Dec  2 12:20 3 -> /tmp/a.txt\npython3 -c import time; f=open(\"/tmp/a.txt\"); time.sleep(30) \n/"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "comparison-table",
+              heading: "/proc/PID の中身",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["ファイル", "中身"],
+              rows: [
+                ["<code>cmdline</code>", "起動したコマンドライン（NUL 区切り）"],
+                ["<code>environ</code>", "起動時の環境変数（NUL 区切り。本人と root だけ読める）"],
+                ["<code>cwd</code> / <code>exe</code>", "今いるディレクトリ / 実行ファイルへのリンク"],
+                ["<code>fd/</code>", "開いているファイル・ソケット・パイプ"],
+                ["<code>status</code>", "状態・メモリ（VmRSS）・スレッド数・UID"],
+                ["<code>limits</code>", "ulimit の値"],
+                ["<code>stack</code>（root）", "カーネルの中でどこにいるか（D 状態で固まっている時に）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "調査の進め方",
+          titleHtml: "実例: 「起動するとすぐ終わる」アプリを調べる",
+          leadHtml: "ログにも何も出ずに終わるアプリを、外から調べる流れです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "調査の流れ",
+              tag: { text: "実例", kind: "diff" },
+              leftTitle: "やりがち",
+              rightTitle: "外から確かめる",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "flow", label: "手順",
+                  summary: "推測で設定をいじる前に、実際に何をしているかを見る",
+                  left: [
+                    { t: "# 設定ファイルを何度も書き換えて再起動を繰り返す", d: "del" },
+                    { t: "# ネットで似たエラーを探す", d: "del" }
+                  ],
+                  right: [
+                    { t: "systemctl status myapp            # 終了ステータス", d: "add" },
+                    { t: "journalctl -u myapp -n 50         # 最後の出力", d: "add" },
+                    { t: "sudo -u app strace -f -e trace=openat,connect,execve -o /tmp/t.log /opt/myapp/bin/server", d: "add" },
+                    { t: "grep -E 'ENOENT|EACCES|ECONNREFUSED' /tmp/t.log | tail", d: "add" },
+                    { t: "# → 終わる直前に失敗している呼び出しが原因の候補", d: "" }
+                  ]
+                },
+                {
+                  id: "user", label: "同じ条件で",
+                  summary: "サービスと同じユーザー・環境で再現する",
+                  left: [
+                    { t: "sudo strace ./server   # root で動かすと権限の問題が再現しない", d: "del" }
+                  ],
+                  right: [
+                    { t: "sudo -u app env -i PATH=/usr/bin:/bin strace -f ./server", d: "add" },
+                    { t: "# サービスのユーザー・最小の環境で", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "注意",
+              cards: [
+                {
+                  title: "strace の影響",
+                  items: [
+                    "付いている間、プログラムは大幅に遅くなる（本番では短時間・絞って）",
+                    "<code>-e trace=</code> で必要な呼び出しだけに絞る",
+                    "出力にパスワードなどが含まれることがある（<code>-s</code> で文字列の長さを制限）",
+                    "他人のプロセスには root か <code>CAP_SYS_PTRACE</code> が必要（Ubuntu は ptrace_scope=1 で親子以外を制限）"
+                  ]
+                },
+                {
+                  title: "ほかの道具",
+                  items: [
+                    "<code>ltrace</code> … ライブラリ関数の呼び出し",
+                    "<code>perf top</code> / <code>perf record</code> … CPU を使っている関数",
+                    "<code>gdb -p PID</code> … 止めて中を調べる（スタックトレース）",
+                    "bpftrace などの eBPF ツール … 本番でも軽く追跡できる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 調査コマンド チートシート",
+          leadHtml: "外から調べる道具を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "トラブル調査クイズ",
+              questions: [
+                {
+                  q: "Q1. アプリがどの設定ファイルを読もうとしているか知りたい。",
+                  options: ["<code>strace -e trace=openat ./app</code>", "<code>top</code>", "<code>df -h</code>", "<code>ping</code>"],
+                  ans: 0,
+                  exp: "openat の引数に、実際に開こうとしたパスが出ます。"
+                },
+                {
+                  q: "Q2. strace の行 <code>openat(…, \"/etc/app.conf\", O_RDONLY) = -1 EACCES</code> の意味は？",
+                  options: ["ファイルが無い", "権限が無くて開けなかった", "開けた", "ディスクがいっぱい"],
+                  ans: 1,
+                  exp: "-1 は失敗、EACCES は権限エラーです。ファイルが無ければ ENOENT。"
+                },
+                {
+                  q: "Q3. 8080 番ポートを使っているプロセスを調べるのは？",
+                  options: ["<code>sudo lsof -i :8080</code>", "<code>lsof +L1</code>", "<code>strace -c</code>", "<code>kill 8080</code>"],
+                  ans: 0,
+                  exp: "<code>ss -ltnp | grep 8080</code> でも分かります。"
+                },
+                {
+                  q: "Q4. 動いているプロセスが何を待って固まっているか見るのは？",
+                  options: ["<code>strace -p PID</code>", "<code>ps aux</code> だけ", "<code>kill -9</code>", "<code>uptime</code>"],
+                  ans: 0,
+                  exp: "付いた瞬間に止まっているシステムコールが表示されます。"
+                },
+                {
+                  q: "Q5. lsof が無い環境でプロセスの開いているファイルを見るには？",
+                  options: ["<code>ls -l /proc/PID/fd</code>", "<code>cat /etc/fd</code>", "<code>df</code>", "見られない"],
+                  ans: 0,
+                  exp: "/proc/PID/fd の各番号が、開いているファイルへのリンクになっています。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "調査コマンド チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["開くファイルを見る", "", "strace -f -e trace=openat ./app"],
+                ["失敗だけ", "", "strace -f -Z ./app"],
+                ["接続先を見る", "", "strace -f -e trace=connect ./app"],
+                ["動いているプロセスに付く", "", "sudo strace -p PID"],
+                ["時間付きで保存", "", "strace -f -tt -T -o trace.log ./app"],
+                ["回数と時間の集計", "", "strace -c ./app"],
+                ["開いているファイル", "", "lsof -p PID"],
+                ["ポートの持ち主", "", "sudo lsof -i :8080"],
+                ["ディレクトリを使っている人", "", "sudo lsof +D /mnt/usb"],
+                ["消したのに開いている", "", "sudo lsof +L1"],
+                ["FD を直接", "", "ls -l /proc/PID/fd"],
+                ["コマンドライン", "", "tr '\\0' ' ' < /proc/PID/cmdline"],
+                ["権限を辿る", "", "namei -l /path/to/file"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
