@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>論理回路の仕組み（ゲート・加算器・ALU・フリップフロップ）</title>
+  <meta name="description" content="論理ゲートと真理値表・NAND の万能性・加算器と 2 の補数・ALU のフラグ・ラッチとフリップフロップ・クロックを、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // 8 ビット ALU（ch4 の flag-builder で使用）
+function hwlogicAlu(op, a, b) {
+  const bit = (n, i) => (n >> i) & 1;
+  let r = 0, carry = op === "SUB" ? 1 : 0, c7 = 0, c8 = 0;
+  if (op === "ADD" || op === "SUB") {
+    const bb = op === "SUB" ? (~b & 0xff) : b;     // 引き算は B を反転して +1（2 の補数）
+    for (let i = 0; i < 8; i++) {
+      const x = bit(a, i), y = bit(bb, i);
+      const s = x ^ y ^ carry;
+      const co = (x & y) | (carry & (x ^ y));
+      r |= s << i;
+      if (i === 6) c7 = co;
+      if (i === 7) c8 = co;
+      carry = co;
+    }
+  } else if (op === "AND") r = a & b;
+  else if (op === "OR") r = a | b;
+  else if (op === "XOR") r = a ^ b;
+  const flags = { Z: r === 0 ? 1 : 0, N: bit(r, 7), C: op === "ADD" || op === "SUB" ? c8 : 0, V: op === "ADD" || op === "SUB" ? c7 ^ c8 : 0 };
+  return { r, flags };
+}
+
+const GUIDE_CONFIG = {
+  meta: {
+    title: "論理回路の仕組み 実践ガイド",
+    badge: "Computer · Logic",
+    storageKey: "tg_hw_logic_v1",
+    defaultTheme: "dark",
+    accent: "#fde047",
+    accentWarm: "#fb923c",
+    sidebarNote: "論理ゲート・加算器・ALU・フリップフロップはページ内の JavaScript シミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gl)"/>
+      <path d="M9 9h6a7 7 0 0 1 0 14H9V9z" stroke="#0b0d12" stroke-width="2.2"/>
+      <path d="M5 13h4M5 19h4M22 16h5" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+      <defs><linearGradient id="gl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fde047"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "論理ゲート",
+      titleHtml: "論理ゲート — 0 と 1 を組み合わせる最小の部品",
+      leadHtml: "CPU の中身は、電圧の高い・低いを <strong>1 と 0</strong> とみなし、それを組み合わせる <strong>論理ゲート</strong>の巨大な集まりです。ゲートはトランジスタ（電気で開け閉めするスイッチ）数個で作られ、AND・OR・NOT・XOR などの決まった計算をします。プログラミング言語のビット演算 <code>&amp; | ^ ~</code> は、これらのゲートをそのまま使っています。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "基本のゲートと真理値表",
+          tag: { text: "整理", kind: "" },
+          headers: ["ゲート", "A=0,B=0", "A=0,B=1", "A=1,B=0", "A=1,B=1", "意味", "JS / C の演算子"],
+          rows: [
+            ["<strong>AND</strong>", "0", "0", "0", "1", "両方 1 なら 1", "<code>a &amp; b</code>"],
+            ["<strong>OR</strong>", "0", "1", "1", "1", "どちらか 1 なら 1", "<code>a | b</code>"],
+            ["<strong>XOR</strong>", "0", "1", "1", "0", "違えば 1", "<code>a ^ b</code>"],
+            ["<strong>NAND</strong>", "1", "1", "1", "0", "AND の反対", "<code>~(a &amp; b)</code>"],
+            ["<strong>NOR</strong>", "1", "0", "0", "0", "OR の反対", "<code>~(a | b)</code>"],
+            ["<strong>NOT</strong>", "（入力 1 つ）0 → 1", "", "1 → 0", "", "反転", "<code>~a</code> / <code>!a</code>"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "真理値表ジェネレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "truth-table.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "xor",
+              label: "XOR を AND/OR/NOT で",
+              code: `// 入力の名前と式を書き換えて ▶ 実行。全組み合わせの表を作る
+const inputs = ["a", "b"];
+const exprs = {
+  "a XOR b": (a, b) => a ^ b,
+  "(a OR b) AND NOT(a AND b)": (a, b) => (a | b) & ~(a & b) & 1,
+};
+
+const names = Object.keys(exprs);
+console.log(inputs.join(" ") + " | " + names.join(" | "));
+for (let n = 0; n < 2 ** inputs.length; n++) {
+  const vals = inputs.map((_, i) => (n >> (inputs.length - 1 - i)) & 1);
+  const outs = Object.values(exprs).map((f, k) => String(f(...vals)).padEnd(names[k].length));
+  console.log(vals.join(" ") + " | " + outs.join(" | "));
+}
+console.log("\\n2 つの列が全行一致 → 同じ回路として置き換えられる");`
+            },
+            {
+              id: "majority",
+              label: "多数決回路",
+              code: `// 3 入力のうち 2 つ以上が 1 なら 1（全加算器の桁上がりと同じ式）
+const inputs = ["a", "b", "c"];
+const majority = (a, b, c) => (a & b) | (b & c) | (a & c);
+
+console.log("a b c | 多数決");
+for (let n = 0; n < 8; n++) {
+  const [a, b, c] = [(n >> 2) & 1, (n >> 1) & 1, n & 1];
+  console.log(\`\${a} \${b} \${c} |   \${majority(a, b, c)}\`);
+}`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "NAND で全部作る",
+      titleHtml: "NAND だけで何でも作れる — 万能ゲート",
+      leadHtml: "NAND（AND の反対）1 種類だけを組み合わせると、NOT・AND・OR・XOR、ひいては CPU 全体まで作れます。これを <strong>機能的完全性</strong>と呼びます（NOR も同じ性質を持つ）。実際の CMOS 回路でも NAND は少ないトランジスタ（4 個）で作れるため、よく使われる基本部品です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "NAND から組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "nand.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "build",
+              label: "NOT・AND・OR・XOR",
+              code: `// 使ってよい部品は NAND だけ。何個使ったかも数える
+let used = 0;
+const NAND = (a, b) => { used++; return (a & b) ^ 1; };
+
+const NOT = (a) => NAND(a, a);
+const AND = (a, b) => NOT(NAND(a, b));
+const OR  = (a, b) => NAND(NOT(a), NOT(b));          // ド・モルガンの法則
+const XOR = (a, b) => { const n = NAND(a, b); return NAND(NAND(a, n), NAND(b, n)); };
+
+for (const [name, f, arity] of [["NOT", NOT, 1], ["AND", AND, 2], ["OR", OR, 2], ["XOR", XOR, 2]]) {
+  const rows = [];
+  let gates = 0;
+  for (let n = 0; n < 2 ** arity; n++) {
+    const args = arity === 1 ? [n] : [(n >> 1) & 1, n & 1];
+    used = 0;
+    rows.push(\`\${args.join("")}→\${f(...args)}\`);
+    gates = used;
+  }
+  console.log(\`\${name.padEnd(4)} \${rows.join("  ")}   NAND \${gates} 個\`);
+}`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "覚えておくと便利な法則",
+          cards: [
+            { title: "ド・モルガンの法則", items: [
+              "NOT(a AND b) = (NOT a) OR (NOT b)",
+              "NOT(a OR b) = (NOT a) AND (NOT b)",
+              "プログラムの条件式でも使える: <code>!(x &amp;&amp; y)</code> は <code>!x || !y</code>"
+            ] },
+            { title: "XOR の性質", items: [
+              "a ^ a = 0、a ^ 0 = a（同じ値で 2 回 XOR すると元に戻る）",
+              "1 ビットの足し算の「和」は XOR、「桁上がり」は AND",
+              "パリティ（1 の個数の偶奇）や簡単なチェックサム、暗号のストリーム暗号で使われる"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "加算器",
+      titleHtml: "加算器 — ゲートで足し算を作る",
+      leadHtml: "1 ビットの足し算は「和 = a XOR b」「桁上がり = a AND b」で書けます（<strong>半加算器</strong>）。下の桁からの桁上がりも足すのが <strong>全加算器</strong>で、これを 8 個つなげば 8 ビットの足し算になります（<strong>リップルキャリー加算器</strong>）。ただし桁上がりが下から上へ順に伝わるのを待つので、ビット数が増えると遅くなります。実際の CPU は <strong>桁上げ先見（キャリールックアヘッド）</strong>などで並列に求めます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "8 ビット加算器のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "adder.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "ripple",
+              label: "リップルキャリー",
+              code: `// A + B を全加算器 8 個で計算する。値を変えて ▶ 実行
+const A = 0b10110101;   // 181
+const B = 0b01101110;   // 110
+
+const fullAdder = (a, b, cin) => ({
+  sum: a ^ b ^ cin,
+  cout: (a & b) | (cin & (a ^ b)),
+});
+
+let carry = 0, result = 0, lastCarryBit = -1;
+const carries = [];
+for (let i = 0; i < 8; i++) {           // 下の桁から順に
+  const a = (A >> i) & 1, b = (B >> i) & 1;
+  const { sum, cout } = fullAdder(a, b, carry);
+  result |= sum << i;
+  carries.push(cout);
+  if (cout) lastCarryBit = i;
+  carry = cout;
+}
+const bin = (n) => n.toString(2).padStart(8, "0");
+console.log("  A   =", bin(A), \`(\${A})\`);
+console.log("+ B   =", bin(B), \`(\${B})\`);
+console.log("桁上げ ", carries.slice().reverse().join(""));
+console.log("= 和  =", bin(result), \`(\${result})\`, carry ? \`+ 最上位からの桁上がり 1 → 本当は \${result + 256}（8 ビットに入らない）\` : "");
+console.log(\`\\n1 段の遅延を全加算器 2 ゲート分とすると、最悪 \${8 * 2} ゲート分の待ち（64 ビットなら \${64 * 2}）\`);`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "全加算器をハードウェア記述言語で書くと",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "JavaScript（このページのシミュレータ）",
+          rightTitle: "Verilog（実際の回路設計で使う言語）",
+          lang: "js",
+          tabs: [
+            {
+              id: "fa", label: "全加算器", summary: "式はまったく同じ",
+              left: [
+                { t: "const fullAdder = (a, b, cin) => ({", d: "" },
+                { t: "  sum:  a ^ b ^ cin,", d: "add" },
+                { t: "  cout: (a & b) | (cin & (a ^ b)),", d: "add" },
+                { t: "});", d: "" }
+              ],
+              right: [
+                { t: "module full_adder(input a, input b, input cin,", d: "" },
+                { t: "                  output sum, output cout);", d: "" },
+                { t: "  assign sum  = a ^ b ^ cin;", d: "add" },
+                { t: "  assign cout = (a & b) | (cin & (a ^ b));", d: "add" },
+                { t: "endmodule", d: "" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "2 の補数と ALU",
+      titleHtml: "2 の補数と ALU — 引き算も同じ加算器で",
+      leadHtml: "負の数は <strong>2 の補数</strong>（全ビットを反転して 1 を足す）で表します。8 ビットなら 0〜127 が正、128〜255 のビット列が −128〜−1 です。こうすると <strong>A − B = A + (B を反転) + 1</strong> となり、引き算専用の回路が要りません。足し算・引き算・論理演算をまとめた部品が <strong>ALU</strong>で、結果と一緒に <strong>フラグ</strong>（ゼロか・負か・桁あふれか）を出し、if 文の分岐はこのフラグを見て決まります。",
+      blocks: [
+        {
+          type: "flag-builder",
+          heading: "8 ビット ALU を操作する",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "op", label: "演算", options: [
+              { value: "ADD", label: "ADD（足し算）" }, { value: "SUB", label: "SUB（引き算）" }, { value: "AND", label: "AND" }, { value: "OR", label: "OR" }, { value: "XOR", label: "XOR" }
+            ] },
+            { id: "a", label: "A", options: [
+              { value: "100", label: "100" }, { value: "5", label: "5" }, { value: "127", label: "127" }, { value: "200", label: "200（符号付きなら −56）" }, { value: "0", label: "0" }
+            ] },
+            { id: "b", label: "B", options: [
+              { value: "50", label: "50" }, { value: "5", label: "5" }, { value: "1", label: "1" }, { value: "100", label: "100" }, { value: "255", label: "255（符号付きなら −1）" }
+            ] }
+          ],
+          flags: [
+            { id: "signed", flag: "signed", desc: "結果を符号付き（2 の補数）として読む", checked: true },
+            { id: "bits", flag: "show-bits", desc: "ビット列も表示", checked: true }
+          ],
+          build: (st) => {
+            const a = Number(st.a), b = Number(st.b);
+            const { r, flags } = hwlogicAlu(st.op, a, b);
+            const asSigned = (n) => (n >= 128 ? n - 256 : n);
+            const bin = (n) => n.toString(2).padStart(8, "0");
+            const show = (n) => (st.signed ? asSigned(n) : n);
+            const tokens = ["alu", st.op, String(a), String(b)];
+            const flagHtml = Object.entries(flags).map(([k, v]) => `<span style="font-family:var(--mono); padding:2px 6px; border-radius:6px; margin-right:6px; background:${v ? "rgba(253,224,71,0.25)" : "transparent"}; border:1px solid var(--border);">${k}=${v}</span>`).join("");
+            const explain = [];
+            if (flags.C && st.op === "ADD") explain.push("C=1: 符号なしとして 255 を超えた（桁あふれ）");
+            if (st.op === "SUB") explain.push(flags.C ? "C=1: 符号なしで A ≥ B（ARM 流。x86 は借りがあると CF=1 で逆の意味）" : "C=0: 符号なしで A &lt; B（借りが発生）");
+            if (flags.V) explain.push("V=1: 符号付きとしてあふれた（正 + 正 が負になった等）。符号付きの結果は信用できない");
+            if (flags.Z) explain.push("Z=1: 結果が 0（A == B の比較はこれで判定）");
+            return {
+              tokens,
+              plain: tokens.join(" "),
+              previewHtml: `${st.bits ? `<pre style="font-family:var(--mono); font-size:0.82rem; margin-bottom:6px;">  A = ${bin(a)} (${show(a)})\n  B = ${bin(b)} (${show(b)})\n  = ${bin(r)} (${show(r)})</pre>` : `<strong>結果:</strong> ${show(r)}<br>`}<strong>フラグ:</strong> ${flagHtml}<br><span style="color:var(--text-muted); font-size:0.8rem;">${explain.join("<br>") || "Z: ゼロ / N: 最上位ビット（符号付きなら負）/ C: 桁上がり / V: 符号付きオーバーフロー"}</span>`
+            };
+          }
+        },
+        {
+          type: "code-playground",
+          heading: "2 の補数を確かめる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "twos-complement.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "neg",
+              label: "負の数のビット列",
+              code: `// 8 ビットでの 2 の補数表現。JS では & 0xff で下位 8 ビットを取り出せる
+const bin = (n) => (n & 0xff).toString(2).padStart(8, "0");
+for (const n of [1, 5, 127, -1, -5, -128]) {
+  console.log(String(n).padStart(4), "→", bin(n));
+}
+const five = 5;
+console.log("\\n-5 の作り方: 5 =", bin(five), "→ 反転", bin(~five), "→ +1", bin(~five + 1));
+console.log("5 + (-5) =", bin(5 + -5), "（桁あふれた 9 ビット目は捨てる）");
+// Int8Array は 8 ビット符号付き整数。範囲外は折り返す
+const i8 = new Int8Array([127]);
+i8[0] += 1;
+console.log("Int8 の 127 + 1 =", i8[0], "（オーバーフローで -128 に折り返す）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "記憶する回路",
+      titleHtml: "記憶する回路 — 出力を入力に戻すと「覚える」",
+      leadHtml: "ここまでの回路は入力が決まれば出力が決まる <strong>組み合わせ回路</strong>でした。ゲートの出力を自分の入力に戻す（<strong>フィードバック</strong>）と、入力が消えても状態を保ち続ける回路になります。これが <strong>ラッチ</strong>と <strong>フリップフロップ</strong>で、CPU のレジスタやキャッシュ（SRAM）の 1 ビットの正体です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ラッチとフリップフロップのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "latch.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "sr",
+              label: "SR ラッチ（NOR 2 個）",
+              code: `// Q = NOR(R, Qbar)、Qbar = NOR(S, Q)。出力が落ち着くまで回路を繰り返し評価する
+const NOR = (a, b) => (a | b) ^ 1;
+let Q = 0, Qbar = 1;
+
+function apply(S, R, label) {
+  for (let i = 0; i < 4; i++) {          // フィードバックが安定するまで
+    const q = NOR(R, Qbar), qb = NOR(S, q);
+    Q = q; Qbar = qb;
+  }
+  console.log(\`S=\${S} R=\${R} → Q=\${Q}  (\${label})\`);
+}
+apply(1, 0, "セット: 1 を書き込む");
+apply(0, 0, "入力を離しても 1 を覚えている");
+apply(0, 1, "リセット: 0 を書き込む");
+apply(0, 0, "入力を離しても 0 を覚えている");
+console.log("\\nS=R=1 は Q と Qbar が両方 0 になる禁止入力。使いやすくしたのが次の D フリップフロップ");`
+            },
+            {
+              id: "dff",
+              label: "D フリップフロップとクロック",
+              code: `// D フリップフロップ: クロックが 0→1 に上がった瞬間だけ D を取り込み、それ以外は保持
+let Q = 0, prevClk = 0;
+function tick(clk, D) {
+  if (prevClk === 0 && clk === 1) Q = D;   // 立ち上がりエッジ
+  prevClk = clk;
+  return Q;
+}
+const clk = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1];
+const D   = [1, 1, 0, 0, 0, 1, 1, 0, 1, 1];
+let lines = { CLK: "", D: "", Q: "" };
+for (let t = 0; t < clk.length; t++) {
+  const q = tick(clk[t], D[t]);
+  lines.CLK += clk[t] ? "‾" : "_";
+  lines.D += D[t] ? "‾" : "_";
+  lines.Q += q ? "‾" : "_";
+}
+for (const [k, v] of Object.entries(lines)) console.log(k.padEnd(4), v.split("").join(" "));
+console.log("\\nQ はクロックの立ち上がりでしか変わらない。全部のレジスタが同じクロックで一斉に更新される");`
+            },
+            {
+              id: "counter",
+              label: "4 ビットカウンタ",
+              code: `// 4 個のフリップフロップ（レジスタ）＋加算器 = 1 クロックごとに 1 増えるカウンタ
+let reg = 0;                    // 4 ビットのレジスタ
+const add1 = (x) => (x + 1) & 0b1111;   // 組み合わせ回路（加算器）。4 ビットであふれたら 0 に戻る
+for (let clock = 1; clock <= 18; clock++) {
+  reg = add1(reg);              // クロックの立ち上がりで加算器の出力をレジスタに取り込む
+  console.log(\`clock \${String(clock).padStart(2)}: \${reg.toString(2).padStart(4, "0")} (\${reg})\`);
+}
+console.log("\\nCPU のプログラムカウンタも同じ仕組み（分岐がなければ毎命令ぶん進む）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クロックと速さ",
+      titleHtml: "クロックと速さ — 一番遅い経路が周波数を決める",
+      leadHtml: "順序回路は <strong>クロック</strong>に合わせて動きます。1 クロックの間に、レジスタから出た信号が組み合わせ回路を通って次のレジスタに届かなければなりません。いちばん時間のかかる経路（<strong>クリティカルパス</strong>）の遅延が、クロック周波数の上限を決めます。パイプラインは回路を段に区切ってこの経路を短くし、周波数を上げる工夫です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "クリティカルパスと最大周波数",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "critical-path.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "fmax",
+              label: "加算器の幅と周波数",
+              code: `// 値はすべて仮定（実際の遅延は製造プロセスや回路で桁違いに変わる）
+const GATE_PS = 15;          // ゲート 1 段の遅延（ピコ秒）
+const REG_OVERHEAD_PS = 40;  // フリップフロップの取り込み・出力にかかる時間
+
+function fmaxGHz(gateLevels) {
+  const periodPs = gateLevels * GATE_PS + REG_OVERHEAD_PS;
+  return 1000 / periodPs;
+}
+for (const bits of [8, 16, 32, 64]) {
+  const ripple = bits * 2;                         // リップルキャリー: 全加算器 1 個 = 2 段
+  const lookahead = 2 * Math.ceil(Math.log2(bits)) + 2;  // 桁上げ先見（木構造）: おおよそ log2(bits) に比例
+  console.log(\`\${String(bits).padStart(2)} ビット  リップル \${String(ripple).padStart(3)} 段 → \${fmaxGHz(ripple).toFixed(2)} GHz   先見 \${String(lookahead).padStart(2)} 段 → \${fmaxGHz(lookahead).toFixed(2)} GHz\`);
+}
+console.log("\\n段数がビット数に比例するか、log に比例するかで、64 ビットでは大差になる");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "周波数を上げにくくなった理由",
+          cards: [
+            { title: "壁", items: [
+              "<strong>電力の壁:</strong> 動的な消費電力はおおよそ 容量 × 電圧² × 周波数 に比例し、発熱が冷却の限界に達した",
+              "2000 年代半ば以降、CPU のクロックは数 GHz で頭打ちになり、コア数を増やす方向へ進んだ",
+              "配線の遅延が、トランジスタの遅延に比べて相対的に大きくなった"
+            ] },
+            { title: "代わりに使われる工夫", items: [
+              "パイプライン・スーパースカラ・アウトオブオーダ実行で 1 クロックあたりの仕事を増やす",
+              "マルチコア・SIMD・GPU で並列に計算する",
+              "使っていない回路のクロックや電源を止める（クロックゲーティング・パワーゲーティング）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "ゲート・加算器・2 の補数・フリップフロップの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "論理回路 理解度クイズ",
+          questions: [
+            { q: "Q1. 1 ビットの足し算で「和」を出すゲートは？", options: ["AND", "OR", "XOR", "NOT"], ans: 2, exp: "0+0=0, 0+1=1, 1+0=1, 1+1=0（桁上がり 1）。和は XOR、桁上がりは AND です。" },
+            { q: "Q2. 8 ビットの 2 の補数で 11111111 は？", options: ["255", "-1", "-127", "-128"], ans: 1, exp: "符号付きとして読むと −1。符号なしとして読むと 255 で、同じビット列を両方の意味で使えます。" },
+            { q: "Q3. NAND だけで作れないものは？", options: ["NOT", "AND", "XOR", "どれも作れる"], ans: 3, exp: "NAND は万能ゲートで、どんな論理回路も NAND の組み合わせで作れます。" },
+            { q: "Q4. 入力が消えても状態を保つ回路の仕組みは？", options: ["抵抗", "出力を入力に戻すフィードバック", "クロックを止める", "XOR を使う"], ans: 1, exp: "ラッチやフリップフロップは出力を入力に戻すことで値を保持します。" },
+            { q: "Q5. クロック周波数の上限を決めるのは？", options: ["レジスタの数", "最も遅い組み合わせ回路の経路（クリティカルパス）", "メモリの容量", "命令の数"], ans: 1, exp: "1 クロックの間に信号が次のレジスタへ届く必要があるので、最も遅い経路の遅延が周期の下限になります。" },
+            { q: "Q6. 符号付き 8 ビットで 100 + 100 を計算したとき立つフラグは？", options: ["Z", "C", "V（オーバーフロー）", "どれも立たない"], ans: 2, exp: "200 は符号付き 8 ビット（−128〜127）に入らず、結果は −56 になります。正 + 正 が負になったので V=1 です。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "ビット演算 チートシート",
+          leftHeader: "意味",
+          rightHeader: "JS / C の書き方（クリックでコピー）",
+          rows: [
+            ["両方 1 のビットだけ残す", "AND", "a & b"],
+            ["どちらか 1 のビット", "OR", "a | b"],
+            ["違うビットだけ 1", "XOR", "a ^ b"],
+            ["全ビット反転", "NOT", "~a"],
+            ["左に n ビット（×2^n）", "シフト", "a << n"],
+            ["右に n ビット（符号を保つ）", "算術シフト", "a >> n"],
+            ["右に n ビット（0 で埋める）", "論理シフト（JS）", "a >>> n"],
+            ["i ビット目を取り出す", "マスク", "(a >> i) & 1"],
+            ["i ビット目を立てる", "セット", "a | (1 << i)"],
+            ["i ビット目を消す", "クリア", "a & ~(1 << i)"],
+            ["下位 8 ビット", "マスク", "a & 0xff"],
+            ["符号を反転", "2 の補数", "~a + 1"],
+            ["2 の累乗か判定", "1 ビットだけ立っている", "a > 0 && (a & (a - 1)) === 0"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
