@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ネットワーク名前空間 — veth・ブリッジ・NAT</title>
+  <meta name="description" content="ip netns で小部屋を作り veth でつなぐ、ブリッジと NAT で docker0 を手作りする、仮想インターフェースの種類と Docker のネットワークモード、nsenter での調査" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- 2 つの netns の間で ping が通るかを、設定から本当に判定する ----
+    const netnsCheck = (st) => {
+      const problems = [];
+      if (!st.veth) problems.push("veth ペアが無い → 2 つの namespace をつなぐ線が無い");
+      if (st.veth && !st.move) problems.push("veth の片方を namespace に移していない → 両端とも元の namespace にある");
+      if (!st.addrA || !st.addrB) problems.push("IP アドレスが付いていない側がある");
+      if (st.addrA && st.addrB && st.subnet === "diff") problems.push("10.0.0.1/24 と 10.0.1.2/24 で別のネットワーク → 経路（route）が無いので相手に届かない（Network is unreachable）");
+      if (!st.up) problems.push("リンクが DOWN のまま → ip link set … up が必要");
+      return problems;
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ネットワーク名前空間 — veth・ブリッジ・NAT",
+        badge: "Linux · netns",
+        storageKey: "tg_linux_netns_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#818cf8",
+        sidebarNote: "ターミナルの出力は、Ubuntu 24.04 の特権コンテナの中で実際に同じ手順を実行した結果を元にしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgns)"/>
+          <rect x="5" y="11" width="8" height="10" rx="2" fill="#0b0d12"/><rect x="19" y="11" width="8" height="10" rx="2" fill="#0b0d12"/>
+          <path d="M13 16h6" stroke="#0b0d12" stroke-width="2.4" stroke-dasharray="2 1.5"/>
+          <defs><linearGradient id="lxgns" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "network namespace とは",
+          titleHtml: "network namespace — 1 台の中に別のネットワークを作る",
+          leadHtml: "<strong>network namespace（netns）</strong> は、インターフェース・IP アドレス・経路表・ファイアウォールのルールを <strong>丸ごと別に持った小部屋</strong> です。Docker のコンテナが専用の <code>eth0</code> と IP を持てるのはこの仕組みのおかげです。この解説では <code>ip netns</code> で同じことを手で組み立てます（root 権限が必要）。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "登場する部品",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "ns", title: "netns", sub: "ip netns add", detailTitle: "ネットワークの小部屋", badge: "/run/netns", descHtml: "作った直後は、DOWN のループバック <code>lo</code> しか無い空の部屋です。", lang: "bash", code: `sudo ip netns add red\nsudo ip netns exec red ip -br link\n# lo  DOWN  …` },
+                { id: "veth", title: "veth", sub: "仮想の LAN ケーブル", detailTitle: "必ず 2 本 1 組", badge: "type veth", descHtml: "片方に入れたパケットがもう片方から出てくる、両端のあるケーブルです。片端を netns に、もう片端を外に置いてつなぎます。", lang: "bash", code: `sudo ip link add veth-red type veth peer name veth-blue` },
+                { id: "br", title: "bridge", sub: "仮想のスイッチ", detailTitle: "たくさんの veth をつなぐ", badge: "type bridge", descHtml: "Docker の <code>docker0</code> の正体です。veth の外側の端をブリッジに挿すと、同じブリッジの仲間同士で通信できます。", lang: "bash", code: `sudo ip link add br0 type bridge\nsudo ip link set veth-g-br master br0` },
+                { id: "nat", title: "NAT", sub: "外へ出る出口", detailTitle: "プライベート IP を自分の IP に書き換える", badge: "MASQUERADE", descHtml: "ip_forward を有効にし、送信元を書き換える（MASQUERADE）ルールを足すと、小部屋からインターネットに出られます。", lang: "bash", code: `sudo sysctl -w net.ipv4.ip_forward=1\nsudo iptables -t nat -A POSTROUTING -s 10.10.0.0/24 ! -o br0 -j MASQUERADE` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "Docker の部品との対応",
+              tag: { text: "対応", kind: "diff" },
+              headers: ["手で作る物", "Docker では"],
+              rows: [
+                ["<code>ip netns add green</code>", "コンテナごとの network namespace"],
+                ["veth ペア（片方は netns の中の <code>eth0</code>）", "コンテナの <code>eth0</code> と、ホスト側の <code>vethXXXX</code>"],
+                ["<code>br0</code>（10.10.0.1/24）", "<code>docker0</code>（既定は 172.17.0.1/16）"],
+                ["netns の中の default route → br0", "コンテナの既定のゲートウェイ 172.17.0.1"],
+                ["MASQUERADE ルール", "Docker が入れる NAT ルール（外へ出る通信）"],
+                ["DNAT ルール", "<code>-p 8080:80</code>（外から入る通信）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "2 部屋を veth でつなぐ",
+          titleHtml: "2 つの namespace を veth でつなぐ",
+          leadHtml: "red と blue の 2 部屋を作り、veth で直結して ping を通します。※ 出力は実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "netns-lab",
+              runtimeLabel: "サンプル出力 · iproute2 6.1",
+              initialFiles: {},
+              welcomeCommand: "sudo ip netns add red && sudo ip netns add blue",
+              welcomeButtonLabel: "▶ 2 部屋を作る",
+              commands: [
+                { cmd: "sudo ip netns add red && sudo ip netns add blue", step: "STEP 1", stepLabel: "netns", desc: "部屋を 2 つ作る", output: [] },
+                { cmd: "ip netns list", step: "STEP 2", stepLabel: "list", desc: "一覧", output: lines("red\nblue") },
+                { cmd: "sudo ip netns exec red ip -br link", step: "STEP 3", stepLabel: "中を見る", desc: "作ったばかりの部屋には lo だけ（しかも DOWN）", output: lines("lo               DOWN           00:00:00:00:00:00 <LOOPBACK>") },
+                { cmd: "sudo ip link add veth-red type veth peer name veth-blue", step: "STEP 4", stepLabel: "veth", desc: "ケーブルを作る（この時点では両端とも外にある）", output: [] },
+                { cmd: "sudo ip link set veth-red netns red && sudo ip link set veth-blue netns blue", step: "STEP 5", stepLabel: "挿す", desc: "両端をそれぞれの部屋へ移す", output: [] },
+                { cmd: "sudo ip -n red addr add 10.0.0.1/24 dev veth-red && sudo ip -n blue addr add 10.0.0.2/24 dev veth-blue", step: "STEP 6", stepLabel: "IP", desc: "同じネットワーク（10.0.0.0/24）の IP を付ける。-n は ip netns exec の短縮", output: [] },
+                { cmd: "sudo ip -n red link set veth-red up && sudo ip -n blue link set veth-blue up", step: "STEP 7", stepLabel: "up", desc: "リンクを上げる", output: [] },
+                { cmd: "sudo ip netns exec red ping -c 2 10.0.0.2", step: "STEP 8", stepLabel: "ping", desc: "red から blue へ届く", output: lines("PING 10.0.0.2 (10.0.0.2) 56(84) bytes of data.\n64 bytes from 10.0.0.2: icmp_seq=1 ttl=64 time=0.062 ms\n64 bytes from 10.0.0.2: icmp_seq=2 ttl=64 time=0.025 ms\n\n--- 10.0.0.2 ping statistics ---\n2 packets transmitted, 2 received, 0% packet loss, time 1026ms\nrtt min/avg/max/mdev = 0.025/0.043/0.062/0.018 ms") },
+                { cmd: "sudo ip netns exec red ping -c 1 8.8.8.8", desc: "外には出られない（経路が無い）", output: lines("ping: connect: Network is unreachable") },
+                { cmd: "sudo ip netns del red && sudo ip netns del blue", desc: "片付け（中の veth も一緒に消える）", output: [] }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "ping が通る条件",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "subnet", label: "IP アドレス", options: [{ value: "same", label: "10.0.0.1/24 と 10.0.0.2/24" }, { value: "diff", label: "10.0.0.1/24 と 10.0.1.2/24" }] }
+              ],
+              flags: [
+                { id: "veth", flag: "veth ペアを作った", desc: "ip link add … type veth peer …", checked: true },
+                { id: "move", flag: "両端をそれぞれの netns に移した", desc: "ip link set … netns …", checked: true },
+                { id: "addrA", flag: "red に IP を付けた", desc: "ip -n red addr add …", checked: true },
+                { id: "addrB", flag: "blue に IP を付けた", desc: "ip -n blue addr add …", checked: true },
+                { id: "up", flag: "両方 up にした", desc: "ip -n … link set … up", checked: false }
+              ],
+              build: (st) => {
+                const p = netnsCheck(st);
+                return {
+                  tokens: ["ip", "netns", "exec", "red", "ping", "-c", "1", st.subnet === "diff" ? "10.0.1.2" : "10.0.0.2"],
+                  plain: `sudo ip netns exec red ping -c 1 ${st.subnet === "diff" ? "10.0.1.2" : "10.0.0.2"}`,
+                  previewHtml: p.length ? `<span style="color:#f87171; font-weight:700;">✗ 届かない</span><br>${p.map(x => "・" + escH(x)).join("<br>")}` : `<span style="color:var(--accent-green); font-weight:700;">✓ 届く</span>（64 bytes from …）`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ブリッジと NAT",
+          titleHtml: "ブリッジでまとめ、NAT で外へ出す — docker0 を手で作る",
+          leadHtml: "部屋が増えると直結では足りないので、<strong>ブリッジ（仮想スイッチ）</strong> に各部屋の veth を挿します。ブリッジにホスト側の IP を付けて部屋の既定のゲートウェイにし、<strong>IP 転送 + MASQUERADE</strong> でインターネットへ出します。※ 出力は実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "bridge-lab",
+              runtimeLabel: "サンプル出力 · iproute2 / iptables",
+              initialFiles: {},
+              welcomeCommand: "sudo ip link add br0 type bridge && sudo ip link set br0 up",
+              welcomeButtonLabel: "▶ ブリッジを作る",
+              commands: [
+                { cmd: "sudo ip link add br0 type bridge && sudo ip link set br0 up", step: "STEP 1", stepLabel: "br0", desc: "仮想スイッチを作る", output: [] },
+                { cmd: "sudo ip addr add 10.10.0.1/24 dev br0", step: "STEP 2", stepLabel: "ゲートウェイ", desc: "ブリッジにホスト側の IP（部屋から見たゲートウェイ）", output: [] },
+                { cmd: "sudo ip netns add green && sudo ip link add veth-g type veth peer name veth-g-br", step: "STEP 3", stepLabel: "部屋と線", desc: "部屋と veth を作る", output: [] },
+                { cmd: "sudo ip link set veth-g netns green && sudo ip link set veth-g-br master br0 up", step: "STEP 4", stepLabel: "挿す", desc: "片方を部屋へ、もう片方をブリッジへ", output: [] },
+                { cmd: "sudo ip -n green addr add 10.10.0.2/24 dev veth-g && sudo ip -n green link set veth-g up && sudo ip -n green route add default via 10.10.0.1", step: "STEP 5", stepLabel: "設定", desc: "部屋の IP と既定の経路", output: [] },
+                { cmd: "sudo ip netns exec green ping -c 1 -W 2 1.1.1.1", step: "STEP 6", stepLabel: "まだ出られない", desc: "ゲートウェイまでは届くが、外へは出られない", output: lines("PING 1.1.1.1 (1.1.1.1) 56(84) bytes of data.\n\n--- 1.1.1.1 ping statistics ---\n1 packets transmitted, 0 received, 100% packet loss, time 0ms") },
+                { cmd: "sudo sysctl -w net.ipv4.ip_forward=1 && sudo iptables -t nat -A POSTROUTING -s 10.10.0.0/24 ! -o br0 -j MASQUERADE", step: "STEP 7", stepLabel: "NAT", desc: "転送を有効にし、外へ出るパケットの送信元をホストの IP に書き換える", output: lines("net.ipv4.ip_forward = 1") },
+                { cmd: "sudo ip netns exec green ping -c 1 1.1.1.1", step: "STEP 8", stepLabel: "外へ", desc: "出られた", output: lines("PING 1.1.1.1 (1.1.1.1) 56(84) bytes of data.\n64 bytes from 1.1.1.1: icmp_seq=1 ttl=56 time=9.84 ms") },
+                { cmd: "bridge link", desc: "ブリッジに挿さっている veth", output: lines("6: veth-g-br@if7: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br0 state forwarding priority 32 cost 2") },
+                { cmd: "sudo ip -n green route", desc: "部屋の経路表", output: lines("default via 10.10.0.1 dev veth-g\n10.10.0.0/24 dev veth-g proto kernel scope link src 10.10.0.2") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "コンテナを覗く",
+          titleHtml: "動いているコンテナの netns に入って調べる",
+          leadHtml: "最小のイメージには <code>ip</code> も <code>ss</code> も入っていないことが多いです。<code>nsenter</code> を使うと、<strong>ホストの道具のまま、コンテナの network namespace だけに入って</strong> 調べられます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "pid", label: "PID を調べる", code: "docker inspect -f '{{.State.Pid}}' web" },
+                { id: "ip", label: "IP と経路", code: "sudo nsenter -t 6121 -n ip -br addr\nsudo nsenter -t 6121 -n ip route" },
+                { id: "ss", label: "待ち受け", code: "sudo nsenter -t 6121 -n ss -ltnp" },
+                { id: "peer", label: "ホスト側の veth", code: "# コンテナの eth0@if7 → ホストの 7 番のインターフェースが相方\nip -br link | grep '^veth'" },
+                { id: "tcpdump", label: "パケットを見る", code: "sudo nsenter -t 6121 -n tcpdump -ni eth0 -c 2 port 80" }
+              ],
+              run: sampleRun([
+                ["inspect", "6121"],
+                ["ip -br addr", "lo               UNKNOWN        127.0.0.1/8 ::1/128\neth0@if7         UP             172.17.0.2/16\ndefault via 172.17.0.1 dev eth0\n172.17.0.0/16 dev eth0 proto kernel scope link src 172.17.0.2"],
+                ["ss -ltnp", "State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0      511          0.0.0.0:80        0.0.0.0:*     users:((\"nginx\",pid=6170,fd=6),(\"nginx\",pid=6121,fd=6))"],
+                ["veth", "veth3a1f2c0@if6   UP             9a:3c:51:0e:7d:21 <BROADCAST,MULTICAST,UP,LOWER_UP>"],
+                ["tcpdump", "tcpdump: verbose output suppressed, use -v[v]... for full protocol decode\nlistening on eth0, link-type EN10MB (Ethernet), snapshot length 262144 bytes\n12:40:01.102938 IP 172.17.0.1.51544 > 172.17.0.2.80: Flags [S], seq 1203911, win 64240, length 0\n12:40:01.102961 IP 172.17.0.2.80 > 172.17.0.1.51544: Flags [S.], seq 88123, ack 1203912, win 65160, length 0\n2 packets captured"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "checklist",
+              heading: "使いどころ",
+              cards: [
+                {
+                  title: "実務で",
+                  items: [
+                    "コンテナから外に出られない → コンテナの netns で <code>ip route</code> と DNS、ホストの <code>ip_forward</code> と NAT を確認",
+                    "コンテナ同士がつながらない → 同じブリッジ（Docker ネットワーク）にいるか",
+                    "VPN をアプリごとに分ける・テスト用の隔離されたネットワークを作る",
+                    "Kubernetes の Pod も 1 つの netns をコンテナ同士で共有している"
+                  ]
+                },
+                {
+                  title: "注意",
+                  items: [
+                    "<code>ip netns add</code> で作った物は再起動で消える（永続化は systemd-networkd などで）",
+                    "netns ごとに iptables / nftables のルールも別",
+                    "<code>ip netns exec</code> は <code>/etc/netns/名前/resolv.conf</code> があればそれを DNS 設定として使う",
+                    "片付け忘れた veth やブリッジは <code>ip link del</code> で消す"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "仮想インターフェースの種類",
+          titleHtml: "仮想インターフェースの種類と Docker のネットワークモード",
+          leadHtml: "veth とブリッジ以外にも、Linux には用途の違う仮想インターフェースがあります。Docker の <code>--network</code> の選択肢も、netns をどう作るか・共有するかの違いです。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "よく見る仮想インターフェース",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["種類", "作り方", "用途"],
+              rows: [
+                ["<code>veth</code>", "<code>ip link add … type veth peer name …</code>", "netns 同士・netns とブリッジをつなぐ"],
+                ["<code>bridge</code>", "<code>ip link add br0 type bridge</code>", "仮想スイッチ（docker0・仮想マシンの virbr0）"],
+                ["<code>vlan</code>", "<code>ip link add link eth0 name eth0.10 type vlan id 10</code>", "1 本の線で複数の VLAN を扱う"],
+                ["<code>macvlan</code>", "<code>ip link add mv0 link eth0 type macvlan mode bridge</code>", "コンテナに LAN 上の独自の MAC と IP を持たせる"],
+                ["<code>tun</code> / <code>tap</code>", "<code>ip tuntap add dev tun0 mode tun</code>", "VPN ソフト（OpenVPN など）がパケットを受け取る口"],
+                ["<code>wireguard</code>", "<code>ip link add wg0 type wireguard</code>", "カーネル内蔵の VPN"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Docker の --network",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "--network bridge（既定）",
+              rightTitle: "--network host / none",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "host", label: "bridge と host",
+                  summary: "host はコンテナ専用の netns を作らない",
+                  left: [
+                    { t: "docker run -d -p 8080:80 nginx", d: "" },
+                    { t: "# 専用の netns + veth + docker0 + NAT", d: "" },
+                    { t: "# ホストの 8080 → コンテナの 80（-p が必要）", d: "" }
+                  ],
+                  right: [
+                    { t: "docker run -d --network host nginx", d: "add" },
+                    { t: "# ホストの netns をそのまま使う（NAT なし・-p は無視）", d: "" },
+                    { t: "# コンテナの nginx がホストの 80 番で直接待ち受ける", d: "" }
+                  ]
+                },
+                {
+                  id: "none", label: "none と container:",
+                  summary: "ネットワーク無し・他のコンテナと共有",
+                  left: [
+                    { t: "docker run --rm --network none alpine ip -br addr", d: "" },
+                    { t: "# lo だけ。外と一切通信しない処理に", d: "" }
+                  ],
+                  right: [
+                    { t: "docker run --rm --network container:web alpine wget -qO- localhost", d: "add" },
+                    { t: "# web と同じ netns に入る（Kubernetes の Pod と同じ考え方）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; netns チートシート",
+          leadHtml: "仮想ネットワークの部品を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ネットワーク名前空間クイズ",
+              questions: [
+                {
+                  q: "Q1. 作ったばかりの network namespace にあるインターフェースは？",
+                  options: ["eth0", "DOWN 状態の lo だけ", "ホストと同じもの全部", "何も無い"],
+                  ans: 1,
+                  exp: "lo も DOWN なので、使うなら ip link set lo up します。"
+                },
+                {
+                  q: "Q2. veth の性質は？",
+                  options: ["1 本だけで使える", "2 つ 1 組で、片方に入れたパケットがもう片方から出る", "Wi-Fi の仮想化", "DNS の仕組み"],
+                  ans: 1,
+                  exp: "仮想の LAN ケーブルです。"
+                },
+                {
+                  q: "Q3. Docker の docker0 に当たるのは？",
+                  options: ["veth", "bridge（仮想スイッチ）", "netns", "iptables"],
+                  ans: 1,
+                  exp: "各コンテナの veth の外側の端が docker0 に挿さっています。"
+                },
+                {
+                  q: "Q4. namespace からインターネットへ出るのに必要なのは？",
+                  options: ["DNS だけ", "既定の経路・ip_forward・MASQUERADE（NAT）", "ポートの公開", "veth を 2 本"],
+                  ans: 1,
+                  exp: "経路でゲートウェイに送り、ホストが転送し、送信元を書き換えます。"
+                },
+                {
+                  q: "Q5. ip コマンドが入っていないコンテナのネットワークを調べるには？",
+                  options: ["コンテナに入ってインストール", "ホストから <code>nsenter -t PID -n ip addr</code>", "再起動", "調べられない"],
+                  ans: 1,
+                  exp: "ホストの道具のまま、そのプロセスの network namespace だけに入れます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "netns チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["作る", "", "sudo ip netns add red"],
+                ["一覧", "", "ip netns list"],
+                ["中で実行", "", "sudo ip netns exec red bash"],
+                ["中で ip（短縮）", "", "sudo ip -n red -br addr"],
+                ["veth を作る", "", "sudo ip link add veth-a type veth peer name veth-b"],
+                ["netns に移す", "", "sudo ip link set veth-a netns red"],
+                ["ブリッジ", "", "sudo ip link add br0 type bridge && sudo ip link set br0 up"],
+                ["ブリッジに挿す", "", "sudo ip link set veth-b master br0"],
+                ["転送を有効に", "", "sudo sysctl -w net.ipv4.ip_forward=1"],
+                ["NAT", "", "sudo iptables -t nat -A POSTROUTING -s 10.10.0.0/24 ! -o br0 -j MASQUERADE"],
+                ["コンテナの netns に入る", "", "sudo nsenter -t $(docker inspect -f '{{.State.Pid}}' web) -n ip addr"],
+                ["消す", "", "sudo ip netns del red"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
