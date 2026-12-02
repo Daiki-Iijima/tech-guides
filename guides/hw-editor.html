@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>テキストエディタの仕組み（ギャップバッファ・ピーステーブル・Undo・差分）</title>
+  <meta name="description" content="文字列の途中への挿入の問題・ギャップバッファ・ピーステーブル・行の索引と書記素・Undo / Redo のまとまり・LCS による差分を、小さな実装で動かして体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "テキストエディタの仕組み 実践ガイド",
+    badge: "Computer · Text Editor",
+    storageKey: "tg_hw_editor_v1",
+    defaultTheme: "dark",
+    accent: "#3b82f6",
+    accentWarm: "#f472b6",
+    sidebarNote: "ギャップバッファ・ピーステーブル・行の索引・Undo / Redo・差分の計算を、ページ内の小さな実装で動かします。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ged)"/>
+      <path d="M8 10h10M8 15h14M8 20h8" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M20 18v6" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+      <defs><linearGradient id="ged" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#3b82f6"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "文字列の真ん中に挿入",
+      titleHtml: "文字列の真ん中に挿入するのは高くつく",
+      leadHtml: "テキストエディタの中身を 1 本の文字列（配列）で持つと、先頭近くに 1 文字入れるたびに、後ろの文字を全部 1 つずつずらす必要があります。数 MB のファイルでキーを押すたびに数百万文字を動かすのでは、入力が追いつきません。そこでエディタは、<strong>カーソルの近くの編集が速くなる</strong>工夫をしたデータ構造を使います。代表が <strong>ギャップバッファ</strong>（Emacs など）、<strong>ピーステーブル</strong>（VS Code のピースツリーなど）、<strong>ロープ</strong>（平衡木で文字列を分割して持つ）です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ギャップバッファ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "gap-buffer.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "gap",
+              label: "カーソル位置に空きを置く",
+              code: `// 配列の中のカーソル位置に「空き（ギャップ）」を置いておく。入力はギャップを埋めるだけ
+class GapBuffer {
+  constructor(text, cap = 16) {
+    this.buf = new Array(Math.max(cap, text.length * 2)).fill("_");
+    [...text].forEach((c, i) => (this.buf[i] = c));
+    this.gapStart = text.length; this.gapEnd = this.buf.length; this.moves = 0;
+  }
+  moveTo(pos) {                       // カーソル移動: ギャップをずらす（移動した距離ぶんだけコピー）
+    while (pos < this.gapStart) { this.buf[--this.gapEnd] = this.buf[--this.gapStart]; this.buf[this.gapStart] = "_"; this.moves++; }
+    while (pos > this.gapStart) { this.buf[this.gapStart++] = this.buf[this.gapEnd]; this.buf[this.gapEnd++] = "_"; this.moves++; }
+  }
+  insert(ch) { if (this.gapStart === this.gapEnd) throw new Error("ギャップが尽きた（実際は配列を広げる）"); this.buf[this.gapStart++] = ch; }
+  backspace() { if (this.gapStart > 0) this.buf[--this.gapStart] = "_"; }
+  show() { return this.buf.join("") + \`   （ギャップ \${this.gapStart}〜\${this.gapEnd}）\`; }
+}
+const gb = new GapBuffer("Hello world");
+console.log("最初          :", gb.show());
+gb.moveTo(5); console.log("カーソルを 5 へ:", gb.show(), \`コピー \${gb.moves} 文字\`);
+for (const c of ", big") gb.insert(c);
+console.log("「, big」入力  :", gb.show(), "← 入力ではコピーが起きない");
+gb.backspace(); gb.backspace(); gb.backspace(); gb.backspace();
+console.log("4 文字削除     :", gb.show());
+console.log("\\n続けて入力する場合は速いが、遠くへジャンプして編集するとギャップの移動ぶんコピーが発生する");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ピーステーブル",
+      titleHtml: "ピーステーブル — 元のファイルは書き換えない",
+      leadHtml: "<strong>ピーステーブル</strong>は、開いたファイルの内容（<strong>元のバッファ</strong>）を一切書き換えず、入力された文字は <strong>追加用のバッファ</strong>の末尾に足していくだけにします。文書は「元のバッファの何文字目から何文字」「追加バッファの何文字目から何文字」という <strong>ピース</strong>の並びとして表します。巨大なファイルでもコピーが起きず、どのピースがどこから来たかが残るので Undo も作りやすいのが特徴です。VS Code は、このピースを平衡二分木で管理する「ピースツリー」を使っています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ピーステーブルで編集する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "piece-table.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "piece",
+              label: "挿入と削除",
+              code: `class PieceTable {
+  constructor(text) { this.original = text; this.add = ""; this.pieces = [{ buf: "original", start: 0, len: text.length }]; }
+  text() { return this.pieces.map((p) => this[p.buf].slice(p.start, p.start + p.len)).join(""); }
+  // pos の位置でピースを 2 つに割る。割った後の右側のピースの番号を返す
+  split(pos) {
+    let off = 0;
+    for (let i = 0; i < this.pieces.length; i++) {
+      const p = this.pieces[i];
+      if (pos === off) return i;
+      if (pos < off + p.len) {
+        const left = { ...p, len: pos - off }, right = { ...p, start: p.start + (pos - off), len: p.len - (pos - off) };
+        this.pieces.splice(i, 1, left, right);
+        return i + 1;
+      }
+      off += p.len;
+    }
+    return this.pieces.length;
+  }
+  insert(pos, s) { const i = this.split(pos); this.pieces.splice(i, 0, { buf: "add", start: this.add.length, len: s.length }); this.add += s; }
+  delete(pos, len) { const a = this.split(pos), b = this.split(pos + len); this.pieces.splice(a, b - a); }
+  dump() { return this.pieces.map((p) => \`\${p.buf === "original" ? "元" : "追"}[\${p.start},+\${p.len}]\`).join(" "); }
+}
+const pt = new PieceTable("the quick fox");
+pt.insert(10, "brown ");
+console.log(pt.text(), "  ピース:", pt.dump());
+pt.delete(4, 6);
+console.log(pt.text(), "  ピース:", pt.dump());
+pt.insert(0, "See ");
+console.log(pt.text(), "  ピース:", pt.dump());
+console.log(\`\\n元のバッファ: "\${pt.original}"（一度も変わっていない）\\n追加バッファ: "\${pt.add}"（足すだけ）\`);`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "テキストを持つデータ構造",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["方式", "得意", "苦手", "使っている例"],
+          rows: [
+            ["<strong>1 本の文字列</strong>", "単純", "途中への挿入・削除（後ろを全部ずらす）", "小さな入力欄"],
+            ["<strong>ギャップバッファ</strong>", "カーソル付近の連続した入力", "離れた場所を次々に編集・複数カーソル", "Emacs"],
+            ["<strong>ピーステーブル</strong>", "巨大なファイル・Undo の記録", "ピースが増えると探すのが遅い（木で管理して解決）", "VS Code（ピースツリー）・昔の Word"],
+            ["<strong>ロープ</strong>", "どこへの挿入・削除も O(log n)・共有しやすい", "実装が複雑", "Xi エディタ・Zed など"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "行と位置",
+      titleHtml: "行と位置 — 「42 行目へ移動」を速くする",
+      leadHtml: "エディタは、文字の位置（先頭から何文字目か）と、<strong>行・列</strong>（42 行目の 5 文字目）を常に行き来しています。毎回先頭から改行を数えていては遅いので、<strong>各行が何文字目から始まるか</strong>の一覧（行の索引）を持っておき、二分探索で位置から行を求めます。さらに、日本語や絵文字では「1 文字」の数え方が UTF-16 のコード単位・コードポイント・見た目の文字（書記素）で違うので、列の数え方にも注意が必要です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "位置 ↔ 行・列",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "line-index.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "lines",
+              label: "行の索引と二分探索",
+              code: `const text = "first line\\nsecond\\n\\nfourth line here\\nlast";
+const lineStarts = [0];
+for (let i = 0; i < text.length; i++) if (text[i] === "\\n") lineStarts.push(i + 1);
+console.log("各行の開始位置:", JSON.stringify(lineStarts));
+
+function positionToLineCol(pos) {      // 二分探索: lineStarts[line] <= pos を満たす最大の line
+  let lo = 0, hi = lineStarts.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (lineStarts[mid] <= pos) lo = mid; else hi = mid - 1; }
+  return { line: lo + 1, col: pos - lineStarts[lo] + 1 };
+}
+for (const pos of [0, 12, 18, 25, text.length - 1]) {
+  const { line, col } = positionToLineCol(pos);
+  console.log(\`位置 \${String(pos).padStart(2)} ('\${text[pos] === "\\n" ? "\\\\n" : text[pos]}') → \${line} 行目 \${col} 列\`);
+}
+// 「1 文字」の数え方
+const s = "日本🇯🇵👨‍👩‍👧";
+console.log(\`\\n"\${s}" の長さ: UTF-16 単位 \${s.length} / コードポイント \${[...s].length} / 見た目の文字 \${[...new Intl.Segmenter("ja", { granularity: "grapheme" }).segment(s)].length}\`);
+console.log("カーソルを 1 つ右へ動かすときは、見た目の文字（書記素）単位で動かさないと絵文字の途中に入ってしまう");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Undo と Redo",
+      titleHtml: "Undo と Redo — 操作を記録して逆再生する",
+      leadHtml: "Undo は、編集のたびに「何をしたか（どこに何を挿入・削除したか）」を <strong>Undo スタック</strong>に積み、取り消すときはその <strong>逆の操作</strong>を行います。取り消した操作は <strong>Redo スタック</strong>に移し、新しい編集をしたら Redo スタックは捨てます。1 文字ずつ取り消されると不便なので、続けて打った文字は <strong>1 つのまとまり</strong>にまとめる（一定時間あくか、カーソルを動かしたら区切る）のが普通です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "まとまり付きの Undo / Redo",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "undo.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "undo",
+              label: "入力 → Undo → Redo",
+              code: `let doc = "";
+const undoStack = [], redoStack = [];
+let lastTime = -Infinity;
+function insert(pos, s, time) {
+  doc = doc.slice(0, pos) + s + doc.slice(pos);
+  const top = undoStack.at(-1);
+  // 直前の入力の続きで、1 秒以内ならまとめる
+  if (top && top.type === "insert" && top.pos + top.text.length === pos && time - lastTime < 1000) top.text += s;
+  else undoStack.push({ type: "insert", pos, text: s });
+  redoStack.length = 0;                       // 新しい編集をしたら Redo はできなくなる
+  lastTime = time;
+}
+function undo() {
+  const op = undoStack.pop(); if (!op) return;
+  doc = doc.slice(0, op.pos) + doc.slice(op.pos + op.text.length);   // 挿入の逆 = 削除
+  redoStack.push(op);
+}
+function redo() {
+  const op = redoStack.pop(); if (!op) return;
+  doc = doc.slice(0, op.pos) + op.text + doc.slice(op.pos);
+  undoStack.push(op);
+}
+let t = 0;
+for (const ch of "Hello") insert(doc.length, ch, (t += 100));
+t += 2000;                                    // 2 秒休んでから続きを打つ
+for (const ch of " world") insert(doc.length, ch, (t += 100));
+console.log(\`文書: "\${doc}"  Undo のまとまり: \${undoStack.map((o) => JSON.stringify(o.text)).join(", ")}\`);
+undo(); console.log(\`Undo: "\${doc}"\`);
+undo(); console.log(\`Undo: "\${doc}"\`);
+redo(); console.log(\`Redo: "\${doc}"\`);
+insert(doc.length, "!", (t += 5000));
+console.log(\`新しく入力: "\${doc}"  Redo できる操作: \${redoStack.length} 個（捨てられた）\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "差分",
+      titleHtml: "差分 — 2 つの版のどこが変わったか",
+      leadHtml: "「保存していない変更」の表示、Git の diff、レビュー画面の比較。どれも 2 つのテキストの <strong>差分</strong>を計算しています。基本は、両方に共通する <strong>最長共通部分列（LCS）</strong>を求め、それ以外を「削除」と「追加」とみなすことです。動的計画法なら行数の積に比例する時間で求まり、Git などが使う <strong>Myers のアルゴリズム</strong>は、差分が小さいほど速く求まるように工夫されています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "行単位の差分を計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "diff.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "lcs",
+              label: "LCS による diff",
+              code: `const a = ["function add(a, b) {", "  return a + b;", "}", "", "console.log(add(1, 2));"];
+const b = ["function add(a, b) {", "  // 足し算", "  return a + b;", "}", "", "console.log(add(2, 3));"];
+// dp[i][j] = a の i 行目以降と b の j 行目以降の LCS の長さ
+const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+for (let i = a.length - 1; i >= 0; i--)
+  for (let j = b.length - 1; j >= 0; j--)
+    dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+// 表をたどって差分を出す
+let i = 0, j = 0;
+const out = [];
+while (i < a.length || j < b.length) {
+  if (i < a.length && j < b.length && a[i] === b[j]) { out.push("  " + a[i]); i++; j++; }
+  else if (i < a.length && (j === b.length || dp[i + 1][j] >= dp[i][j + 1])) out.push("- " + a[i++]);   // 同点なら削除を先に（git と同じ並び）
+  else out.push("+ " + b[j++]);
+}
+console.log(out.join("\\n"));
+console.log(\`\\n共通部分の行数: \${dp[0][0]} / 削除 \${out.filter((l) => l[0] === "-").length} 行 / 追加 \${out.filter((l) => l[0] === "+").length} 行\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "ギャップバッファ・ピーステーブル・行の索引・Undo・差分の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "テキストエディタ 理解度クイズ",
+          questions: [
+            { q: "Q1. ギャップバッファで速いのは？", options: ["カーソル付近での連続した入力", "ファイルの先頭と末尾を交互に編集", "全文検索", "保存"], ans: 0, exp: "入力はギャップを埋めるだけ。遠くへ移動するとギャップを動かすコピーが発生します。" },
+            { q: "Q2. ピーステーブルの特徴は？", options: ["入力のたびにファイル全体をコピーする", "元のバッファは書き換えず、追加バッファに足してピースの並びで文書を表す", "行ごとにファイルを分ける", "圧縮して持つ"], ans: 1, exp: "巨大なファイルでも編集が軽く、Undo の記録とも相性が良い方式です。" },
+            { q: "Q3. 位置から行番号を速く求める方法は？", options: ["毎回先頭から改行を数える", "各行の開始位置の一覧を二分探索する", "ランダムに探す", "ファイルを保存し直す"], ans: 1, exp: "行数 n に対して O(log n) で求まります。" },
+            { q: "Q4. Undo した後に新しく文字を入力すると、Redo スタックは？", options: ["そのまま残る", "捨てられる（多くのエディタ）", "Undo スタックに移る", "2 倍になる"], ans: 1, exp: "分岐した履歴を残すエディタ（Undo ツリー）もありますが、一般的には捨てます。" },
+            { q: "Q5. 差分の計算の基本になるのは？", options: ["最長共通部分列（LCS）", "ソート", "ハッシュ表だけ", "乱数"], ans: 0, exp: "共通部分以外を削除と追加とみなします。Myers のアルゴリズムは差分が小さいほど速いのが特徴です。" },
+            { q: "Q6. 絵文字を含むテキストでカーソルを 1 文字動かすときに使うべき単位は？", options: ["バイト", "UTF-16 のコード単位", "見た目の文字（書記素クラスタ）", "単語"], ans: 2, exp: "国旗や家族の絵文字は複数のコードポイントで 1 文字に見えるので、途中に入らないようにします。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["カーソル位置に空きを置く", "Emacs", "ギャップバッファ"],
+            ["元と追加のバッファのピースで表す", "VS Code", "ピーステーブル（ピースツリー）"],
+            ["平衡木で文字列を分割", "", "ロープ"],
+            ["見た目の文字で区切る", "JavaScript", "new Intl.Segmenter(\"ja\", { granularity: \"grapheme\" })"],
+            ["2 つのファイルの差分", "", "diff -u old.txt new.txt"],
+            ["Git の単語単位の差分", "", "git diff --word-diff"],
+            ["差分のアルゴリズムを選ぶ", "Git", "git diff --diff-algorithm=histogram"],
+            ["パッチを当てる", "", "patch -p1 < change.diff"],
+            ["Vim の Undo ツリーをたどる", "Vim", ":undolist / g- / g+"],
+            ["増分の構文解析", "多くのエディタ", "tree-sitter"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
