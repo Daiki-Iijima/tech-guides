@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fennel 入門 — Lua に変換される小さな Lisp</title>
+  <meta name="description" content="Lua との対応・テーブルと繰り返し・Lua への変換結果・マクロと安全な参照・再代入やタイプミスの落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // Fennel はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    const FN = {"basic": ";; Lua の上で動く Lisp。テーブルはそのまま Lua のテーブル\n(local langs [:lua :fennel :lisp])\n(local user {:name \"Ann\" :age 30})\n\n(fn square [x] (* x x))\n\n(print (square 5))\n(print (table.concat (icollect [_ l (ipairs langs)] (l:upper)) \", \"))\n(print (.. user.name \" は \" user.age \" 歳\"))\n(print (accumulate [sum 0 _ n (ipairs [1 2 3 4 5])] (+ sum n)))\n(each [i l (ipairs langs)]\n  (print i l))\n(let [x 10 y 3]\n  (print (/ x y) (// x y) (% x y)))\n(print (match [1 2]\n  [1 b] (.. \"1 で始まる、2 番目は \" b)\n  _ \"その他\"))", "compile": "(fn greet [name]\n  (.. \"hello, \" name))\n\n(local names [:ann :bob])\n(each [_ n (ipairs names)]\n  (print (greet n)))\n\n(local lens (icollect [_ n (ipairs names)] (length n)))", "macro": ";; マクロ: コードを受け取ってコードを返す（コンパイル時に展開）\n(macro unless [cond ...]\n  `(if (not ,cond) (do ,...)))\n\n(macro inc! [name]\n  `(set ,name (+ ,name 1)))\n\n(unless false\n  (print \"unless の中が実行された\"))\n\n(var count 0)\n(inc! count)\n(inc! count)\n(print \"count =\" count)\n\n;; -> スレッディングマクロ（組み込み）\n(print (-> 5 (+ 1) (* 2) (tostring) (.. \"!\")))\n;; ?. は途中が nil でも安全に辿る\n(local cfg {:db {:host \"localhost\"}})\n(print (?. cfg :db :host) (?. cfg :cache :host))", "pit1": ";; ① local は再代入できない（コンパイル時にエラー）\n(local n 1)\n(set n 2)", "pit2": ";; ② 宣言していないグローバル変数はコンパイルエラー（タイプミスに強い）\n(local message \"hi\")\n(print mesage)", "pit3": ";; ③ Lua と同じ: 添字は 1 から、nil と false だけが偽\n(local xs [:a :b :c])\n(print (. xs 1) (. xs 0) (length xs))\n(print (if 0 \"0 は真\" \"0 は偽\") (if \"\" \"空文字は真\" \"偽\"))\n;; ④ テーブルの中の nil で長さが不定になる\n(local ys [1 nil 3])\n(print (length ys))\n;; ⑤ = は値の比較。テーブルは同じものかどうか\n(print (= [1 2] [1 2]) (= \"a\" \"a\"))\n;; ⑥ : でメソッド呼び出し（self を渡す）\n(local s \"fennel\")\n(print (s:upper) (string.upper s))"};
+    const FO = {"basic": "25\nLUA, FENNEL, LISP\nAnn は 30 歳\n15\n1\tlua\n2\tfennel\n3\tlisp\n3.3333333333333335\t3\t1\n1 で始まる、2 番目は 2", "compile": "local function greet(name)\n  return (\"hello, \" .. name)\nend\nlocal names = {\"ann\", \"bob\"}\nfor _, n in ipairs(names) do\n  print(greet(n))\nend\nlocal lens\ndo\n  local tbl_26_ = {}\n  local i_27_ = 0\n  for _, n in ipairs(names) do\n    local val_28_ = #n\n    if (nil ~= val_28_) then\n      i_27_ = (i_27_ + 1)\n      tbl_26_[i_27_] = val_28_\n    else\n    end\n  end\n  lens = tbl_26_\nend\nreturn nil", "macro": "unless の中が実行された\ncount =\t2\n12!\nlocalhost\tnil", "pit1": "pit1.fnl:3:5: Compile error: expected var n\n\n(set n 2)\n* Try declaring n using var instead of let/local.\n* Try introducing a new local instead of changing the value of n.", "pit2": "pit2.fnl:3:7: Compile error: unknown identifier: mesage\n\n(print mesage)\n* Try looking to see if there's a typo.\n* Try using the _G table instead, eg. _G.mesage if you really want a global.\n* Try moving this code to somewhere that mesage is in scope.\n* Try binding mesage as a local in the scope of this code.", "pit3": "a\tnil\t3\n0 は真\t空文字は真\n1\nfalse\ttrue\nFENNEL\tFENNEL"};
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const FN_NOTE = ";; サンプル出力（ブラウザでは動きません。Fennel 1.6.1 on PUC Lua 5.5 で実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Fennel 入門 — Lua に変換される小さな Lisp",
+        badge: "Language",
+        storageKey: "tg_lang_fennel_v1",
+        defaultTheme: "dark",
+        accent: "#fbbf24",
+        accentWarm: "#34d399",
+        sidebarNote: "Fennel のコード実行はサンプル出力です（Fennel 1.6.1 / Lua 5.5 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="14" fill="url(#gfnl)"/>
+          <path d="M16 26V10M16 14c-4-1-6-4-6-7M16 14c4-1 6-4 6-7M16 19c-3 0-5-2-6-4M16 19c3 0 5-2 6-4" stroke="#0b0d12" stroke-width="2" fill="none" stroke-linecap="round"/>
+          <defs><linearGradient id="gfnl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fbbf24"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Fennel とは",
+          titleHtml: "Fennel とは — Lua の上で動く Lisp",
+          leadHtml: "Fennel は <strong>Lua のコードにコンパイルされる Lisp</strong> です。実行時は普通の Lua なので、<strong>Lua が動く場所ならどこでも</strong>（Neovim の設定・ゲームエンジン LÖVE・TIC-80・Redis のスクリプトなど）使え、Lua のライブラリもそのまま呼べます。Lua に無い<strong>マクロ・パターンマッチ・コンパイル時の変数チェック</strong>が加わります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Lua と Fennel",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "Lua", "Fennel"],
+              rows: [
+                ["<strong>文法</strong>", "<code>local x = f(1, 2)</code>", "<code>(local x (f 1 2))</code>"],
+                ["<strong>未宣言の変数</strong>", "グローバル変数として通る（nil）", "コンパイルエラー"],
+                ["<strong>再代入</strong>", "どの local でもできる", "<code>var</code> だけ（<code>local</code> は不可）"],
+                ["<strong>マクロ</strong>", "無い", "ある"],
+                ["<strong>実行時の速さ</strong>", "-", "Lua と同じ（ランタイムを持たない）"],
+                ["<strong>使える場所</strong>", "Lua 5.1〜5.5 / LuaJIT", "同じ（Lua に変換するため）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Fennel の 4 つの特徴",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "lua", title: "そのまま Lua", sub: "ランタイム不要",
+                  detailTitle: "読める Lua に変換", badge: "fennel --compile",
+                  descHtml: "変換後の Lua を確認でき、Lua の関数・テーブル・ライブラリを区別なく使えます（第 3 章）。",
+                  lang: "lisp", code: `(print (string.format "%d items" 3))` },
+                { id: "check", title: "コンパイル時チェック", sub: "タイプミスに強い",
+                  detailTitle: "未定義の名前はエラー", badge: "unknown identifier",
+                  descHtml: "Lua なら実行して nil になるまで気付かないタイプミスを、コンパイルの時点で教えてくれます。",
+                  lang: "lisp", code: `(print mesage) ; → unknown identifier: mesage` },
+                { id: "macro", title: "マクロ", sub: "macro",
+                  detailTitle: "構文を自分で足す", badge: "コンパイル時に展開",
+                  descHtml: "<code>unless</code> のような構文をマクロで定義できます（第 4 章）。",
+                  lang: "lisp", code: `(macro unless [c ...] \`(if (not ,c) (do ,...)))` },
+                { id: "nvim", title: "Neovim の設定", sub: "hotpot / nfnl",
+                  detailTitle: "init.lua の代わりに", badge: "プラグインで変換",
+                  descHtml: "Neovim では hotpot.nvim や nfnl などのプラグインで、Fennel の設定ファイルを Lua に変換して読み込めます。",
+                  lang: "lisp", code: `(vim.keymap.set :n :<leader>w :<cmd>write<cr>)\n(set vim.opt.number true)` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストールと実行",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install fennel" },
+                { id: "script", label: "単体スクリプト（Lua が必要）", cmd: "curl -L -o fennel https://fennel-lang.org/downloads/fennel-1.6.1 && chmod +x fennel" },
+                { id: "run", label: "実行", cmd: "fennel main.fnl" },
+                { id: "compile", label: "Lua に変換", cmd: "fennel --compile main.fnl > main.lua" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "基本の書き方",
+          titleHtml: "基本 — local・fn・テーブル・繰り返し",
+          leadHtml: "<code>[ ]</code> は配列（シーケンス）、<code>{ }</code> はキー付きのテーブルで、どちらも Lua のテーブルです。<code>:name</code> は文字列 <code>\"name\"</code> の短い書き方です。<code>icollect</code> は配列を作る繰り返し、<code>accumulate</code> は畳み込み、<code>match</code> はパターンマッチです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.fnl",
+              lang: "lisp",
+              runLabel: "▶ fennel main.fnl（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(FN_NOTE),
+              presets: [
+                { id: "basic", label: "基本", code: FN.basic, out: FO.basic + `\n\n;; (l:upper) は Lua の l:upper()（メソッド呼び出し）。.. は文字列連結\n;; / は小数の割り算、// は切り捨て（Lua 5.3 以降）、% は余り\n;; print の複数の値はタブ区切りで表示される（Lua の print と同じ）` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う書き方",
+              tag: { text: "一覧", kind: "" },
+              headers: ["Fennel", "Lua", "意味"],
+              rows: [
+                ["<code>(local x 1)</code> / <code>(var x 1)</code>", "<code>local x = 1</code>", "変数（var だけ再代入可）"],
+                ["<code>(fn f [a b] ...)</code>", "<code>local function f(a, b) ... end</code>", "関数"],
+                ["<code>(. t :k)</code> / <code>t.k</code>", "<code>t.k</code> / <code>t[\"k\"]</code>", "テーブルの要素"],
+                ["<code>(each [i v (ipairs xs)] ...)</code>", "<code>for i, v in ipairs(xs) do ... end</code>", "繰り返し"],
+                ["<code>(for [i 1 10] ...)</code>", "<code>for i = 1, 10 do ... end</code>", "数値の繰り返し"],
+                ["<code>(icollect [_ v (ipairs xs)] (f v))</code>", "（ループで配列を作る）", "map 相当"],
+                ["<code>(.. \"a\" \"b\")</code>", "<code>\"a\" .. \"b\"</code>", "文字列連結"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Lua への変換",
+          titleHtml: "Fennel → Lua の変換を見る",
+          leadHtml: "<code>fennel --compile</code> で、どんな Lua になるかを確認できます。<code>fn</code> は <code>local function</code>、<code>each</code> は <code>for ... in</code> にそのまま対応します。<code>icollect</code> のような便利な書き方は、普通のループに展開されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "compile.fnl",
+              lang: "lisp",
+              runLabel: "▶ fennel --compile compile.fnl（サンプル出力）",
+              run: sampleRun(FN_NOTE),
+              presets: [
+                { id: "compile", label: "変換結果", code: FN.compile, out: FO.compile + `\n\n;; 最後の式がモジュールの戻り値になるので、末尾に return nil が付いている\n;; tbl_26_ のような名前はコンパイラが自動で付けた一時変数` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "マクロと便利な構文",
+          titleHtml: "マクロ・スレッディング・安全な参照",
+          leadHtml: "<code>macro</code> は「コードを受け取ってコードを返す」関数で、コンパイル時に展開されます。<code>`</code>（準クォート）でひな形を書き、<code>,</code> で引数を埋め込みます。組み込みの <code>-&gt;</code> は値を次々に関数へ渡し、<code>?.</code> は途中が nil でもエラーにならずに辿ります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "macro.fnl",
+              lang: "lisp",
+              runLabel: "▶ fennel macro.fnl（サンプル出力）",
+              run: sampleRun(FN_NOTE),
+              presets: [
+                { id: "macro", label: "マクロ", code: FN.macro, out: FO.macro + `\n\n;; inc! は (set count (+ count 1)) に展開された。var で宣言した count なので再代入できる\n;; (-> 5 (+ 1) (* 2) ...) は ((5 + 1) * 2) を文字列にして "!" を付けたもの\n;; cfg.cache は無いが、?. なのでエラーにならず nil` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Fennel の落とし穴",
+          leadHtml: "Fennel 独自のルール（再代入・未宣言の名前）と、Lua から引き継いだ性質（1 始まり・nil と false だけが偽・テーブルの中の nil）があります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pit.fnl",
+              lang: "lisp",
+              runLabel: "▶ fennel pit.fnl（サンプル出力）",
+              run: sampleRun(FN_NOTE),
+              presets: [
+                { id: "pit1", label: "① local の再代入", code: FN.pit1, out: FO.pit1 + `\n\n;; 変える予定の変数は var で宣言する` },
+                { id: "pit2", label: "② タイプミス", code: FN.pit2, out: FO.pit2 + `\n\n;; Lua なら mesage は未定義のグローバル変数として nil が表示されるだけ` },
+                { id: "pit3", label: "③〜⑥ Lua 由来", code: FN.pit3, out: FO.pit3 + `\n\n;; ③ 添字は 1 から。0 番目は nil。0 も空文字も真\n;; ④ [1 nil 3] の長さは 1 になった。途中に nil がある配列の長さは Lua の仕様上どこを「境界」とするか決まっていない\n;; ⑤ テーブルの = は同じテーブルかどうか（中身では比べない）\n;; ⑥ (s:upper) は (string.upper s) と同じ` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Fennel を使うときのコツ",
+              cards: [
+                { title: "書き方", items: [
+                  "基本は <code>local</code>、変える変数だけ <code>var</code>",
+                  "グローバル変数を使うときは <code>_G.name</code> と明示する",
+                  "迷ったら <code>fennel --compile</code> で Lua を確認",
+                  "REPL（<code>fennel</code> を引数なしで起動）で試す"
+                ] },
+                { title: "使いどころ", items: [
+                  "Neovim の設定（hotpot.nvim / nfnl / aniseed など）",
+                  "LÖVE や TIC-80 でのゲーム制作",
+                  "既存の Lua プロジェクトに 1 ファイルずつ混ぜる",
+                  "<code>require</code> で Lua のモジュールをそのまま使う"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Fennel チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Fennel 理解度クイズ",
+              questions: [
+                { q: "Q1. Fennel のコードは最終的に何として実行される？", options: ["JavaScript", "Lua", "独自のバイトコード", "C"], ans: 1,
+                  exp: "Lua にコンパイルされ、Lua の処理系で実行されます。" },
+                { q: "Q2. <code>(local n 1)</code> の後に <code>(set n 2)</code> すると？", options: ["n は 2", "コンパイルエラー（var で宣言する必要）", "実行時エラー", "警告だけ"], ans: 1,
+                  exp: "再代入できるのは <code>var</code> で宣言した変数だけです。" },
+                { q: "Q3. <code>:name</code> の意味は？", options: ["キーワード型", "文字列 \"name\"", "シンボル", "コメント"], ans: 1,
+                  exp: "<code>:name</code> は文字列 <code>\"name\"</code> の短い書き方です。" },
+                { q: "Q4. 宣言していない変数 <code>mesage</code> を使うと？", options: ["nil になる", "コンパイルエラー", "空文字になる", "自動でグローバル変数になる"], ans: 1,
+                  exp: "Fennel は未知の名前をコンパイル時にエラーにします。" },
+                { q: "Q5. Fennel の配列の最初の要素の添字は？", options: ["0", "1", "-1", "設定で変えられる"], ans: 1,
+                  exp: "Lua のテーブルなので 1 から始まります。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Fennel チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方 / コマンド（クリックでコピー）",
+              rows: [
+                ["実行", "fennel", "fennel main.fnl"],
+                ["Lua に変換", "--compile", "fennel --compile main.fnl > main.lua"],
+                ["変数", "local / var", "(local x 1) (var y 2) (set y 3)"],
+                ["関数", "fn", "(fn add [a b] (+ a b))"],
+                ["無名関数", "fn / hashfn", "(fn [x] (* x 2))  #(* $ 2)"],
+                ["テーブル", "{ } と [ ]", "{:name \"Ann\" :tags [:a :b]}"],
+                ["繰り返し", "each", "(each [k v (pairs t)] (print k v))"],
+                ["配列を作る", "icollect", "(icollect [_ x (ipairs xs)] (* x 2))"],
+                ["畳み込み", "accumulate", "(accumulate [s 0 _ x (ipairs xs)] (+ s x))"],
+                ["パターンマッチ", "match", "(match x [1 y] y {:k v} v _ nil)"],
+                ["マクロ", "macro", "(macro unless [c ...] `(if (not ,c) (do ,...)))"],
+                ["モジュール", "require", "(local json (require :json))"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
