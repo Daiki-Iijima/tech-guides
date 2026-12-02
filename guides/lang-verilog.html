@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verilog 入門 — ハードウェアを書く言語をシミュレーションで理解</title>
+  <meta name="description" content="FPGA や半導体の回路を記述するハードウェア記述言語 Verilog を、Icarus Verilog でのシミュレーション、wire と reg とビット幅、クロックと順序回路、always の並列性とノンブロッキング代入のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザではシミュレーションできないため、プリセットを実際にシミュレーションした結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザではシミュレーションできません。Icarus Verilog 13 でプリセットを実際にシミュレーションした結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Verilog 入門ガイド",
+        badge: "Verilog / SystemVerilog",
+        storageKey: "tg_lang_verilog_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#a3e635",
+        sidebarNote: "Verilog のシミュレーション結果はすべて Icarus Verilog 13 で実際に実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="url(#gvl)"/>
+          <path d="M6 20h4v-8h4v8h4v-8h4v8h4" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round" fill="none"/>
+          <defs><linearGradient id="gvl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#a3e635"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Verilog とは・位置づけ",
+          titleHtml: "Verilog とは — 「動く手順」ではなく「回路」を書く言語",
+          leadHtml: "Verilog は 1984 年ごろに生まれた<strong>ハードウェア記述言語（HDL）</strong>で、1995 年に IEEE 1364 として標準化されました。普通のプログラミング言語が「CPU が順に実行する命令」を書くのに対し、Verilog は<strong>論理ゲートやフリップフロップをどう配線するか</strong>を書きます。書いたコードは<strong>シミュレーション</strong>で動作を確かめ、<strong>論理合成</strong>ツールで実際の回路（FPGA の設定データや半導体のレイアウトの元）に変換されます。拡張版の <strong>SystemVerilog</strong>（IEEE 1800）が現在の主流で、もう 1 つの代表的な HDL に VHDL があります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ソフトウェアの言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "C などのソフトウェア", "Verilog（ハードウェア）"],
+              rows: [
+                ["<strong>実行のされ方</strong>", "CPU が命令を 1 つずつ順に実行", "全ての回路が同時に動き続ける（本質的に並列）"],
+                ["<strong>変数</strong>", "メモリ上の値", "配線（<code>wire</code>）と記憶素子（<code>reg</code> → フリップフロップなど）"],
+                ["<strong>型</strong>", "int・double など", "ビット幅（<code>[3:0]</code> = 4 ビット）と 0 / 1 / x（不定）/ z（ハイインピーダンス）"],
+                ["<strong>時間</strong>", "意識しない", "クロックの立ち上がりで状態が変わる"],
+                ["<strong>出力</strong>", "実行ファイル", "回路（FPGA のビットストリーム、ASIC のネットリスト）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Verilog の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "module", title: "module", sub: "回路の部品", detailTitle: "入出力ポートを持つブロック", badge: "第 3 章", descHtml: "回路は module 単位で書き、別の module の中に部品として配置（インスタンス化）して組み合わせます。", lang: "verilog", code: `module adder4(input [3:0] a, b,\n              output [4:0] sum);\n  assign sum = a + b;\nendmodule` },
+                { id: "comb", title: "組み合わせ回路", sub: "assign", detailTitle: "入力が変わると即座に出力が変わる", badge: "第 3 章", descHtml: "<code>assign</code> は「常にこの式で結ばれている配線」。加算器・比較器・マルチプレクサなど。", lang: "verilog", code: `assign y = sel ? a : b;` },
+                { id: "seq", title: "順序回路", sub: "always @(posedge clk)", detailTitle: "クロックごとに状態を更新", badge: "第 4 章", descHtml: "クロックの立ち上がりで値を記憶する回路。カウンタ・レジスタ・ステートマシン。", lang: "verilog", code: `always @(posedge clk)\n  count <= count + 1;` },
+                { id: "tb", title: "テストベンチ", sub: "シミュレーション専用コード", detailTitle: "回路に入力を与えて観察", badge: "第 2 章", descHtml: "<code>initial</code>・<code>#遅延</code>・<code>$display</code> などは合成されず、シミュレーションでだけ使います。", lang: "verilog", code: `initial begin\n  a = 3; b = 4;\n  #1 $display("%d", sum);\nend` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "道具（オープンソース）",
+              tabs: [
+                { id: "iv", label: "Icarus Verilog", cmd: "brew install icarus-verilog   # iverilog（コンパイラ）と vvp（シミュレータ）。apt では iverilog" },
+                { id: "wave", label: "波形ビューア", cmd: "# GTKWave や Surfer で、シミュレーション結果の .vcd ファイルを波形として見る" },
+                { id: "synth", label: "合成・高速シミュレータ", cmd: "# Yosys（論理合成）、Verilator（Verilog を C++ に変換する高速シミュレータ）" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "シミュレーションと合成",
+          titleHtml: "流れ — コンパイル・シミュレーション・合成",
+          leadHtml: "Verilog の開発は <strong>①回路を書く → ②テストベンチを書いてシミュレーションで確かめる → ③論理合成して FPGA / ASIC 用の回路にする</strong> の順で進みます。Icarus Verilog では <code>iverilog</code> がソースをシミュレーション用の中間形式にコンパイルし、<code>vvp</code> がそれを実行します（出力は Icarus Verilog 13 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "adder",
+              runtimeLabel: "Icarus Verilog 13 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "iverilog -o adder_sim adder.v adder_tb.v",
+              welcomeButtonLabel: "▶ iverilog でコンパイル",
+              initialFiles: {
+                "adder.v": `// 4 ビット加算器（組み合わせ回路）\nmodule adder4 (\n    input  wire [3:0] a,\n    input  wire [3:0] b,\n    output wire [4:0] sum      // 桁あふれ用に 1 ビット多く\n);\n    assign sum = a + b;        // 常に a + b が出力に現れる「配線」\nendmodule`,
+                "adder_tb.v": `// テストベンチ: 回路に入力を与えて結果を観察するシミュレーション用コード\nmodule adder_tb;\n    reg  [3:0] a, b;\n    wire [4:0] sum;\n\n    adder4 dut (.a(a), .b(b), .sum(sum));   // 回路を部品として配置\n\n    initial begin\n        a = 4'd3;  b = 4'd4;  #1 $display("%d + %d = %d", a, b, sum);\n        a = 4'd9;  b = 4'd8;  #1 $display("%d + %d = %d", a, b, sum);\n        a = 4'd15; b = 4'd15; #1 $display("%d + %d = %d (5 ビット目に繰り上がり)", a, b, sum);\n        $finish;\n    end\nendmodule`
+              },
+              commands: [
+                { cmd: "iverilog -o adder_sim adder.v adder_tb.v", step: "STEP 1", stepLabel: "compile", desc: "回路とテストベンチをシミュレーション用にコンパイル", output: [`<span class="tok-com"># 出力なし。adder_sim（vvp 用の中間形式）ができた</span>`], mutate: (f) => f.set("adder_sim", `#! /opt/homebrew/Cellar/icarus-verilog/13.0/bin/vvp\n:ivl_version "13.0 (stable)" "(v13_0)";\n:ivl_delay_selection "TYPICAL";\n...（シミュレータ用の中間コード）`) },
+                { cmd: "vvp adder_sim", step: "STEP 2", stepLabel: "simulate", desc: "シミュレーションを実行", output: [` 3 +  4 =  7`, ` 9 +  8 = 17`, `15 + 15 = 30 (5 ビット目に繰り上がり)`, `<span class="tok-com">adder_tb.v:12: $finish called at 3 (1s)</span>`] },
+                { cmd: "iverilog -Wall -o adder_sim adder.v adder_tb.v", step: "STEP 3", stepLabel: "lint", desc: "警告を全部出してコンパイル（問題なければ何も出ない）", output: [`<span class="tok-com"># 出力なし</span>`] },
+                { cmd: "yosys -p \"synth; stat\" adder.v", desc: "（参考）Yosys で論理合成すると、回路がどんなセル（論理素子）で何個になるかが分かる", output: [`<span class="tok-com"># このガイドの環境では未実行。Yosys の導入が必要</span>`] },
+                { cmd: "cat adder.v", desc: "回路のソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "合成できるコード・できないコード",
+              cards: [
+                { title: "合成できる（回路になる）", items: ["<code>assign</code> による組み合わせ回路", "<code>always @(posedge clk)</code> のレジスタ・カウンタ", "<code>always @(*)</code> による組み合わせ回路（if / case）", "module のインスタンス化・<code>parameter</code>"] },
+                { title: "シミュレーション専用", items: ["<code>initial</code> ブロック（FPGA では初期値に使える場合もある）", "<code>#10</code> のような遅延", "<code>$display</code> / <code>$monitor</code> / <code>$finish</code>", "<code>$dumpfile</code> / <code>$dumpvars</code>: 波形を .vcd に保存"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "wire・reg とビット幅",
+          titleHtml: "型 — wire と reg、ビット幅と 4 値",
+          leadHtml: "Verilog の基本の型は 2 つ。<strong><code>wire</code> は配線</strong>で、<code>assign</code> やモジュールの出力で常に駆動されます。<strong><code>reg</code> は always / initial の中で代入される変数</strong>です（名前に反して、必ずしもレジスタになるとは限りません）。どちらも <code>[3:0]</code> のようにビット幅を持ち、値は 0・1 に加えて <strong>x（不定）と z（未接続）</strong>を取ります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "adder_tb.v",
+              lang: "verilog",
+              runLabel: "▶ シミュレーション（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "adder", label: "4 ビット加算器", code: `module adder4 (\n    input  wire [3:0] a,\n    input  wire [3:0] b,\n    output wire [4:0] sum      // 桁あふれ用に 1 ビット多く\n);\n    assign sum = a + b;\nendmodule\n\nmodule adder_tb;\n    reg  [3:0] a, b;\n    wire [4:0] sum;\n    adder4 dut (.a(a), .b(b), .sum(sum));\n\n    initial begin\n        a = 4'd3;  b = 4'd4;  #1 $display("%d + %d = %d", a, b, sum);\n        a = 4'd9;  b = 4'd8;  #1 $display("%d + %d = %d", a, b, sum);\n        a = 4'd15; b = 4'd15; #1 $display("%d + %d = %d (5 ビット目に繰り上がり)", a, b, sum);\n        $finish;\n    end\nendmodule` },
+                { id: "wireerr", label: "wire に always で代入", code: `module counter (\n    input  wire       clk,\n    input  wire       rst,\n    output wire [3:0] count       // reg にすべきところを wire にした\n);\n    always @(posedge clk) begin\n        if (rst)\n            count <= 4'd0;\n        else\n            count <= count + 4'd1;\n    end\nendmodule` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /output wire \[3:0\] count/.test(c) && c.includes("always"), "bad.v:8: error: 'count' is not a valid l-value for a procedural assignment.\nbad.v:4:      : 'count' is declared here as a wire.\nbad.v:10: error: 'count' is not a valid l-value for a procedural assignment.\nbad.v:4:      : 'count' is declared here as a wire.\n\n※ always の中で代入する信号は reg（SystemVerilog なら logic）で宣言する"],
+                ["adder4", " 3 +  4 =  7\n 9 +  8 = 17\n15 + 15 = 30 (5 ビット目に繰り上がり)\nadder_tb.v:18: $finish called at 3 (1s)\n\n※ sum を [3:0] の 4 ビットにすると、15 + 15 は 30 ではなく下位 4 ビットの 14 になる"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "数値の書き方",
+              tag: { text: "型", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>4'd9</code>", "4 ビットの 10 進数 9（= 1001）"],
+                ["<code>8'hFF</code>", "8 ビットの 16 進数 FF"],
+                ["<code>4'b10x1</code>", "4 ビットの 2 進数。x は不定"],
+                ["<code>a[3:0]</code> / <code>a[0]</code>", "ビットの切り出し / 1 ビット"],
+                ["<code>{a, b}</code>", "ビットの連結（a の後ろに b を並べる）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クロックと順序回路",
+          titleHtml: "順序回路 — クロックに合わせて状態を変える",
+          leadHtml: "記憶を持つ回路は <code>always @(posedge clk)</code> で書きます。クロック信号が 0 から 1 に変わる瞬間（立ち上がり）ごとに中身が実行され、値がフリップフロップに保存されます。下のカウンタは 1 クロックごとに 1 ずつ増え、リセット中は 0 に戻ります。<code>$monitor</code> は信号が変わるたびに表示します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "counter.v",
+              lang: "verilog",
+              runLabel: "▶ シミュレーション（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "counter", label: "4 ビットカウンタ", code: `// クロックに同期して数える 4 ビットカウンタ（順序回路）\nmodule counter (\n    input  wire       clk,\n    input  wire       rst,\n    output reg  [3:0] count\n);\n    always @(posedge clk) begin   // クロックの立ち上がりのたびに実行\n        if (rst)\n            count <= 4'd0;\n        else\n            count <= count + 4'd1; // 15 の次は 0 に戻る\n    end\nendmodule\n\nmodule counter_tb;\n    reg clk = 0, rst = 1;\n    wire [3:0] count;\n    counter dut (.clk(clk), .rst(rst), .count(count));\n\n    always #5 clk = ~clk;          // 10 単位時間周期のクロック\n\n    initial begin\n        $monitor("t=%0t rst=%b count=%d", $time, rst, count);\n        #12 rst = 0;\n        #60 $finish;\n    end\nendmodule` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["counter_tb", "t=0 rst=1 count= x\nt=5 rst=1 count= 0\nt=12 rst=0 count= 0\nt=15 rst=0 count= 1\nt=25 rst=0 count= 2\nt=35 rst=0 count= 3\nt=45 rst=0 count= 4\nt=55 rst=0 count= 5\nt=65 rst=0 count= 6\ncounter.v:25: $finish called at 72 (1s)\n\n※ t=0 では count はまだ一度もクロックを受けていないので x（不定）。t=5 の最初の立ち上がりでリセットされて 0。\n   t=12 でリセット解除、以降 t=15, 25, 35 … の立ち上がりごとに 1 ずつ増える"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "順序回路の作法",
+              cards: [
+                { title: "書き方の決まり", items: ["クロックで動く always の中ではノンブロッキング代入 <code>&lt;=</code> を使う", "組み合わせ回路の always（<code>@(*)</code>）ではブロッキング代入 <code>=</code>", "1 つの信号は 1 つの always からだけ代入する", "リセットで全レジスタの初期値を決める（x を残さない）"] },
+                { title: "メモリにあたるもの", items: ["<code>reg [7:0] mem [0:255];</code> で 256 バイトのメモリ配列", "FPGA では BRAM（ブロック RAM）として合成されることが多い", "ソフトウェアのような動的確保・GC は存在しない（全てが回路として固定）", "回路の大きさ = 使うゲート・フリップフロップの数"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "並列性と代入",
+          titleHtml: "並行性 — すべての always は同時に動く",
+          leadHtml: "ハードウェアは本質的に並列です。複数の <code>always</code> ブロックは<strong>順番ではなく同時に</strong>動きます。そこで重要なのが代入の種類です。<strong>ノンブロッキング代入 <code>&lt;=</code></strong> は「全員がクロック直前の値を読んでから、一斉に更新する」ので、本物のフリップフロップと同じ動きになります。<strong>ブロッキング代入 <code>=</code></strong> は上から順に即座に更新するので、順序回路で使うと意図しない結果になります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "par.v",
+              lang: "verilog",
+              runLabel: "▶ シミュレーション（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "nb", label: "ノンブロッキング <=", code: `// すべての always ブロックは同時に動く（ハードウェアは本質的に並列）\nmodule par_tb;\n    reg clk = 0;\n    reg [7:0] a = 1, b = 100;\n    always #5 clk = ~clk;\n\n    always @(posedge clk) a <= a * 2;     // 回路 1\n    always @(posedge clk) b <= b - 10;    // 回路 2（回路 1 と同時に動く）\n\n    // ノンブロッキング代入 <= は「全員が同時に古い値を読んでから更新」\n    reg [7:0] x = 1, y = 2;\n    always @(posedge clk) begin\n        x <= y;\n        y <= x;                            // 入れ替えが一時変数なしでできる\n    end\n\n    initial begin\n        repeat (4) begin\n            @(negedge clk) $display("a=%3d b=%3d x=%0d y=%0d", a, b, x, y);\n        end\n        $finish;\n    end\nendmodule` },
+                { id: "blk", label: "ブロッキング = の落とし穴", code: `module par_tb;\n    reg clk = 0;\n    reg [7:0] a = 1, b = 100;\n    always #5 clk = ~clk;\n\n    always @(posedge clk) a <= a * 2;\n    always @(posedge clk) b <= b - 10;\n\n    reg [7:0] x = 1, y = 2;\n    always @(posedge clk) begin\n        x = y;\n        y = x;                             // ブロッキング代入: 上の行の結果を読んでしまう\n    end\n\n    initial begin\n        repeat (4) begin\n            @(negedge clk) $display("a=%3d b=%3d x=%0d y=%0d", a, b, x, y);\n        end\n        $finish;\n    end\nendmodule` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /x = y;/.test(c) && /y = x;/.test(c), "a=  2 b= 90 x=2 y=2\na=  4 b= 80 x=2 y=2\na=  8 b= 70 x=2 y=2\na= 16 b= 60 x=2 y=2\n\n※ x = y で x が 2 になった直後に y = x を実行するので、y も 2。入れ替えにならない"],
+                ["x <= y", "a=  2 b= 90 x=2 y=1\na=  4 b= 80 x=1 y=2\na=  8 b= 70 x=2 y=1\na= 16 b= 60 x=1 y=2\n\n※ a と b は同じクロックで同時に更新。x と y はクロックごとにきれいに入れ替わる"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C と Verilog の「同じ処理」",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C（順に実行）",
+              rightTitle: "Verilog（同時に動く回路）",
+              lang: "verilog",
+              tabs: [
+                {
+                  id: "swap", label: "値の入れ替え", summary: "一時変数がいらない",
+                  left: [
+                    { t: "int tmp = x;", d: "del" },
+                    { t: "x = y;", d: "" },
+                    { t: "y = tmp;", d: "" }
+                  ],
+                  right: [
+                    { t: "always @(posedge clk) begin", d: "" },
+                    { t: "    x <= y;", d: "add" },
+                    { t: "    y <= x;   // 2 つのフリップフロップが同時に更新される", d: "add" },
+                    { t: "end", d: "" }
+                  ]
+                },
+                {
+                  id: "sum", label: "8 個の合計", summary: "ループ → 加算器の木",
+                  left: [
+                    { t: "int s = 0;", d: "" },
+                    { t: "for (int i = 0; i < 8; i++) s += a[i];   // 8 回順に足す", d: "" }
+                  ],
+                  right: [
+                    { t: "assign s = ((a0 + a1) + (a2 + a3)) + ((a4 + a5) + (a6 + a7));", d: "add" },
+                    { t: "// 7 個の加算器が木の形に並び、全部が同時に計算する", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他の HDL との比較",
+          titleHtml: "HDL の選択肢 — Verilog・SystemVerilog・VHDL・高位合成",
+          leadHtml: "回路を書く言語は Verilog だけではありません。現在の設計・検証の現場では SystemVerilog が主流で、欧州や防衛・航空分野では VHDL も広く使われます。C++ から回路を作る高位合成や、Scala ベースの Chisel のような新しいアプローチもあります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "主な選択肢",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["言語", "特徴"],
+              rows: [
+                ["Verilog（IEEE 1364）", "C に似た簡潔な文法。オープンソースのツールが充実"],
+                ["SystemVerilog（IEEE 1800）", "Verilog の上位互換。<code>logic</code> 型・インターフェース・検証用のクラスやアサーション。現在の主流"],
+                ["VHDL（IEEE 1076）", "Ada に似た厳格な型の文法。冗長だが型の安全性が高い"],
+                ["高位合成（HLS）", "C / C++ に指示文を付けて回路を生成（AMD Vitis HLS など）"],
+                ["Chisel / SpinalHDL / Amaranth", "Scala や Python のプログラムで回路を組み立てる新しい HDL"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Verilog と VHDL",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Verilog",
+              rightTitle: "VHDL",
+              lang: "verilog",
+              tabs: [
+                {
+                  id: "and", label: "AND ゲート", summary: "簡潔さと厳格さ",
+                  left: [
+                    { t: "module and2(input a, b, output y);", d: "" },
+                    { t: "  assign y = a & b;", d: "" },
+                    { t: "endmodule", d: "" }
+                  ],
+                  right: [
+                    { t: "entity and2 is", d: "" },
+                    { t: "  port (a, b : in std_logic; y : out std_logic);", d: "" },
+                    { t: "end entity;", d: "" },
+                    { t: "architecture rtl of and2 is", d: "" },
+                    { t: "begin", d: "" },
+                    { t: "  y <= a and b;", d: "" },
+                    { t: "end architecture;", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Verilog チートシート",
+          leadHtml: "wire と reg・クロック・代入の種類の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Verilog 理解度クイズ",
+              questions: [
+                { q: "Q1. 複数の always ブロックはどう動く？", options: ["上から順に 1 つずつ", "同時に並列に動く", "ランダムに 1 つだけ", "最後のものだけ"], ans: 1, exp: "それぞれが独立した回路なので同時に動きます。" },
+                { q: "Q2. always の中で代入する信号の宣言は？", options: ["wire", "reg（SystemVerilog なら logic）", "int", "assign"], ans: 1, exp: "wire に always で代入するとコンパイルエラーになります。" },
+                { q: "Q3. クロックで動く順序回路で使う代入は？", options: ["= （ブロッキング）", "<= （ノンブロッキング）", "assign", "どちらでも同じ"], ans: 1, exp: "<code>&lt;=</code> は全員が古い値を読んでから一斉に更新するので、フリップフロップの動きと一致します。" },
+                { q: "Q4. 4 ビットの 15 + 15 を 4 ビットの wire に入れると？", options: ["30", "14", "15", "x"], ans: 1, exp: "30 は 2 進で 11110。下位 4 ビットの 1110 = 14 だけが残ります。" },
+                { q: "Q5. <code>$display</code> や <code>#10</code> の遅延は？", options: ["回路に合成される", "シミュレーション専用で合成されない", "FPGA の LED に表示される", "エラーになる"], ans: 1, exp: "テストベンチで使うための機能です。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Verilog チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Verilog の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル", "Icarus Verilog", "iverilog -o sim design.v tb.v"],
+                ["シミュレーション実行", "vvp", "vvp sim"],
+                ["波形を保存", "VCD", "initial begin $dumpfile(\"wave.vcd\"); $dumpvars(0, tb); end"],
+                ["モジュール", "ポート付き", "module m(input clk, input [7:0] d, output [7:0] q);"],
+                ["組み合わせ回路", "assign", "assign y = sel ? a : b;"],
+                ["順序回路", "クロック同期", "always @(posedge clk) q <= d;"],
+                ["組み合わせ（if / case）", "always @(*)", "always @(*) begin case (s) 2'd0: y = a; default: y = b; endcase end"],
+                ["インスタンス化", "名前で接続", "adder4 u0 (.a(x), .b(y), .sum(s));"],
+                ["数値", "幅と基数", "8'hFF / 4'b1010 / 16'd1000"],
+                ["連結 / 切り出し", "{} と []", "{a, b} / a[7:4]"],
+                ["パラメータ", "可変幅", "module m #(parameter W = 8) (input [W-1:0] d);"],
+                ["表示", "テストベンチ", "$display(\"%d\", x); $monitor(\"%b\", y);"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
