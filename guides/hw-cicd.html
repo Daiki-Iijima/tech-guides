@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CI/CD の仕組み（パイプライン・キャッシュ・SemVer・カナリア）</title>
+  <meta name="description" content="パイプラインとクリティカルパス・キャッシュキーと再現性・セマンティックバージョニング・カナリアリリース・サプライチェーン対策を、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "CI/CD の仕組み 実践ガイド",
+    badge: "Computer · CI/CD",
+    storageKey: "tg_hw_cicd_v1",
+    defaultTheme: "dark",
+    accent: "#34d399",
+    accentWarm: "#60a5fa",
+    sidebarNote: "ジョブの依存関係・キャッシュキー・セマンティックバージョニング・カナリアリリースはページ内のシミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gci)"/>
+      <path d="M8 16a8 8 0 0 1 14-5.3M24 16a8 8 0 0 1-14 5.3" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M22 6v5h-5M10 26v-5h5" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <defs><linearGradient id="gci" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CI と CD",
+      titleHtml: "CI/CD — 変更を小さく、自動で、何度でも",
+      leadHtml: "<strong>CI（継続的インテグレーション）</strong>は、変更を push するたびに自動でビルドとテストを走らせ、壊れたらすぐ気づけるようにすることです。<strong>CD</strong> はその先で、テストを通った成果物をいつでも本番に出せる状態に保つ（継続的デリバリー）、さらに自動で本番に出す（継続的デプロイ）ことです。手作業を減らすと、<strong>小さな変更を頻繁に安全に出せる</strong>ようになり、問題が起きても原因の範囲が狭く済みます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "パイプラインの典型的な段",
+          tag: { text: "整理", kind: "" },
+          headers: ["段", "やること", "失敗したら"],
+          rows: [
+            ["<strong>静的チェック</strong>", "フォーマット・リンター・型チェック", "数十秒で気づける。最初に置く"],
+            ["<strong>テスト</strong>", "単体テスト → 結合テスト", "マージさせない"],
+            ["<strong>ビルド</strong>", "コンテナイメージやバイナリを作り、レジストリに置く", "成果物を作り直す"],
+            ["<strong>セキュリティ</strong>", "依存パッケージの脆弱性・秘密情報の混入のスキャン", "修正してから"],
+            ["<strong>デプロイ</strong>", "ステージング → 本番（段階的に）", "自動で前の版に戻す"]
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "GitHub Actions のワークフロー",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "最小限",
+          rightTitle: "実務でよく足すもの",
+          lang: "yaml",
+          tabs: [
+            {
+              id: "gha", label: ".github/workflows/ci.yml", summary: "キャッシュ・並列・権限",
+              left: [
+                { t: "on: push", d: "" },
+                { t: "jobs:", d: "" },
+                { t: "  test:", d: "" },
+                { t: "    runs-on: ubuntu-latest", d: "" },
+                { t: "    steps:", d: "" },
+                { t: "      - uses: actions/checkout@v4", d: "" },
+                { t: "      - run: npm install", d: "" },
+                { t: "      - run: npm test", d: "" }
+              ],
+              right: [
+                { t: "on:", d: "" },
+                { t: "  pull_request:", d: "add" },
+                { t: "  push: { branches: [main] }", d: "add" },
+                { t: "permissions: { contents: read }        # トークンの権限を最小に", d: "add" },
+                { t: "concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }", d: "add" },
+                { t: "jobs:", d: "" },
+                { t: "  test:", d: "" },
+                { t: "    runs-on: ubuntu-latest", d: "" },
+                { t: "    strategy: { matrix: { node: [20, 22] } }   # 複数バージョンで並列に", d: "add" },
+                { t: "    steps:", d: "" },
+                { t: "      - uses: actions/checkout@v4", d: "" },
+                { t: "      - uses: actions/setup-node@v4", d: "add" },
+                { t: "        with: { node-version: ${{ matrix.node }}, cache: npm }", d: "add" },
+                { t: "      - run: npm ci                       # lock ファイルどおりに入れる", d: "add" },
+                { t: "      - run: npm test", d: "" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ジョブの依存と並列",
+      titleHtml: "ジョブの依存関係 — 並べられるものは並べる",
+      leadHtml: "パイプラインのジョブは、依存関係（<code>needs</code>）でつながった <strong>有向非巡回グラフ（DAG）</strong>です。依存し合わないジョブは同時に動かせるので、全体の時間は <strong>一番長い依存の鎖（クリティカルパス）</strong>で決まります。CI を速くするには、その鎖の上にあるジョブを短くするか、鎖から外すのが効きます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "パイプラインの所要時間を計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "pipeline.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "dag",
+              label: "クリティカルパス",
+              code: `// ジョブ: 所要時間（分）と needs（先に終わっていてほしいジョブ）
+const jobs = {
+  lint:        { min: 1, needs: [] },
+  typecheck:   { min: 2, needs: [] },
+  unit:        { min: 4, needs: [] },
+  build:       { min: 5, needs: ["lint", "typecheck"] },
+  integration: { min: 6, needs: ["build"] },
+  e2e:         { min: 8, needs: ["build"] },
+  deploy:      { min: 2, needs: ["unit", "integration", "e2e"] },
+};
+const finish = {}, via = {};
+const end = (name) => {
+  if (finish[name] !== undefined) return finish[name];
+  let start = 0;
+  for (const dep of jobs[name].needs) { const t = end(dep); if (t > start) { start = t; via[name] = dep; } }
+  return (finish[name] = start + jobs[name].min);
+};
+const total = end("deploy");
+for (const n of Object.keys(jobs).sort((a, b) => finish[a] - finish[b]))
+  console.log(\`\${n.padEnd(12)} \${String(finish[n] - jobs[n].min).padStart(2)}〜\${String(finish[n]).padStart(2)} 分 \${" ".repeat(finish[n] - jobs[n].min)}\${"█".repeat(jobs[n].min)}\`);
+const sequential = Object.values(jobs).reduce((s, j) => s + j.min, 0);
+console.log(\`\\n並列なら \${total} 分（1 つずつなら \${sequential} 分）\`);
+let chain = [], c = "deploy";
+while (c) { chain.unshift(c); c = via[c]; }
+console.log("クリティカルパス:", chain.join(" → "), "← e2e を分割して並列にすると全体が縮む");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "キャッシュと再現性",
+      titleHtml: "キャッシュと再現性 — 毎回ゼロから作らない、でも毎回同じものを作る",
+      leadHtml: "CI は毎回まっさらな環境で動くので、依存パッケージのダウンロードやビルドに時間がかかります。そこで <strong>キャッシュ</strong>を使いますが、鍵（キャッシュキー）の作り方が肝心です。<strong>lock ファイルのハッシュ</strong>をキーにすれば、依存が変わったときだけ作り直せます。一方で、同じコミットからは常に同じ成果物ができる（<strong>再現性</strong>）ように、lock ファイルどおりに入れる（<code>npm ci</code> など）・ツールのバージョンを固定することも大切です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "キャッシュキーの作り方（SHA-256 で実際に計算）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "cache-key.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "key",
+              label: "lock ファイルのハッシュ",
+              code: `const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
+const OS = "Linux";
+
+// GitHub Actions なら key: \${{ runner.os }}-npm-\${{ hashFiles('**/package-lock.json') }}
+const commits = [
+  { msg: "README を修正", lock: '{"react":"18.3.1","vite":"5.4.0"}' },
+  { msg: "バグ修正（コードだけ）", lock: '{"react":"18.3.1","vite":"5.4.0"}' },
+  { msg: "vite を更新", lock: '{"react":"18.3.1","vite":"5.4.8"}' },
+  { msg: "テストを追加", lock: '{"react":"18.3.1","vite":"5.4.8"}' },
+];
+const store = new Set();
+for (const c of commits) {
+  const key = \`\${OS}-npm-\${await sha(c.lock)}\`;
+  const hit = store.has(key);
+  store.add(key);
+  console.log(\`\${c.msg}: key=\${key} → \${hit ? "キャッシュヒット（数秒）" : "ミス → ダウンロードして保存（数分）"}\`);
+}
+console.log("\\nキーにコミットのハッシュを入れると毎回ミス、固定の文字列にすると依存を更新しても古いまま。lock のハッシュがちょうど良い");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "速く・同じ結果に",
+          cards: [
+            { title: "速くする", items: [
+              "依存パッケージのキャッシュ（lock ファイルのハッシュをキーに）",
+              "Docker のレイヤーキャッシュ: 変わりにくいもの（依存のインストール）を Dockerfile の上に、変わりやすいもの（ソースのコピー）を下に",
+              "変更されたパッケージだけをテストする（モノレポのツール: Turborepo・Nx・Bazel など）",
+              "遅いテストは分割して並列に（テストシャーディング）"
+            ] },
+            { title: "再現性", items: [
+              "<code>npm ci</code>・<code>pip install -r requirements.txt</code>（ハッシュ付き）など、lock どおりに入れるコマンドを使う",
+              "Actions やベースイメージはバージョン（できればコミット SHA やダイジェスト）で固定する",
+              "成果物（イメージ）は 1 回だけビルドし、同じものをステージングと本番に出す（環境ごとに作り直さない）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "バージョンとリリース",
+      titleHtml: "バージョン番号とリリース — セマンティックバージョニング",
+      leadHtml: "ライブラリや API のバージョンは、<strong>セマンティックバージョニング（SemVer）</strong>の <code>MAJOR.MINOR.PATCH</code> で表すのが一般的です。互換性を壊す変更で MAJOR、互換性を保った機能追加で MINOR、バグ修正で PATCH を上げます。依存の指定 <code>^1.4.2</code>（npm の既定）は「1.x.x の中で 1.4.2 以上」、<code>~1.4.2</code> は「1.4.x の中で 1.4.2 以上」を意味します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "SemVer の範囲指定を判定する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "semver.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "range",
+              label: "^ と ~",
+              code: `// 1.0.0 以上の通常のバージョンだけを扱う簡易版（0.x やプレリリースの規則は省略）
+const parse = (v) => v.split(".").map(Number);
+const cmp = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+function satisfies(version, range) {
+  const v = parse(version), base = parse(range.slice(1));
+  if (cmp(v, base) < 0) return false;
+  if (range[0] === "^") return v[0] === base[0];                    // MAJOR が同じ
+  if (range[0] === "~") return v[0] === base[0] && v[1] === base[1]; // MAJOR.MINOR が同じ
+}
+const available = ["1.4.1", "1.4.2", "1.4.9", "1.5.0", "1.9.3", "2.0.0"];
+for (const range of ["^1.4.2", "~1.4.2"]) {
+  const ok = available.filter((v) => satisfies(v, range));
+  console.log(\`\${range}: \${ok.join(", ")}  → npm install で選ばれるのは最大の \${ok.at(-1)}\`);
+}
+// 変更内容から次のバージョンを決める（Conventional Commits の考え方）
+const next = (cur, commits) => {
+  const [M, m, p] = parse(cur);
+  if (commits.some((c) => c.includes("!:") || c.includes("BREAKING CHANGE"))) return \`\${M + 1}.0.0\`;
+  if (commits.some((c) => c.startsWith("feat"))) return \`\${M}.\${m + 1}.0\`;
+  return \`\${M}.\${m}.\${p + 1}\`;
+};
+console.log("\\n1.4.2 から:");
+console.log("  fix: のみ                   →", next("1.4.2", ["fix: null チェック"]));
+console.log("  feat: を含む                 →", next("1.4.2", ["feat: CSV 出力", "fix: typo"]));
+console.log("  feat!: （互換性を壊す）を含む →", next("1.4.2", ["feat!: 設定ファイルの形式を変更"]));`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "安全なデプロイ",
+      titleHtml: "安全なデプロイ — 少しずつ出して、ダメならすぐ戻す",
+      leadHtml: "全利用者に一斉に新しい版を出すと、問題があったとき全員が影響を受けます。<strong>カナリアリリース</strong>は、まず 1%・5%・25% … と少しずつ新しい版にトラフィックを流し、エラー率や遅延を見ながら広げ、悪化したら自動で戻します。<strong>ブルーグリーン</strong>は新旧 2 つの環境を用意して一気に切り替え、戻すときも切り替えるだけです。<strong>フィーチャーフラグ</strong>を使えば、デプロイ（コードを置く）とリリース（機能を見せる）を分けられます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "カナリアリリースのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "canary.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "canary",
+              label: "自動で広げる・戻す",
+              code: `const STEPS = [1, 5, 25, 50, 100];          // 新しい版に流す割合（%）
+const BASE_ERROR = 0.2;                      // 今の版のエラー率（%）
+const NEW_ERROR = 1.2;                       // 新しい版のエラー率（%）。0.2 にすると最後まで進む
+const THRESHOLD = 1.0;                       // 新しい版のエラー率がこれを超えたら戻す
+const REQUESTS_PER_STEP = 20000;
+
+let seed = 4;
+const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+let affected = 0, rolledBack = false;
+for (const pct of STEPS) {
+  let canaryReq = 0, canaryErr = 0;
+  for (let i = 0; i < REQUESTS_PER_STEP; i++) {
+    if (rand() * 100 < pct) { canaryReq++; if (rand() * 100 < NEW_ERROR) canaryErr++; }
+  }
+  affected += canaryErr;
+  const rate = canaryReq ? (canaryErr / canaryReq) * 100 : 0;
+  console.log(\`新しい版 \${String(pct).padStart(3)}%: \${canaryReq} 件中 エラー \${canaryErr} 件（\${rate.toFixed(2)}%）\`);
+  if (rate > THRESHOLD) { console.log(\`  → しきい値 \${THRESHOLD}% を超えたので自動で 0% に戻す\`); rolledBack = true; break; }
+}
+console.log(rolledBack
+  ? \`\\n新しい版で起きたエラーは合計 \${affected} 件。一斉に 100% 出していたら、同じ時間で約 \${Math.round(REQUESTS_PER_STEP * NEW_ERROR / 100) * 3} 件起きていた\`
+  : "\\n全段階でしきい値を下回ったので、100% に切り替え完了");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "デプロイの方式",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["方式", "やり方", "戻し方", "注意"],
+          rows: [
+            ["<strong>ローリング</strong>", "サーバーを少しずつ新しい版に入れ替える", "逆向きに入れ替える", "入れ替え中は新旧が混在する"],
+            ["<strong>ブルーグリーン</strong>", "新しい環境を丸ごと用意して一気に切り替え", "切り替えを戻すだけ", "一時的に 2 倍の資源が要る"],
+            ["<strong>カナリア</strong>", "一部の利用者だけ新しい版へ。指標を見て広げる", "割合を 0% に", "指標と自動判定の仕組みが要る"],
+            ["<strong>フィーチャーフラグ</strong>", "コードは全員に出し、機能の有効化を設定で切り替え", "フラグを切る", "古いフラグを掃除しないと複雑になる"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "サプライチェーン",
+      titleHtml: "パイプラインを守る — 秘密情報とサプライチェーン",
+      leadHtml: "CI/CD は本番環境に触れる強い権限を持つので、攻撃の的になります。秘密情報の扱い、信頼できないコードの実行、依存パッケージや Actions の乗っ取り（<strong>ソフトウェアサプライチェーン攻撃</strong>）に注意が必要です。",
+      blocks: [
+        {
+          type: "checklist",
+          heading: "パイプラインの守り方",
+          cards: [
+            { title: "秘密情報と権限", items: [
+              "クラウドの長期間有効な鍵を CI に置かず、OIDC 連携で実行のたびに短期間の認証情報をもらう",
+              "ワークフローのトークンの権限を最小に（<code>permissions: contents: read</code> から始める）",
+              "フォークからのプルリクエストのジョブには秘密情報を渡さない（<code>pull_request_target</code> の扱いに注意）",
+              "ログに秘密情報が出ないようにする（CI のマスク機能を過信しない）"
+            ] },
+            { title: "依存と成果物", items: [
+              "サードパーティの Actions はタグではなくコミット SHA で固定する（タグは付け替えられる）",
+              "依存の更新は Dependabot / Renovate で小さく・頻繁に、テストを通してから",
+              "成果物に SBOM（含まれる部品の一覧）や署名・出どころの証明（SLSA の provenance）を付ける",
+              "本番へのデプロイは保護されたブランチ・環境からだけ、承認を必須にする"
+            ] }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "Actions の固定とクラウドの認証",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "危ない",
+          rightTitle: "推奨",
+          lang: "yaml",
+          tabs: [
+            {
+              id: "pin", label: "deploy ジョブ", summary: "SHA で固定・OIDC で短期の認証",
+              left: [
+                { t: "steps:", d: "" },
+                { t: "  - uses: some-org/deploy-action@v1       # タグは後から付け替えられる", d: "del" },
+                { t: "    with:", d: "" },
+                { t: "      aws-access-key-id: ${{ secrets.AWS_KEY }}        # 長期間有効な鍵", d: "del" },
+                { t: "      aws-secret-access-key: ${{ secrets.AWS_SECRET }}", d: "del" }
+              ],
+              right: [
+                { t: "permissions: { id-token: write, contents: read }", d: "add" },
+                { t: "steps:", d: "" },
+                { t: "  - uses: aws-actions/configure-aws-credentials@<コミット SHA>   # v4.x", d: "add" },
+                { t: "    with:", d: "" },
+                { t: "      role-to-assume: arn:aws:iam::123456789012:role/deploy", d: "add" },
+                { t: "      aws-region: ap-northeast-1", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "パイプライン・キャッシュ・バージョン・デプロイ方式・サプライチェーンの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "CI/CD 理解度クイズ",
+          questions: [
+            { q: "Q1. 並列に動くパイプライン全体の所要時間を決めるのは？", options: ["ジョブの数", "一番長い依存の鎖（クリティカルパス）", "一番短いジョブ", "リポジトリの大きさ"], ans: 1, exp: "依存しないジョブは同時に動くので、待ちの連鎖が一番長い経路が全体の時間になります。" },
+            { q: "Q2. 依存パッケージのキャッシュのキーに最も適しているのは？", options: ["コミットのハッシュ", "固定の文字列", "lock ファイルのハッシュ（＋OS）", "日付"], ans: 2, exp: "依存が変わったときだけ作り直され、変わらなければ再利用されます。" },
+            { q: "Q3. npm で ^1.4.2 と指定したとき、インストールされうるのは？", options: ["1.4.2 だけ", "1.4.x のみ", "1.4.2 以上 2.0.0 未満", "2.0.0 以上"], ans: 2, exp: "^ は MAJOR が同じ範囲（互換性を保つ更新）を許します。~ なら 1.4.x に限られます。" },
+            { q: "Q4. 互換性を壊す変更を含むリリースで上げるべき番号は？", options: ["PATCH", "MINOR", "MAJOR", "どれでもよい"], ans: 2, exp: "SemVer では、互換性のない変更は MAJOR を上げます。" },
+            { q: "Q5. カナリアリリースの利点は？", options: ["ビルドが速くなる", "問題のある版の影響を一部の利用者に限り、早く気づいて戻せる", "テストが不要になる", "資源が半分で済む"], ans: 1, exp: "少しずつ割合を広げ、指標が悪化したら自動で戻すことで、被害を小さく抑えます。" },
+            { q: "Q6. サードパーティの GitHub Actions を使うとき推奨される固定の仕方は？", options: ["@main", "@v1 のようなタグ", "コミット SHA", "固定しない"], ans: 2, exp: "タグやブランチは後から別のコードを指すように変えられるため、乗っ取りの影響を受けます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & 設定 チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / 設定（クリックでコピー）",
+          rows: [
+            ["lock どおりに入れる", "npm", "npm ci"],
+            ["キャッシュのキー", "GitHub Actions", "key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json') }}"],
+            ["ジョブの依存", "GitHub Actions", "needs: [build]"],
+            ["複数の条件で並列", "GitHub Actions", "strategy: { matrix: { node: [20, 22] } }"],
+            ["古い実行を取り消す", "GitHub Actions", "concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }"],
+            ["トークンの権限を最小に", "GitHub Actions", "permissions: { contents: read }"],
+            ["MAJOR.MINOR.PATCH", "", "セマンティックバージョニング"],
+            ["MAJOR が同じ範囲", "npm", "^1.4.2"],
+            ["一部の利用者だけ新しい版", "", "カナリアリリース"],
+            ["2 環境を切り替える", "", "ブルーグリーンデプロイ"],
+            ["含まれる部品の一覧", "", "SBOM"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
