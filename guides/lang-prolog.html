@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Prolog 入門 — 事実と規則から答えを探す論理型言語</title>
+  <meta name="description" content="事実・規則・問い合わせ・単一化とバックトラック・is と =:=・clpfd で解く覆面算・左再帰の落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // Prolog はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n").slice(0, 3).join("\n")));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const PL_NOTE = "% サンプル出力（ブラウザでは Prolog は動きません。SWI-Prolog 10.1 で swipl -q main.pl -g halt を実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Prolog 入門 — 事実と規則から答えを探す論理型言語",
+        badge: "Language",
+        storageKey: "tg_lang_prolog_v1",
+        defaultTheme: "dark",
+        accent: "#fb923c",
+        accentWarm: "#f87171",
+        sidebarNote: "Prolog のコード実行はサンプル出力です（SWI-Prolog 10.1 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gpro)"/>
+          <text x="16" y="21" text-anchor="middle" font-family="monospace" font-weight="700" font-size="11" fill="#0b0d12">:-</text>
+          <defs><linearGradient id="gpro" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#f87171"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Prolog とは",
+          titleHtml: "Prolog とは — 手順ではなく「関係」を書く",
+          leadHtml: "Prolog は 1972 年に Alain Colmerauer らが作った<strong>論理型プログラミング言語</strong>です。プログラムは「tom は bob の親である」のような<strong>事実</strong>と、「親の親は祖父母である」のような<strong>規則</strong>の集まりで、実行とは<strong>問い合わせ（質問）に対して条件を満たす答えを自動で探すこと</strong>です。探索は<strong>単一化</strong>と<strong>バックトラック</strong>で行われます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他の考え方の言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Prolog", "SQL", "Python"],
+              rows: [
+                ["<strong>パラダイム</strong>", "論理型（宣言的）", "宣言的（集合）", "手続き型・オブジェクト指向"],
+                ["<strong>書く物</strong>", "事実と規則（関係）", "表と問い合わせ", "手順"],
+                ["<strong>答えの出し方</strong>", "単一化 + バックトラックで探索。答えが複数なら順に返す", "条件に合う行の集合を返す", "書いた手順どおりに計算"],
+                ["<strong>再帰的な関係</strong>", "規則をそのまま再帰で書く", "WITH RECURSIVE", "関数の再帰"],
+                ["<strong>得意分野</strong>", "パズル・ルールエンジン・構文解析・型検査器", "データの集計", "汎用"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Prolog の 4 つの柱",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "facts", title: "事実と規則", sub: "parent(tom, bob).",
+                  detailTitle: "知識をそのまま書く", badge: ":- は「ならば」",
+                  descHtml: "<code>頭 :- 体.</code> は「体が成り立つなら頭が成り立つ」という規則です。<code>,</code> は「かつ」、<code>;</code> は「または」。",
+                  lang: "prolog", code: `parent(tom, bob).\ngrandparent(X, Z) :- parent(X, Y), parent(Y, Z).` },
+                { id: "unify", title: "単一化", sub: "パターンを両方向に合わせる",
+                  detailTitle: "= は代入ではなく「同じ形にする」", badge: "変数は大文字",
+                  descHtml: "<code>foo(a, B) = foo(A, b)</code> は、左右が同じになるように A = a、B = b を同時に決めます。",
+                  lang: "prolog", code: `?- foo(a, B) = foo(A, b).\nA = a,\nB = b.` },
+                { id: "back", title: "バックトラック", sub: "答えを 1 つずつ列挙",
+                  detailTitle: "失敗したら直前の選択に戻って別の道を試す", badge: "全解探索",
+                  descHtml: "対話環境で <code>;</code> を押すと次の答えが出ます。<code>findall</code> で全部をリストに集められます。",
+                  lang: "prolog", code: `?- parent(tom, X).\nX = bob ;\nX = liz.` },
+                { id: "clp", title: "制約プログラミング", sub: "library(clpfd)",
+                  detailTitle: "条件を書くだけでパズルが解ける", badge: "#= #\\=",
+                  descHtml: "整数の制約ライブラリを使うと、覆面算・数独・スケジューリングを「条件の列挙」だけで解けます（第 4 章）。",
+                  lang: "prolog", code: `X in 1..9, Y in 1..9, X + Y #= 10, X #> Y, label([X, Y]).` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（SWI-Prolog）",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install swi-prolog" },
+                { id: "apt", label: "Ubuntu / Debian", cmd: "sudo apt install swi-prolog" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it swipl" },
+                { id: "web", label: "ブラウザで試す", cmd: "# https://swish.swi-prolog.org （SWISH: ブラウザ上の SWI-Prolog）" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "事実・規則・問い合わせ",
+          titleHtml: "事実・規則・問い合わせ",
+          leadHtml: "家系図を例にします。<code>parent/2</code> の事実を並べ、<code>grandparent</code>・<code>ancestor</code>（再帰）・<code>sibling</code> の規則を足すだけで、「jim の祖先は？」のような質問に答えられるようになります。<strong>どう探すかは一切書いていない</strong>点に注目してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "family.pl",
+              lang: "prolog",
+              runLabel: "▶ swipl -q family.pl -g halt（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(PL_NOTE),
+              presets: [
+                {
+                  id: "family", label: "家系図",
+                  code: `% 事実（facts）
+parent(tom, bob).
+parent(tom, liz).
+parent(bob, ann).
+parent(bob, pat).
+parent(pat, jim).
+
+% 規則（rules）
+grandparent(X, Z) :- parent(X, Y), parent(Y, Z).
+ancestor(X, Y) :- parent(X, Y).
+ancestor(X, Y) :- parent(X, Z), ancestor(Z, Y).
+sibling(X, Y) :- parent(P, X), parent(P, Y), X \\= Y.
+
+:- initialization(main).
+main :-
+    findall(X, parent(tom, X), Kids), format("tom の子: ~w~n", [Kids]),
+    findall(G-C, grandparent(G, C), GCs), format("祖父母-孫: ~w~n", [GCs]),
+    findall(A, ancestor(A, jim), As), format("jim の祖先: ~w~n", [As]),
+    ( sibling(ann, pat) -> writeln("ann と pat は兄弟") ; writeln("兄弟ではない") ),
+    ( parent(_, tom) -> true ; writeln("tom の親は登録されていない") ).`,
+                  out: `tom の子: [bob,liz]\n祖父母-孫: [tom-ann,tom-pat,bob-jim]\njim の祖先: [pat,tom,bob]\nann と pat は兄弟\ntom の親は登録されていない\n\n% findall(テンプレート, 目標, リスト) は、目標を満たす答えをすべて集める\n% 小文字で始まる tom はアトム（定数）、大文字の X は変数`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "対話環境（swipl）での問い合わせ",
+              tag: { text: "REPL", kind: "diff" },
+              leftTitle: "問い合わせ（?- の後に入力）",
+              rightTitle: "Prolog の答え",
+              lang: "prolog",
+              tabs: [
+                {
+                  id: "yes", label: "真偽を聞く", summary: "成り立つかどうか",
+                  left: [
+                    { t: "?- parent(tom, bob).", d: "" },
+                    { t: "?- parent(bob, tom).", d: "" }
+                  ],
+                  right: [
+                    { t: "true.", d: "add" },
+                    { t: "false.", d: "del" }
+                  ]
+                },
+                {
+                  id: "var", label: "変数で聞く", summary: "; を押すと次の答え",
+                  left: [
+                    { t: "?- parent(tom, X).", d: "" }
+                  ],
+                  right: [
+                    { t: "X = bob ;", d: "add" },
+                    { t: "X = liz.", d: "add" }
+                  ]
+                },
+                {
+                  id: "rev", label: "逆向きに聞く", summary: "同じ規則で「誰の親か」も「誰が親か」も聞ける",
+                  left: [
+                    { t: "?- grandparent(G, jim).", d: "" }
+                  ],
+                  right: [
+                    { t: "G = bob ;", d: "add" },
+                    { t: "false.", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "単一化とリスト",
+          titleHtml: "単一化とリスト — 関数ではなく「関係」",
+          leadHtml: "Prolog の述語は入力と出力が決まった関数ではなく<strong>引数どうしの関係</strong>です。だから <code>append(X, Y, [1,2,3])</code> と聞けば「連結すると [1,2,3] になる X と Y の組」をすべて答えてくれます。リストは <code>[先頭|残り]</code> の形で分解します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.pl",
+              lang: "prolog",
+              runLabel: "▶ swipl -q main.pl -g halt（サンプル出力）",
+              run: sampleRun(PL_NOTE),
+              presets: [
+                {
+                  id: "unify", label: "単一化とリスト",
+                  code: `:- initialization(main).
+main :-
+    X = point(1, Y), Y = 2, format("X = ~w~n", [X]),
+    ( foo(a, B) = foo(A, b) -> format("A = ~w, B = ~w~n", [A, B]) ; true ),
+    % append は「逆向き」にも使える
+    append([1, 2], [3], L1), format("append: ~w~n", [L1]),
+    findall(P-S, append(P, S, [1, 2, 3]), Splits), format("分割: ~w~n", [Splits]),
+    ( member(c, [a, b, c]) -> writeln("c は要素") ; true ),
+    length(L, 3), format("長さ 3 のリスト: ~w~n", [L]),
+    findall(N, between(1, 5, N), Ns), sum_list(Ns, Sum), format("1..5 の合計: ~w~n", [Sum]),
+    msort([c, a, b, a], Sorted), sort([c, a, b, a], Uniq), format("~w ~w~n", [Sorted, Uniq]).`,
+                  out: `X = point(1,2)\nA = a, B = b\nappend: [1,2,3]\n分割: [[]-[1,2,3],[1]-[2,3],[1,2]-[3],[1,2,3]-[]]\nc は要素\n長さ 3 のリスト: [_15222,_15228,_15234]\n1..5 の合計: 15\n[a,a,b,c] [a,b,c]\n\n% X = point(1, Y) の時点では Y は未定。後から Y = 2 になると X の中身も決まる\n% length(L, 3) は「長さ 3 の未知のリスト」を作る（_15222 などは名前の無い変数）\n% sort/2 は重複も除く、msort/2 は重複を残す`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "リストの組み込み述語",
+              tag: { text: "一覧", kind: "" },
+              headers: ["述語", "意味", "逆向きの使い方"],
+              rows: [
+                ["<code>append(A, B, C)</code>", "A と B を連結すると C", "C を与えて A・B の分け方を列挙"],
+                ["<code>member(X, L)</code>", "X は L の要素", "X を変数にして要素を 1 つずつ列挙"],
+                ["<code>length(L, N)</code>", "L の長さは N", "N を与えて長さ N のリストを作る"],
+                ["<code>nth0(I, L, X)</code> / <code>nth1</code>", "I 番目の要素は X", "X を与えて位置を探す"],
+                ["<code>[H|T]</code>", "先頭 H と残り T に分解", "H と T からリストを組み立てる"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "算術と制約",
+          titleHtml: "算術（is）と制約プログラミング（clpfd）",
+          leadHtml: "Prolog では <code>X = 2 + 3</code> は<strong>計算せず</strong>、X は <code>2+3</code> という「項」になります。計算するのは <code>is</code> です。さらに <code>library(clpfd)</code> を使うと、<code>#=</code> などで<strong>制約</strong>を並べるだけで、覆面算のような組み合わせ問題をソルバーが解いてくれます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.pl",
+              lang: "prolog",
+              runLabel: "▶ swipl -q main.pl -g halt（サンプル出力）",
+              run: sampleRun(PL_NOTE),
+              presets: [
+                {
+                  id: "arith", label: "= と is と =:=",
+                  code: `:- initialization(main).
+fact(0, 1) :- !.
+fact(N, F) :- N > 0, N1 is N - 1, fact(N1, F1), F is N * F1.
+
+main :-
+    X = 2 + 3, format("X = 2 + 3  -> ~w~n", [X]),
+    Y is 2 + 3, format("Y is 2 + 3 -> ~w~n", [Y]),
+    ( 2 + 3 =:= 5 -> writeln("2 + 3 =:= 5 は真") ; true ),
+    ( 2 + 3 == 5 -> true ; writeln("2 + 3 == 5 は偽（項として別物）") ),
+    fact(20, F), format("20! = ~w~n", [F]),
+    fact(30, F30), format("30! = ~w~n", [F30]),
+    Z is 7 / 2, W is 7 // 2, format("~w ~w~n", [Z, W]).`,
+                  out: `X = 2 + 3  -> 2+3\nY is 2 + 3 -> 5\n2 + 3 =:= 5 は真\n2 + 3 == 5 は偽（項として別物）\n20! = 2432902008176640000\n30! = 265252859812191058636308480000000\n3.5 3\n\n% 整数は任意精度。! （カット）は「ここまで来たら他の節を試さない」の意味`
+                },
+                {
+                  id: "puzzle", label: "覆面算 SEND+MORE=MONEY",
+                  code: `:- use_module(library(clpfd)).
+:- initialization(main).
+
+% SEND + MORE = MONEY（各文字は違う数字）
+puzzle([S,E,N,D] + [M,O,R,E] = [M,O,N,E,Y]) :-
+    Vars = [S,E,N,D,M,O,R,Y],
+    Vars ins 0..9,
+    all_different(Vars),
+    S*1000 + E*100 + N*10 + D + M*1000 + O*100 + R*10 + E #=
+    M*10000 + O*1000 + N*100 + E*10 + Y,
+    S #\\= 0, M #\\= 0,
+    label(Vars).
+
+main :-
+    puzzle(P), format("~w~n", [P]).`,
+                  out: `[9,5,6,7]+[1,0,8,5]=[1,0,6,5,2]\n\n% 9567 + 1085 = 10652。解き方は書かず、条件（各桁 0〜9・全部違う・式が成り立つ・先頭は 0 でない）だけを書いた`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "「等しい」の 4 種類",
+              tag: { text: "重要", kind: "" },
+              headers: ["演算子", "意味", "例"],
+              rows: [
+                ["<code>=</code>", "単一化（同じ形にする。計算しない）", "<code>X = 2 + 3</code> → X は項 <code>2+3</code>"],
+                ["<code>is</code>", "右辺を計算して左辺と単一化", "<code>X is 2 + 3</code> → X = 5"],
+                ["<code>=:=</code>", "両辺を計算して数値として比較", "<code>2 + 3 =:= 5</code> → 真"],
+                ["<code>==</code>", "項として全く同じか（単一化しない）", "<code>2 + 3 == 5</code> → 偽"],
+                ["<code>#=</code>（clpfd）", "整数の制約（未定の変数があってもよい）", "<code>X + 2 #= 5</code> → X = 3"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Prolog の落とし穴",
+          leadHtml: "宣言的に書けるとはいえ、実際の探索は<strong>上の節から順に、本体は左から順に</strong>行われます。書く順番次第で答えが出ないことがあります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "loop.pl",
+              lang: "prolog",
+              runLabel: "▶ ?- ancestor_bad(tom, ann).（サンプル出力）",
+              run: sampleRun("% サンプル出力（SWI-Prolog 10.1。早く止めるため --stack-limit=16m で実行した結果です）\n\n"),
+              presets: [
+                {
+                  id: "loop", label: "左再帰で無限ループ",
+                  code: `parent(tom, bob).
+parent(bob, ann).
+% 左再帰: 規則の本体で、まず自分自身を呼んでしまう
+ancestor_bad(X, Y) :- ancestor_bad(X, Z), parent(Z, Y).
+ancestor_bad(X, Y) :- parent(X, Y).`,
+                  out: `ERROR: [Thread main] Stack limit (16.0Mb) exceeded\nERROR: [Thread main]   Stack sizes: local: 15.0Mb, global: 0.8Mb, trail: 0Kb\nERROR: [Thread main]   Stack depth: 98,637, last-call: 0%, Choice points: 98,630\nERROR: [Thread main]   Probable infinite recursion (cycle):\nERROR: [Thread main]     [98,637] user:ancestor_bad(tom, _152)\nERROR: [Thread main]     [98,636] user:ancestor_bad(tom, _172)\n\n% 論理的には正しいが、ancestor_bad(tom, Z) が自分を呼び続けて parent に一度もたどり着かない。\n% 直し方: 本体の順番を parent(X, Z), ancestor(Z, Y) にし、再帰しない節を先に置く（第 2 章の ancestor）`,
+                  variants: [{ test: (s) => /ancestor_bad\(X, Y\) :- parent\(X, Z\), ancestor_bad\(Z, Y\)/.test(s), out: `true.\n\n% 先に parent で 1 段進んでから再帰するので、必ず終わる` }]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "覚えておくこと",
+              cards: [
+                { title: "文法", items: [
+                  "変数は大文字（または _）始まり、アトムは小文字始まり",
+                  "節の終わりは必ず <code>.</code>（ピリオド）",
+                  "計算は <code>is</code>、数値比較は <code>=:=</code> <code>&lt;</code> <code>&gt;=</code>（<code>=&lt;</code> に注意、<code>&lt;=</code> ではない）",
+                  "文字列 <code>\"...\"</code> の扱いは処理系の設定で変わる（SWI-Prolog では文字列型）"
+                ] },
+                { title: "探索", items: [
+                  "否定 <code>\\+</code> は「証明できない」の意味（書かれていない事実は偽とみなす＝閉世界仮説）",
+                  "カット <code>!</code> は探索を打ち切る。付けすぎると逆向きの問い合わせが壊れる",
+                  "左再帰を避け、終わる節（基底）を先に書く",
+                  "組み合わせ問題は自前の探索より clpfd に任せる"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Prolog チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Prolog 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>X = 2 + 3</code> を実行した後の X は？", options: ["5", "項 2+3", "エラー", "true"], ans: 1,
+                  exp: "<code>=</code> は単一化で計算はしません。計算するなら <code>X is 2 + 3</code>。" },
+                { q: "Q2. <code>append(X, Y, [1, 2])</code> の答えはいくつ？", options: ["1 つ", "2 つ", "3 つ", "答えなし"], ans: 2,
+                  exp: "X = [] と Y = [1,2]、X = [1] と Y = [2]、X = [1,2] と Y = [] の 3 通りです。" },
+                { q: "Q3. Prolog で変数として扱われるのは？", options: ["tom", "Tom", "'Tom'", "tom()"], ans: 1,
+                  exp: "大文字で始まる語が変数です。小文字始まりや引用符付きはアトム（定数）です。" },
+                { q: "Q4. <code>a(X, Y) :- a(X, Z), b(Z, Y).</code> のような規則で起きやすい問題は？", options: ["構文エラー", "無限再帰（左再帰）", "型エラー", "答えが重複する"], ans: 1,
+                  exp: "本体の最初で自分自身を呼ぶと、前に進まないまま再帰し続けます。" },
+                { q: "Q5. 覆面算や数独を「条件を書くだけ」で解くライブラリは？", options: ["library(lists)", "library(clpfd)", "library(http)", "library(strings)"], ans: 1,
+                  exp: "clpfd（有限領域の制約論理プログラミング）が、条件を満たす値の組み合わせを探してくれます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Prolog チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方 / コマンド（クリックでコピー）",
+              rows: [
+                ["対話環境", "ファイルを読み込んで起動", "swipl family.pl"],
+                ["スクリプト実行", "main を実行して終了", "swipl -q main.pl -g main -t halt"],
+                ["事実", "関係を宣言", "parent(tom, bob)."],
+                ["規則", "かつ（,）でつなぐ", "grandparent(X, Z) :- parent(X, Y), parent(Y, Z)."],
+                ["または", "; で分岐", "ok(X) :- X > 0 ; X =:= -1."],
+                ["否定", "証明できない", "\\+ parent(X, tom)"],
+                ["全解を集める", "findall", "findall(X, parent(tom, X), Xs)"],
+                ["計算", "is", "N1 is N - 1"],
+                ["条件分岐", "if-then-else", "( X > 0 -> Y = pos ; Y = neg )"],
+                ["リストの分解", "[H|T]", "sum([], 0). sum([H|T], S) :- sum(T, S0), S is S0 + H."],
+                ["表示", "format", "format(\"~w~n\", [X])"],
+                ["ファイル再読み込み", "対話環境で", "make."]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
