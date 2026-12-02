@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nix 言語入門 — 再現できる環境を書く純粋関数型言語</title>
+  <meta name="description" content="属性セットと関数・遅延評価・rec / inherit / with・derivation と /nix/store・nix コマンドと落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // Nix はブラウザで評価できないため、プリセットごとに「実際の評価結果」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n").slice(0, 2).join("\n")));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの結果です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは評価できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const NIX_NOTE = "# サンプル出力（ブラウザでは Nix は動きません。Nix 2.36.0 の nix-instantiate --eval --strict で実際に評価した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Nix 言語入門 — 再現できる環境を書く純粋関数型言語",
+        badge: "Language",
+        storageKey: "tg_lang_nix_v1",
+        defaultTheme: "dark",
+        accent: "#7dd3fc",
+        accentWarm: "#818cf8",
+        sidebarNote: "Nix のコード評価はサンプル出力です（Nix 2.36.0 で実際に評価した結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <g stroke-width="3.2" stroke-linecap="round">
+            <path d="M10 4l12 21" stroke="#7dd3fc"/><path d="M22 4L10 25" stroke="#818cf8"/>
+            <path d="M3 15h26" stroke="#7dd3fc"/>
+          </g>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Nix とは",
+          titleHtml: "Nix とは — 言語・パッケージマネージャ・OS",
+          leadHtml: "「Nix」は 3 つの物を指します。<strong>Nix 言語</strong>（このページの主題）、それで書いた定義からソフトウェアを作る<strong>パッケージマネージャ</strong>、そしてシステム全体を Nix で構成する <strong>NixOS</strong> です。Nix 言語は<strong>純粋関数型・遅延評価</strong>の小さな言語で、「どの材料からどう作るか」を書くと、同じ入力からは同じ結果（<code>/nix/store</code> 内のハッシュ付きのパス）が得られます。開発環境の再現（<code>nix develop</code>）にもよく使われます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "設定・環境を書く言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Nix", "JSON / YAML", "HCL（Terraform）", "Dockerfile"],
+              rows: [
+                ["<strong>種類</strong>", "純粋関数型のプログラミング言語", "データ形式", "設定言語（式・関数あり）", "手順の列"],
+                ["<strong>関数・変数</strong>", "ある（関数が値）", "無い", "ある（限定的）", "ARG / ENV"],
+                ["<strong>評価</strong>", "遅延評価（必要な所だけ）", "-", "依存グラフ順", "上から順に実行"],
+                ["<strong>再現性</strong>", "入力のハッシュで結果のパスが決まる", "-", "state ファイルで管理", "ベースイメージ・apt の時期で変わりうる"],
+                ["<strong>主な用途</strong>", "パッケージ・開発環境・OS 全体の構成", "設定", "インフラ構成", "コンテナイメージ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Nix の 4 つの柱",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "pure", title: "純粋関数型", sub: "副作用なし",
+                  detailTitle: "同じ入力なら必ず同じ出力", badge: "変数の再代入なし",
+                  descHtml: "変数は一度決めたら変わらず、関数は値を返すだけです。これが再現性の土台になります。",
+                  lang: "nix", code: `let double = x: x * 2; in map double [ 1 2 3 ]\n# => [ 2 4 6 ]` },
+                { id: "lazy", title: "遅延評価", sub: "必要な時に必要な分だけ",
+                  detailTitle: "巨大なパッケージ集合も一瞬で扱える", badge: "nixpkgs は 10 万超",
+                  descHtml: "nixpkgs には膨大なパッケージ定義がありますが、使う物だけが評価されます。",
+                  lang: "nix", code: `builtins.length [ (throw "評価されない") 1 ]\n# => 2` },
+                { id: "drv", title: "derivation", sub: "ビルドの設計図",
+                  detailTitle: "材料と手順をハッシュ化", badge: "/nix/store",
+                  descHtml: "derivation は「何を材料に、どのコマンドで作るか」の記述です。結果は入力のハッシュを含むパスに置かれ、別バージョンと共存できます。",
+                  lang: "nix", code: `derivation {\n  name = "hello-txt";\n  system = builtins.currentSystem;\n  builder = "/bin/sh";\n  args = [ "-c" "echo hi > $out" ];\n}` },
+                { id: "flake", title: "Flakes", sub: "flake.nix + flake.lock",
+                  detailTitle: "入力をロックしたプロジェクト単位の定義", badge: "nix develop",
+                  descHtml: "依存（nixpkgs のバージョンなど）を <code>flake.lock</code> に固定し、開発環境やパッケージを出力として公開します。",
+                  lang: "bash", code: `nix flake init\nnix develop          # flake.nix の開発環境に入る\nnix run nixpkgs#hello` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "official", label: "公式（マルチユーザー）", cmd: "sh <(curl -L https://nixos.org/nix/install) --daemon" },
+                { id: "docker", label: "Docker で試す", cmd: "docker run --rm -it nixos/nix" },
+                { id: "repl", label: "対話環境", cmd: "nix repl" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "値と関数",
+          titleHtml: "値と関数 — 属性セット・リスト・let",
+          leadHtml: "Nix の中心は<strong>属性セット</strong>（<code>{ name = \"Ann\"; age = 30; }</code>、JSON のオブジェクトに相当）です。リストは<strong>空白区切り</strong>、関数は <code>x: 本体</code> と書き、引数が 2 つなら <code>a: b: ...</code> と関数を重ねます（カリー化）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "basic.nix",
+              lang: "nix",
+              runLabel: "▶ nix-instantiate --eval --strict（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(NIX_NOTE),
+              presets: [
+                {
+                  id: "basic", label: "基本",
+                  code: `let
+  name = "Nix";
+  nums = [ 3 1 4 1 5 ];
+  user = { name = "Ann"; age = 30; tags = [ "dev" ]; };
+  double = x: x * 2;
+  add = a: b: a + b;           # カリー化された 2 引数関数
+in {
+  greeting = "Hello, \${name}!";
+  doubled = map double nums;
+  total = builtins.foldl' add 0 nums;
+  older = user // { age = user.age + 1; };   # // は属性セットのマージ（右が優先）
+  hasEmail = user ? email;
+  names = builtins.attrNames user;
+  inc5 = (add 5) 10;
+}`,
+                  out: `{ doubled = [ 6 2 8 2 10 ]; greeting = "Hello, Nix!"; hasEmail = false; inc5 = 15; names = [ "age" "name" "tags" ]; older = { age = 31; name = "Ann"; tags = [ "dev" ]; }; total = 14; }\n\n# --json を付けると JSON で出力される:\n# {"doubled":[6,2,8,2,10],"greeting":"Hello, Nix!","hasEmail":false,"inc5":15,"names":["age","name","tags"],"older":{"age":31,"name":"Ann","tags":["dev"]},"total":14}\n# 属性は名前順に並ぶ。add 5 は「5 を足す関数」を返す（部分適用）`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "書き方の早見表",
+              tag: { text: "一覧", kind: "" },
+              headers: ["書き方", "意味", "JavaScript なら"],
+              rows: [
+                ["<code>{ a = 1; b = \"x\"; }</code>", "属性セット", "<code>{ a: 1, b: \"x\" }</code>"],
+                ["<code>[ 1 2 3 ]</code>", "リスト（空白区切り）", "<code>[1, 2, 3]</code>"],
+                ["<code>x: x + 1</code>", "関数", "<code>(x) =&gt; x + 1</code>"],
+                ["<code>{ name, age ? 0, ... }: ...</code>", "属性セットを受け取る関数（既定値・余分を許可）", "<code>({ name, age = 0, ...rest }) =&gt; ...</code>"],
+                ["<code>let a = 1; in a + 1</code>", "局所変数", "ブロック内の <code>const</code>"],
+                ["<code>s // { a = 2; }</code>", "マージ（浅い）", "<code>{ ...s, a: 2 }</code>"],
+                ["<code>\"\${x}\"</code> / <code>''複数行''</code>", "文字列の埋め込み / 複数行文字列", "テンプレートリテラル"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "遅延評価と引数",
+          titleHtml: "遅延評価・属性セットの引数・rec / inherit / with",
+          leadHtml: "Nix は<strong>使われるまで値を計算しません</strong>。だからエラーを投げる値があっても、参照しなければ問題になりません。関数は属性セットを引数に取るのが一般的で、<code>rec</code>（自分の属性を参照）、<code>inherit</code>（同名の変数を取り込む）、<code>with</code>（属性をスコープに入れる）がよく使われます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "lazy.nix",
+              lang: "nix",
+              runLabel: "▶ nix-instantiate --eval --strict（サンプル出力）",
+              run: sampleRun(NIX_NOTE),
+              presets: [
+                {
+                  id: "lazy", label: "遅延評価と便利な構文",
+                  code: `let
+  unused = throw "評価されたらエラー";
+  greet = { name, greeting ? "Hello", ... }: "\${greeting}, \${name}!";
+  config = rec {
+    host = "localhost";
+    port = 8080;
+    url = "http://\${host}:\${toString port}";
+  };
+  host = "example.com";
+in {
+  lazy = builtins.length [ unused 1 2 ];   # 中身は評価されない
+  a = greet { name = "Ann"; };
+  b = greet { name = "Bob"; greeting = "Hi"; extra = true; };
+  url = config.url;
+  inherited = { inherit host; inherit (config) port; };
+  withExample = with config; "\${host}:\${toString port}";
+}`,
+                  out: `{ a = "Hello, Ann!"; b = "Hi, Bob!"; inherited = { host = "example.com"; port = 8080; }; lazy = 3; url = "http://localhost:8080"; withExample = "example.com:8080"; }\n\n# lazy: リストの長さを数えるだけなら、要素 unused は評価されずエラーにならない\n# withExample: with より let の変数（host = "example.com"）が優先される点に注意`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "パッケージ定義の典型的な形",
+              tag: { text: "実例", kind: "diff" },
+              leftTitle: "default.nix（関数として書く）",
+              rightTitle: "flake.nix（開発環境）",
+              lang: "nix",
+              tabs: [
+                {
+                  id: "pkg", label: "定義の形", summary: "引数で依存を受け取る関数",
+                  left: [
+                    { t: "{ stdenv, fetchurl }:", d: "add" },
+                    { t: "stdenv.mkDerivation {", d: "add" },
+                    { t: "  pname = \"hello\";", d: "" },
+                    { t: "  version = \"2.12.1\";", d: "" },
+                    { t: "  src = fetchurl {", d: "" },
+                    { t: "    url = \"mirror://gnu/hello/hello-2.12.1.tar.gz\";", d: "" },
+                    { t: "    hash = \"sha256-...\";   # 中身のハッシュで固定", d: "" },
+                    { t: "  };", d: "" },
+                    { t: "}", d: "add" }
+                  ],
+                  right: [
+                    { t: "{", d: "" },
+                    { t: "  inputs.nixpkgs.url = \"github:NixOS/nixpkgs/nixos-unstable\";", d: "add" },
+                    { t: "  outputs = { self, nixpkgs }:", d: "add" },
+                    { t: "    let pkgs = nixpkgs.legacyPackages.x86_64-linux; in {", d: "" },
+                    { t: "      devShells.x86_64-linux.default = pkgs.mkShell {", d: "add" },
+                    { t: "        packages = [ pkgs.nodejs pkgs.python3 ];", d: "add" },
+                    { t: "      };", d: "" },
+                    { t: "    };", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "derivation と /nix/store",
+          titleHtml: "derivation — ビルドの設計図と /nix/store",
+          leadHtml: "<code>derivation</code> は「名前・対象システム・ビルドするプログラム・引数」をまとめた属性セットです。<code>nix-instantiate</code> で評価すると設計図（<code>.drv</code>）が、<code>nix-build</code> で実行すると成果物が <code>/nix/store/&lt;ハッシュ&gt;-名前</code> に作られます。<strong>入力が同じならパスも同じ</strong>なので、2 回目はビルドせずに再利用されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "drv.nix",
+              lang: "nix",
+              runLabel: "▶ nix-instantiate → nix-build（サンプル出力）",
+              run: sampleRun("# サンプル出力（Nix 2.36.0 で実際に実行した結果です。ハッシュは入力から決まります）\n\n"),
+              presets: [
+                {
+                  id: "drv", label: "最小の derivation",
+                  code: `derivation {
+  name = "hello-txt";
+  system = builtins.currentSystem;
+  builder = "/bin/sh";
+  args = [ "-c" "echo 'Hello from a derivation' > $out" ];
+}`,
+                  out: `$ nix-instantiate drv.nix\n/nix/store/3xdc265dqdsa7dkg7pxx1h4yb2kfzyf7-hello-txt.drv\n\n$ nix-build drv.nix\nbuilding '/nix/store/3xdc265dqdsa7dkg7pxx1h4yb2kfzyf7-hello-txt.drv'...\n/nix/store/xwk57q3wf73zh9sg9442gifssg8770vs-hello-txt\n\n$ cat result\nHello from a derivation\n\n$ nix-build drv.nix        # 2 回目\n/nix/store/xwk57q3wf73zh9sg9442gifssg8770vs-hello-txt\n\n# 2 回目は building が出ない（同じ入力なので既存の結果を再利用）。result は成果物へのシンボリックリンク\n# 実際のパッケージでは /bin/sh ではなく nixpkgs の stdenv.mkDerivation を使う`
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "よく使う nix コマンド（新 CLI。experimental-features で nix-command と flakes を有効にした場合）",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "cmd", label: "やりたいこと", options: [
+                  { value: "run", label: "パッケージを一時的に実行" },
+                  { value: "shell", label: "パッケージ入りのシェルに入る" },
+                  { value: "develop", label: "flake.nix の開発環境に入る" },
+                  { value: "eval", label: "式を評価する" }
+                ] }
+              ],
+              flags: [
+                { id: "json", flag: "--json", desc: "結果を JSON で出す（eval のとき）", checked: false },
+                { id: "offline", flag: "--offline", desc: "ネットワークを使わずキャッシュだけで", checked: false }
+              ],
+              build: (st) => {
+                const t = ["nix"];
+                const what = {
+                  run: () => { t.push("run", "nixpkgs#cowsay", "--", "hello"); return "cowsay を取得して実行（インストールはしない）"; },
+                  shell: () => { t.push("shell", "nixpkgs#nodejs", "nixpkgs#jq"); return "node と jq が PATH に入ったシェル。抜けると元通り"; },
+                  develop: () => { t.push("develop"); return "カレントの flake.nix の devShells.default に入る"; },
+                  eval: () => { t.push("eval", "--expr", "'builtins.map (x: x * 2) [ 1 2 3 ]'"); return st.json ? "<code>[2,4,6]</code>" : "<code>[ 2 4 6 ]</code>"; }
+                }[st.cmd]();
+                if (st.json && st.cmd === "eval") t.splice(2, 0, "--json");
+                if (st.offline) t.push("--offline");
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>結果:</strong> ${what}${st.json && st.cmd !== "eval" ? " &nbsp;|&nbsp; --json は eval 用なので付けていません" : ""}` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Nix 言語の落とし穴",
+          leadHtml: "空白の扱いと遅延評価のせいで、他の言語の感覚とずれる所があります。エラーメッセージは「どの属性を評価していたか」をたどって表示されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pit.nix",
+              lang: "nix",
+              runLabel: "▶ nix-instantiate --eval --strict（サンプル出力）",
+              run: sampleRun(NIX_NOTE),
+              presets: [
+                {
+                  id: "list", label: "① リストの中の関数呼び出し",
+                  code: `let
+  f = x: x + 1;
+in {
+  list = [ f 1 ];          # 関数呼び出しではなく「f と 1 の 2 要素」
+  listLen = builtins.length [ f 1 ];
+  call = [ (f 1) ];
+  merged = { a = { x = 1; y = 2; }; } // { a = { x = 10; }; };   # // は浅いマージ
+}`,
+                  out: `{ call = [ 2 ]; list = [ <LAMBDA> 1 ]; listLen = 2; merged = { a = { x = 10; }; }; }\n\n# リストの要素は空白区切りなので、関数呼び出しは括弧で囲む\n# // は 1 段目しかマージしない（a.y が消えた）。深くマージするなら lib.recursiveUpdate`
+                },
+                {
+                  id: "missing", label: "② 存在しない属性",
+                  code: `{ user = { name = "Ann"; }; }.user.email`,
+                  out: `error:\n       … while evaluating the attribute 'user.email'\n         at /app/pit.nix:1:1:\n            1| { user = { name = "Ann"; }; }.user.email\n             | ^\n            2|\n\n       … from the definition of 'user'\n         at /app/pit.nix:1:3:\n            1| { user = { name = "Ann"; }; }.user.email\n             |   ^\n            2|\n\n       error: attribute 'email' missing\n\n# 無いかもしれない属性は  x.email or "なし"  と既定値を付ける`,
+                  variants: [{ test: (s) => /\.user\.email\s+or\s+"なし"/.test(s), out: `"なし"` }]
+                },
+                {
+                  id: "rec", label: "③ rec の無限再帰",
+                  code: `rec { a = b; b = a; }.a`,
+                  out: `error:\n       … while evaluating the attribute 'a'\n         at /app/pit.nix:1:1:\n            1| rec { a = b; b = a; }.a\n             | ^\n            2|\n\n       … from the definition of 'a'\n         at /app/pit.nix:1:7:\n            1| rec { a = b; b = a; }.a\n             |       ^\n            2|\n\n       … entering the infinite recursion\n\n       (stack trace truncated; use '--show-trace' to show the full, detailed trace)\n\n       error: infinite recursion encountered\n       at /app/pit.nix:1:11:\n            1| rec { a = b; b = a; }.a\n             |           ^\n            2|\n\n# rec の中で互いに参照し合うと止まらない。rec は必要最小限に（let で十分なことが多い）`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "覚えておくこと",
+              cards: [
+                { title: "言語", items: [
+                  "属性の最後と let の各行には <code>;</code> が必要、リストは空白区切り",
+                  "関数呼び出しは空白（<code>f x</code>）。リストの中では <code>(f x)</code>",
+                  "<code>x.a or 既定値</code> で無い属性に備える",
+                  "<code>--show-trace</code> でエラーの全経路を表示"
+                ] },
+                { title: "運用", items: [
+                  "Flakes を使うなら <code>flake.lock</code> をコミットして入力を固定",
+                  "nixpkgs の関数（<code>lib</code>・<code>mkDerivation</code>・<code>mkShell</code>）の使い方は公式マニュアルと nixpkgs のソースが一次情報",
+                  "/nix/store は増え続ける → <code>nix-collect-garbage</code>",
+                  "<code>nix run</code> などの新 CLI と Flakes は、標準の Nix では実験的機能扱い。<code>~/.config/nix/nix.conf</code> に <code>experimental-features = nix-command flakes</code> を書いて有効にする"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Nix チートシート",
+          leadHtml: "ここまでの確認と、よく使う構文・コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Nix 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>builtins.length [ (throw \"x\") 1 ]</code> の結果は？", options: ["エラー", "2", "1", "0"], ans: 1,
+                  exp: "遅延評価なので、長さを数えるだけなら要素は評価されません。" },
+                { q: "Q2. <code>[ f 1 ]</code> は何個の要素を持つ？（f は関数）", options: ["1 個（f 1 の結果）", "2 個（f と 1）", "エラー", "0 個"], ans: 1,
+                  exp: "リストは空白区切りです。呼び出し結果を入れるなら <code>[ (f 1) ]</code>。" },
+                { q: "Q3. <code>{ a = 1; } // { a = 2; b = 3; }</code> は？", options: ["{ a = 1; b = 3; }", "{ a = 2; b = 3; }", "エラー", "{ a = [ 1 2 ]; b = 3; }"], ans: 1,
+                  exp: "<code>//</code> は右側が優先される浅いマージです。" },
+                { q: "Q4. 同じ derivation をもう一度 nix-build すると？", options: ["毎回ビルドし直す", "同じハッシュのパスがあれば再利用する", "エラーになる", "別のパスに作る"], ans: 1,
+                  exp: "出力パスは入力から決まるので、既にあればビルドしません。" },
+                { q: "Q5. flake.nix の開発環境に入るコマンドは？", options: ["nix build", "nix develop", "nix-env -i", "nix flake lock"], ans: 1,
+                  exp: "<code>nix develop</code> は devShells の環境（必要なツールが PATH に入ったシェル）に入ります。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Nix チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方 / コマンド（クリックでコピー）",
+              rows: [
+                ["式を評価", "nix-instantiate", "nix-instantiate --eval --strict file.nix"],
+                ["式を評価（新 CLI）", "nix eval", "nix eval --expr '1 + 2'"],
+                ["対話環境", "REPL", "nix repl"],
+                ["一時的に実行", "インストールせず", "nix run nixpkgs#hello"],
+                ["一時的なシェル", "パッケージ入り", "nix shell nixpkgs#nodejs"],
+                ["開発環境", "flake の devShell", "nix develop"],
+                ["flake を作る", "雛形", "nix flake init"],
+                ["ビルド", "結果は ./result", "nix build"],
+                ["掃除", "使われていない store を削除", "nix-collect-garbage -d"],
+                ["関数", "属性セット引数", "{ name, greeting ? \"Hello\", ... }: \"${greeting}, ${name}\""],
+                ["既定値付きの参照", "or", "config.port or 8080"],
+                ["文字列化", "toString", "\"port: ${toString 8080}\""]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
