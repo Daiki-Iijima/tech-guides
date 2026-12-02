@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>フォントの仕組み（グリフ・ベジェ曲線・ラスタライズ・Web フォント）</title>
+  <meta name="description" content="文字とグリフ・ベジェ曲線のアウトライン・ラスタライズとアンチエイリアス・送り幅とカーニング・日本語 Web フォントの軽量化を、計算と自分のブラウザでの計測で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "フォントの仕組み 実践ガイド",
+    badge: "Computer · Fonts",
+    storageKey: "tg_hw_font_v1",
+    defaultTheme: "dark",
+    accent: "#eab308",
+    accentWarm: "#ef4444",
+    sidebarNote: "ベジェ曲線・ラスタライズとアンチエイリアス・カーニング・字形の選択は、ページ内で計算します。「このブラウザで測る」はあなたの環境の実際のフォントで計測します。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gft)"/>
+      <path d="M9 24l7-16 7 16M11.5 18.5h9" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <defs><linearGradient id="gft" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#eab308"/><stop offset="1" stop-color="#ef4444"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "文字とグリフ",
+      titleHtml: "文字とグリフ — 「あ」という情報と、その形",
+      leadHtml: "コンピュータの中の文字は、Unicode の番号（「あ」は U+3042）という <strong>情報</strong>にすぎません。それを画面に描くための <strong>形</strong>を <strong>グリフ</strong>と呼び、グリフの集まりと、文字からグリフを選ぶ規則をまとめたファイルが <strong>フォント</strong>です。同じ文字でもフォントによって形が違い、逆に 1 つの文字に複数のグリフがあったり（異体字・縦書き用の形）、複数の文字が 1 つのグリフになったり（<strong>合字</strong>: fi → ﬁ）します。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "フォントの形式",
+          tag: { text: "整理", kind: "" },
+          headers: ["形式", "輪郭の曲線", "特徴"],
+          rows: [
+            ["<strong>TrueType（.ttf）</strong>", "2 次ベジェ曲線", "Apple と Microsoft が普及させた。ヒンティング（小さいサイズでの調整）の命令を持てる"],
+            ["<strong>OpenType（.otf / .ttf）</strong>", "2 次（TrueType 系）または 3 次（CFF 系）", "TrueType を拡張。合字・字形の切り替えなどの高度な組版機能"],
+            ["<strong>WOFF / WOFF2</strong>", "中身は OpenType", "Web 用に圧縮した入れ物（WOFF2 は Brotli で圧縮）"],
+            ["<strong>可変フォント</strong>", "OpenType の拡張", "1 つのファイルで太さや幅を連続的に変えられる（font-variation-settings）"],
+            ["<strong>ビットマップフォント</strong>", "点の並び", "昔の画面・組み込み機器。拡大するとギザギザ"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "文字の数え方とグリフ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "chars.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "chars",
+              label: "コードポイントと見た目の文字",
+              code: `for (const s of ["あ", "が", "\\u304B\\u3099", "葛󠄀", "👍🏽", "fi"]) {
+  const cps = [...s].map((c) => "U+" + c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0"));
+  console.log(\`"\${s}"  コードポイント \${cps.join(" ")}  （\${cps.length} 個）\`);
+}
+console.log("\\n2 つ目の「が」は「か」+ 濁点の結合文字。フォントが 2 つを 1 つのグリフとして描く（見た目は同じ）");
+console.log("「葛󠄀」は異体字セレクタ付き。対応フォントなら別の形のグリフが選ばれる");
+console.log("「fi」が 1 つのグリフ（合字）になるかは、フォントと CSS（font-variant-ligatures）次第");
+console.log(\`結合文字の「が」の長さ \${"\\u304B\\u3099".length} → NFC で正規化すると \${"\\u304B\\u3099".normalize("NFC").length}\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ベジェ曲線",
+      titleHtml: "アウトライン — 輪郭はベジェ曲線で描く",
+      leadHtml: "今のフォントのグリフは、点の並びではなく <strong>輪郭（アウトライン）</strong>の数式として保存されています。輪郭は直線と <strong>ベジェ曲線</strong>をつないだもので、ベジェ曲線は始点・終点と、曲がり方を決める <strong>制御点</strong>で表されます。TrueType は制御点 1 つの <strong>2 次</strong>、CFF 系の OpenType は制御点 2 つの <strong>3 次</strong>のベジェ曲線を使います。数式なので、どんな大きさに拡大しても滑らかなままです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ベジェ曲線の点を計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "bezier.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "bezier",
+              label: "2 次と 3 次",
+              code: `// 2 次ベジェ: B(t) = (1−t)²P0 + 2(1−t)t P1 + t²P2
+const quad = (p0, p1, p2, t) => [0, 1].map((k) => (1 - t) ** 2 * p0[k] + 2 * (1 - t) * t * p1[k] + t * t * p2[k]);
+// 3 次ベジェ: B(t) = (1−t)³P0 + 3(1−t)²t P1 + 3(1−t)t² P2 + t³P3
+const cubic = (p0, p1, p2, p3, t) => [0, 1].map((k) => (1 - t) ** 3 * p0[k] + 3 * (1 - t) ** 2 * t * p1[k] + 3 * (1 - t) * t * t * p2[k] + t ** 3 * p3[k]);
+
+// 曲線を 24×10 の文字の格子に描く
+const W = 24, H = 10, grid = Array.from({ length: H }, () => Array(W).fill("·"));
+const plot = ([x, y], ch) => { const gx = Math.round(x), gy = H - 1 - Math.round(y); if (grid[gy]?.[gx]) grid[gy][gx] = ch; };
+const P = { p0: [0, 0], p1: [6, 18], p2: [23, 0] };
+for (let t = 0; t <= 1; t += 0.02) plot(quad(P.p0, P.p1, P.p2, t), "●");
+for (let t = 0; t <= 1; t += 0.02) plot(cubic([0, 0], [2, 12], [21, 12], [23, 0], t), "○");
+console.log(grid.map((r) => r.join("")).join("\\n"));
+console.log("\\n● 2 次（制御点 1 つ） ○ 3 次（制御点 2 つ）。曲線は制御点を通らず、制御点に引っぱられる形になる");
+console.log("t = 0.5 の点（2 次）:", quad(P.p0, P.p1, P.p2, 0.5).map((v) => v.toFixed(2)).join(", "));`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ラスタライズ",
+      titleHtml: "ラスタライズ — 輪郭を画素に塗る",
+      leadHtml: "画面に表示するには、輪郭の内側にある画素を塗る <strong>ラスタライズ</strong>が必要です。画素の中心が内側かどうかだけで白黒に塗るとギザギザになるので、<strong>画素のどれだけの割合が輪郭の内側か</strong>に応じて灰色の濃さを変える <strong>アンチエイリアス</strong>を使います。液晶のサブピクセル（赤・緑・青）の並びを利用して横方向の解像度を 3 倍にする <strong>サブピクセルレンダリング</strong>（Windows の ClearType など）もあります。小さい文字では、輪郭を画素の格子に合わせて調整する <strong>ヒンティング</strong>で読みやすくします。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "白黒とアンチエイリアス",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "rasterize.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "aa",
+              label: "斜めの線を塗る",
+              code: `// 「輪郭の内側」の判定: 傾いた帯（文字の斜めの線のようなもの）
+const inside = (x, y) => Math.abs(y - 0.45 * x - 1) < 1.2;
+const W = 20, H = 11, shades = " ░▒▓█";
+
+let mono = "", aa = "";
+for (let row = H - 1; row >= 0; row--) {
+  for (let col = 0; col < W; col++) {
+    mono += inside(col + 0.5, row + 0.5) ? "█" : " ";          // 画素の中心だけで判定
+    let cover = 0;                                             // 画素を 4×4 に分けて、内側の割合を数える
+    for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) if (inside(col + (sx + 0.5) / 4, row + (sy + 0.5) / 4)) cover++;
+    aa += shades[Math.round((cover / 16) * (shades.length - 1))];
+  }
+  mono += "\\n"; aa += "\\n";
+}
+console.log("白黒（中心だけで判定）:\\n" + mono);
+console.log("アンチエイリアス（覆っている割合で濃さを決める）:\\n" + aa);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "文字の並べ方",
+      titleHtml: "文字の並べ方 — 送り幅・カーニング・シェーピング",
+      leadHtml: "グリフを並べるとき、次のグリフをどれだけ右に置くかを <strong>送り幅（アドバンス）</strong>と言います。「AV」や「To」のように、組み合わせによっては間が空きすぎて見えるので、特定の組の間隔を詰める <strong>カーニング</strong>の表をフォントが持っています。さらに、アラビア文字のように前後の文字で形が変わる文字や、合字・異体字・縦書き用の字形を選ぶ処理を <strong>シェーピング</strong>と呼び、HarfBuzz などのライブラリが担当しています（Chrome・Firefox・Android などが使用）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "カーニングで間隔を詰める",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "kerning.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "kern",
+              label: "送り幅とカーニング表",
+              code: `// フォントの単位（1 em = 1000 単位）での送り幅と、カーニングの調整値（値は説明用）
+const advance = { A: 680, V: 660, T: 610, o: 540, W: 900, a: 520, " ": 250 };
+const kern = { AV: -80, VA: -80, To: -90, Wa: -60, AT: -50 };
+function layout(text, useKerning, fontSize = 16) {
+  let x = 0;
+  const xs = [];
+  [...text].forEach((ch, i) => {
+    xs.push(x);
+    x += advance[ch] ?? 500;
+    if (useKerning && i + 1 < text.length) x += kern[ch + text[i + 1]] ?? 0;
+  });
+  return { width: (x / 1000) * fontSize, xs: xs.map((v) => ((v / 1000) * fontSize).toFixed(1)) };
+}
+for (const word of ["AVATAR", "Today", "Water"]) {
+  const off = layout(word, false), on = layout(word, true);
+  console.log(\`\${word.padEnd(7)} カーニングなし \${off.width.toFixed(1)} px  あり \${on.width.toFixed(1)} px  各文字の x: \${on.xs.join(", ")}\`);
+}
+console.log("\\nCSS では font-kerning: normal（多くのブラウザで既定は auto）。和文の約物を詰めるには font-feature-settings: 'palt' など");`
+            },
+            {
+              id: "measure",
+              label: "このブラウザで測る",
+              code: `// あなたの環境の実際のフォントで、文字の幅を測る（Canvas の measureText）
+const ctx = document.createElement("canvas").getContext("2d");
+for (const font of ["16px serif", "16px sans-serif", "16px monospace"]) {
+  ctx.font = font;
+  const w = (s) => ctx.measureText(s).width.toFixed(2);
+  console.log(\`\${font.padEnd(15)} "i" \${w("i")}px  "W" \${w("W")}px  "あ" \${w("あ")}px  "AV" \${w("AV")}px（A + V = \${(+w("A") + +w("V")).toFixed(2)}px）\`);
+}
+console.log("\\nmonospace は半角の文字がすべて同じ幅（全角は 2 倍が多い）。比例フォントは i と W の幅が大きく違う。AV が A + V より短ければカーニングが効いている");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Web フォント",
+      titleHtml: "Web フォント — 大きな和文フォントをどう届けるか",
+      leadHtml: "欧文のフォントは数十 KB で済みますが、日本語は漢字を含めて数千〜2 万字以上のグリフがあり、1 ファイルで数 MB になることもあります。Web では、<strong>使う文字だけに絞る（サブセット化）</strong>、<strong>unicode-range で分割して必要な部分だけ読み込む</strong>（Google Fonts の日本語フォントがこの方式）、<strong>WOFF2 で圧縮する</strong>といった工夫をします。読み込み中の表示は <code>font-display</code> で制御し、文字が見えない時間（FOIT）やレイアウトのずれを減らします。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: "Web フォントの読み込み",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "よくない例",
+          rightTitle: "よい例",
+          lang: "css",
+          tabs: [
+            {
+              id: "fontface", label: "@font-face", summary: "WOFF2・font-display・unicode-range",
+              left: [
+                { t: "@font-face {", d: "" },
+                { t: "  font-family: \"MyGothic\";", d: "" },
+                { t: "  src: url(\"/fonts/mygothic-full.ttf\");   /* 全グリフ入り・非圧縮で数 MB */", d: "del" },
+                { t: "}", d: "" }
+              ],
+              right: [
+                { t: "@font-face {", d: "" },
+                { t: "  font-family: \"MyGothic\";", d: "" },
+                { t: "  src: url(\"/fonts/mygothic-sub1.woff2\") format(\"woff2\");", d: "add" },
+                { t: "  unicode-range: U+3000-30FF, U+FF00-FFEF;   /* かな・記号の分割ファイル */", d: "add" },
+                { t: "  font-display: swap;   /* 読み込み中は代わりのフォントで表示 */", d: "add" },
+                { t: "}", d: "" }
+              ]
+            },
+            {
+              id: "stack", label: "font-family", summary: "代わりのフォントを並べる",
+              left: [
+                { t: "body { font-family: \"MyGothic\"; }   /* 無い環境では既定のフォント（明朝のことも） */", d: "del" }
+              ],
+              right: [
+                { t: "body {", d: "" },
+                { t: "  font-family: \"MyGothic\", \"Hiragino Sans\", \"Noto Sans JP\", \"Yu Gothic\", sans-serif;", d: "add" },
+                { t: "}", d: "" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "フォントで気をつけること",
+          cards: [
+            { title: "表示", items: [
+              "<code>font-display: swap</code> は文字がすぐ見えるが、差し替え時にレイアウトがずれることがある（size-adjust などで代わりのフォントの大きさを合わせる）",
+              "大事なフォントは <code>&lt;link rel=\"preload\" as=\"font\" crossorigin&gt;</code> で早めに読み込む",
+              "OS に入っているフォント（system-ui）を使えば、読み込みはゼロ"
+            ] },
+            { title: "ライセンス", items: [
+              "フォントにはライセンスがあり、Web への埋め込みやサブセット化が許されているかを確認する",
+              "Noto Sans JP・BIZ UD ゴシックなどは SIL Open Font License で、Web でも使いやすい",
+              "画像や PDF への埋め込みも、ライセンスによって条件が違う"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "グリフ・ベジェ曲線・ラスタライズ・カーニング・Web フォントの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "フォント 理解度クイズ",
+          questions: [
+            { q: "Q1. 「グリフ」とは？", options: ["文字の番号", "文字を描くための形", "フォントのファイル名", "文字コードの種類"], ans: 1, exp: "文字は情報、グリフはその形です。1 つの文字に複数のグリフがあることもあります。" },
+            { q: "Q2. TrueType のアウトラインに使われる曲線は？", options: ["円弧", "2 次ベジェ曲線", "3 次ベジェ曲線", "スプライン以外の折れ線"], ans: 1, exp: "CFF 系の OpenType は 3 次ベジェ曲線を使います。" },
+            { q: "Q3. アンチエイリアスの考え方は？", options: ["文字を太くする", "画素が輪郭の内側にある割合に応じて中間の濃さで塗る", "色を反転する", "解像度を下げる"], ans: 1, exp: "ギザギザが目立たなくなります。" },
+            { q: "Q4. 「AV」の間隔を詰める仕組みは？", options: ["ヒンティング", "カーニング", "サブセット化", "合字"], ans: 1, exp: "特定のグリフの組ごとの調整値をフォントが持っています。" },
+            { q: "Q5. 日本語の Web フォントを軽くする工夫として正しいのは？", options: ["TTF をそのまま配信", "サブセット化・unicode-range での分割・WOFF2 での圧縮", "画像にする", "フォントを 2 回読み込む"], ans: 1, exp: "必要なグリフだけを、圧縮して、必要なときに読み込みます。" },
+            { q: "Q6. font-display: swap の効果は？", options: ["フォントを読み込まない", "読み込み中は代わりのフォントで文字を表示し、読み込めたら差し替える", "文字を隠す", "フォントを圧縮する"], ans: 1, exp: "文字が見えない時間は無くなりますが、差し替え時のレイアウトのずれに注意します。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "CSS & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "コード / コマンド（クリックでコピー）",
+          rows: [
+            ["読み込み中の表示", "CSS", "font-display: swap;"],
+            ["必要な文字の範囲だけ読み込む", "CSS", "unicode-range: U+3000-30FF;"],
+            ["カーニング", "CSS", "font-kerning: normal;"],
+            ["和文の約物を詰める", "CSS", "font-feature-settings: \"palt\";"],
+            ["合字を止める", "CSS", "font-variant-ligatures: none;"],
+            ["可変フォントの太さ", "CSS", "font-variation-settings: \"wght\" 650;"],
+            ["フォントを先に読み込む", "HTML", "<link rel=\"preload\" href=\"/f.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>"],
+            ["サブセット化して WOFF2 に", "fonttools", "pyftsubset font.ttf --text-file=used.txt --flavor=woff2"],
+            ["フォントの中身を XML に", "fonttools", "ttx -t cmap font.ttf"],
+            ["入っているフォントの一覧", "Linux（fontconfig）", "fc-list :lang=ja"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
