@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forth 入門 — スタックと「ワード」だけでできた最小の言語</title>
+  <meta name="description" content="組み込みやブートローダで使われてきたスタック指向言語 Forth を、gforth の対話環境、逆ポーランド記法とスタック操作、ワードの定義と辞書、メモリの直接操作、協調的マルチタスクの考え方のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Forth を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Forth を実行できません。Gforth 0.7.3 でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"stack": "\\ Forth はスタックに値を積み、ワード（命令）がそれを取り出して計算する\n2 3 + .               \\ 2 と 3 を積んで + → 5 を表示（. は 1 つ取り出して表示）\ncr\n2 3 4 * + .           \\ 3 * 4 を先に計算 → 2 + 12 = 14\ncr\n10 dup * .            \\ dup で複製 → 10 * 10 = 100\ncr\n1 2 swap . .          \\ swap で入れ替え → 1 2 と表示\ncr\n.s cr                 \\ 今のスタックの中身（空）\nbye", "words": "\\ : 名前 ... ; で新しいワード（関数）を定義する\n: square ( n -- n*n )  dup * ;\n: cube   ( n -- n^3 )  dup square * ;\n: fact   ( n -- n! )   dup 1 > if dup 1- recurse * then ;\n\n5 square . cr\n3 cube . cr\n10 fact . cr\n: countdown ( n -- )  begin dup . 1- dup 0= until drop ;\n5 countdown cr\nbye", "mem": "\\ メモリは自分で確保して、住所（アドレス）で読み書きする\nvariable counter               \\ 1 セル分の領域に名前を付ける\n0 counter !                    \\ ! は「書き込み」\ncounter @ 1+ counter !         \\ @ は「読み込み」→ +1 → 書き込み\ncounter @ . cr\n\ncreate buf 5 cells allot       \\ 5 セル分の配列を辞書に確保\n: buf! ( n i -- )  cells buf + ! ;\n: buf@ ( i -- n )  cells buf + @ ;\n: fill-squares ( -- )  5 0 do i i * i buf! loop ;   \\ do ... loop は定義の中で使う\n: show ( -- )  5 0 do i buf@ . loop ;\nfill-squares show cr\n\n1 cells . cr                   \\ 1 セルのバイト数（64 ビット環境なら 8）\n100 allocate throw             \\ ヒープから 100 バイト確保（住所が積まれる）\ndup 42 swap !                  \\ 確保した場所に 42 を書く\ndup @ . cr\nfree throw                     \\ 解放\nbye", "under": "+ .\nbye", "hello": ": hello .\" Hello, Forth!\" cr ;\nhello\nbye"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Forth 入門ガイド",
+        badge: "Gforth 0.7",
+        storageKey: "tg_lang_forth_v1",
+        defaultTheme: "dark",
+        accent: "#fca5a5",
+        accentWarm: "#fdba74",
+        sidebarNote: "Forth の実行結果はすべて Gforth 0.7.3 で実際に実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gforth)"/>
+          <rect x="9" y="19" width="14" height="4" rx="1" fill="#0b0d12"/><rect x="9" y="13.5" width="14" height="4" rx="1" fill="#0b0d12" opacity="0.75"/><rect x="9" y="8" width="14" height="4" rx="1" fill="#0b0d12" opacity="0.5"/>
+          <defs><linearGradient id="gforth" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fca5a5"/><stop offset="1" stop-color="#fdba74"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Forth とは・位置づけ",
+          titleHtml: "Forth とは — スタックを中心にした最小の言語",
+          leadHtml: "Forth は Charles H. Moore が 1970 年ごろに作った言語で、1994 年に ANSI 規格（現在は Forth 2012 規格）になりました。<strong>値はすべてデータスタックに積み、「ワード」（命令）がスタックから値を取り出して結果を積む</strong>という単純な仕組みで、<code>2 3 +</code> のように<strong>逆ポーランド記法</strong>で書きます。処理系がとても小さく、対話的に新しいワードを定義して育てていけるので、<strong>マイコンやブートローダ</strong>で使われてきました（Open Firmware や、FreeBSD の旧ブートローダのメニューなど）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C・アセンブリとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Forth", "C", "アセンブリ"],
+              rows: [
+                ["<strong>計算の書き方</strong>", "スタックに積んで後置（<code>2 3 +</code>）", "中置（<code>2 + 3</code>）", "レジスタと命令"],
+                ["<strong>関数</strong>", "ワード（<code>: square dup * ;</code>）", "関数", "サブルーチン"],
+                ["<strong>型</strong>", "無い（スタックの 1 セル = 1 語）", "静的", "無い"],
+                ["<strong>実行</strong>", "対話的にコンパイル・実行（辞書に追加）", "コンパイル → 実行", "アセンブル → 実行"],
+                ["<strong>処理系の大きさ</strong>", "数 KB からでも作れる", "大きい", "—"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Forth の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "stack", title: "データスタック", sub: "全ての受け渡しの場所", detailTitle: "引数も戻り値もスタック", badge: "第 3 章", descHtml: "変数を使わず、スタックの値を <code>dup</code>・<code>swap</code>・<code>drop</code>・<code>over</code> で並べ替えて計算します。", lang: "forth", code: `2 3 4 * + .   \\ 14` },
+                { id: "words", title: "ワードと辞書", sub: ": 名前 ... ;", detailTitle: "言語そのものを拡張する", badge: "第 3 章", descHtml: "<code>:</code> で始めて <code>;</code> で終わる定義を、その場でコンパイルして辞書に追加。組み込みのワードと区別なく使えます。", lang: "forth", code: `: square ( n -- n*n ) dup * ;\n5 square .` },
+                { id: "mem", title: "メモリ直接操作", sub: "@ と !", detailTitle: "住所を読んで書く", badge: "第 4 章", descHtml: "<code>variable</code> や <code>create ... allot</code> で領域を確保し、<code>@</code>（読む）と <code>!</code>（書く）で直接操作します。", lang: "forth", code: `variable counter\n1 counter !\ncounter @ .` },
+                { id: "interactive", title: "対話的な開発", sub: "インタプリタ兼コンパイラ", detailTitle: "書いてすぐ試す", badge: "第 2 章", descHtml: "入力した行はすぐ実行され、定義はすぐ使えます。マイコンにシリアル接続して、その場でハードウェアを試す使い方が典型的。", lang: "forth", code: `gforth\n2 3 + .  5  ok` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install gforth" },
+                { id: "deb", label: "Ubuntu / Debian", cmd: "sudo apt install gforth" },
+                { id: "mcu", label: "マイコン", cmd: "# Mecrisp-Stellaris（ARM Cortex-M）、FlashForth（PIC / AVR）などをマイコンに書き込んで使う" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "実行の流れ",
+          titleHtml: "実行の流れ — 解釈とコンパイルが混ざっている",
+          leadHtml: "Forth の処理系は、入力されたワードを 1 つずつ読み、<strong>辞書から探して実行</strong>します（数値ならスタックに積む）。<code>:</code> が来ると<strong>コンパイルモード</strong>に入り、<code>;</code> までのワードを実行せずに新しいワードとして辞書に登録します。<code>see</code> で、定義したワードの中身を逆コンパイルして見られます（出力は Gforth 0.7.3 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "forth-demo",
+              runtimeLabel: "Gforth 0.7.3 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "gforth hello.fs",
+              welcomeButtonLabel: "▶ gforth hello.fs",
+              initialFiles: { "hello.fs": SRC.hello, "words.fs": SRC.words },
+              commands: [
+                { cmd: "gforth hello.fs", step: "STEP 1", stepLabel: "run", desc: "ファイルを読み込んで実行（最後の bye で終了）", output: [`<span style="color:#fde047;">Hello, Forth!</span>`] },
+                { cmd: "gforth -e '2 3 + . cr bye'", step: "STEP 2", stepLabel: "-e", desc: "コマンドラインの式をそのまま実行", output: [`5 `] },
+                { cmd: "gforth -e ': square dup * ; see square 5 square . cr bye'", step: "STEP 3", stepLabel: "see", desc: "ワードを定義して、see で中身を見て、使う", output: [``, `: square  `, `  dup * ;25 `] },
+                { cmd: "gforth words.fs", step: "STEP 4", stepLabel: "words", desc: "いくつかのワードを定義して使う", openFile: "words.fs", output: [`25 `, `27 `, `3628800 `, `5 4 3 2 1 `] },
+                { cmd: "gforth -e '1 2 3 .s cr bye'", desc: ".s でスタックの中身を壊さずに表示（&lt;3&gt; は個数）", output: [`&lt;3&gt; 1 2 3 `] },
+                { cmd: "gforth --version", desc: "バージョン確認", output: [`gforth 0.7.3`] },
+                { cmd: "cat words.fs", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "読み方", items: ["ワードは空白で区切られた「単語」。<code>2 3+</code> と書くと <code>3+</code> という 1 つのワードになる", "<code>( n -- n*n )</code> はスタック効果のコメント（実行前 -- 実行後）", "<code>\\</code> 以降は行コメント", "<code>.</code> はスタックの一番上を取り出して表示"] },
+                { title: "処理系", items: ["<strong>Gforth</strong>: GNU の標準的な実装（PC 向け）", "<strong>SwiftForth</strong> / <strong>VFX Forth</strong>: 商用のネイティブコード生成系", "<strong>Mecrisp</strong> / <strong>FlashForth</strong>: マイコン向け", "Forth 2012 規格が共通部分を定めている"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "スタックとワード",
+          titleHtml: "スタック操作とワードの定義",
+          leadHtml: "Forth で計算するときは、<strong>スタックの上に何がどの順で載っているか</strong>を常に意識します。<code>dup</code>（複製）、<code>swap</code>（入れ替え）、<code>drop</code>（捨てる）、<code>over</code>（2 番目を複製）でスタックを整え、計算ワードを適用します。よく使う組み合わせは <code>: 名前 ... ;</code> でワードにします。スタックが空なのに取り出そうとすると Stack underflow になります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "stack.fs",
+              lang: "forth",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "stack", label: "スタック操作", code: SRC.stack },
+                { id: "words", label: "ワードの定義", code: SRC.words },
+                { id: "under", label: "空のスタック", code: SRC.under }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /^\+ \./m.test(c.trim()), "in file included from *OS command line*:-1\nunder.fs:1: Stack underflow\n>>><<<\nBacktrace:\n...\n\n※ + は 2 つ取り出そうとするが、スタックは空。型も引数の数の検査も無いので、実行して初めて分かる"],
+                [": fact", "25 \n27 \n3628800 \n5 4 3 2 1 \n\n※ recurse で自分自身を呼ぶ。begin ... until は条件が真になるまで繰り返す"],
+                ["swap", "5 \n14 \n100 \n1 2 \n<0> \n\n※ 1 2 swap でスタックは 2 1（上が 1）。. は上から取り出すので 1、次に 2 が表示される"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C と Forth",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C",
+              rightTitle: "Forth",
+              lang: "forth",
+              tabs: [
+                {
+                  id: "expr", label: "式", summary: "中置 → 後置",
+                  left: [
+                    { t: "printf(\"%d\\n\", 2 + 3 * 4);", d: "" }
+                  ],
+                  right: [
+                    { t: "2 3 4 * + . cr", d: "add" },
+                    { t: "\\ 3 4 * で 12、2 12 + で 14。括弧も優先順位も要らない", d: "" }
+                  ]
+                },
+                {
+                  id: "func", label: "関数", summary: "引数名が無い",
+                  left: [
+                    { t: "int cube(int n) {", d: "" },
+                    { t: "    return n * n * n;", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: ": cube ( n -- n^3 )  dup dup * * ;", d: "add" },
+                    { t: "\\ 引数はスタックの上にある値。dup で必要な数だけ複製する", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリ",
+          titleHtml: "メモリ — 辞書・セル・住所で直接操作する",
+          leadHtml: "Forth に GC はありません。<code>variable</code> や <code>create ... allot</code> は<strong>辞書（プログラムのコードと同じ領域）</strong>にメモリを確保し、その住所をスタックに積みます。<code>@</code>（fetch: 読む）と <code>!</code>（store: 書く）で住所を通して読み書きします。動的に確保したいときは <code>allocate</code> / <code>free</code>（C の malloc / free に相当）を使います。1 セルは環境の 1 語の大きさです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mem.fs",
+              lang: "forth",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "mem", label: "variable・配列・allocate", code: SRC.mem },
+                { id: "loop", label: "定義の外で do ... loop", code: `5 0 do i . loop\nbye` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /^5 0 do i \. loop/m.test(c.trim()), "in file included from *OS command line*:-1\nloop_top.fs:1: Interpreting a compile-only word\n>>><<<\n\n※ do ... loop などの制御構造はコンパイルモード専用。: ... ; の定義の中で使う"],
+                ["allocate", "1 \n0 1 4 9 16 \n8 \n42 \n\n※ 64 ビット環境なので 1 セル = 8 バイト。allocate は住所と結果コード（0 = 成功）を積み、throw で失敗なら例外にする"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "メモリのワード",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["ワード", "スタック効果", "意味"],
+              rows: [
+                ["<code>@</code>", "( addr -- n )", "住所から 1 セル読む"],
+                ["<code>!</code>", "( n addr -- )", "住所に 1 セル書く"],
+                ["<code>c@</code> / <code>c!</code>", "( addr -- c ) / ( c addr -- )", "1 バイト単位で読み書き"],
+                ["<code>cells</code>", "( n -- bytes )", "n セル分のバイト数"],
+                ["<code>allot</code>", "( bytes -- )", "辞書に領域を確保"],
+                ["<code>allocate</code> / <code>free</code>", "( u -- addr ior ) / ( addr -- ior )", "ヒープから確保 / 解放"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "並行処理と組み込み",
+          titleHtml: "並行処理 — 協調的マルチタスク",
+          leadHtml: "伝統的な Forth の並行処理は<strong>協調的マルチタスク</strong>です。各タスクが自分のスタックを持ち、<code>PAUSE</code> を呼んだ時点で次のタスクに切り替わります。割り込まれないのでロックが要らない一方、PAUSE を呼ばないタスクがいると他が止まります。小さなマイコンで、OS 無しに複数の処理を回す用途に向いた仕組みです（OS のスレッドを使う実装もあります）。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "協調的とプリエンプティブ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "協調的（伝統的な Forth）",
+              rightTitle: "プリエンプティブ（OS のスレッド）",
+              lang: "forth",
+              tabs: [
+                {
+                  id: "pause", label: "切り替えのタイミング", summary: "自分で譲る vs 勝手に切り替わる",
+                  left: [
+                    { t: ": blink ( -- )", d: "" },
+                    { t: "  begin led-toggle  500 ms  pause  again ;", d: "add" },
+                    { t: "\\ pause を呼んだ所でだけ他のタスクに切り替わる", d: "" },
+                    { t: "\\ 共有変数の読み書きの途中で割り込まれない", d: "" }
+                  ],
+                  right: [
+                    { t: "void *blink(void *arg) {", d: "" },
+                    { t: "    for (;;) { led_toggle(); usleep(500000); }", d: "" },
+                    { t: "}", d: "" },
+                    { t: "/* OS がいつでも切り替える。共有変数にはロックが必要 */", d: "del" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Forth が使われてきた場所",
+              cards: [
+                { title: "実績", items: ["<strong>Open Firmware</strong>（IEEE 1275）: 旧 Mac・Sun などの起動ファームウェア", "FreeBSD の旧ブートローダのメニュー（Lua に置き換えられた）", "宇宙機・天文台の制御（Forth は天文台の制御用に生まれた）", "PostScript もスタック指向で、Forth と似た考え方"] },
+                { title: "なぜ組み込みで強いか", items: ["処理系が数 KB に収まる", "シリアル接続でマイコンの上で対話的に試せる", "ハードウェアのレジスタを @ / ! で直接読み書き", "必要なワードだけを積み上げて、その機器専用の言語を作れる"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Forth を学ぶ意味",
+          leadHtml: "Forth を仕事で書く機会は限られますが、<strong>言語処理系・スタックマシン・メタプログラミング</strong>の考え方をとても小さな形で体験できます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Forth の評価"],
+              rows: [
+                ["小さなマイコンでの対話的な開発", "<strong>向く</strong>: 処理系が小さく、その場で試せる"],
+                ["言語処理系の仕組みを学ぶ", "<strong>向く</strong>: インタプリタとコンパイラを自分で拡張できる"],
+                ["スタックマシンの理解", "<strong>向く</strong>: WebAssembly・JVM・PostScript もスタック指向"],
+                ["チームでの大規模開発", "<strong>不向き</strong>: 型が無く、スタックの状態を読み取るのが難しい"],
+                ["Web・業務アプリ", "<strong>不向き</strong>"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "WebAssembly と Forth",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "WebAssembly（WAT）",
+              rightTitle: "Forth",
+              lang: "forth",
+              tabs: [
+                {
+                  id: "stack", label: "スタックマシン", summary: "同じ考え方",
+                  left: [
+                    { t: "local.get $a", d: "" },
+                    { t: "local.get $b", d: "" },
+                    { t: "i32.add", d: "" }
+                  ],
+                  right: [
+                    { t: "a @  b @  +", d: "" },
+                    { t: "\\ 値を積んで、演算が 2 つ取り出して結果を積む", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Forth チートシート",
+          leadHtml: "スタック・ワード・メモリの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Forth 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>2 3 4 * + .</code> が表示するのは？", options: ["20", "14", "24", "9"], ans: 1, exp: "3 4 * で 12、2 12 + で 14。" },
+                { q: "Q2. <code>: square dup * ;</code> の dup の役割は？", options: ["値を 2 倍にする", "スタックの一番上を複製して、同じ値を 2 つにする", "スタックを空にする", "表示する"], ans: 1, exp: "n を n n にしてから * で n*n。" },
+                { q: "Q3. <code>variable x  5 x !</code> の ! の意味は？", options: ["否定", "5 を x の住所に書き込む", "x を表示", "x を削除"], ans: 1, exp: "! は store（書く）、@ は fetch（読む）。" },
+                { q: "Q4. 空のスタックで <code>+</code> を実行すると？", options: ["0 になる", "Stack underflow エラー", "コンパイルエラー", "何も起きない"], ans: 1, exp: "Forth には型や引数の数の検査が無く、実行時に分かります。" },
+                { q: "Q5. 伝統的な Forth のマルチタスクは？", options: ["プリエンプティブ", "協調的（PAUSE で譲る）", "アクターモデル", "GPU 並列"], ans: 1, exp: "割り込まれない代わりに、各タスクが自分で譲る必要があります。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Forth チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Forth の書き方（クリックでコピー）",
+              rows: [
+                ["ファイルを実行", "gforth", "gforth file.fs"],
+                ["式を実行", "-e", "gforth -e '2 3 + . cr bye'"],
+                ["表示 / 改行", ". と cr", "42 . cr"],
+                ["スタックを見る", ".s", ".s"],
+                ["複製 / 入れ替え / 捨てる", "スタック操作", "dup swap drop over rot"],
+                ["ワード定義", ": ;", ": square ( n -- n*n ) dup * ;"],
+                ["中身を見る", "see", "see square"],
+                ["条件分岐", "if else then", ": sign 0< if -1 else 1 then ;"],
+                ["回数ループ", "do loop（定義の中）", ": ten 10 0 do i . loop ;"],
+                ["変数", "variable @ !", "variable x  5 x !  x @ ."],
+                ["配列", "create allot", "create buf 10 cells allot"],
+                ["文字列を表示", ".\"", ": hi .\" Hello\" cr ;"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
