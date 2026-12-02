@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agda 入門 — 型が命題、プログラムが証明になる依存型言語</title>
+  <meta name="description" content="依存型プログラミング言語・証明支援系 Agda を、型検査と GHC バックエンドによるコンパイル、パターンマッチによる帰納法の証明、長さ付きベクトル、停止性と網羅性の検査のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Agda を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Agda を実行できません。Agda 2.8.0.2 + 標準ライブラリでプリセットを実際に検査・コンパイルした結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"Hello": "{-# OPTIONS --guardedness #-}\nmodule Hello where\n\nopen import IO\n\nmain : Main\nmain = run (putStrLn \"Hello, Agda!\")", "Nat": "module Nat where\n\nopen import Data.Nat using (ℕ; zero; suc; _+_)\nopen import Relation.Binary.PropositionalEquality using (_≡_; refl; cong)\n\n-- 証明は「型が命題、値が証明」。n + 0 ≡ n を、n についての場合分け（帰納法）で示す\n+-zero : (n : ℕ) → n + 0 ≡ n\n+-zero zero    = refl                    -- 0 + 0 は計算すると 0\n+-zero (suc n) = cong suc (+-zero n)     -- suc n + 0 ≡ suc n は、n の場合の証明に suc を付けて得る\n\n-- 足し算の結合法則\n+-assoc : (a b c : ℕ) → (a + b) + c ≡ a + (b + c)\n+-assoc zero    b c = refl\n+-assoc (suc a) b c = cong suc (+-assoc a b c)", "Wrong": "module Wrong where\n\nopen import Data.Nat using (ℕ; zero; suc; _+_)\nopen import Relation.Binary.PropositionalEquality using (_≡_; refl)\n\n-- 0 + n ≡ n は計算で成り立つが、n + 0 ≡ n は refl だけでは示せない\n+-zero : (n : ℕ) → n + 0 ≡ n\n+-zero n = refl", "Vec": "module Vec where\n\nopen import Data.Nat using (ℕ; zero; suc; _+_)\n\n-- 長さを型に持つリスト\ndata Vec (A : Set) : ℕ → Set where\n  []  : Vec A zero\n  _∷_ : {n : ℕ} → A → Vec A n → Vec A (suc n)\n\n-- 空でないベクトルしか受け取らないので、[] のケースを書く必要がない\nhead : {A : Set} {n : ℕ} → Vec A (suc n) → A\nhead (x ∷ _) = x\n\n-- 結果の長さは m + n であることが型で保証される\n_++_ : {A : Set} {m n : ℕ} → Vec A m → Vec A n → Vec A (m + n)\n[]       ++ ys = ys\n(x ∷ xs) ++ ys = x ∷ (xs ++ ys)\n\nbad : ℕ\nbad = head []", "Loop": "module Loop where\n\nopen import Data.Nat using (ℕ; zero; suc)\n\n-- 引数が小さくならない再帰は、停止性検査で拒否される\nloop : ℕ → ℕ\nloop n = loop (suc n)", "Cover": "module Cover where\n\ndata Color : Set where\n  red green blue : Color\n\nnext : Color → Color\nnext red   = green\nnext green = blue", "Main": "{-# OPTIONS --guardedness #-}\nmodule Main where\n\nopen import IO\nopen import Data.Nat using (ℕ; zero; suc; _+_; _*_)\nopen import Data.Nat.Show using (show)\nopen import Data.List using (List; map; upTo)\nopen import Data.Nat.ListAction using (sum)\n\nsquare : ℕ → ℕ\nsquare n = n * n\n\nmain : Main\nmain = run (putStrLn (show (sum (map square (upTo 11)))))   -- 0² + 1² + ... + 10²"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Agda 入門ガイド",
+        badge: "Agda 2.8",
+        storageKey: "tg_lang_agda_v1",
+        defaultTheme: "dark",
+        accent: "#a3e635",
+        accentWarm: "#2dd4bf",
+        sidebarNote: "Agda の出力はすべて Agda 2.8.0.2（Homebrew 版・標準ライブラリ同梱）で実際に検査・コンパイルしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gagda)"/>
+          <path d="M9 24l7-16 7 16M12 18h8" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <defs><linearGradient id="gagda" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a3e635"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Agda とは・位置づけ",
+          titleHtml: "Agda とは — プログラムを書くことが証明を書くこと",
+          leadHtml: "Agda はスウェーデンのチャルマース工科大学で開発された<strong>依存型の関数型プログラミング言語</strong>で、<strong>証明支援系</strong>としても使われます。Haskell に似た文法で、<strong>「型 = 命題」「その型を持つプログラム = 証明」</strong>（カリー＝ハワード対応）という考え方をそのまま使い、タクティクではなく<strong>パターンマッチと再帰でプログラムを書くように証明します</strong>。<code>ℕ</code>・<code>≡</code>・<code>→</code> などの Unicode 記号を多用するのも特徴です。プログラミング言語理論の研究・教育でよく使われ、Haskell 経由でネイティブの実行ファイルも作れます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Rocq・Lean・Idris との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Agda", "Rocq", "Lean 4", "Idris 2"],
+              rows: [
+                ["<strong>証明の書き方</strong>", "項を直接書く（パターンマッチ）", "タクティク中心", "タクティクと項の両方", "項を直接書く"],
+                ["<strong>エディタとの対話</strong>", "穴 <code>?</code> を埋めていく（Emacs / VS Code）", "1 文ずつ実行", "1 行ずつ状態を表示", "穴を埋めていく"],
+                ["<strong>実行</strong>", "Haskell（GHC）または JavaScript に変換", "OCaml などに抽出", "C 経由", "Chez Scheme 経由"],
+                ["<strong>特徴</strong>", "Unicode 記法、Cubical Agda（ホモトピー型理論）", "大規模検証の実績", "数学ライブラリ Mathlib", "線形型"],
+                ["<strong>主な用途</strong>", "研究・教育", "検証・数学", "数学・プログラミング", "型駆動のプログラミング"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Agda の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "dep", title: "依存型", sub: "Vec A n", detailTitle: "値に依存する型", badge: "第 4 章", descHtml: "長さ n を型に含むベクトル。<code>head</code> は空でないベクトルしか受け取れません。", lang: "agda", code: `head : {A : Set} {n : ℕ} → Vec A (suc n) → A` },
+                { id: "proof", title: "証明 = プログラム", sub: "_≡_ と refl", detailTitle: "命題を型として書く", badge: "第 3 章", descHtml: "<code>n + 0 ≡ n</code> という型の値を作ることが、その証明になります。", lang: "agda", code: `+-zero : (n : ℕ) → n + 0 ≡ n` },
+                { id: "check", title: "全域性", sub: "停止性・網羅性", detailTitle: "嘘の証明を作らせない", badge: "第 5 章", descHtml: "終わらない再帰やケースの漏れがあると、矛盾した「証明」が作れてしまうため、すべて拒否されます。", lang: "agda", code: `loop n = loop (suc n)  -- 拒否` },
+                { id: "unicode", title: "Unicode 記法", sub: "ℕ・→・≡・∷", detailTitle: "数学に近い見た目", badge: "第 2 章", descHtml: "エディタで <code>\\bN</code> と打つと ℕ、<code>\\to</code> で →、<code>\\==</code> で ≡ が入力できます。", lang: "agda", code: `_++_ : Vec A m → Vec A n → Vec A (m + n)` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install agda   # 標準ライブラリも同梱" },
+                { id: "cabal", label: "cabal", cmd: "cabal install Agda" },
+                { id: "lib", label: "ライブラリ設定", cmd: "mkdir -p ~/.config/agda && echo standard-library > ~/.config/agda/defaults   # libraries ファイルに .agda-lib のパスも書く" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "検査とコンパイル",
+          titleHtml: "検査とコンパイル — agda で型検査、--compile で実行ファイル",
+          leadHtml: "<code>agda ファイル.agda</code> は<strong>型検査だけ</strong>を行います（証明が正しければ何も出ずに終わる）。検査結果は <code>.agdai</code> にキャッシュされます。<code>agda --compile</code> は既定の <strong>GHC バックエンド（MAlonzo）</strong>で Haskell のコードを生成し、GHC で実行ファイルにします。実行ファイルを作るには <code>main</code> を定義し、IO ライブラリのために <code>--guardedness</code> オプションが必要です（出力は Agda 2.8.0.2 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "agda-demo",
+              runtimeLabel: "Agda 2.8.0.2 · GHC バックエンド · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "agda Nat.agda",
+              welcomeButtonLabel: "▶ agda で検査",
+              initialFiles: { "Nat.agda": SRC.Nat, "Main.agda": SRC.Main },
+              commands: [
+                { cmd: "agda Nat.agda", step: "STEP 1", stepLabel: "check", desc: "型検査（証明が通れば何も出ない）", output: [`Checking Nat (/private/tmp/tg/agda/Nat.agda).`], mutate: (f) => f.set("Nat.agdai", "(検査結果のキャッシュ)") },
+                {
+                  cmd: "agda --compile Main.agda", step: "STEP 2", stepLabel: "compile", desc: "Haskell のコードを生成して GHC でコンパイル（一部を抜粋）",
+                  output: [`Calling: ghc -O -o /private/tmp/tg/agda/Main -Werror -i/private/tmp/tg/agda -main-is MAlonzo.Code.Main /private/tmp/tg/agda/MAlonzo/Code/Main.hs --make -fwarn-incomplete-patterns`, `[ 3 of 97] Compiling MAlonzo.Code.Relation.Binary.Bundles.Raw ( ... )`, `...`],
+                  mutate: (f) => { f.set("MAlonzo/Code/Main.hs", "-- Agda が生成した Haskell のコード"); f.set("Main", "(バイナリ: 実行ファイル 約 38 MB)"); }
+                },
+                { cmd: "./Main", step: "STEP 3", stepLabel: "run", desc: "0² + 1² + … + 10² を計算", output: [`<span style="color:#fde047;">385</span>`] },
+                { cmd: "agda --version", desc: "バージョン確認", output: [`Agda version 2.8.0.2`] },
+                { cmd: "cat Main.agda", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "開発の仕方", items: ["Emacs の agda-mode か VS Code の agda-mode 拡張を使う", "<code>?</code> を書くと「穴」になり、必要な型と使える変数が表示される", "C-c C-c で場合分け、C-c C-r で穴を細かくする", "C-c C-l でファイルを読み込んで検査"] },
+                { title: "注意", items: ["GHC バックエンドの実行ファイルは大きい（ここでは約 38 MB）", "<code>--js</code> で JavaScript にも変換できる", "標準ライブラリは版によって名前が変わる（例: <code>sum</code> は <code>Data.Nat.ListAction</code> へ移動し、古い場所は非推奨の警告）", "初回は標準ライブラリの検査に時間がかかる"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "証明を書く",
+          titleHtml: "証明 — パターンマッチと再帰で帰納法",
+          leadHtml: "Agda で <code>n + 0 ≡ n</code> を証明するには、その型を持つ関数を書きます。<code>n</code> で場合分けし、<code>zero</code> のときは計算すれば両辺が同じなので <code>refl</code>、<code>suc n</code> のときは<strong>自分自身を n で呼んだ結果（帰納法の仮定）</strong>に <code>cong suc</code> を適用します。再帰呼び出しがそのまま帰納法になります。<code>refl</code> だけで済ませようとすると、<code>n + 0</code> は n が未知のままでは計算が進まないので型エラーです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Nat.agda",
+              lang: "agda",
+              runLabel: "▶ agda で検査（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "nat", label: "n + 0 ≡ n と結合法則", code: SRC.Nat },
+                { id: "wrong", label: "refl だけで済ませる", code: SRC.Wrong }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /\+-zero n = refl/.test(c), "Wrong.agda:8.12-16: error: [UnequalTerms]\nn + 0 != n of type ℕ\nwhen checking that the expression refl has type n + 0 ≡ n\n\n※ _+_ は左の引数で場合分けして定義されているので、0 + n は n に計算できるが、n + 0 は n が分からないと計算できない"],
+                ["+-assoc", "Checking Nat (Nat.agda).\n\n※ エラーが出なければ証明は正しい。+-zero と +-assoc の 2 つの定理が検査を通った"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Rocq と Agda",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Rocq（タクティク）",
+              rightTitle: "Agda（項を直接書く）",
+              lang: "agda",
+              tabs: [
+                {
+                  id: "plus0", label: "n + 0 = n", summary: "命令を並べる vs 関数を書く",
+                  left: [
+                    { t: "Theorem plus_zero : forall n, n + 0 = n.", d: "" },
+                    { t: "Proof.", d: "" },
+                    { t: "  induction n as [| m IH].", d: "" },
+                    { t: "  - reflexivity.", d: "" },
+                    { t: "  - simpl. rewrite IH. reflexivity.", d: "" },
+                    { t: "Qed.", d: "" }
+                  ],
+                  right: [
+                    { t: "+-zero : (n : ℕ) → n + 0 ≡ n", d: "" },
+                    { t: "+-zero zero    = refl", d: "add" },
+                    { t: "+-zero (suc n) = cong suc (+-zero n)", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "依存型のデータ",
+          titleHtml: "依存型 — 長さ付きベクトル",
+          leadHtml: "<code>data Vec (A : Set) : ℕ → Set</code> は、要素の型 A と<strong>長さ（自然数）</strong>で決まる型です。<code>head</code> の引数を <code>Vec A (suc n)</code> にすれば、空のベクトルを渡すことは<strong>型検査の段階で</strong>不可能になり、<code>[]</code> のケースを書く必要もありません。<code>_++_</code> の結果の型 <code>Vec A (m + n)</code> は、連結後の長さを保証します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Vec.agda",
+              lang: "agda",
+              runLabel: "▶ agda で検査（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "vec", label: "Vec と head", code: SRC.Vec }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /bad = head \[\]/.test(c), "Vec.agda:20.12-14: error: [UnequalTerms]\nzero != (suc _n_20) of type ℕ\nwhen checking that the expression [] has type Vec _A_19 (suc _n_20)\n\n※ 最後の bad = head [] が拒否された。この 2 行を消すとファイル全体が検査を通る"],
+                ["head", "Checking Vec (Vec.agda).\n\n※ head と _++_ が検査を通った"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う記号と入力方法",
+              tag: { text: "記法", kind: "" },
+              headers: ["記号", "入力（agda-mode）", "意味"],
+              rows: [
+                ["<code>ℕ</code>", "<code>\\bN</code>", "自然数の型"],
+                ["<code>→</code>", "<code>\\to</code>", "関数の型（<code>-&gt;</code> でも可）"],
+                ["<code>≡</code>", "<code>\\==</code>", "命題としての等しさ"],
+                ["<code>∷</code>", "<code>\\::</code>", "リスト・ベクトルの先頭に追加"],
+                ["<code>∀</code>", "<code>\\all</code>", "すべての〜について"],
+                ["<code>λ</code>", "<code>\\Gl</code>", "無名関数"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "停止性と網羅性",
+          titleHtml: "全域性 — 嘘の証明を防ぐための検査",
+          leadHtml: "もし <code>loop n = loop (suc n)</code> のような終わらない定義が許されると、どんな型の値でも「作れた」ことになり、<strong>偽の命題も証明できてしまいます</strong>。そのため Agda は、<strong>再帰の引数が構造的に小さくなっていない関数（停止性検査）</strong>と<strong>パターンの漏れがある関数（網羅性検査）</strong>を拒否します。メモリの管理や並行処理は、変換先の Haskell（GHC のランタイムと GC）に任せる形です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Loop.agda",
+              lang: "agda",
+              runLabel: "▶ agda で検査（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "loop", label: "終わらない再帰", code: SRC.Loop },
+                { id: "cover", label: "ケースの漏れ", code: SRC.Cover }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /loop n = loop/.test(c), "Loop.agda:6.1-7.22: error: [TerminationIssue]\nTermination checking failed for the following functions:\n  loop\nProblematic calls:\n  loop (suc n)\n    (at Loop.agda:7.10-14)\n\n※ 引数が suc n と大きくなっているので、終わる保証が無い"],
+                [(c) => c.includes("data Color") && !/next blue/.test(c), "Cover.agda:7.1-8.11: error: [CoverageIssue]\nIncomplete pattern matching for next. Missing cases:\n  next blue\nwhen checking the definition of next\n\n※ next blue = red を足すと通る"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "検査の種類",
+              cards: [
+                { title: "Agda が検査すること", items: ["型が合っているか（命題が証明されているか）", "停止性: 再帰の引数が構造的に小さくなるか", "網羅性: すべてのコンストラクタを扱っているか", "正値性: データ型の定義が矛盾を生まないか"] },
+                { title: "抜け道（使うときは注意）", items: ["<code>{-# TERMINATING #-}</code>: 停止性検査を外す", "<code>postulate</code>: 証明なしで仮定する", "<code>--safe</code> を付けるとこれらを禁止できる", "穴 <code>?</code> が残っていると、検査はできるがコンパイルできない"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他との比較",
+          titleHtml: "Agda を学ぶ意味",
+          leadHtml: "Agda は<strong>「証明もプログラムである」</strong>という考え方を最もそのまま体験できる言語です。教材としては『Programming Language Foundations in Agda（PLFA）』が有名です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Agda の評価"],
+              rows: [
+                ["型理論・カリー＝ハワード対応を学ぶ", "<strong>非常に向く</strong>"],
+                ["プログラミング言語の意味論の研究", "<strong>向く</strong>: PLFA などの教材"],
+                ["ホモトピー型理論", "<strong>向く</strong>: Cubical Agda"],
+                ["大規模なソフトウェア検証", "<strong>要検討</strong>: Rocq・Isabelle・Lean の方が実績や自動化が多い"],
+                ["普通のアプリ開発", "<strong>不向き</strong>"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Haskell と Agda",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Haskell",
+              rightTitle: "Agda",
+              lang: "agda",
+              tabs: [
+                {
+                  id: "head", label: "head", summary: "実行時エラー → 型エラー",
+                  left: [
+                    { t: "head :: [a] -> a", d: "" },
+                    { t: "head (x:_) = x", d: "" },
+                    { t: "-- head [] は実行時に例外", d: "del" }
+                  ],
+                  right: [
+                    { t: "head : {A : Set} {n : ℕ} → Vec A (suc n) → A", d: "" },
+                    { t: "head (x ∷ _) = x", d: "" },
+                    { t: "-- head [] は型検査で拒否", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Agda チートシート",
+          leadHtml: "証明・依存型・全域性の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Agda 理解度クイズ",
+              questions: [
+                { q: "Q1. Agda で定理 <code>n + 0 ≡ n</code> を証明するとは？", options: ["テストを書く", "その型を持つ関数（値）を書く", "コメントに書く", "実行して確かめる"], ans: 1, exp: "型 = 命題、値 = 証明です。" },
+                { q: "Q2. <code>+-zero n = refl</code> が失敗する理由は？", options: ["refl が無い", "n が未知のままでは n + 0 が計算できない", "文法エラー", "標準ライブラリが無い"], ans: 1, exp: "n で場合分けして帰納法を使います。" },
+                { q: "Q3. <code>head []</code>（head は Vec A (suc n) を受け取る）は？", options: ["実行時エラー", "型エラー", "空の値を返す", "警告"], ans: 1, exp: "zero != suc _n の型エラーになります。" },
+                { q: "Q4. <code>loop n = loop (suc n)</code> が拒否される理由は？", options: ["遅いから", "停止性検査に通らない（偽の証明が作れてしまう）", "型が合わない", "名前が予約語"], ans: 1, exp: "TerminationIssue です。" },
+                { q: "Q5. <code>agda --compile</code> は何を経由する？", options: ["LLVM", "Haskell（GHC）", "JVM", "C"], ans: 1, exp: "MAlonzo バックエンドが Haskell を生成します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Agda チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Agda の書き方（クリックでコピー）",
+              rows: [
+                ["型検査", "agda", "agda Main.agda"],
+                ["実行ファイル", "--compile", "agda --compile Main.agda"],
+                ["JavaScript に", "--js", "agda --js Main.agda"],
+                ["モジュール", "module", "module Main where"],
+                ["インポート", "open import", "open import Data.Nat using (ℕ; zero; suc; _+_)"],
+                ["データ型", "data", "data Bool : Set where\n  true false : Bool"],
+                ["関数", "型と定義", "double : ℕ → ℕ"],
+                ["等しさ", "≡ と refl", "open import Relation.Binary.PropositionalEquality using (_≡_; refl; cong)"],
+                ["暗黙の引数", "{ }", "id : {A : Set} → A → A"],
+                ["穴", "?", "f n = ?"],
+                ["IO を使う", "オプション", "{-# OPTIONS --guardedness #-}"],
+                ["安全なサブセット", "--safe", "{-# OPTIONS --safe #-}"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
