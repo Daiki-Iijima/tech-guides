@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>tmux 入門 — セッション・ウィンドウ・ペイン</title>
+  <meta name="description" content="SSH が切れても消えない端末。セッションのデタッチとアタッチ、ペイン分割（シミュレーター付き）、ウィンドウ、コピーモード、tmux.conf" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ===== tmux の画面分割シミュレーター（80x24 の端末を想定。分割サイズは tmux 3.4 と同じ計算） =====
+    // shortcut: セッションは 1 つ、レイアウトは分割の木だけ（resize・swap は未対応）
+    function tmuxSim(script) {
+      let nextId = 0;
+      const newPane = () => ({ t: "pane", id: nextId++ });
+      const windows = [{ name: "bash", root: null, active: null, zoom: false }];
+      windows[0].root = newPane(); windows[0].active = windows[0].root.id;
+      let cur = 0, last = null, detached = false;
+      const log = [];
+      const panesOf = (n) => (n.t === "pane" ? [n] : [...panesOf(n.a), ...panesOf(n.b)]);
+      const replace = (n, id, fn) => {
+        if (n.t === "pane") return n.id === id ? fn(n) : n;
+        return { ...n, a: replace(n.a, id, fn), b: replace(n.b, id, fn) };
+      };
+      const removeP = (n, id) => {
+        if (n.t === "pane") return n.id === id ? null : n;
+        const a = removeP(n.a, id), b = removeP(n.b, id);
+        if (!a) return b; if (!b) return a;
+        return { ...n, a, b };
+      };
+      const W = () => windows[cur];
+      const keys = script.split("\n").map(s => s.trim()).filter(s => s && !s.startsWith("#"));
+      for (const k of keys) {
+        const w = W();
+        const key = k.replace(/^(C-b|Ctrl\+b|Ctrl-b)\s+/i, "");
+        const isPrefix = key !== k;
+        const cmd = isPrefix ? key : k;
+        if (cmd === "%" || /^tmux split-window -h$/.test(cmd)) {
+          const p = newPane(); w.root = replace(w.root, w.active, (o) => ({ t: "split", dir: "h", a: o, b: p })); w.active = p.id; w.zoom = false; log.push(`${k}  → 左右に分割`);
+        } else if (cmd === "\"" || /^tmux split-window( -v)?$/.test(cmd)) {
+          const p = newPane(); w.root = replace(w.root, w.active, (o) => ({ t: "split", dir: "v", a: o, b: p })); w.active = p.id; w.zoom = false; log.push(`${k}  → 上下に分割`);
+        } else if (cmd === "o") {
+          const ps = panesOf(w.root); const i = ps.findIndex(p => p.id === w.active); w.active = ps[(i + 1) % ps.length].id; log.push(`${k}  → 次のペインへ`);
+        } else if (cmd === "x" || cmd === "exit") {
+          const ps = panesOf(w.root); const i = ps.findIndex(p => p.id === w.active);
+          if (ps.length === 1) {
+            windows.splice(cur, 1); log.push(`${k}  → 最後のペインなのでウィンドウごと閉じた`);
+            if (!windows.length) { log.push("[exited]  ← セッションが終了"); detached = "exited"; break; }
+            cur = Math.min(cur, windows.length - 1);
+          } else { w.root = removeP(w.root, w.active); const rest = panesOf(w.root); w.active = rest[Math.min(i, rest.length - 1)].id; w.zoom = false; log.push(`${k}  → ペインを閉じた${cmd === "x" ? "（確認に y と答えた）" : ""}`); }
+        } else if (cmd === "z") { w.zoom = !w.zoom; log.push(`${k}  → ズーム ${w.zoom ? "ON" : "OFF"}`); }
+        else if (cmd === "c" || cmd === "tmux new-window") { last = cur; const p = newPane(); windows.push({ name: "bash", root: p, active: p.id, zoom: false }); cur = windows.length - 1; log.push(`${k}  → 新しいウィンドウ ${cur}`); }
+        else if (cmd === "n") { last = cur; cur = (cur + 1) % windows.length; log.push(`${k}  → 次のウィンドウ`); }
+        else if (cmd === "p") { last = cur; cur = (cur - 1 + windows.length) % windows.length; log.push(`${k}  → 前のウィンドウ`); }
+        else if (/^[0-9]$/.test(cmd) && isPrefix) { if (Number(cmd) < windows.length) { last = cur; cur = Number(cmd); log.push(`${k}  → ウィンドウ ${cmd}`); } else log.push(`${k}  → ウィンドウ ${cmd} は無い`); }
+        else if (cmd.startsWith(",")) { w.name = cmd.slice(1).trim() || w.name; log.push(`${k}  → ウィンドウ名を ${w.name} に`); }
+        else if (cmd === "d") { detached = true; log.push(`${k}  → [detached (from session work)]`); }
+        else log.push(`${k}  → （このデモでは未対応）`);
+      }
+      // ---- 描画 ----
+      const COLS = 80, ROWS = 23;
+      if (detached === "exited") return log.join("\n");
+      const w = W();
+      const grid = Array.from({ length: ROWS }, () => Array(COLS).fill(" "));
+      const info = [];
+      const ps = panesOf(w.root);
+      const draw = (n, x, y, wd, ht) => {
+        if (n.t === "pane") {
+          const idx = ps.findIndex(p => p.id === n.id);
+          const act = n.id === w.active;
+          const label = `${act ? "*" : " "}pane ${idx}  ${wd}x${ht}`;
+          const prompt = "$ ";
+          [...label].slice(0, wd).forEach((ch, i) => (grid[y][x + i] = ch));
+          if (ht > 1) [...prompt].slice(0, wd).forEach((ch, i) => (grid[y + 1][x + i] = ch));
+          info.push(`ペイン ${idx}: ${wd}x${ht}${act ? " (active)" : ""}`);
+          return;
+        }
+        if (n.dir === "h") {
+          const bw = Math.floor((wd - 1) / 2), aw = wd - 1 - bw;
+          draw(n.a, x, y, aw, ht);
+          for (let r = y; r < y + ht; r++) grid[r][x + aw] = "│";
+          draw(n.b, x + aw + 1, y, bw, ht);
+        } else {
+          const bh = Math.floor((ht - 1) / 2), ah = ht - 1 - bh;
+          draw(n.a, x, y, wd, ah);
+          for (let c = x; c < x + wd; c++) grid[y + ah][c] = "─";
+          draw(n.b, x, y + ah + 1, wd, bh);
+        }
+      };
+      if (w.zoom) draw(ps.find(p => p.id === w.active), 0, 0, COLS, ROWS); else draw(w.root, 0, 0, COLS, ROWS);
+      const left = "[work] " + windows.map((x, i) => `${i}:${x.name}${i === cur ? "*" : i === last ? "-" : ""}${i === cur && x.zoom ? "Z" : ""}`).join(" ");
+      const right = '"devbox" 11:50 02-Dec-26';
+      const status = left + " ".repeat(Math.max(1, COLS - left.length - right.length)) + right;
+      const screen = grid.map(r => r.join("").replace(/\s+$/, "")).join("\n");
+      return [
+        detached ? "（デタッチ済み: 下は tmux attach -t work で戻った時の画面）\n" : "",
+        "┌" + "─".repeat(COLS) + "┐",
+        ...screen.split("\n").map(l => "│" + l.padEnd(COLS) + "│"),
+        "│" + status.padEnd(COLS) + "│  ← ステータスライン",
+        "└" + "─".repeat(COLS) + "┘",
+        "",
+        ...info,
+        "",
+        "操作の記録:",
+        ...log.map(l => "  " + l)
+      ].join("\n");
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "tmux 入門 — セッション・ウィンドウ・ペイン",
+        badge: "Linux · tmux",
+        storageKey: "tg_linux_tmux_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#2dd4bf",
+        sidebarNote: "画面分割のデモはブラウザ内のシミュレーターで計算しています（80x24 の端末で tmux 3.4 と同じ分割サイズ）。ターミナルの出力は Ubuntu 24.04 での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgt)"/>
+          <rect x="7" y="7" width="18" height="16" rx="1.5" stroke="#0b0d12" stroke-width="2"/>
+          <path d="M16 7v16M16 15h9" stroke="#0b0d12" stroke-width="2"/><rect x="7" y="24" width="18" height="2" fill="#0b0d12"/>
+          <defs><linearGradient id="lxgt" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "tmux とは",
+          titleHtml: "tmux — 切れても消えない端末",
+          leadHtml: "tmux（terminal multiplexer）は、1 つの端末の中で <strong>複数の端末を分割・切り替え</strong> できるツールです。一番の価値は <strong>SSH が切れても中のシェルが動き続ける</strong> こと。長い処理を流したままノート PC を閉じ、後で <code>tmux attach</code> で戻れます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "3 つの単位",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "session", title: "セッション", sub: "作業のまとまり",
+                  detailTitle: "サーバー側で生き続ける単位", badge: "attach / detach",
+                  descHtml: "tmux サーバー（バックグラウンドのプロセス）の中にセッションがあり、端末はそこに <strong>アタッチ</strong>（接続）しているだけです。端末を閉じてもセッションは残ります。",
+                  lang: "bash",
+                  code: `tmux new -s work        # 作って入る\n# C-b d                 # 抜ける（デタッチ）\ntmux attach -t work     # 戻る`
+                },
+                {
+                  id: "window", title: "ウィンドウ", sub: "タブのようなもの",
+                  detailTitle: "画面全体を切り替える", badge: "C-b c / n / p",
+                  descHtml: "セッションの中に複数のウィンドウを作れます。下のステータスラインに <code>0:bash* 1:bash-</code> のように並びます（* が今、- が直前）。",
+                  lang: "bash",
+                  code: `C-b c     新しいウィンドウ\nC-b n     次へ\nC-b 0     0 番へ`
+                },
+                {
+                  id: "pane", title: "ペイン", sub: "画面の分割",
+                  detailTitle: "1 つのウィンドウを縦横に割る", badge: "C-b % / \"",
+                  descHtml: "左でエディタ、右でログ、下でテスト、のように並べます。",
+                  lang: "bash",
+                  code: `C-b %     左右に分割\nC-b "     上下に分割\nC-b o     次のペインへ`
+                },
+                {
+                  id: "prefix", title: "プレフィックス", sub: "C-b（Ctrl + b）",
+                  detailTitle: "「次のキーは tmux への命令」の合図", badge: "Ctrl + b を離してから",
+                  descHtml: "<code>C-b %</code> は「Ctrl を押しながら b → 両方離す → %」です。Ctrl を押したまま % ではありません。",
+                  lang: "bash",
+                  code: `C-b ?     キー一覧を表示（q で閉じる）`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "tmux・screen・VS Code のターミナル",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "tmux", "GNU screen", "VS Code 統合ターミナルだけ"],
+              rows: [
+                ["<strong>SSH が切れたら</strong>", "サーバー側で動き続ける", "動き続ける", "シェルは終了する（中の処理も止まる）"],
+                ["<strong>画面分割</strong>", "縦横自由", "可能", "VS Code 側で分割できる"],
+                ["<strong>設定</strong>", "<code>~/.tmux.conf</code>", "<code>~/.screenrc</code>", "VS Code の設定"],
+                ["<strong>プレフィックス</strong>", "<code>Ctrl + b</code>", "<code>Ctrl + a</code>", "—"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "セッション操作",
+          titleHtml: "統合ターミナルでセッションを作る・抜ける・戻る",
+          leadHtml: "Remote-SSH で接続した VS Code の統合ターミナルで tmux を使う流れです。※ ターミナルはシミュレーションで、出力は tmux 3.4 での実行例（サンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "devbox",
+              runtimeLabel: "サンプル出力 · tmux 3.4",
+              initialFiles: {},
+              welcomeCommand: "tmux new -s work",
+              welcomeButtonLabel: "▶ tmux new -s work",
+              commands: [
+                { cmd: "tmux new -s work", step: "STEP 1", stepLabel: "new", desc: "work という名前のセッションを作って入る（下に緑のステータスラインが出る）", output: [`<span style="background:#34d399;color:#0b0d12;">[work] 0:bash*                                       "devbox" 11:50 02-Dec-26</span>`] },
+                { cmd: "./long-build.sh", step: "STEP 2", stepLabel: "長い処理", desc: "時間のかかる処理を開始", output: lines("building... (1/120)") },
+                { cmd: "C-b d", step: "STEP 3", stepLabel: "detach", desc: "Ctrl + b → d でデタッチ（処理は裏で続く）", output: lines("[detached (from session work)]") },
+                { cmd: "tmux ls", step: "STEP 4", stepLabel: "ls", desc: "セッション一覧（SSH を切って入り直した後でも見える）", output: lines("work: 1 windows (created Wed Dec  2 11:50:00 2026)") },
+                { cmd: "tmux attach -t work", step: "STEP 5", stepLabel: "attach", desc: "戻ると処理が続いている", output: lines("building... (87/120)") },
+                { cmd: "tmux new -d -s logs 'journalctl -f'", desc: "最初から裏で（-d）コマンドを動かすセッション", output: [] },
+                { cmd: "tmux kill-session -t logs", desc: "セッションを終了", output: [] },
+                { cmd: "tmux new -A -s work", desc: "あれば attach、無ければ作る（毎回これで良い）", output: lines("building... (120/120) done") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "画面分割",
+          titleHtml: "ペインで画面を分割する",
+          leadHtml: "1 行に 1 操作を書いて実行すると、80x24 の端末で tmux がどう分割するかを計算して描きます（<code>*pane</code> が今のペイン。全角文字は幅がずれるので英字で表示）。<code>C-b</code> の後のキーを変えて試してください（対応: <code>%</code> <code>\"</code> <code>o</code> <code>x</code> <code>z</code> <code>c</code> <code>n</code> <code>p</code> <code>0-9</code> <code>d</code> <code>,名前</code>）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "keys.txt",
+              lang: "none",
+              runLabel: "▶ 画面を描く",
+              autoRunInitial: true,
+              presets: [
+                { id: "h", label: "左右", code: "# 左右に分割\nC-b %" },
+                { id: "three", label: "3 分割", code: "# 左右に割って、右を上下に\nC-b %\nC-b \"" },
+                { id: "four", label: "4 分割", code: "C-b %\nC-b \"\nC-b o\nC-b \"" },
+                { id: "zoom", label: "ズーム", code: "# 一時的に 1 つのペインを全画面に（もう一度で戻る）\nC-b %\nC-b \"\nC-b z" },
+                { id: "kill", label: "閉じる", code: "C-b %\nC-b \"\n# 今のペインを閉じる（確認に y）\nC-b x" }
+              ],
+              run: tmuxSim
+            },
+            {
+              type: "comparison-table",
+              heading: "ペインの操作",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["キー", "動き"],
+              rows: [
+                ["<code>C-b %</code> / <code>C-b \"</code>", "左右に / 上下に分割"],
+                ["<code>C-b o</code> / <code>C-b 矢印</code>", "次のペイン / その方向のペインへ"],
+                ["<code>C-b z</code>", "今のペインをズーム（もう一度で戻る）"],
+                ["<code>C-b x</code> / <code>exit</code>", "ペインを閉じる"],
+                ["<code>C-b Ctrl + 矢印</code>", "ペインの大きさを変える"],
+                ["<code>C-b Space</code>", "レイアウトを順に切り替え"],
+                ["<code>C-b q</code>", "ペイン番号を表示（その数字を押すと移動）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ウィンドウ",
+          titleHtml: "ウィンドウ — タブのように切り替える",
+          leadHtml: "ペインで割りすぎると狭くなります。目的ごとにウィンドウを分け（例: 0 番 = エディタ、1 番 = サーバー、2 番 = ログ）、名前を付けておくとステータスラインで分かりやすくなります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "keys.txt",
+              lang: "none",
+              runLabel: "▶ 画面を描く",
+              autoRunInitial: true,
+              presets: [
+                { id: "c", label: "作る・移る", code: "# 新しいウィンドウを 2 つ作って、0 番に戻る\nC-b c\nC-b c\nC-b 0" },
+                { id: "name", label: "名前を付ける", code: "C-b ,editor\nC-b c\nC-b ,server\nC-b %" },
+                { id: "np", label: "n / p", code: "C-b c\nC-b c\nC-b n\nC-b n" },
+                { id: "exit", label: "全部閉じる", code: "# 最後のペインで exit するとセッションも終わる\nexit" }
+              ],
+              run: tmuxSim
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "スクロールとコピー",
+          titleHtml: "コピーモード — 流れたログを遡る",
+          leadHtml: "tmux の中ではマウスホイールや端末のスクロールバーが効かないことがあります（設定で有効にできる）。流れた出力を見るには <strong>コピーモード</strong> に入ります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "コピーモードの操作（既定は emacs 風。環境変数 EDITOR / VISUAL に vi を含むと vi 風）",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["キー", "動き"],
+              rows: [
+                ["<code>C-b [</code>", "コピーモードに入る（右上に位置が出る）"],
+                ["<code>PageUp</code> / 矢印", "遡る"],
+                ["<code>Ctrl + s</code> / <code>Ctrl + r</code>", "下へ / 上へ検索（vi キーなら <code>/</code> <code>?</code>）"],
+                ["<code>Ctrl + Space</code> → 移動 → <code>Alt + w</code>", "範囲を選んでコピー（vi キーなら <code>Space</code> … <code>Enter</code>）"],
+                ["<code>C-b ]</code>", "コピーした物を貼り付け"],
+                ["<code>q</code>", "コピーモードを抜ける"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "VS Code と組み合わせる",
+              cards: [
+                {
+                  title: "Remote-SSH + tmux",
+                  items: [
+                    "VS Code の接続が切れても、tmux の中の処理は残る",
+                    "統合ターミナルを開いたら <code>tmux new -A -s main</code> を打つ習慣にする",
+                    "VS Code 側にもターミナル復元機能（persistent sessions）はあるが、VS Code Server が止まると消える",
+                    "<code>C-b</code> が VS Code のショートカットと衝突する時は、プレフィックスを変えるか VS Code 側で無効にする"
+                  ]
+                },
+                {
+                  title: "マウスとクリップボード",
+                  items: [
+                    "<code>set -g mouse on</code> でホイールスクロール・ペイン選択・リサイズがマウスでできる",
+                    "マウスを有効にすると端末側の選択が効かなくなる → Shift（macOS は Option）を押しながら選択",
+                    "コピーした内容は tmux 内のバッファ。OS のクリップボードと共有するには端末側の OSC 52 対応などが要る"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "~/.tmux.conf",
+          titleHtml: "<code>~/.tmux.conf</code> を組み立てる",
+          leadHtml: "よく使われる設定を付け外しすると、設定ファイルの中身ができあがります。書いたら <code>tmux source-file ~/.tmux.conf</code> で読み直します。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "tmux.conf ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "prefix", label: "プレフィックス", options: [{ value: "C-b", label: "C-b（既定）" }, { value: "C-a", label: "C-a（screen 風）" }, { value: "C-Space", label: "C-Space" }] }
+              ],
+              flags: [
+                { id: "mouse", flag: "set -g mouse on", desc: "マウスでスクロール・ペイン選択・リサイズ", checked: true },
+                { id: "base", flag: "set -g base-index 1", desc: "ウィンドウ番号を 1 から（キーボードの並びと合う）", checked: true },
+                { id: "vi", flag: "setw -g mode-keys vi", desc: "コピーモードを vi 風キーに", checked: false },
+                { id: "path", flag: "bind % split-window -h -c \"#{pane_current_path}\"", desc: "分割した時に今のディレクトリを引き継ぐ", checked: true },
+                { id: "hist", flag: "set -g history-limit 50000", desc: "遡れる行数を増やす（既定 2000）", checked: false },
+                { id: "reload", flag: "bind r source-file ~/.tmux.conf", desc: "C-b r で設定を読み直す", checked: false }
+              ],
+              build: (st) => {
+                const L = [];
+                if (st.prefix !== "C-b") L.push(`set -g prefix ${st.prefix}`, "unbind C-b", `bind ${st.prefix} send-prefix`, "");
+                if (st.mouse) L.push("set -g mouse on");
+                if (st.base) L.push("set -g base-index 1", "setw -g pane-base-index 1");
+                if (st.vi) L.push("setw -g mode-keys vi");
+                if (st.hist) L.push("set -g history-limit 50000");
+                if (st.path) L.push("bind % split-window -h -c \"#{pane_current_path}\"", "bind '\"' split-window -v -c \"#{pane_current_path}\"", "bind c new-window -c \"#{pane_current_path}\"");
+                if (st.reload) L.push("bind r source-file ~/.tmux.conf \\; display \"reloaded\"");
+                const text = L.join("\n").replace(/^\n+|\n+$/g, "") || "# （何も設定しない = 既定のまま）";
+                return {
+                  tokens: ["~/.tmux.conf"],
+                  plain: text,
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.8rem; white-space:pre-wrap;">${escH(text)}</pre><div style="font-size:0.8rem; color:var(--text-muted); margin-top:6px;">プレフィックス: <code>${st.prefix}</code>（分割は <code>${st.prefix} %</code>）${st.base ? " / ウィンドウは 1 番から" : ""}</div>`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; tmux チートシート",
+          leadHtml: "セッション・ウィンドウ・ペインを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "tmux クイズ",
+              questions: [
+                {
+                  q: "Q1. tmux の中で長い処理を動かしたまま SSH が切れた。処理は？",
+                  options: ["止まる", "tmux サーバーの中で動き続ける", "最初からやり直しになる", "VS Code が保存する"],
+                  ans: 1,
+                  exp: "セッションはサーバー側の tmux プロセスの中にあるので、<code>tmux attach</code> で戻れます。"
+                },
+                {
+                  q: "Q2. <code>C-b d</code> の意味は？",
+                  options: ["ペインを削除", "セッションからデタッチ", "ウィンドウを閉じる", "tmux を終了"],
+                  ans: 1,
+                  exp: "抜けるだけで、中身は動き続けます。終了は <code>exit</code> や <code>kill-session</code>。"
+                },
+                {
+                  q: "Q3. 左右に分割するキーは？",
+                  options: ["<code>C-b \"</code>", "<code>C-b %</code>", "<code>C-b c</code>", "<code>C-b o</code>"],
+                  ans: 1,
+                  exp: "<code>%</code> が左右（split-window -h）、<code>\"</code> が上下です。"
+                },
+                {
+                  q: "Q4. 「あれば attach、無ければ作る」コマンドは？",
+                  options: ["<code>tmux attach</code>", "<code>tmux new -A -s main</code>", "<code>tmux ls</code>", "<code>tmux kill-server</code>"],
+                  ans: 1,
+                  exp: "<code>-A</code> を付けると、同名のセッションがあればそこにアタッチします。"
+                },
+                {
+                  q: "Q5. 流れてしまったログを遡るには？",
+                  options: ["<code>C-b [</code> でコピーモード", "<code>C-b z</code>", "<code>clear</code>", "<code>C-b d</code>"],
+                  ans: 0,
+                  exp: "コピーモードで PageUp や検索が使えます。<code>set -g mouse on</code> ならホイールでも。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "tmux チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド / キー（クリックでコピー）",
+              rows: [
+                ["セッションを作る", "名前付き", "tmux new -s work"],
+                ["あれば戻る・無ければ作る", "", "tmux new -A -s work"],
+                ["一覧", "", "tmux ls"],
+                ["戻る", "", "tmux attach -t work"],
+                ["抜ける", "デタッチ", "C-b d"],
+                ["終了", "セッションごと", "tmux kill-session -t work"],
+                ["左右に分割", "", "C-b %"],
+                ["上下に分割", "", "C-b \""],
+                ["ペイン移動", "", "C-b o"],
+                ["ズーム", "", "C-b z"],
+                ["新しいウィンドウ", "", "C-b c"],
+                ["ウィンドウ移動", "番号で", "C-b 0"],
+                ["名前を変える", "ウィンドウ", "C-b ,"],
+                ["遡る", "コピーモード", "C-b ["],
+                ["キー一覧", "", "C-b ?"],
+                ["設定を読み直す", "", "tmux source-file ~/.tmux.conf"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
