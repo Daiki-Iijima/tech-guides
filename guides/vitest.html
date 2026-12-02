@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vitest 実践ガイド</title>
+  <meta name="description" content="Vite と同じ設定で動く高速なテストランナー Vitest を、ページ内で実際にテストを走らせながら、マッチャー・モック・Jest からの移行まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- ページ内でテストを実際に走らせる小さなランナー（Vitest の API 名を真似たもの） ----
+    function miniVitest(code) {
+      const tests = [];
+      const stack = [];
+      const describe = (name, fn) => { stack.push(name); fn(); stack.pop(); };
+      const test = (name, fn) => tests.push({ name: [...stack, name].join(" > "), fn });
+      const it = test;
+      const fmt = (v) => typeof v === "string" ? JSON.stringify(v) : typeof v === "function" ? "[Function]" : JSON.stringify(v);
+      const deepEq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const expect = (actual) => {
+        const make = (neg) => {
+          const check = (pass, msg) => { if (pass === neg) throw new Error((neg ? "not " : "") + msg); };
+          return {
+            toBe: (e) => check(Object.is(actual, e), `expected ${fmt(actual)} to be ${fmt(e)} // Object.is equality`),
+            toEqual: (e) => check(deepEq(actual, e), `expected ${fmt(actual)} to deeply equal ${fmt(e)}`),
+            toContain: (e) => check(actual.includes(e), `expected ${fmt(actual)} to contain ${fmt(e)}`),
+            toBeTruthy: () => check(!!actual, `expected ${fmt(actual)} to be truthy`),
+            toBeGreaterThan: (e) => check(actual > e, `expected ${fmt(actual)} to be greater than ${fmt(e)}`),
+            toHaveLength: (n) => check(actual.length === n, `expected ${fmt(actual)} to have a length of ${n} but got ${actual.length}`),
+            toThrow: (m) => { let threw = false, err; try { actual(); } catch (e) { threw = true; err = e; } check(threw && (!m || String(err && err.message).includes(m)), `expected [Function] to throw${m ? ` "${m}"` : ""}`); },
+            toHaveBeenCalled: () => check(actual.mock.calls.length > 0, `expected "spy" to be called at least once`),
+            toHaveBeenCalledTimes: (n) => check(actual.mock.calls.length === n, `expected "spy" to be called ${n} times, but got ${actual.mock.calls.length} times`),
+            toHaveBeenCalledWith: (...args) => check(actual.mock.calls.some((c) => deepEq(c, args)), `expected "spy" to be called with arguments: ${fmt(args)}`)
+          };
+        };
+        const api = make(false);
+        api.not = make(true);
+        return api;
+      };
+      const vi = {
+        fn: (impl = () => undefined) => {
+          const f = (...args) => { f.mock.calls.push(args); const r = f._impl(...args); f.mock.results.push({ type: "return", value: r }); return r; };
+          f._impl = impl; f.mock = { calls: [], results: [] };
+          f.mockReturnValue = (v) => { f._impl = () => v; return f; };
+          f.mockImplementation = (fn) => { f._impl = fn; return f; };
+          return f;
+        }
+      };
+      const out = [];
+      const con = { log: (...a) => out.push("   stdout | " + a.map(String).join(" ")) };
+      new Function("describe", "test", "it", "expect", "vi", "console", code)(describe, test, it, expect, vi, con);
+      let pass = 0, fail = 0;
+      const t0 = Date.now();
+      for (const t of tests) {
+        try { t.fn(); pass++; out.push(` ✓ ${t.name}`); }
+        catch (e) { fail++; out.push(` × ${t.name}`); out.push(`   → ${e.message}`); }
+      }
+      out.push("");
+      out.push(` Test Files  ${fail ? "1 failed" : "1 passed"} (1)`);
+      out.push(`      Tests  ${fail ? `${fail} failed | ` : ""}${pass} passed (${pass + fail})`);
+      out.push(`   Duration  ${Date.now() - t0}ms（ページ内の模型で実行）`);
+      return out.join("\n");
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Vitest 実践ガイド",
+        badge: "Vitest 5",
+        storageKey: "tg_vitest_v1",
+        defaultTheme: "dark",
+        accent: "#a3e635",
+        accentWarm: "#facc15",
+        sidebarNote: "Vite と同じ設定で動く高速なテストランナー Vitest を、ページ内で実際にテストを走らせながら学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M22 4 10 16h7l-5 12 12-14h-7z" fill="#facc15"/>
+          <path d="M3 8l8 18M29 8l-8 18" stroke="#a3e635" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・他との違い",
+          titleHtml: "Vitest とは — Vite の仕組みで動くテストランナー",
+          leadHtml: "Vite チームが開発するテストランナー。<strong>Jest とほぼ同じ API</strong>（<code>describe</code> / <code>test</code> / <code>expect</code> / モック）で書け、Vite と同じ設定・プラグインで TypeScript や ESM をそのまま扱えます。ファイル保存時は関係するテストだけを再実行する監視モードが既定です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "テストランナーの比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "Jest", "Vitest", "node:test", "bun test"],
+              rows: [
+                ["<strong>TS / ESM</strong>", "Babel / ts-jest 等の設定が必要", "設定なしで動く", "Node の対応範囲で", "設定なしで動く"],
+                ["<strong>API</strong>", "describe / test / expect / jest.fn", "ほぼ同じ（jest → vi）", "独自（assert ベース）", "Jest 互換"],
+                ["<strong>設定の共有</strong>", "別設定", "vite.config をそのまま使える", "-", "bunfig.toml"],
+                ["<strong>監視モード</strong>", "--watch", "既定（関係するテストだけ再実行）", "--watch", "--watch"],
+                ["<strong>ブラウザで実行</strong>", "jsdom のみ", "jsdom / happy-dom / 実ブラウザ（Browser Mode）", "-", "happy-dom 等"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Vitest の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "api", title: "Jest 互換 API", sub: "describe / test / expect", detailTitle: "移行がほぼ機械的", badge: "jest → vi", descHtml: "テストの書き方は Jest とほぼ同じです。グローバル関数にしたい場合は <code>globals: true</code>。", lang: "ts", code: `import { describe, test, expect } from 'vitest';\n\ndescribe('sum', () => {\n  test('1 + 2 = 3', () => {\n    expect(sum(1, 2)).toBe(3);\n  });\n});` },
+                { id: "vite", title: "Vite 連携", sub: "同じ設定", detailTitle: "エイリアスもプラグインもそのまま", badge: "設定 1 つ", descHtml: "<code>vite.config.ts</code> に <code>test</code> キーを書けば、アプリと同じ変換でテストが動きます。", lang: "ts", code: `export default defineConfig({\n  plugins: [react()],\n  test: { environment: 'jsdom' },\n});` },
+                { id: "watch", title: "監視モード", sub: "vitest", detailTitle: "変更に関係するテストだけ", badge: "既定", descHtml: "モジュールグラフから、保存したファイルに依存するテストだけを再実行します。CI では <code>vitest run</code>。", lang: "bash", code: `npx vitest          # 監視モード（開発中）\nnpx vitest run      # 1 回だけ（CI）` },
+                { id: "mock", title: "モック", sub: "vi", detailTitle: "関数・モジュール・時間", badge: "vi.fn / vi.mock", descHtml: "<code>vi.fn()</code> で偽の関数、<code>vi.mock()</code> でモジュール差し替え、<code>vi.useFakeTimers()</code> で時間を操作します。", lang: "ts", code: `const onSave = vi.fn();\nsave(onSave);\nexpect(onSave).toHaveBeenCalledWith({ ok: true });` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install -D vitest" },
+                { id: "dom", label: "DOM 環境", cmd: "npm install -D jsdom @testing-library/react @testing-library/jest-dom" },
+                { id: "cov", label: "カバレッジ", cmd: "npm install -D @vitest/coverage-v8" },
+                { id: "ui", label: "UI", cmd: "npx vitest --ui" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最初のテスト",
+          titleHtml: "最初のテストを書いて走らせる",
+          leadHtml: "<code>*.test.ts</code> / <code>*.spec.ts</code> という名前のファイルが自動でテストとして見つかります。わざと失敗させて、表示を確認しましょう。（出力はサンプルです）",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "calc",
+              runtimeLabel: "Vitest",
+              initialExpanded: ["src"],
+              welcomeCommand: "npm install -D vitest",
+              welcomeButtonLabel: "▶ npm install -D vitest",
+              initialFiles: {
+                "package.json": JSON.stringify({ name: "calc", type: "module", scripts: {} }, null, 2),
+                "src/sum.ts": "export function sum(a: number, b: number) {\n  return a + b;\n}"
+              },
+              commands: [
+                {
+                  cmd: "npm install -D vitest",
+                  step: "STEP 1", stepLabel: "install",
+                  desc: "Vitest を導入し test スクリプトを追加",
+                  openFile: "package.json",
+                  output: [`added 3x packages in 4s`],
+                  mutate: (files) => {
+                    const pkg = JSON.parse(files.get("package.json"));
+                    pkg.scripts = { test: "vitest", "test:run": "vitest run" };
+                    pkg.devDependencies = { vitest: "^5.x" };
+                    files.set("package.json", JSON.stringify(pkg, null, 2));
+                  }
+                },
+                {
+                  cmd: "touch src/sum.test.ts",
+                  step: "STEP 2", stepLabel: "test file",
+                  desc: "テストファイルを作る",
+                  openFile: "src/sum.test.ts",
+                  output: [`<span class="tok-com"># src/sum.test.ts を作成しました</span>`],
+                  mutate: (files) => { files.set("src/sum.test.ts", `import { describe, expect, test } from 'vitest';\nimport { sum } from './sum';\n\ndescribe('sum', () => {\n  test('adds 1 + 2 to equal 3', () => {\n    expect(sum(1, 2)).toBe(3);\n  });\n\n  test('handles negative numbers', () => {\n    expect(sum(-1, -2)).toBe(-3);\n  });\n});`); }
+                },
+                {
+                  cmd: "npx vitest run",
+                  step: "STEP 3", stepLabel: "run",
+                  desc: "1 回だけ実行",
+                  output: [
+                    ` <span style="color:#a3e635;">RUN</span>  v5.x.x /Users/you/calc`,
+                    ``,
+                    ` <span style="color:#34d399;">✓</span> src/sum.test.ts (2 tests) 2ms`,
+                    ``,
+                    ` Test Files  <span style="color:#34d399;">1 passed</span> (1)`,
+                    `      Tests  <span style="color:#34d399;">2 passed</span> (2)`,
+                    `   Duration  2xxms`
+                  ]
+                },
+                {
+                  cmd: "npx vitest",
+                  step: "STEP 4", stepLabel: "watch",
+                  desc: "監視モード（保存すると関係するテストだけ再実行）",
+                  output: [` <span style="color:#a3e635;">DEV</span>  v5.x.x /Users/you/calc`, ``, ` <span style="color:#34d399;">✓</span> src/sum.test.ts (2 tests) 2ms`, ``, ` PASS  Waiting for file changes...`, `       press h to show help, press q to quit`]
+                },
+                { cmd: "npx vitest run --coverage", desc: "カバレッジ付きで実行（@vitest/coverage-v8 が必要）", output: [` % Coverage report from v8`, `----------|---------|----------|---------|---------|`, `File      | % Stmts | % Branch | % Funcs | % Lines |`, `----------|---------|----------|---------|---------|`, `sum.ts    |     100 |      100 |     100 |     100 |`] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "expect とマッチャー",
+          titleHtml: "expect — テストを実際に走らせてみる",
+          leadHtml: "下のエディタのコードは、このページの中の小さなランナー（Vitest と同じ名前の API を持つ模型）で<strong>本当に実行</strong>されます。失敗しているテストを直して、すべて ✓ にしてみましょう。<code>toBe</code> は同一性（<code>Object.is</code>）、<code>toEqual</code> は中身の比較です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cart.test.js",
+              lang: "js",
+              runLabel: "▶ vitest run",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "fix",
+                  label: "失敗を直す",
+                  code: `function total(items) {
+      return items.reduce((s, i) => s + i.price * i.qty, 0);
+    }
+    function addItem(cart, item) {
+      return [...cart, item];
+    }
+
+    describe("cart", () => {
+      test("合計を計算する", () => {
+        expect(total([{ price: 100, qty: 2 }, { price: 50, qty: 1 }])).toBe(250);
+      });
+
+      test("追加しても元の配列は変わらない", () => {
+        const cart = [{ name: "りんご" }];
+        const next = addItem(cart, { name: "パン" });
+        expect(next).toHaveLength(2);
+        expect(cart).toHaveLength(1);
+      });
+
+      test("オブジェクトの比較", () => {
+        // ✗ toBe は「同じオブジェクトか」を見る → toEqual に直すと通る
+        expect(addItem([], { name: "卵" })).toBe([{ name: "卵" }]);
+      });
+
+      test("空のカートは 0 円", () => {
+        expect(total([])).toBe(1);   // ✗ 期待値の誤り
+      });
+    });`
+                },
+                {
+                  id: "throw",
+                  label: "例外と not",
+                  code: `function parseAge(s) {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < 0) throw new Error("年齢が不正です: " + s);
+      return n;
+    }
+
+    test("数字の文字列を数値にする", () => {
+      expect(parseAge("42")).toBe(42);
+    });
+
+    test("不正な値は例外", () => {
+      // 例外を確かめる時は「関数」を渡す（parseAge("-1") と直接呼ぶとテスト自体が落ちる）
+      expect(() => parseAge("-1")).toThrow("年齢が不正です");
+      expect(() => parseAge("abc")).toThrow();
+    });
+
+    test("not で否定", () => {
+      expect(parseAge("7")).not.toBe(8);
+      expect(["a", "b"]).not.toContain("c");
+    });`
+                }
+              ],
+              run: (code) => miniVitest(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使うマッチャー",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["マッチャー", "意味"],
+              rows: [
+                ["<code>toBe(x)</code>", "<code>Object.is</code> で同一（プリミティブ向け）"],
+                ["<code>toEqual(x)</code>", "中身が等しい（オブジェクト・配列）"],
+                ["<code>toStrictEqual(x)</code>", "<code>undefined</code> のプロパティやクラスも区別して比較"],
+                ["<code>toContain(x)</code> / <code>toHaveLength(n)</code>", "含む / 長さ"],
+                ["<code>toThrow(msg?)</code>", "関数が例外を投げる"],
+                ["<code>resolves</code> / <code>rejects</code>", "<code>await expect(p).resolves.toBe(1)</code>"],
+                ["<code>toMatchSnapshot()</code> / <code>toMatchInlineSnapshot()</code>", "前回の出力と比較（スナップショット）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "モックとスパイ",
+          titleHtml: "vi.fn / vi.mock — 外側の世界を偽物にする",
+          leadHtml: "API 呼び出しや時刻など、テストのたびに結果が変わるものは偽物（モック）に差し替えます。<code>vi.fn()</code> は呼ばれ方を記録する関数を作ります。下のコードも実際に実行されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "notify.test.js",
+              lang: "js",
+              runLabel: "▶ vitest run",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "fn",
+                  label: "vi.fn",
+                  code: `// テスト対象: 在庫が少なくなったら通知する
+    function checkStock(items, notify) {
+      for (const i of items) if (i.stock < 3) notify(\`\${i.name} の在庫が残り \${i.stock}\`);
+    }
+
+    test("少ない商品だけ通知する", () => {
+      const notify = vi.fn();                       // 呼ばれ方を記録する偽の関数
+      checkStock([{ name: "ペン", stock: 10 }, { name: "ノート", stock: 1 }], notify);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith("ノート の在庫が残り 1");
+      console.log("記録された呼び出し:", JSON.stringify(notify.mock.calls));
+    });
+
+    test("戻り値も決められる", () => {
+      const getPrice = vi.fn().mockReturnValue(500);
+      expect(getPrice("abc") * 2).toBe(1000);
+      expect(getPrice).toHaveBeenCalledWith("abc");
+    });`
+                }
+              ],
+              run: (code) => miniVitest(code)
+            },
+            {
+              type: "code-compare",
+              heading: "モジュールと時間のモック",
+              tag: { text: "例", kind: "" },
+              leftTitle: "テスト",
+              rightTitle: "ポイント",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "module", label: "vi.mock", summary: "import 先を差し替え",
+                  left: [
+                    { t: "import { vi, test, expect } from 'vitest';", d: "" },
+                    { t: "import { getUserName } from './user';", d: "" },
+                    { t: "", d: "" },
+                    { t: "vi.mock('./api', () => ({", d: "add" },
+                    { t: "  fetchUser: vi.fn().mockResolvedValue({ name: 'Ada' }),", d: "add" },
+                    { t: "}));", d: "add" },
+                    { t: "", d: "" },
+                    { t: "test('名前を返す', async () => {", d: "" },
+                    { t: "  await expect(getUserName(1)).resolves.toBe('Ada');", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "vi.mock はファイルの先頭に巻き上げられる（import より先に効く）", d: "" },
+                    { t: "Vitest 5 ではトップレベル以外に書くとエラー", d: "add" },
+                    { t: "user.ts が import する ./api が偽物になる", d: "" }
+                  ]
+                },
+                {
+                  id: "timers", label: "偽の時計", summary: "vi.useFakeTimers",
+                  left: [
+                    { t: "test('3 秒後に保存', () => {", d: "" },
+                    { t: "  vi.useFakeTimers();", d: "add" },
+                    { t: "  const save = vi.fn();", d: "" },
+                    { t: "  autoSave(save);              // 中で setTimeout(save, 3000)", d: "" },
+                    { t: "  vi.advanceTimersByTime(2999);", d: "add" },
+                    { t: "  expect(save).not.toHaveBeenCalled();", d: "" },
+                    { t: "  vi.advanceTimersByTime(1);", d: "add" },
+                    { t: "  expect(save).toHaveBeenCalledTimes(1);", d: "" },
+                    { t: "  vi.useRealTimers();", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "実際に 3 秒待たずに時間を進められる", d: "" },
+                    { t: "vi.setSystemTime(new Date('2026-01-01')) で現在時刻も固定できる", d: "" },
+                    { t: "最後に useRealTimers で元に戻す", d: "" }
+                  ]
+                },
+                {
+                  id: "spy", label: "vi.spyOn", summary: "既存のメソッドを監視",
+                  left: [
+                    { t: "const spy = vi.spyOn(console, 'error').mockImplementation(() => {});", d: "add" },
+                    { t: "doSomethingRisky();", d: "" },
+                    { t: "expect(spy).toHaveBeenCalled();", d: "" },
+                    { t: "spy.mockRestore();", d: "add" }
+                  ],
+                  right: [
+                    { t: "元の実装を残したまま呼び出しを記録（mockImplementation で置き換えも可）", d: "" },
+                    { t: "mockRestore で元に戻す（restoreMocks: true 設定で自動化）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "設定と DOM のテスト",
+          titleHtml: "設定 — DOM 環境・Jest からの移行",
+          leadHtml: "Node.js 上で動くテストでは <code>document</code> がないので、部品のテストには jsdom / happy-dom の環境を指定します。実際のブラウザで動かす <strong>Browser Mode</strong>（Playwright などを利用）もあります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Jest からの移行",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Jest",
+              rightTitle: "Vitest",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "config", label: "設定", summary: "vite.config に test キー",
+                  left: [
+                    { t: "// jest.config.js", d: "del" },
+                    { t: "module.exports = {", d: "del" },
+                    { t: "  testEnvironment: 'jsdom',", d: "del" },
+                    { t: "  transform: { '^.+\\\\.tsx?$': 'ts-jest' },", d: "del" },
+                    { t: "  moduleNameMapper: { '^@/(.*)$': '<rootDir>/src/$1' },", d: "del" },
+                    { t: "  setupFilesAfterEnv: ['./setup.ts'],", d: "del" },
+                    { t: "};", d: "del" }
+                  ],
+                  right: [
+                    { t: "// vite.config.ts（エイリアスはアプリと共通）", d: "" },
+                    { t: "export default defineConfig({", d: "" },
+                    { t: "  test: {", d: "add" },
+                    { t: "    environment: 'jsdom',", d: "add" },
+                    { t: "    setupFiles: ['./setup.ts'],", d: "add" },
+                    { t: "    globals: true,   // describe 等を import なしで", d: "add" },
+                    { t: "  },", d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "api", label: "API の置き換え", summary: "jest → vi",
+                  left: [
+                    { t: "jest.fn()", d: "del" },
+                    { t: "jest.mock('./api')", d: "del" },
+                    { t: "jest.useFakeTimers()", d: "del" },
+                    { t: "jest.spyOn(obj, 'm')", d: "del" }
+                  ],
+                  right: [
+                    { t: "vi.fn()", d: "add" },
+                    { t: "vi.mock('./api')", d: "add" },
+                    { t: "vi.useFakeTimers()", d: "add" },
+                    { t: "vi.spyOn(obj, 'm')", d: "add" }
+                  ]
+                },
+                {
+                  id: "react", label: "React 部品", summary: "Testing Library と組み合わせ",
+                  left: [
+                    { t: "// Counter.test.tsx", d: "" },
+                    { t: "import { render, screen } from '@testing-library/react';", d: "" },
+                    { t: "import userEvent from '@testing-library/user-event';", d: "" }
+                  ],
+                  right: [
+                    { t: "test('クリックで増える', async () => {", d: "add" },
+                    { t: "  render(<Counter />);", d: "add" },
+                    { t: "  await userEvent.click(screen.getByRole('button'));", d: "add" },
+                    { t: "  expect(screen.getByRole('button')).toHaveTextContent('1');", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "実行環境の選び方",
+              cards: [
+                {
+                  title: "environment",
+                  items: [
+                    "<code>node</code>（既定）… 純粋な関数・サーバー側のコード",
+                    "<code>jsdom</code> … DOM の再現度が高い。部品テストの定番",
+                    "<code>happy-dom</code> … 軽くて速い DOM 実装",
+                    "ファイル先頭の <code>// @vitest-environment jsdom</code> でファイルごとに切り替え"
+                  ]
+                },
+                {
+                  title: "Browser Mode",
+                  items: [
+                    "本物のブラウザ（Chromium 等）の中でテストを実行",
+                    "レイアウト・CSS・ブラウザ API が本物どおりに動く",
+                    "プロバイダに Playwright などを使う",
+                    "画面全体の E2E テストは Playwright Test などの専用ツールで"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Vitest 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Vitest 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>expect({ a: 1 }).toBe({ a: 1 })</code> の結果は？",
+                  options: ["成功", "失敗（別のオブジェクトなので Object.is が false）", "構文エラー", "警告だけ"],
+                  ans: 1,
+                  exp: "中身を比べるなら <code>toEqual</code> を使います。"
+                },
+                {
+                  q: "Q2. CI で 1 回だけテストを実行するコマンドは？",
+                  options: ["vitest", "vitest run", "vitest --watch", "vitest ui"],
+                  ans: 1,
+                  exp: "<code>vitest</code> だけだと開発向けの監視モードになります（CI 環境では自動で run 相当になる場合もあります）。"
+                },
+                {
+                  q: "Q3. 例外を投げることを確かめる正しい書き方は？",
+                  options: ["expect(parse('x')).toThrow()", "expect(() => parse('x')).toThrow()", "expect(parse).toThrow('x')", "try/catch しか方法がない"],
+                  ans: 1,
+                  exp: "関数で包んで渡すと、expect の中で呼び出して例外を捕まえます。"
+                },
+                {
+                  q: "Q4. React 部品のテストで document を使えるようにする設定は？",
+                  options: ["environment: 'jsdom'", "globals: true", "coverage: true", "pool: 'threads'"],
+                  ans: 0,
+                  exp: "既定の <code>node</code> 環境には DOM がありません。jsdom か happy-dom を指定します。"
+                },
+                {
+                  q: "Q5. Jest の <code>jest.fn()</code> に相当するのは？",
+                  options: ["vitest.fn()", "vi.fn()", "mock.fn()", "spy()"],
+                  ans: 1,
+                  exp: "Vitest では <code>vi</code> オブジェクトにモック関連の機能がまとまっています。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Vitest 早見表",
+              leftHeader: "Jest なら",
+              rightHeader: "Vitest（クリックでコピー）",
+              rows: [
+                ["導入", "npm i -D jest ts-jest", "npm install -D vitest"],
+                ["監視モード", "jest --watch", "npx vitest"],
+                ["1 回実行", "jest", "npx vitest run"],
+                ["名前で絞る", "jest -t \"sum\"", "npx vitest run -t \"sum\""],
+                ["カバレッジ", "jest --coverage", "npx vitest run --coverage"],
+                ["UI", "-", "npx vitest --ui"],
+                ["偽の関数", "jest.fn()", "vi.fn()"],
+                ["モジュール差し替え", "jest.mock('./api')", "vi.mock('./api', () => ({ ... }))"],
+                ["監視", "jest.spyOn(o, 'm')", "vi.spyOn(o, 'm')"],
+                ["偽の時計", "jest.useFakeTimers()", "vi.useFakeTimers()"],
+                ["時間を進める", "jest.advanceTimersByTime(ms)", "vi.advanceTimersByTime(1000)"],
+                ["DOM 環境", "testEnvironment: 'jsdom'", "test: { environment: 'jsdom' }"],
+                ["スナップショット", "toMatchSnapshot()", "expect(x).toMatchInlineSnapshot()"],
+                ["スナップショット更新", "jest -u", "npx vitest run -u"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
