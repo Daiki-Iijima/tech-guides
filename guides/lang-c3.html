@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>C3 入門 — C の書き心地のまま、安全機能とモジュールを足した言語</title>
+  <meta name="description" content="C の進化形を目指す C3 を、c3c でのコンパイルとプロジェクト、Optional（int?）とフォルトによるエラー処理、defer と一時アロケータ、範囲外アクセスの実行時検査、スレッドと Mutex のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは C3 を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは C3 を実行できません。c3c 0.8.6（macOS arm64）でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"hello": "module hello;\nimport std::io;\n\nfn void main()\n{\n    io::printn(\"Hello, C3!\");\n}", "opt": "module opt;\nimport std::io;\n\n// 失敗しうる関数は戻り値の型に ? を付ける（Optional）。失敗は「フォルト~」で返す\nfaultdef DIV_BY_ZERO;\n\nfn int? safe_div(int a, int b)\n{\n    if (b == 0) return DIV_BY_ZERO~;\n    return a / b;\n}\n\nfn void main()\n{\n    int? r = safe_div(10, 2);\n    if (try v = r) io::printfn(\"ok: %d\", v);\n\n    int? e = safe_div(10, 0);\n    if (catch err = e) io::printfn(\"error: %s\", err);\n\n    int d = safe_div(10, 0) ?? -1;      // 失敗したら既定値\n    io::printfn(\"default: %d\", d);\n}", "bad": "module bad;\nimport std::io;\n\nfaultdef DIV_BY_ZERO;\n\nfn int? safe_div(int a, int b)\n{\n    if (b == 0) return DIV_BY_ZERO~;\n    return a / b;\n}\n\nfn void main()\n{\n    int x = safe_div(10, 0);   // Optional をそのまま int に入れる\n    io::printfn(\"%d\", x);\n}", "mem": "module mem;\nimport std::io;\n\nfn void main()\n{\n    // defer: スコープを抜けるときに実行（C の goto cleanup の代わり）\n    int* p = mem::new(int);\n    defer free(p);\n    *p = 42;\n    io::printfn(\"*p = %d\", *p);\n\n    // 一時アロケータ: @pool の中で確保したものは、ブロックを抜けるとまとめて解放\n    @pool()\n    {\n        String s = string::tformat(\"%d + %d = %d\", 1, 2, 3);\n        io::printn(s);\n    };\n\n    // 配列の範囲外アクセスは、安全モードでは実行時に検出される\n    int[3] a = { 1, 2, 3 };\n    int i = 5;\n    io::printn(a[i]);\n}", "thr": "module thr;\nimport std::io, std::thread;\n\nint counter;\nMutex lock;\n\nfn int work(void* arg)\n{\n    for (int i = 0; i < 100000; i++)\n    {\n        lock.lock()!!;\n        counter++;\n        lock.unlock();\n    }\n    return 0;\n}\n\nfn void main()\n{\n    lock.init()!!;\n    Thread[4] ts;\n    foreach (&t : ts) t.create(&work, null)!!;\n    foreach (t : ts) t.join()!!;\n    io::printfn(\"counter = %d\", counter);\n}", "thr_race": "module thr_race;\nimport std::io, std::thread;\n\nint counter;\nMutex lock;\n\nfn int work(void* arg)\n{\n    for (int i = 0; i < 100000; i++)\n    {\n        counter++;\n    }\n    return 0;\n}\n\nfn void main()\n{\n    lock.init()!!;\n    Thread[4] ts;\n    foreach (&t : ts) t.create(&work, null)!!;\n    foreach (t : ts) t.join()!!;\n    io::printfn(\"counter = %d\", counter);\n}"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "C3 入門ガイド",
+        badge: "C3 0.8",
+        storageKey: "tg_lang_c3_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#34d399",
+        sidebarNote: "C3 の実行結果はすべて c3c 0.8.6（macOS arm64）で実際にコンパイル・実行したサンプル出力です。リンク時に出た Swift モジュールに関する環境由来の警告は省いています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gc3)"/>
+          <path d="M17 10a6 6 0 1 0 0 12" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" fill="none"/>
+          <path d="M20 11h4l-2 4a3 3 0 1 1-2 5" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <defs><linearGradient id="gc3" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "C3 とは・位置づけ",
+          titleHtml: "C3 とは — 「C の次」を素直に目指した言語",
+          leadHtml: "C3 は Christoffer Lernö が開発している、<strong>C の文法と考え方をできるだけ保ったまま改良した</strong>システムプログラミング言語です。C の関数をそのまま呼べ、<strong>C と ABI 互換</strong>なので既存の C ライブラリと混ぜて使えます。そのうえで、<strong>モジュール・Optional によるエラー処理・<code>defer</code>・スライス・ジェネリクス・契約・実行時の安全検査</strong>などを加えています。LLVM でネイティブコードを生成します。1.0 の前で、文法はまだ変わっています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C・Zig・Odin との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "C3", "C", "Zig", "Odin"],
+              rows: [
+                ["<strong>文法</strong>", "C にとても近い", "—", "独自", "Pascal / Go 風"],
+                ["<strong>エラー処理</strong>", "Optional（<code>int?</code>）とフォルト", "戻り値 / errno", "エラー共用体（<code>!T</code>）", "複数の戻り値"],
+                ["<strong>後始末</strong>", "<code>defer</code>", "goto cleanup", "<code>defer</code> / <code>errdefer</code>", "<code>defer</code>"],
+                ["<strong>範囲外アクセス</strong>", "安全モードで実行時に検出", "未定義動作", "Debug / ReleaseSafe で検出", "検出（無効化可）"],
+                ["<strong>C との連携</strong>", "ABI 互換で直接", "—", "<code>@cImport</code>", "foreign import"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "C3 の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "c", title: "C との連続性", sub: "C の文法と ABI", detailTitle: "C の知識がそのまま使える", badge: "第 2 章", descHtml: "<code>fn int main()</code> のように C とほぼ同じ書き方。C の関数も宣言すれば呼べます。", lang: "c", code: `fn void main()\n{\n    io::printn("Hello, C3!");\n}` },
+                { id: "opt", title: "Optional", sub: "int? とフォルト", detailTitle: "失敗を型で扱う", badge: "第 3 章", descHtml: "<code>int?</code> は「int か、フォルト（エラー）」。そのまま int として使うとコンパイルエラーです。", lang: "c", code: `fn int? safe_div(int a, int b)` },
+                { id: "mem", title: "defer と一時アロケータ", sub: "後始末を書き忘れない", detailTitle: "手動管理を楽にする", badge: "第 4 章", descHtml: "<code>defer free(p);</code> で解放を予約し、<code>@pool</code> の中の一時確保はまとめて解放されます。", lang: "c", code: `int* p = mem::new(int);\ndefer free(p);` },
+                { id: "safe", title: "安全検査", sub: "範囲外・ヌル", detailTitle: "未定義動作を実行時に捕まえる", badge: "第 4 章", descHtml: "既定のビルドでは、配列の範囲外アクセスなどを実行時に検出して停止します。最適化ビルドでは外せます。", lang: "c", code: `ERROR: 'Array index out of bounds ...'` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install c3c" },
+                { id: "rel", label: "Linux / Windows", cmd: "# https://github.com/c3lang/c3c/releases からビルド済みのコンパイラを入手" },
+                { id: "ver", label: "確認", cmd: "c3c --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "c3c とプロジェクト",
+          titleHtml: "ビルドの流れ — c3c compile と c3c init / run",
+          leadHtml: "1 ファイルなら <code>c3c compile ファイル.c3</code> で実行ファイルができます。<code>c3c init 名前</code> でプロジェクトを作ると、<code>project.json</code>（ソースの場所・依存・ターゲットなど）と <code>src/main.c3</code> ができ、<code>c3c build</code> / <code>c3c run</code> でビルド・実行します（出力は c3c 0.8.6 / macOS arm64 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "c3-demo",
+              runtimeLabel: "c3c 0.8.6 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "c3c compile hello.c3 -o hello",
+              welcomeButtonLabel: "▶ c3c compile",
+              initialFiles: { "hello.c3": SRC.hello },
+              commands: [
+                { cmd: "c3c compile hello.c3 -o hello", step: "STEP 1", stepLabel: "compile", desc: "コンパイル（LLVM でネイティブに）", output: [`Program linked to executable 'hello'.`], mutate: (f) => f.set("hello", "(バイナリ: 約 424 KB)") },
+                { cmd: "./hello", step: "STEP 2", stepLabel: "run", desc: "実行", output: [`<span style="color:#fde047;">Hello, C3!</span>`] },
+                { cmd: "c3c init proj", step: "STEP 3", stepLabel: "init", desc: "プロジェクトの雛形を作る", output: [`Project 'proj' created.`], mutate: (f) => { f.set("proj/project.json", "{\n  // Language version of C3.\n  \"langrev\": \"1\",\n  \"warnings\": [ \"no-unused\" ],\n  \"dependency-search-paths\": [ \"lib\" ],\n  \"dependencies\": [ ],\n  \"version\": \"0.1.0\",\n  \"sources\": [ \"src/**\" ],\n  \"test-sources\": [ \"test/**\" ],\n  \"build-dir\": \"build\",\n  \"output\": \"build\",\n  ...\n}"); f.set("proj/src/main.c3", "module proj;\nimport std::io;\n\nfn int main(String[] args)\n{\n\tio::printn(\"Hello, World!\");\n\treturn 0;\n}"); } },
+                { cmd: "cd proj && c3c run", step: "STEP 4", stepLabel: "run", desc: "ビルドして実行", openFile: "proj/src/main.c3", output: [`Hello, World!`, `Program linked to executable 'build/proj'.`, `Launching ./build/proj`, `Program completed with exit code 0.`] },
+                { cmd: "c3c --version", desc: "バージョン確認", output: [`C3 Compiler Version:       0.8.6`] },
+                { cmd: "cat hello.c3", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "C から変わったところ",
+              cards: [
+                { title: "文法", items: ["関数は <code>fn 戻り値の型 名前(引数)</code>", "<code>module</code> と <code>import</code>（ヘッダファイルとプリプロセッサの代わり）", "名前空間は <code>io::printn</code> のように <code>::</code>", "文字列は <code>String</code>（長さ付きのスライス）"] },
+                { title: "追加された機能", items: ["スライス（<code>int[]</code>）と <code>foreach</code>", "ジェネリクスのモジュール", "契約（事前条件・事後条件のコメント記法）", "マクロ（<code>@pool</code> のような <code>@</code> 付きの名前）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Optional とフォルト",
+          titleHtml: "エラー処理 — int? とフォルト",
+          leadHtml: "C3 では、失敗しうる関数の戻り値を <strong><code>int?</code>（Optional）</strong>にします。失敗は <code>faultdef</code> で定義した<strong>フォルト</strong>を <code>DIV_BY_ZERO~</code> の形で返します。受け取った側は <code>if (try v = r)</code>・<code>if (catch err = r)</code> で分岐するか、<code>??</code> で既定値を指定します。<strong>Optional のまま普通の int に代入するとコンパイルエラー</strong>なので、エラーの確認漏れを防げます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "opt.c3",
+              lang: "c",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "opt", label: "try・catch・??", code: SRC.opt },
+                { id: "bad", label: "Optional を int に入れる", code: SRC.bad }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /int x = safe_div\(10, 0\);/.test(c), " 14:     int x = safe_div(10, 0);   // Optional をそのまま int に入れる\n                 ^^^^^^^^^^^^^^^\nbad.c3:14:13: error: It is not possible to cast from 'int?' to 'int'.\n\n※ ?? -1 を付ける、try で取り出す、!! で「失敗したら止める」などの扱いが必要"],
+                ["?? -1", "ok: 5\nerror: opt::DIV_BY_ZERO\ndefault: -1"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C と C3 のエラー処理",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C",
+              rightTitle: "C3",
+              lang: "c",
+              tabs: [
+                {
+                  id: "err", label: "失敗しうる関数", summary: "出力引数 → Optional",
+                  left: [
+                    { t: "int safe_div(int a, int b, int *out) {", d: "" },
+                    { t: "    if (b == 0) return -1;      /* エラーコード */", d: "" },
+                    { t: "    *out = a / b;", d: "" },
+                    { t: "    return 0;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "int v; safe_div(10, 0, &v);    /* 戻り値を見なくても通る */", d: "del" }
+                  ],
+                  right: [
+                    { t: "fn int? safe_div(int a, int b)", d: "" },
+                    { t: "{", d: "" },
+                    { t: "    if (b == 0) return DIV_BY_ZERO~;", d: "add" },
+                    { t: "    return a / b;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "int v = safe_div(10, 0) ?? -1;  // 扱わないとコンパイルエラー", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリと安全検査",
+          titleHtml: "メモリ — defer・一時アロケータ・範囲外検査",
+          leadHtml: "C3 のメモリ管理は C と同じく手動ですが、<code>defer</code> で<strong>解放をスコープの終わりに予約</strong>でき、<code>@pool</code> の中で<strong>一時アロケータ（<code>tformat</code> など t で始まる関数）</strong>から確保したものはブロックを抜けるとまとめて解放されます。既定のビルドでは<strong>配列の範囲外アクセスを実行時に検出</strong>して止まり、<code>-O3</code> などの最適化ビルドでは検査が外れて、C と同じく範囲外を読んでしまいます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mem.c3",
+              lang: "c",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "mem", label: "defer・@pool・範囲外", code: SRC.mem }
+              ],
+              run: (code) => sampleRun(code, [
+                ["@pool", "$ c3c compile mem.c3 && ./mem\n*p = 42\n1 + 2 = 3\n\nERROR: 'Array index out of bounds (array had size 3, index was 5)', in main (mem.c3:22)\n（終了コード 133）\n\n$ c3c compile -O3 mem.c3 -o mem_o3 && ./mem_o3\n*p = 42\n1 + 2 = 3\n1\n（終了コード 0）\n\n※ 最適化ビルドでは検査が外れ、範囲外のメモリの値（ここでは 1）を黙って読んだ"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "メモリの道具",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>mem::new(int)</code> / <code>free(p)</code>", "ヒープから確保 / 解放"],
+                ["<code>defer free(p);</code>", "スコープを抜けるときに解放"],
+                ["<code>@pool() { ... };</code>", "一時アロケータの範囲。抜けるとまとめて解放"],
+                ["<code>string::tformat(...)</code>", "一時アロケータで文字列を作る"],
+                ["<code>int[3] a</code> / <code>int[] s</code>", "固定長配列 / スライス（長さ付き）"],
+                ["<code>-O3</code> など", "最適化。安全検査が外れる"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "スレッド",
+          titleHtml: "並行処理 — std::thread と Mutex",
+          leadHtml: "標準ライブラリの <code>std::thread</code> で OS スレッドと <code>Mutex</code> を使えます。下の例では 4 スレッドが 10 万回ずつカウンタに +1 しました。<strong>Mutex で守ると 400000</strong>、<strong>守らないと 113710・113701 のように毎回違う、少ない値</strong>になりました。C と同じく、データ競合をコンパイラが防いでくれるわけではありません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "thr.c3",
+              lang: "c",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "thr", label: "Mutex あり", code: SRC.thr },
+                { id: "race", label: "Mutex なし", code: SRC.thr_race }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("lock.lock()"), "counter = 400000"],
+                ["counter++", "（2 回実行）\ncounter = 113710\ncounter = 113701\n\n※ 読む・足す・書くの間に他のスレッドが割り込み、更新が失われた"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "スレッド", items: ["<code>Thread.create(&amp;関数, 引数)</code> と <code>join()</code>", "<code>Mutex</code> の <code>init</code> / <code>lock</code> / <code>unlock</code>", "失敗しうる操作は Optional を返すので <code>!!</code>（失敗したら止める）などで扱う", "アトミック型も標準ライブラリにある"] },
+                { title: "C との連携", items: ["<code>extern fn int puts(char* s);</code> のように宣言して C の関数を呼ぶ", "C のライブラリを <code>project.json</code> でリンク", "C3 の関数を C から呼ぶこともできる", "C のヘッダは手で（またはツールで）C3 の宣言に変換する"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "C3 を選ぶ場面",
+          leadHtml: "C3 は<strong>「C は好きだが、もう少し安全で書きやすくしたい」</strong>という人に向けた言語です。Zig や Odin より C に近く、既存の C の知識とコードを活かしやすいのが特徴です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "C3 の評価"],
+              rows: [
+                ["C の知識を活かして新しく書く", "<strong>向く</strong>: 文法がほぼ同じ"],
+                ["既存の C ライブラリを使う", "<strong>向く</strong>: ABI 互換"],
+                ["ゲーム・ツールの個人開発", "<strong>向く</strong>"],
+                ["長期保守する本番システム", "<strong>要検討</strong>: 1.0 の前で文法が変わる（例: フォルトを返す記法）"],
+                ["メモリ安全性を保証したい", "<strong>不向き</strong>: Rust を検討"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Zig と C3",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Zig",
+              rightTitle: "C3",
+              lang: "c",
+              tabs: [
+                {
+                  id: "err", label: "エラーと defer", summary: "考え方は近い",
+                  left: [
+                    { t: "fn safeDiv(a: i32, b: i32) !i32 {", d: "" },
+                    { t: "    if (b == 0) return error.DivByZero;", d: "" },
+                    { t: "    return @divTrunc(a, b);", d: "" },
+                    { t: "}", d: "" },
+                    { t: "const v = safeDiv(10, 0) catch -1;", d: "" }
+                  ],
+                  right: [
+                    { t: "fn int? safe_div(int a, int b)", d: "" },
+                    { t: "{", d: "" },
+                    { t: "    if (b == 0) return DIV_BY_ZERO~;", d: "" },
+                    { t: "    return a / b;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "int v = safe_div(10, 0) ?? -1;", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; C3 チートシート",
+          leadHtml: "Optional・defer・安全検査・スレッドの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "C3 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>fn int? f()</code> の戻り値は？", options: ["null になりうるポインタ", "int か、フォルト（エラー）", "符号なし int", "int の配列"], ans: 1, exp: "Optional です。" },
+                { q: "Q2. <code>int x = safe_div(10, 0);</code>（safe_div は int? を返す）は？", options: ["x = 0", "コンパイルエラー", "実行時エラー", "警告だけ"], ans: 1, exp: "It is not possible to cast from 'int?' to 'int'." },
+                { q: "Q3. <code>defer free(p);</code> の効果は？", options: ["すぐ解放", "スコープを抜けるときに解放", "GC に任せる", "解放しない"], ans: 1, exp: "後始末の書き忘れを防ぎます。" },
+                { q: "Q4. 既定のビルドで <code>a[5]</code>（長さ 3）を読むと？", options: ["未定義動作のまま続行", "Array index out of bounds で停止", "0 が返る", "コンパイルエラー"], ans: 1, exp: "-O3 などでは検査が外れ、範囲外を読みました。" },
+                { q: "Q5. Mutex なしで 4 スレッドが 10 万回ずつ +1 した結果は？", options: ["常に 400000", "毎回違う、少ない値", "0", "コンパイルエラー"], ans: 1, exp: "データ競合で更新が失われます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "C3 チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "C3 の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル", "c3c compile", "c3c compile main.c3 -o app"],
+                ["プロジェクト作成", "c3c init", "c3c init proj"],
+                ["ビルドして実行", "c3c run", "c3c run"],
+                ["最適化", "-O3", "c3c compile -O3 main.c3"],
+                ["関数", "fn", "fn int add(int a, int b) { return a + b; }"],
+                ["モジュール", "module / import", "module app; import std::io;"],
+                ["出力", "io::printfn", "io::printfn(\"n = %d\", n);"],
+                ["フォルトの定義", "faultdef", "faultdef DIV_BY_ZERO;"],
+                ["失敗を返す", "~", "return DIV_BY_ZERO~;"],
+                ["既定値", "??", "int v = f() ?? -1;"],
+                ["後始末", "defer", "defer free(p);"],
+                ["C の関数を宣言", "extern", "extern fn int puts(char* s);"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
