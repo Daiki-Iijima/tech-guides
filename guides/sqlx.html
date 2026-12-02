@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SQLx 実践ガイド — コンパイル時に SQL を検査する Rust の DB ライブラリ</title>
+  <meta name="description" content="Rust の非同期 SQL ライブラリ SQLx を、プール・query / query_as・fetch 系メソッド・エラー処理・トランザクション・query! マクロのコンパイル時検査のデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "SQLx 実践ガイド",
+        badge: "Rust · SQLx 0.9",
+        storageKey: "tg_sqlx_v1",
+        defaultTheme: "dark",
+        accent: "#f59e0b",
+        accentWarm: "#38bdf8",
+        sidebarNote: "Rust のコードはブラウザでは実行できないため、出力やエラーは「実際に実行した時のサンプル出力」です（SQLx 0.9.1 + SQLite で取得）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#sxg1)"/>
+          <ellipse cx="13" cy="10" rx="6" ry="2.6" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M7 10v11c0 1.4 2.7 2.6 6 2.6M19 10v4" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M18 19l6 6M24 19l-6 6" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="sxg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f59e0b"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "SQLx の全体像",
+          titleHtml: "SQLx とは — SQL をそのまま書き、コンパイル時に確かめる",
+          leadHtml: "SQLx は Rust の<strong>非同期 SQL ライブラリ</strong>。ORM ではなく、<strong>SQL を自分で書き</strong>、結果を構造体に詰めるところを手伝います。最大の特徴は <code>query!</code> マクロで、<strong>ビルド時に実際の DB に問い合わせて SQL と型を検査</strong>します。PostgreSQL・MySQL・SQLite に対応し、axum や actix-web と組み合わせる定番です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Rust の DB ライブラリ比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "SQLx", "Diesel", "SeaORM"],
+              rows: [
+                ["<strong>書き方</strong>", "生の SQL", "Rust の DSL（クエリビルダー）", "ActiveRecord 風の ORM"],
+                ["<strong>検査</strong>", "<code>query!</code> でビルド時に DB へ問い合わせ", "スキーマから生成した型で検査", "実行時"],
+                ["<strong>非同期</strong>", "最初から async", "同期（diesel-async で非同期）", "async（SQLx の上に構築）"],
+                ["<strong>マイグレーション</strong>", "SQL ファイル + <code>sqlx-cli</code>", "<code>diesel</code> CLI", "<code>sea-orm-cli</code>"],
+                ["<strong>向いている人</strong>", "SQL を書きたい", "型で全部守りたい", "ORM が欲しい"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "SQLx の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "pool", title: "Pool", sub: "接続プール",
+                  detailTitle: "起動時に 1 つ作って共有", badge: "Clone しても同じプール",
+                  descHtml: "<code>SqlitePool</code> / <code>PgPool</code> は内部で Arc を持つので、<code>clone()</code> して axum の State などに入れて共有します。",
+                  lang: "rust",
+                  code: `let opts = SqliteConnectOptions::from_str("sqlite://app.db")?.create_if_missing(true);\nlet pool = SqlitePoolOptions::new().max_connections(5).connect_with(opts).await?;`
+                },
+                {
+                  id: "query", title: "query / query_as", sub: "実行時に検査する関数",
+                  detailTitle: "bind で値を渡す", badge: "FromRow",
+                  descHtml: "<code>query</code> は行を返す / 実行するだけ、<code>query_as</code> は <code>#[derive(FromRow)]</code> の構造体に詰めます。値は必ず <code>bind</code> で（SQL インジェクション対策）。",
+                  lang: "rust",
+                  code: `#[derive(Debug, FromRow)]\nstruct User { id: i64, name: String, email: String }\n\nlet users: Vec<User> = sqlx::query_as("SELECT id, name, email FROM users ORDER BY id")\n    .fetch_all(&pool).await?;`
+                },
+                {
+                  id: "macro", title: "query! マクロ", sub: "コンパイル時検査",
+                  detailTitle: "列名の typo がビルドエラーになる", badge: "DATABASE_URL",
+                  descHtml: "ビルド時に <code>DATABASE_URL</code> の DB へ SQL を投げ、列名・パラメーター数・型を検査します。CI など DB が無い環境では <code>cargo sqlx prepare</code> で保存した情報を使います（5 章）。",
+                  lang: "rust",
+                  code: `let u = sqlx::query_as!(User,\n    "SELECT id, name, email FROM users WHERE id = ?", 1i64)\n    .fetch_one(&pool).await?;`
+                },
+                {
+                  id: "migrate", title: "マイグレーション", sub: "migrate!()",
+                  detailTitle: "SQL ファイルをバイナリに埋め込む", badge: "migrations/",
+                  descHtml: "<code>migrations/</code> の SQL ファイルを <code>sqlx::migrate!()</code> がビルド時に埋め込み、起動時に未適用分を流します。",
+                  lang: "rust",
+                  code: `sqlx::migrate!().run(&pool).await?; // ./migrations を適用`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入（使う DB と非同期ランタイムを features で選ぶ）",
+              tabs: [
+                { id: "sqlite", label: "SQLite", cmd: "cargo add sqlx --features runtime-tokio,sqlite,migrate,macros && cargo add tokio --features full" },
+                { id: "pg", label: "PostgreSQL", cmd: "cargo add sqlx --features runtime-tokio,tls-rustls,postgres,migrate,macros" },
+                { id: "cli", label: "sqlx-cli", cmd: "cargo install sqlx-cli" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "接続と移行",
+          titleHtml: "プールを作り、マイグレーションを流す",
+          leadHtml: "小さなプロジェクトで接続・マイグレーション・INSERT・SELECT まで通します。<strong>出力は SQLx 0.9.1 + SQLite で実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-sqlx",
+              runtimeLabel: "Rust + SQLx",
+              initialExpanded: ["src", "migrations"],
+              welcomeCommand: "cargo new hello-sqlx",
+              welcomeButtonLabel: "▶ cargo new を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "cargo new hello-sqlx",
+                  step: "STEP 1", stepLabel: "new",
+                  desc: "プロジェクト作成",
+                  openFile: "Cargo.toml",
+                  output: [`    Creating binary (application) \`hello-sqlx\` package`],
+                  mutate: (f) => { f.set("Cargo.toml", `[package]\nname = "hello-sqlx"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\n`); f.set("src/main.rs", `fn main() {\n    println!("Hello, world!");\n}\n`); }
+                },
+                {
+                  cmd: "cargo add sqlx --features runtime-tokio,sqlite,migrate,macros && cargo add tokio --features full",
+                  step: "STEP 2", stepLabel: "cargo add",
+                  desc: "SQLx と tokio",
+                  openFile: "Cargo.toml",
+                  output: [`    Adding sqlx v0.9.1 to dependencies`, `    Adding tokio v1.54.1 to dependencies`],
+                  mutate: (f) => { f.set("Cargo.toml", `[package]\nname = "hello-sqlx"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\nsqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite", "migrate", "macros"] }\ntokio = { version = "1.54.1", features = ["full"] }\n`); }
+                },
+                {
+                  cmd: "code migrations/20260101000000_create_users.sql",
+                  step: "STEP 3", stepLabel: "migration",
+                  desc: "テーブル定義（sqlx migrate add create_users でも作れる）",
+                  openFile: "migrations/20260101000000_create_users.sql",
+                  output: [`<span class="tok-com">マイグレーションを作成しました</span>`],
+                  mutate: (f) => { f.set("migrations/20260101000000_create_users.sql", `CREATE TABLE users (\n    id    INTEGER PRIMARY KEY AUTOINCREMENT,\n    name  TEXT NOT NULL,\n    email TEXT NOT NULL UNIQUE\n);\n`); }
+                },
+                {
+                  cmd: "code src/main.rs",
+                  step: "STEP 4", stepLabel: "main.rs",
+                  desc: "接続 → 移行 → INSERT → SELECT",
+                  openFile: "src/main.rs",
+                  output: [`<span class="tok-com">main.rs を書き換えました</span>`],
+                  mutate: (f) => { f.set("src/main.rs", `use sqlx::FromRow;\nuse sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};\nuse std::str::FromStr;\n\n#[derive(Debug, FromRow)]\nstruct User { id: i64, name: String, email: String }\n\n#[tokio::main]\nasync fn main() -> Result<(), sqlx::Error> {\n    let opts = SqliteConnectOptions::from_str("sqlite://app.db")?.create_if_missing(true);\n    let pool = SqlitePoolOptions::new().max_connections(5).connect_with(opts).await?;\n    sqlx::migrate!().run(&pool).await?;\n    println!("migrated");\n\n    let id = sqlx::query("INSERT INTO users (name, email) VALUES (?, ?)")\n        .bind("Aiko").bind("aiko@example.com")\n        .execute(&pool).await?.last_insert_rowid();\n    println!("inserted id = {id}");\n    sqlx::query("INSERT INTO users (name, email) VALUES (?, ?)")\n        .bind("Ren").bind("ren@example.com").execute(&pool).await?;\n\n    let users: Vec<User> = sqlx::query_as("SELECT id, name, email FROM users ORDER BY id")\n        .fetch_all(&pool).await?;\n    println!("{users:?}");\n    Ok(())\n}\n`); }
+                },
+                {
+                  cmd: "cargo run",
+                  step: "STEP 5", stepLabel: "run",
+                  desc: "実行",
+                  output: [
+                    `migrated`,
+                    `inserted id = 1`,
+                    `<span style="color:#34d399;">[User { id: 1, name: "Aiko", email: "aiko@example.com" }, User { id: 2, name: "Ren", email: "ren@example.com" }]</span>`
+                  ],
+                  mutate: (f) => { f.set("app.db", "(SQLite のデータベースファイル)"); }
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "fetch の使い分け",
+          titleHtml: "結果の受け取り方を選ぶ",
+          leadHtml: "<code>fetch_one</code>・<code>fetch_optional</code>・<code>fetch_all</code>・<code>execute</code> などで「何件返ってくる想定か」を表します。選ぶと<strong>実際の実行結果</strong>が表示されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/main.rs",
+              lang: "rust",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [
+                { id: "one", label: "fetch_one", code: `let one: User = sqlx::query_as("SELECT id, name, email FROM users WHERE id = ?")\n    .bind(2).fetch_one(&pool).await?;\nprintln!("{one:?}");` },
+                { id: "opt", label: "fetch_optional", code: `let none: Option<User> = sqlx::query_as("SELECT id, name, email FROM users WHERE id = ?")\n    .bind(99).fetch_optional(&pool).await?;\nprintln!("fetch_optional(99) = {none:?}");` },
+                { id: "notfound", label: "fetch_one で 0 件", code: `let err = sqlx::query_as::<_, User>("SELECT id, name, email FROM users WHERE id = ?")\n    .bind(99).fetch_one(&pool).await.unwrap_err();\nprintln!("fetch_one(99) err = {err}");\nprintln!("is RowNotFound = {}", matches!(err, sqlx::Error::RowNotFound));` },
+                { id: "scalar", label: "query_scalar", code: `let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")\n    .fetch_one(&pool).await?;\nprintln!("count = {count}");` },
+                { id: "row", label: "Row から取り出す", code: `use sqlx::Row;\nlet row = sqlx::query("SELECT name FROM users WHERE id = 1").fetch_one(&pool).await?;\nlet name: String = row.get("name");\nprintln!("row.get = {name}");` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（SQLx 0.9.1 + SQLite で実行）\n\n";
+                if (code.includes("unwrap_err")) return h + "fetch_one(99) err = no rows returned by a query that expected to return at least one row\nis RowNotFound = true\n\n// → Web API では RowNotFound を 404 に変換するのが定番";
+                if (code.includes("fetch_optional")) return h + "fetch_optional(99) = None\n\n// → 0 件かもしれない時は fetch_optional で Option を受け取る";
+                if (code.includes("query_scalar")) return h + "count = 2\n\n// → 1 列だけの結果は query_scalar で直接受け取れる";
+                if (code.includes("row.get")) return h + "row.get = Aiko\n\n// → 型を指定して列名（または番号）で取り出す。型が合わないと panic（try_get なら Result）";
+                if (code.includes("fetch_one")) return h + `User { id: 2, name: "Ren", email: "ren@example.com" }`;
+                return h + "（プリセットを選んでください）";
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "fetch 系メソッドの一覧",
+              tag: { text: "対応表", kind: "" },
+              headers: ["メソッド", "戻り値", "0 件の時"],
+              rows: [
+                ["<code>fetch_one</code>", "<code>T</code>", "<code>Err(sqlx::Error::RowNotFound)</code>（実測）"],
+                ["<code>fetch_optional</code>", "<code>Option&lt;T&gt;</code>", "<code>Ok(None)</code>（実測）"],
+                ["<code>fetch_all</code>", "<code>Vec&lt;T&gt;</code>", "空の Vec"],
+                ["<code>fetch</code>", "<code>Stream</code>", "すぐ終わるストリーム（大量の行を少しずつ）"],
+                ["<code>execute</code>", "<code>QueryResult</code>（影響行数・<code>last_insert_rowid</code>）", "rows_affected = 0"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "エラーと Tx",
+          titleHtml: "DB のエラーとトランザクション",
+          leadHtml: "一意制約違反などの DB エラーは <code>as_database_error()</code> で中身を調べられます。トランザクションは <code>pool.begin()</code> で始め、<strong>commit しないまま drop するとロールバック</strong>されます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "実際の実行結果",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "サンプル出力",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "dup", label: "一意制約違反", summary: "is_unique_violation で判定",
+                  left: [
+                    { t: "let dup = sqlx::query(\"INSERT INTO users (name, email) VALUES (?, ?)\")", d: "" },
+                    { t: "    .bind(\"A2\").bind(\"aiko@example.com\")", d: "" },
+                    { t: "    .execute(&pool).await.unwrap_err();", d: "" },
+                    { t: "println!(\"dup err = {dup}\");", d: "" },
+                    { t: "if let Some(db) = dup.as_database_error() {", d: "add" },
+                    { t: "    println!(\"is_unique_violation = {}\", db.is_unique_violation());", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "dup err = error returned from database: (code: 2067) UNIQUE constraint failed: users.email", d: "del" },
+                    { t: "is_unique_violation = true", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// → 409 Conflict に変換する", d: "" }
+                  ]
+                },
+                {
+                  id: "tx", label: "トランザクション", summary: "rollback で元に戻る",
+                  left: [
+                    { t: "let mut tx = pool.begin().await?;", d: "add" },
+                    { t: "sqlx::query(\"UPDATE users SET name = 'X' WHERE id = 1\")", d: "" },
+                    { t: "    .execute(&mut *tx).await?;", d: "add" },
+                    { t: "tx.rollback().await?; // commit() なら確定", d: "add" },
+                    { t: "", d: "" },
+                    { t: "let after: String = sqlx::query_scalar(\"SELECT name FROM users WHERE id = 1\")", d: "" },
+                    { t: "    .fetch_one(&pool).await?;", d: "" },
+                    { t: "println!(\"after rollback = {after}\");", d: "" }
+                  ],
+                  right: [
+                    { t: "after rollback = Aiko", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// tx の中のクエリは &mut *tx を渡す", d: "" },
+                    { t: "// ? で途中で抜けると tx が drop され自動でロールバック", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "query! の検査",
+          titleHtml: "列名の打ち間違いがビルドで見つかる",
+          leadHtml: "<code>query!</code> / <code>query_as!</code> は、ビルド時に <code>DATABASE_URL</code> の DB で SQL を準備（prepare）して検査します。存在しない列を書くと<strong>コンパイルエラー</strong>になります。<strong>以下は実際に cargo build した時のエラー</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "関数版とマクロ版",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "query（実行時に失敗）",
+              rightTitle: "query!（ビルド時に失敗）",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "typo", label: "列名の typo", summary: "emial → ビルドエラー",
+                  left: [
+                    { t: "sqlx::query(\"SELECT name, emial FROM users\")", d: "del" },
+                    { t: "    .fetch_all(&pool).await?;", d: "" },
+                    { t: "", d: "" },
+                    { t: "// ビルドは通る。実行して初めて", d: "" },
+                    { t: "// no such column: emial のエラー", d: "del" }
+                  ],
+                  right: [
+                    { t: "sqlx::query!(\"SELECT name, emial FROM users\")", d: "" },
+                    { t: "    .fetch_all(&pool).await?;", d: "" },
+                    { t: "", d: "" },
+                    { t: "error: error returned from database: (code: 1) no such column: emial", d: "add" },
+                    { t: "  --> src/main.rs:62:13", d: "add" },
+                    { t: "error: could not compile `hello-sqlx` (bin \"hello-sqlx\") due to 1 previous error", d: "add" }
+                  ]
+                },
+                {
+                  id: "typed", label: "型付きの結果", summary: "匿名の構造体 or query_as!",
+                  left: [
+                    { t: "let users: Vec<User> = sqlx::query_as(", d: "" },
+                    { t: "    \"SELECT id, name, email FROM users\")", d: "" },
+                    { t: "    .fetch_all(&pool).await?;", d: "" },
+                    { t: "// User の型と列が合わなければ実行時エラー", d: "del" }
+                  ],
+                  right: [
+                    { t: "let u = sqlx::query_as!(User,", d: "add" },
+                    { t: "    \"SELECT id, name, email FROM users WHERE id = ?\", 1i64)", d: "add" },
+                    { t: "    .fetch_one(&pool).await?;", d: "" },
+                    { t: "// 列の型と User のフィールドの型をビルド時に照合", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "sqlx-cli コマンドビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "cmd", label: "操作", options: [{ value: "create", label: "database create" }, { value: "add", label: "migrate add" }, { value: "run", label: "migrate run" }, { value: "revert", label: "migrate revert" }, { value: "prepare", label: "prepare（オフライン用に保存）" }] }
+              ],
+              flags: [
+                { id: "rev", flag: "-r", desc: "migrate add で up/down の 2 ファイルを作る", checked: false },
+                { id: "check", flag: "--check", desc: "prepare で保存済みの情報が最新か検査（CI 向け）", checked: false }
+              ],
+              build: (st) => {
+                const t = { create: ["sqlx", "database", "create"], add: ["sqlx", "migrate", "add"], run: ["sqlx", "migrate", "run"], revert: ["sqlx", "migrate", "revert"], prepare: ["cargo", "sqlx", "prepare"] }[st.cmd];
+                const cmd = [...t];
+                if (st.cmd === "add") { if (st.rev) cmd.push("-r"); cmd.push("create_posts"); }
+                if (st.cmd === "prepare" && st.check) cmd.push("--check");
+                const out = {
+                  create: "DATABASE_URL の DB を作る",
+                  add: st.rev ? "migrations/<日時>_create_posts.up.sql と .down.sql" : "migrations/<日時>_create_posts.sql",
+                  run: "未適用のマイグレーションを流し、_sqlx_migrations に記録",
+                  revert: "直前のマイグレーションを戻す（down がある場合）",
+                  prepare: st.check ? "保存済みのクエリ情報が古ければ失敗（CI で使う）" : ".sqlx/ フォルダにクエリ情報を保存 → git に入れると DB なしでビルドできる（SQLX_OFFLINE=true）"
+                }[st.cmd];
+                return { tokens: cmd, plain: cmd.join(" "), previewHtml: `<strong>結果:</strong> ${out}<br><span style="color:var(--text-muted)">接続先は環境変数 DATABASE_URL（.env も読む）</span>` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; SQLx チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "SQLx 理解度クイズ",
+              questions: [
+                { q: "Q1. SQLx は何に分類される？", options: ["フル機能の ORM", "SQL を書いて結果を型に詰める非同期ライブラリ", "DB サーバー", "マイグレーション専用ツール"], ans: 1, exp: "SQL は自分で書き、接続・バインド・型への変換・検査を SQLx が担います。" },
+                { q: "Q2. 0 件かもしれない 1 件を取るのに適したメソッドは？", options: ["fetch_one", "fetch_optional", "execute", "fetch_all"], ans: 1, exp: "fetch_optional は Ok(None)、fetch_one は Err(RowNotFound) でした（実測）。" },
+                { q: "Q3. query! マクロが SQL を検査するのはいつ？", options: ["実行時", "ビルド時（DATABASE_URL か .sqlx/ を使う）", "テスト時だけ", "検査しない"], ans: 1, exp: "列名の typo はコンパイルエラーになりました。" },
+                { q: "Q4. トランザクションを commit せずに drop すると？", options: ["自動で commit", "ロールバック", "パニック", "接続が壊れる"], ans: 1, exp: "drop 時にロールバックされるので、? で途中で抜けても安全です。" },
+                { q: "Q5. DB なしの CI で query! を含むコードをビルドするには？", options: ["不可能", "cargo sqlx prepare で .sqlx/ を保存しておく", "マクロを消す", "SQLite に変える"], ans: 1, exp: "保存したクエリ情報を SQLX_OFFLINE=true で使います。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "SQLx チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード / コマンド（クリックでコピー）",
+              rows: [
+                ["導入", "SQLite", "cargo add sqlx --features runtime-tokio,sqlite,migrate,macros"],
+                ["プール", "", "let pool = SqlitePoolOptions::new().max_connections(5).connect(\"sqlite://app.db\").await?;"],
+                ["移行", "", "sqlx::migrate!().run(&pool).await?;"],
+                ["実行", "", "sqlx::query(\"DELETE FROM users WHERE id = ?\").bind(id).execute(&pool).await?"],
+                ["構造体へ", "", "sqlx::query_as::<_, User>(\"SELECT * FROM users\").fetch_all(&pool).await?"],
+                ["1 列", "", "sqlx::query_scalar::<_, i64>(\"SELECT COUNT(*) FROM users\").fetch_one(&pool).await?"],
+                ["0 件かも", "", ".fetch_optional(&pool).await?"],
+                ["検査付き", "", "sqlx::query_as!(User, \"SELECT id, name, email FROM users WHERE id = ?\", id)"],
+                ["Tx", "", "let mut tx = pool.begin().await?; /* .execute(&mut *tx) */ tx.commit().await?;"],
+                ["一意制約", "", "err.as_database_error().map(|e| e.is_unique_violation())"],
+                ["マイグレーション作成", "", "sqlx migrate add -r create_posts"],
+                ["オフライン用", "", "cargo sqlx prepare"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
