@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tcl 入門 — すべてがコマンドと文字列の組み込み言語</title>
+  <meta name="description" content="コマンドと置換の規則・波かっことクォート・自作の制御構文・Tk と Expect・expr の落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // Tcl はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n").slice(0, 3).join("\n")));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const TCL_NOTE = "# サンプル出力（ブラウザでは Tcl は動きません。Tcl 9.0.1 の tclsh9.0 main.tcl で実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Tcl 入門 — すべてがコマンドと文字列の組み込み言語",
+        badge: "Language",
+        storageKey: "tg_lang_tcl_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#fbbf24",
+        sidebarNote: "Tcl のコード実行はサンプル出力です（Tcl 9.0.1 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 2c6 6 8 12 6 18l-6 10-6-10c-2-6 0-12 6-18z" fill="url(#gtcl)"/>
+          <path d="M16 8v18M12 14h8" stroke="#0b0d12" stroke-width="2" stroke-linecap="round" opacity=".6"/>
+          <defs><linearGradient id="gtcl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Tcl とは",
+          titleHtml: "Tcl とは — Tool Command Language",
+          leadHtml: "Tcl（ティクル）は John Ousterhout が 1988 年に作った、<strong>アプリに組み込むためのスクリプト言語</strong>です。文法はとても小さく、<strong>すべてが「コマンド 引数 引数 …」の形</strong>で、<strong>値はすべて文字列</strong>として扱えます。GUI ツールキット <strong>Tk</strong>（Python の tkinter の中身）、対話操作の自動化ツール <strong>Expect</strong>、半導体設計（EDA）ツールのスクリプトなどで今も使われています。2024 年に Tcl 9.0 が出ました。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他のスクリプト言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Tcl", "bash", "Lua", "Python"],
+              rows: [
+                ["<strong>文法</strong>", "コマンド + 引数だけ（予約語なし）", "コマンド + 引数", "Pascal 風", "インデント"],
+                ["<strong>値</strong>", "すべて文字列として扱える（内部では型を持って高速化）", "文字列", "型あり", "型あり"],
+                ["<strong>制御構文</strong>", "if / for も普通のコマンド。自作もできる", "組み込み構文", "組み込み構文", "組み込み構文"],
+                ["<strong>GUI</strong>", "Tk が標準の相棒", "-", "-", "tkinter（中身は Tcl/Tk）"],
+                ["<strong>主な用途</strong>", "組み込み・EDA ツール・Expect・テスト自動化", "シェル作業", "ゲーム・組み込み", "汎用"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Tcl が使われている場所",
+              tag: { text: "用途", kind: "" },
+              items: [
+                { id: "tk", title: "Tk", sub: "クロスプラットフォーム GUI",
+                  detailTitle: "数行でウィンドウが出る", badge: "tkinter の中身",
+                  descHtml: "Tk は Tcl とともに生まれた GUI ツールキットで、Python・Ruby・Perl からも使われています。",
+                  lang: "tcl", code: `package require Tk\nbutton .b -text "Hello" -command { puts "clicked" }\npack .b` },
+                { id: "expect", title: "Expect", sub: "対話プログラムの自動化",
+                  detailTitle: "パスワード入力などを自動で応答", badge: "spawn / expect / send",
+                  descHtml: "画面に出る文字列を待って、決めた入力を送ります。古いネットワーク機器の設定自動化などで定番です。",
+                  lang: "tcl", code: `spawn ssh admin@router\nexpect "password:"\nsend "secret\\r"\nexpect "# "` },
+                { id: "eda", title: "EDA ツール", sub: "FPGA / LSI 設計",
+                  detailTitle: "設計ツールのコマンド言語", badge: "Vivado・Quartus など",
+                  descHtml: "多くの半導体設計ツールが Tcl をスクリプト言語として採用していて、ビルド手順を Tcl で自動化します。",
+                  lang: "tcl", code: `read_verilog top.v\nsynth_design -top top -part xc7a35tcpg236-1\nwrite_bitstream top.bit` },
+                { id: "embed", title: "組み込み言語", sub: "C から数行で",
+                  detailTitle: "アプリにコマンド言語を足す", badge: "Tcl_Eval",
+                  descHtml: "C のアプリに組み込んでユーザー向けのコマンド言語にする、という本来の使い方です。SQLite のテストスイートも Tcl で書かれています。",
+                  lang: "c", code: `Tcl_Interp *interp = Tcl_CreateInterp();\nTcl_Eval(interp, "puts [expr {6 * 7}]");` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "Homebrew（Tcl/Tk 9）", cmd: "brew install tcl-tk" },
+                { id: "apt", label: "Debian / Ubuntu", cmd: "sudo apt install tcl9.0    # 古い版なら tcl（8.6）" },
+                { id: "mac", label: "macOS 付属（古い）", cmd: "tclsh    # macOS 標準は 8.5 系と古い" },
+                { id: "py", label: "Python から", cmd: "python3 -c \"import tkinter; print(tkinter.Tcl().eval('info patchlevel'))\"" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "コマンドと置換",
+          titleHtml: "すべてはコマンド — set・puts・expr・proc",
+          leadHtml: "1 行が 1 つのコマンドで、最初の単語がコマンド名、残りが引数です。<code>$name</code> は変数の値に、<code>[...]</code> は中のコマンドの結果に<strong>置き換えられてから</strong>実行されます（置換）。計算は <code>expr</code> コマンドに任せます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.tcl",
+              lang: "tcl",
+              runLabel: "▶ tclsh9.0 main.tcl（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(TCL_NOTE),
+              presets: [
+                {
+                  id: "basic", label: "基本",
+                  code: `# すべては「コマンド 引数 引数 ...」。値はすべて文字列
+set name "Tcl"
+puts "Hello, $name!"
+set n 10
+puts [expr {$n * 2 + 1}]
+puts "length: [string length $name]"
+
+# リスト（空白区切りの文字列）
+set langs {Tcl Python Ruby}
+puts [llength $langs]
+puts [lindex $langs 0]
+lappend langs Perl
+puts [lsort $langs]
+foreach l $langs { puts -nonewline "$l " }
+puts ""
+
+# 辞書
+set user [dict create name Ann age 30]
+puts [dict get $user name]
+dict set user age 31
+puts $user
+
+# 手続き
+proc fact {n} {
+    if {$n <= 1} { return 1 }
+    return [expr {$n * [fact [expr {$n - 1}]]}]
+}
+puts [fact 20]
+puts [fact 30]`,
+                  out: `Hello, Tcl!\n21\nlength: 3\n3\nTcl\nPerl Python Ruby Tcl\nTcl Python Ruby Perl \nAnn\nname Ann age 31\n2432902008176640000\n265252859812191058636308480000000\n\n# 辞書もリストも「文字列として表示できる値」。整数は任意精度`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "置換とクォートの規則（これが Tcl のほぼ全部）",
+              tag: { text: "重要", kind: "" },
+              headers: ["書き方", "意味", "例"],
+              rows: [
+                ["<code>$name</code>", "変数の値に置き換える", "<code>puts $name</code> → <code>Tcl</code>"],
+                ["<code>[cmd ...]</code>", "コマンドを実行して結果に置き換える", "<code>puts [expr {1 + 2}]</code> → <code>3</code>"],
+                ["<code>\"...\"</code>", "空白を含めて 1 語にする。中の $ と [] は置換される", "<code>\"x is $x\"</code>"],
+                ["<code>{...}</code>", "1 語にする。中は一切置換しない（後で評価するコードを渡すのに使う）", "<code>{x is $x}</code> → そのまま"],
+                ["<code>\\</code>", "次の 1 文字の特別な意味を消す", "<code>\\$</code>"],
+                ["<code>{*}</code>", "リストを展開して複数の引数にする", "<code>cmd {*}$args</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "制御構文もコマンド",
+          titleHtml: "制御構文もコマンド — 波かっこと uplevel",
+          leadHtml: "<code>if</code> や <code>for</code> も、<strong>波かっこで囲んだコード片（ただの文字列）を引数に受け取るコマンド</strong>です。だから <code>proc</code> と <code>uplevel</code>（呼び出し元の文脈でコードを実行する）を使えば、<strong>自分で新しい制御構文を作れます</strong>。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.tcl",
+              lang: "tcl",
+              runLabel: "▶ tclsh9.0 main.tcl（サンプル出力）",
+              run: sampleRun(TCL_NOTE),
+              presets: [
+                {
+                  id: "quote", label: "クォートと自作の制御構文",
+                  code: `set x 5
+puts "ダブルクォート: x is $x and [expr {$x + 1}]"
+puts {波かっこ: x is $x and [expr {$x + 1}]}
+set cmd "puts"
+$cmd "コマンド名も変数から取れる"
+
+# コマンドを作る: 制御構文も普通のコマンド
+proc repeat {count body} {
+    for {set i 0} {$i < $count} {incr i} { uplevel 1 $body }
+}
+set total 0
+repeat 3 { incr total 10 }
+puts "total = $total"
+
+# 文字列として評価される
+set code {expr {2 ** 10}}
+puts [eval $code]
+puts [info commands repeat]`,
+                  out: `ダブルクォート: x is 5 and 6\n波かっこ: x is $x and [expr {$x + 1}]\nコマンド名も変数から取れる\ntotal = 30\n1024\nrepeat\n\n# repeat 3 { ... } の { ... } は文字列として渡り、uplevel で呼び出し元の変数 total に対して実行された`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Python の tkinter の中身は Tcl/Tk",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Python から Tcl を呼ぶ",
+              rightTitle: "実行結果（python3.13 に同梱の Tcl/Tk）",
+              lang: "py",
+              tabs: [
+                {
+                  id: "tkinter", label: "tkinter.Tcl()", summary: "Python の中に Tcl インタプリタがいる",
+                  left: [
+                    { t: "import tkinter", d: "" },
+                    { t: "t = tkinter.Tcl()", d: "add" },
+                    { t: "print(t.eval('info patchlevel'))", d: "add" },
+                    { t: "print(t.eval('expr {6 * 7}'))", d: "add" },
+                    { t: "print(t.eval('lsort {banana apple cherry}'))", d: "add" }
+                  ],
+                  right: [
+                    { t: "8.6.16", d: "" },
+                    { t: "42", d: "" },
+                    { t: "apple banana cherry", d: "" },
+                    { t: "# tkinter のウィジェット操作は、内部でこの Tcl に Tk のコマンドを送っている", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Tcl の落とし穴",
+          leadHtml: "規則が少ないぶん、置換のタイミングを取り違えると思わぬ動きをします。特に <code>expr</code> の引数は<strong>必ず波かっこで囲む</strong>のが鉄則です（2 つ目の例を参照）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.tcl",
+              lang: "tcl",
+              runLabel: "▶ tclsh9.0 main.tcl（サンプル出力）",
+              run: sampleRun(TCL_NOTE),
+              presets: [
+                {
+                  id: "pit", label: "4 つの落とし穴",
+                  code: `# ① コメントは「コマンドの位置」にしか書けない
+set a 1 ;# 同じ行に書くときはセミコロンが必要
+puts $a
+
+# ② expr は波かっこで囲む（二重評価を防ぐ）
+set y {[puts INJECTED]}
+puts [expr {"$y" eq "x"}]
+catch {puts [expr "\\"$y\\" eq \\"x\\""]} err
+puts "囲まない場合: $err"
+
+# ③ 数値も文字列
+set s "007"
+puts [expr {$s + 1}]
+puts [string equal $s 7]
+puts [expr {$s == 7}]
+
+# ④ 波かっこの中は置換されない
+set v 1
+set l {$v 2 3}
+puts $l
+set l [list $v 2 3]
+puts $l`,
+                  out: `1\n0\nINJECTED\n0\n囲まない場合: \n8\n0\n1\n$v 2 3\n1 2 3\n\n# ② 囲まないと、変数 y の中身 [puts INJECTED] が expr の中でもう一度評価され、勝手にコマンドが実行された（インジェクション）\n# ③ 文字列としては "007" と "7" は違うが、数値としては等しい。比較の目的で使い分ける\n# ④ 値を埋め込んだリストを作るときは {} ではなく list コマンド`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "覚えておくこと",
+              cards: [
+                { title: "書き方", items: [
+                  "<code>expr</code>・<code>if</code>・<code>while</code> の条件は必ず <code>{ }</code> で囲む",
+                  "リストは <code>list</code> / <code>lappend</code> で作る（文字列連結で作らない）",
+                  "同じ行のコメントは <code>;#</code>",
+                  "Tcl 9 では <code>0o17</code> が 8 進数（先頭 0 だけでは 8 進数にならない）"
+                ] },
+                { title: "環境", items: [
+                  "macOS 付属の tclsh は古い。新しい版は Homebrew や公式から",
+                  "パッケージは <code>package require 名前</code>（Tcllib に多数の部品）",
+                  "Tk の GUI は <code>wish</code> で起動して試せる",
+                  "文字コードは Tcl 9 で厳しくなった。端末のロケールを UTF-8 に"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Tcl チートシート",
+          leadHtml: "ここまでの確認と、よく使うコマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Tcl 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>set x 5; puts {x is $x}</code> の出力は？", options: ["x is 5", "x is $x", "エラー", "5"], ans: 1,
+                  exp: "波かっこの中は置換されないので、そのまま表示されます。" },
+                { q: "Q2. 足し算 1 + 2 の結果を表示する書き方は？", options: ["puts 1 + 2", "puts [expr {1 + 2}]", "puts (1 + 2)", "puts $1+2"], ans: 1,
+                  exp: "計算は expr コマンドで行い、[ ] でその結果を引数に置き換えます。" },
+                { q: "Q3. Tcl の if はどういう物？", options: ["予約語", "コード片を引数に受け取る普通のコマンド", "マクロ", "プリプロセッサ"], ans: 1,
+                  exp: "制御構文もコマンドなので、proc と uplevel で自作できます。" },
+                { q: "Q4. expr の引数を波かっこで囲む理由は？", options: ["見た目のため", "変数の中身が二重に評価されるのを防ぐため（安全と速度）", "必須の構文だから", "文字列にするため"], ans: 1,
+                  exp: "囲まないと、置換後の文字列を expr がもう一度評価するため、意図しないコマンドが実行される危険があります。" },
+                { q: "Q5. Python の tkinter の中で動いているのは？", options: ["JavaScript", "Tcl/Tk", "Java Swing", "Qt"], ans: 1,
+                  exp: "tkinter は Tcl インタプリタを内蔵し、Tk のコマンドを送って画面を作っています。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Tcl チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["変数", "代入", "set name \"Tcl\""],
+                ["表示", "puts", "puts \"Hello, $name\""],
+                ["計算", "expr", "set y [expr {$x * 2 + 1}]"],
+                ["条件", "if", "if {$x > 0} { puts pos } elseif {$x == 0} { puts zero } else { puts neg }"],
+                ["繰り返し", "foreach", "foreach item $list { puts $item }"],
+                ["数え上げ", "for", "for {set i 0} {$i < 3} {incr i} { puts $i }"],
+                ["手続き", "proc", "proc add {a b} { return [expr {$a + $b}] }"],
+                ["リスト", "list / lappend / lindex", "set l [list a b c]; lappend l d; lindex $l 0"],
+                ["辞書", "dict", "dict get [dict create k v] k"],
+                ["文字列", "string", "string toupper $s"],
+                ["エラー処理", "try", "try { error oops } on error {msg} { puts $msg }"],
+                ["実行", "tclsh", "tclsh9.0 main.tcl"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
