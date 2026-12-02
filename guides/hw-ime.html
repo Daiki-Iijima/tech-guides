@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>日本語入力（IME）の仕組み（ローマ字変換・ラティス・ビタビ・学習）</title>
+  <meta name="description" content="ローマ字かな変換・かな漢字変換のラティスとビタビアルゴリズム・コストと確率・学習と予測変換・Web での変換中の Enter 対策を、動くエンジンで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "日本語入力（IME）の仕組み 実践ガイド",
+    badge: "Computer · Input Method",
+    storageKey: "tg_hw_ime_v1",
+    defaultTheme: "dark",
+    accent: "#e11d48",
+    accentWarm: "#6366f1",
+    sidebarNote: "ローマ字かな変換・ラティスと最短経路・学習・ブラウザの変換イベントは、ページ内で実際に動きます。辞書とコストは説明用の小さなものです。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gim)"/>
+      <text x="16" y="21.5" text-anchor="middle" font-size="14" font-weight="700" fill="#0b0d12" font-family="sans-serif">あ</text>
+      <defs><linearGradient id="gim" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#e11d48"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ローマ字からかなへ",
+      titleHtml: "ローマ字からかなへ — キーの並びを読み取る",
+      leadHtml: "日本語入力（<strong>IME</strong>: Input Method Editor）の最初の仕事は、キーボードで打ったローマ字をかなに変えることです。単純な置き換え表に見えますが、「kka → っか」のように子音が重なったら促音、「n」の後に子音が来たら「ん」、「nn」も「ん」、といった <strong>文脈で決まる規則</strong>があります。IME はキーを 1 つ受け取るたびに、まだ確定できない部分（「k」だけなど）を保留しながら、変換表と照らし合わせていきます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ローマ字かな変換",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "romaji.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "romaji",
+              label: "促音と「ん」",
+              code: `// 変換表（一部）。長い綴りから先に試す
+const table = {
+  a: "あ", i: "い", u: "う", e: "え", o: "お",
+  ka: "か", ki: "き", ku: "く", ke: "け", ko: "こ", sa: "さ", shi: "し", si: "し", su: "す", se: "せ", so: "そ",
+  ta: "た", chi: "ち", ti: "ち", tsu: "つ", tu: "つ", te: "て", to: "と", na: "な", ni: "に", nu: "ぬ", ne: "ね", no: "の",
+  ha: "は", hi: "ひ", fu: "ふ", hu: "ふ", he: "へ", ho: "ほ", ma: "ま", mi: "み", mu: "む", me: "め", mo: "も",
+  ya: "や", yu: "ゆ", yo: "よ", ra: "ら", ri: "り", ru: "る", re: "れ", ro: "ろ", wa: "わ", wo: "を",
+  ga: "が", gi: "ぎ", gu: "ぐ", ge: "げ", go: "ご", ji: "じ", zi: "じ", da: "だ", de: "で", do: "ど", ba: "ば", bi: "び", bu: "ぶ", be: "べ", pa: "ぱ", po: "ぽ",
+  kya: "きゃ", kyo: "きょ", sha: "しゃ", shu: "しゅ", sho: "しょ", cha: "ちゃ", cho: "ちょ", ja: "じゃ", jo: "じょ", nn: "ん", "-": "ー",
+};
+const keys = Object.keys(table).sort((a, b) => b.length - a.length);
+function toKana(input) {
+  let out = "", i = 0;
+  while (i < input.length) {
+    const c = input[i], next = input[i + 1];
+    if (c === next && !"aiueon".includes(c)) { out += "っ"; i++; continue; }          // kk → っ
+    if (c === "n" && next && !"aiueoyn".includes(next)) { out += "ん"; i++; continue; }  // n + 子音 → ん
+    const hit = keys.find((k) => input.startsWith(k, i));
+    if (hit) { out += table[hit]; i += hit.length; continue; }
+    if (c === "n" && !next) { out += "n"; i++; continue; }                           // 末尾の n は保留（まだ確定できない）
+    out += c; i++;
+  }
+  return out;
+}
+for (const s of ["nihongo", "kitte", "kanji", "konnnichiha", "shinbun", "kyou", "ra-men", "hon"]) {
+  console.log(\`\${s.padEnd(12)} → \${toKana(s)}\`);
+}
+console.log("\\n「hon」の末尾の n は、次に a が来れば「ほな」、子音が来れば「ほん」になるので、まだ決められない");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ラティスと最短経路",
+      titleHtml: "かな漢字変換 — 候補の網から一番自然な道を選ぶ",
+      leadHtml: "「きしゃのきしゃがきしゃできしゃした」を「貴社の記者が汽車で帰社した」に変えるには、まず読みを辞書の単語で区切る <strong>あらゆる可能性</strong>を並べます。これを <strong>ラティス</strong>（網）と呼びます。各単語には「出やすさ」の <strong>単語コスト</strong>、隣り合う単語の組には「つながりやすさ」の <strong>接続コスト</strong>を付け、合計コストが最小になる道を <strong>ビタビ（Viterbi）アルゴリズム</strong>で探します。オープンソースの Mozc（Google 日本語入力のもと）もこの考え方です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "小さな変換エンジン",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "viterbi.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "kisha",
+              label: "きしゃのきしゃが…",
+              code: `// 辞書: 読み → [表記, 品詞, 単語コスト]（小さいほど出やすい。値は説明用）
+const dict = {
+  "きしゃ": [["記者", "名詞", 30], ["汽車", "名詞", 35], ["貴社", "名詞", 40], ["帰社", "サ変名詞", 45]],
+  "の": [["の", "助詞の", 5]], "が": [["が", "助詞が", 5]], "で": [["で", "助詞で", 5]],
+  "した": [["した", "動詞した", 10]], "き": [["木", "名詞", 40]], "しゃ": [["社", "名詞", 45]],
+};
+// 接続コスト: [前の品詞][後の品詞]（小さいほど自然につながる）
+const conn = (a, b) => ({
+  "BOS>名詞": 0, "名詞>助詞の": 0, "名詞>助詞が": 0, "名詞>助詞で": 0, "助詞の>名詞": 0, "助詞が>名詞": 0,
+  "助詞で>サ変名詞": 0, "サ変名詞>動詞した": 0, "動詞した>EOS": 0,
+}[a + ">" + b] ?? 20);
+// 文脈で選び分けるための単語どうしの相性（本物の IME は大量の文章から学習した統計を使う）
+const bonus = (prev, cur) => ({ "貴社>の": -15, "の>記者": -10, "で>帰社": -10, "が>汽車": -10, "汽車>で": -5 }[prev + ">" + cur] ?? 0);
+
+function convert(yomi) {
+  // best[i] = 位置 i までの最小コストの道（最後の単語ごとに保持）
+  const best = Array.from({ length: yomi.length + 1 }, () => new Map());
+  best[0].set("BOS", { cost: 0, path: [], pos: "BOS" });
+  for (let i = 0; i < yomi.length; i++) for (const [, node] of best[i]) {
+    for (let j = i + 1; j <= yomi.length; j++) for (const [surface, pos, wc] of dict[yomi.slice(i, j)] ?? []) {
+      const prev = node.path.at(-1) ?? "BOS";
+      const cost = node.cost + conn(node.pos, pos) + wc + bonus(prev, surface);
+      const key = surface;
+      if (!best[j].has(key) || best[j].get(key).cost > cost) best[j].set(key, { cost, path: [...node.path, surface], pos });
+    }
+  }
+  const ends = [...best[yomi.length].values()].map((n) => ({ ...n, cost: n.cost + conn(n.pos, "EOS") }));
+  return ends.sort((a, b) => a.cost - b.cost).slice(0, 3);
+}
+for (const r of convert("きしゃのきしゃがきしゃできしゃした")) console.log(\`コスト \${String(r.cost).padStart(3)}: \${r.path.join("")}\`);
+console.log("\\n「きしゃ」は 4 通り × 4 か所 = 256 通り以上の組み合わせがあるが、ビタビは位置ごとに最良の道だけを残すので速い");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "コストの正体",
+      titleHtml: "コストの正体 — 確率の対数",
+      leadHtml: "単語コストや接続コストは、実際には大量の文章から数えた <strong>確率</strong>から作られています。確率 P をそのまま掛け合わせると、とても小さな数になって扱いにくいので、<strong>コスト = −log P</strong> として足し算に変えます。よく出る単語ほど確率が高く、コストは小さくなります。「隣にどの単語が来やすいか」を数える <strong>n-gram</strong> モデルや、最近では <strong>ニューラルネットワーク</strong>の言語モデルを組み合わせて、より自然な候補を選ぶ IME も増えています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "数えた回数からコストを作る",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "bigram.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "bigram",
+              label: "bigram（2 単語の並び）",
+              code: `// 小さな「文章の集まり」（実際の IME は何十億語ものデータを使う）
+const corpus = [
+  "記者 が 取材 する", "記者 が 質問 する", "汽車 が 走る", "汽車 で 旅行 する",
+  "貴社 の 製品", "貴社 の 記者", "社員 が 帰社 する", "記者 が 帰社 する",
+];
+const uni = {}, bi = {};
+for (const line of corpus) {
+  const w = ["<s>", ...line.split(" ")];
+  w.forEach((x, i) => { uni[x] = (uni[x] ?? 0) + 1; if (i) bi[w[i - 1] + " " + x] = (bi[w[i - 1] + " " + x] ?? 0) + 1; });
+}
+// P(後 | 前) = 前→後 の回数 / 前 の回数。0 回の組には小さな確率を割り当てる（スムージング）
+const p = (prev, cur) => ((bi[prev + " " + cur] ?? 0) + 0.1) / ((uni[prev] ?? 0) + 0.1 * Object.keys(uni).length);
+const cost = (prev, cur) => -Math.log(p(prev, cur));
+
+const show = (prev, cands) => {
+  console.log(\`「\${prev === "<s>" ? "文頭" : prev}」の次の候補:\`);
+  for (const c of cands) console.log(\`   \${c}  P=\${p(prev, c).toFixed(3)}  コスト=\${cost(prev, c).toFixed(2)}\`);
+};
+show("<s>", ["記者", "汽車", "貴社", "帰社"]);
+show("が", ["帰社", "走る", "取材", "製品"]);
+show("貴社", ["の", "が"]);
+console.log("\\n確率の掛け算 P1×P2×P3 は、コストの足し算 (−log P1) + (−log P2) + (−log P3) と同じ順位になる");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "学習と予測変換",
+      titleHtml: "学習と予測変換 — 使うほど自分好みに",
+      leadHtml: "同じ「こうしょう」でも、人によって「交渉」「考証」「公正証書」のどれを打つかは違います。IME は <strong>選ばれた候補のコストを下げる</strong>ことで、使う人に合わせていきます（学習）。また、入力の途中で「よろ」→「よろしくお願いします」のように続きを出すのが <strong>予測変換</strong>で、入力履歴と辞書の前方一致から候補を並べます。学習の結果は個人の入力の癖そのものなので、プライバシーの扱いにも注意が要ります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "候補の学習と予測",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "learning.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "learn",
+              label: "選んだ候補が上に来る",
+              code: `const candidates = { "こうしょう": [["交渉", 30], ["高尚", 34], ["考証", 38], ["口承", 40]] };
+const userBoost = {};                              // 利用者ごとの補正（学習結果）
+const rank = (yomi) => candidates[yomi].map(([w, c]) => [w, c + (userBoost[w] ?? 0)]).sort((a, b) => a[1] - b[1]).map(([w]) => w);
+
+console.log("最初の並び:", rank("こうしょう").join(" / "));
+for (let i = 0; i < 2; i++) userBoost["考証"] = (userBoost["考証"] ?? 0) - 6;   // 「考証」を 2 回選んだ
+console.log("考証を 2 回選んだ後:", rank("こうしょう").join(" / "));
+
+// 予測変換: 入力履歴（よく使う順）から前方一致で候補を出す
+const history = [["よろしくお願いします", 12], ["よろしく", 5], ["予定", 4], ["よろこんで", 2]];
+const yomiOf = { "よろしくお願いします": "よろしくおねがいします", "よろしく": "よろしく", "予定": "よてい", "よろこんで": "よろこんで" };
+for (const typed of ["よ", "よろ", "よろこ"]) {
+  const hits = history.filter(([w]) => yomiOf[w].startsWith(typed)).map(([w]) => w);
+  console.log(\`「\${typed}」→ \${hits.join(" / ")}\`);
+}`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Web と IME",
+      titleHtml: "Web 開発者のための IME — 変換中の Enter に注意",
+      leadHtml: "ブラウザでは、IME で変換中の文字列は <strong>未確定（composition）</strong>の状態にあり、<code>compositionstart</code>・<code>compositionupdate</code>・<code>compositionend</code> イベントが発生します。チャットアプリでよくある不具合が「<strong>変換を確定する Enter で、メッセージが送信されてしまう</strong>」です。keydown の <code>event.isComposing</code> を確認すれば防げますが、Safari では確定の Enter の keydown が compositionend の後に届くことがあるため、<code>keyCode === 229</code> の確認も併用するのが定番です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "変換イベントの順番を再現する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "composition.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "events",
+              label: "「かんじ」→「漢字」→ Enter",
+              code: `// IME で「kanji」と打って変換し、Enter で確定したときのイベント列（Chrome の典型的な順番を単純化）
+const events = [
+  { type: "compositionstart" },
+  { type: "keydown", key: "Process", keyCode: 229, isComposing: true },
+  { type: "compositionupdate", data: "か" },
+  { type: "compositionupdate", data: "かんじ" },
+  { type: "keydown", key: "Process", keyCode: 229, isComposing: true },   // スペースで変換
+  { type: "compositionupdate", data: "漢字" },
+  { type: "keydown", key: "Enter", keyCode: 229, isComposing: true },     // 確定の Enter
+  { type: "compositionend", data: "漢字" },
+  { type: "keydown", key: "Enter", keyCode: 13, isComposing: false },     // 本当に送信したい Enter
+];
+const naive = (e) => e.type === "keydown" && e.key === "Enter";
+const correct = (e) => e.type === "keydown" && e.key === "Enter" && !e.isComposing && e.keyCode !== 229;
+for (const e of events) {
+  const mark = [naive(e) ? "素朴な実装→送信" : "", correct(e) ? "正しい実装→送信" : ""].filter(Boolean).join(" / ");
+  console.log(\`\${e.type.padEnd(18)} \${(e.data ?? e.key ?? "").padEnd(8)} \${mark}\`);
+}
+console.log("\\n素朴な実装は確定の Enter でも送信してしまう（未確定の文章が飛んでいく）");`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "Enter で送信するフォーム",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "変換中でも送信してしまう",
+          rightTitle: "変換中は無視する",
+          lang: "js",
+          tabs: [
+            {
+              id: "enter", label: "keydown", summary: "isComposing と 229 を確認",
+              left: [
+                { t: "input.addEventListener(\"keydown\", (e) => {", d: "" },
+                { t: "  if (e.key === \"Enter\") send(input.value);", d: "del" },
+                { t: "});", d: "" }
+              ],
+              right: [
+                { t: "input.addEventListener(\"keydown\", (e) => {", d: "" },
+                { t: "  if (e.isComposing || e.keyCode === 229) return;   // IME の変換中・確定の Enter", d: "add" },
+                { t: "  if (e.key === \"Enter\" && !e.shiftKey) send(input.value);", d: "add" },
+                { t: "});", d: "" }
+              ]
+            },
+            {
+              id: "input", label: "入力の監視", summary: "変換中の中途半端な値で処理しない",
+              left: [
+                { t: "input.addEventListener(\"input\", () => search(input.value));  // 「k」「か」「かn」… で毎回検索", d: "del" }
+              ],
+              right: [
+                { t: "let composing = false;", d: "add" },
+                { t: "input.addEventListener(\"compositionstart\", () => (composing = true));", d: "add" },
+                { t: "input.addEventListener(\"compositionend\", () => { composing = false; search(input.value); });", d: "add" },
+                { t: "input.addEventListener(\"input\", () => { if (!composing) search(input.value); });", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "ローマ字変換・ラティスとビタビ・コストと確率・学習・Web の IME 対応の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "日本語入力 理解度クイズ",
+          questions: [
+            { q: "Q1. 「hon」と打った時点で末尾の n をすぐ「ん」にできない理由は？", options: ["辞書に無いから", "次に母音が来れば「な行」、子音が来れば「ん」になり、まだ決まらないから", "n は無視されるから", "IME が遅いから"], ans: 1, exp: "次のキーを見るまで保留します。「nn」と打てばその場で「ん」に確定します。" },
+            { q: "Q2. かな漢字変換で、単語の区切り方と候補の組み合わせの網を何と呼ぶ？", options: ["ラティス", "スタック", "ハッシュ", "キュー"], ans: 0, exp: "ラティス上でコスト最小の道をビタビアルゴリズムで探します。" },
+            { q: "Q3. コストを −log P で表す理由は？", options: ["見た目が良い", "確率の掛け算を足し算に変えられ、小さすぎる数を扱わずに済むから", "暗号化のため", "理由は無い"], ans: 1, exp: "掛け算の最大化と、−log の和の最小化は同じ答えになります。" },
+            { q: "Q4. ビタビアルゴリズムが全組み合わせを調べるより速い理由は？", options: ["並列に計算するから", "各位置で、そこまでの最良の道だけを残して先へ進むから", "辞書が小さいから", "乱数で選ぶから"], ans: 1, exp: "動的計画法で、組み合わせの爆発を避けます。" },
+            { q: "Q5. チャットで変換確定の Enter で送信されてしまう不具合の対策は？", options: ["Enter を禁止する", "keydown で e.isComposing（と keyCode 229）を確認して無視する", "input イベントを使わない", "IME を無効にする"], ans: 1, exp: "Safari では確定の Enter が compositionend の後に届くことがあるので、229 の確認も併用します。" },
+            { q: "Q6. IME の学習機能で注意すべきことは？", options: ["何も無い", "入力の癖や履歴は個人情報になりうる（クラウド同期・共有 PC など）", "学習すると遅くなる", "学習は辞書を消す"], ans: 1, exp: "パスワード欄では IME が無効になるのもこのためです。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コード チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コード（クリックでコピー）",
+          rows: [
+            ["日本語入力ソフトの総称", "Input Method Editor", "IME"],
+            ["区切り方と候補の網", "", "ラティス"],
+            ["コスト最小の道を探す", "動的計画法", "ビタビアルゴリズム"],
+            ["隣り合う n 個の単語の統計", "", "n-gram"],
+            ["変換中か", "KeyboardEvent", "e.isComposing"],
+            ["変換中の keydown の値", "非推奨だが今も必要", "e.keyCode === 229"],
+            ["変換の開始・途中・確定", "", "compositionstart / compositionupdate / compositionend"],
+            ["Google 日本語入力のオープンソース版", "", "Mozc"],
+            ["Linux の入力メソッドの枠組み", "", "fcitx5 / IBus"],
+            ["スマホで IME を出さない", "パスワードなど", "<input type=\"password\">"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
