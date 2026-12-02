@@ -15,7 +15,15 @@
 - head に必ず:
   - `<title>` … 一覧に出る名前
   - `<meta name="description" content="…">` … 一覧に出る 1 行
-  - `<meta name="guide-category" content="web-framework|language|computer|linux">`
+  - `<meta name="guide-category" content="web-framework|language|computer|linux|tool">`（一覧のカテゴリ: Web フレームワーク / プログラミング言語 / コンピュータの仕組み / Linux / ツール）
+- 上の 3 つが欠けたガイドは、CI が警告を出して一覧から外す（デプロイは止まらない）。
 - `meta.storageKey` はページごとに一意（例 `tg_nextjs_v1`）。
 - 外部 CDN・外部ライブラリは使わない。1 ファイルで完結。
 - `../assets/` 以外の共有ファイルは触らない（一覧ページは CI が `guides/*.html` から自動で作る）。
+
+## 一覧ページと公開
+
+- `main` に push すると GitHub Actions（`.github/workflows/pages.yml`）が `node scripts/build-index.mjs _site` で一覧ページ `index.html` を作り、GitHub Pages（https://daiki-iijima.github.io/tech-guides/ ）へ出す。
+- 手元で一覧を見るなら `node scripts/build-index.mjs`（リポジトリ直下に `index.html` を書く。git には入れない）。
+- 各ガイドの上部の「← 一覧へ」は `assets/guide-engine.js` が差し込む。
+- `lang`（コードハイライト）: ts / js / json / bash / sql / py / rust / toml / yaml / php / rb / c / cpp / go / java / kt / cs / swift / ex / dart / html / css / zig / lua / hs / scala / dockerfile / ini

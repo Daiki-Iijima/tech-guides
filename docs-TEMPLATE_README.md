@@ -38,8 +38,9 @@
 ## 対応シンタックスハイライト言語（`lang`）
 
 - `ts` / `js` / `json` / `bash` / `sql` / `py` / `rust` / `toml` / `yaml`
+- `php` / `rb` / `c` / `cpp` / `go` / `java` / `kt` / `cs` / `swift` / `ex` / `dart` / `html` / `css` / `zig` / `lua` / `hs` / `scala` / `dockerfile` / `ini`（キーワード・文字列・コメント・数値程度の簡易ハイライト）
 
 ## Nerd Font 風自動アイコン（`vsc-workbench` / タブ）
 
 拡張子に応じて自動的にベクターアイコンが割り当てられます：
-`.ts` / `.tsx` / `.js` / `.jsx` / `.py` / `.rs` / `.json` / `.lock` / `.toml` / `.yaml` / `.yml` / `.gitignore` / フォルダ開閉
+`.ts` / `.tsx` / `.js` / `.jsx` / `.py` / `.rs` / `.json` / `.lock` / `.toml` / `.yaml` / `.yml` / `.gitignore` / `.php` / `.rb` / `.c` / `.h` / `.cpp` / `.go` / `.java` / `.kt` / `.cs` / `.swift` / `.ex` / `.exs` / `.dart` / `.html` / `.css` / `.zig` / `.lua` / `.hs` / `.scala` / `Dockerfile` / フォルダ開閉（ファイル名からハイライト言語も自動で決まる）

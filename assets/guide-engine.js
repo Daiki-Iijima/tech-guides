@@ -14,6 +14,7 @@
   document.getElementById("brandBadge").textContent = meta.badge || "";
   document.getElementById("brandLogo").innerHTML = meta.logoSvg || "";
   document.getElementById("sidebarFooter").textContent = meta.sidebarNote || "";
+  document.querySelector(".topbar")?.insertAdjacentHTML("afterbegin", `<a class="back-link" href="../index.html">← 一覧へ</a>`);
 
   // Utilities
   function esc(s) {
@@ -39,8 +40,58 @@
   const PY_KW = new Set(["import","from","as","def","class","return","async","await","if","elif","else","for","in","while","with","try","except","raise","pass","lambda","yield"]);
   const RS_KW = new Set(["fn","let","mut","pub","use","mod","struct","enum","impl","trait","for","in","if","else","match","return","async","await","where","const","type"]);
 
+  // Generic tokenizer for the remaining languages: groups = (comment)(string)(extra)(prop)(number)(identifier)
+  const C_COM = String.raw`\/\/[^\n]*|\/\*[\s\S]*?\*\/`;
+  const DQ = String.raw`"(?:\\.|[^"\\\n])*"`, SQ = String.raw`'(?:\\.|[^'\\\n])*'`, TQ = String.raw`"""[\s\S]*?"""`;
+  const NUM = String.raw`\b0[xXbB][\da-fA-F_]+\b|\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[a-zA-Z]*\b`;
+  const ID = String.raw`[A-Za-z_]\w*`;
+  const GENERIC = {};
+  function defLang(names, d) {
+    const re = new RegExp(`(${d.com || "(?!)"})|(${d.str || `${DQ}|${SQ}`})|(${d.x || "(?!)"})|(${d.p || "(?!)"})|(${d.num || NUM})|(${d.id || ID})`, d.flags || "gm");
+    const def = { re, kw: new Set(d.kw.split(" ")), lit: new Set((d.lit || "").split(" ")), xCls: d.xCls || "tok-kw", types: d.types !== false };
+    for (const n of names.split(" ")) GENERIC[n] = def;
+  }
+  const C_KW = "auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while bool";
+  defLang("c", { com: C_COM, x: String.raw`#\s*[a-z]+`, kw: C_KW, lit: "NULL true false" });
+  defLang("cpp", { com: C_COM, x: String.raw`#\s*[a-z]+`, kw: C_KW + " class namespace template typename public private protected virtual override final new delete this using operator try catch throw noexcept constexpr consteval constinit decltype mutable explicit friend co_await co_return co_yield concept requires static_cast dynamic_cast reinterpret_cast const_cast std", lit: "nullptr true false NULL" });
+  defLang("go", { com: C_COM, str: "`[^`]*`|" + DQ + "|" + SQ, kw: "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var", lit: "true false nil iota" });
+  defLang("java", { com: C_COM, str: TQ + "|" + DQ + "|" + SQ, x: "@" + ID, kw: "abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for if implements import instanceof int interface long native new package private protected public record return short static super switch synchronized this throw throws try var void volatile while yield sealed permits", lit: "true false null" });
+  defLang("kt", { com: C_COM, str: TQ + "|" + DQ + "|" + SQ, x: "@" + ID, kw: "as break class continue do else for fun if in interface is object package return super this throw try typealias val var when while by constructor data enum import init inner internal lateinit open override private protected public sealed suspend companion abstract", lit: "true false null" });
+  defLang("cs", { com: C_COM, str: String.raw`@"(?:""|[^"])*"|` + TQ + "|" + DQ + "|" + SQ, x: String.raw`#\s*[a-z]+`, kw: "abstract as async await base bool break byte case catch char class const continue decimal default delegate do double else enum event explicit extern finally fixed float for foreach get set init if implicit in int interface internal is lock long namespace new object operator out override params private protected public readonly record ref return sealed short static string struct switch this throw try typeof uint ulong using var virtual void volatile while yield", lit: "true false null" });
+  defLang("swift", { com: C_COM, str: TQ + "|" + DQ, x: String.raw`@[A-Za-z_]\w*|#[A-Za-z]\w*`, kw: "actor associatedtype async await break case catch class continue default defer do else enum extension fallthrough for func guard if import in init inout internal is let mutating nonisolated open operator override private protected public repeat rethrows return self Self some any static struct subscript super switch throw throws try typealias var where while", lit: "true false nil" });
+  defLang("dart", { com: C_COM, str: TQ + "|'''[\\s\\S]*?'''|" + DQ + "|" + SQ, x: "@" + ID, kw: "abstract as assert async await base break case catch class const continue covariant default deferred do dynamic else enum export extends extension external factory final finally for get if implements import in interface is late library mixin new on operator part required rethrow return sealed set show static super switch sync this throw try typedef var void when while with yield", lit: "true false null" });
+  defLang("scala", { com: C_COM, str: TQ + "|" + DQ + "|" + SQ, x: "@" + ID, kw: "abstract case catch class def do else enum export extends final finally for given if implicit import lazy match new object override package private protected return sealed super then this throw trait try type using val var while with yield", lit: "true false null" });
+  defLang("zig", { com: String.raw`\/\/[^\n]*`, str: String.raw`\\\\[^\n]*|` + DQ + "|" + SQ, x: "@" + ID, xCls: "tok-fn", kw: "addrspace align allowzero and anyframe anytype asm break callconv catch comptime const continue defer else enum errdefer error export extern fn for if inline noalias noinline nosuspend opaque or orelse packed pub resume return struct suspend switch test threadlocal try union unreachable usingnamespace var volatile while", lit: "true false null undefined" });
+  defLang("php", { com: String.raw`\/\/[^\n]*|#(?!\[)[^\n]*|\/\*[\s\S]*?\*\/`, x: String.raw`<\?php|\?>`, p: String.raw`\$[A-Za-z_]\w*`, kw: "abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enum extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while yield", lit: "true false null TRUE FALSE NULL" });
+  defLang("rb", { com: String.raw`#[^\n]*|^=begin[\s\S]*?^=end`, p: String.raw`(?<!:):[A-Za-z_]\w*[?!]?|@@?[A-Za-z_]\w*|\$[A-Za-z_]\w*`, id: String.raw`[A-Za-z_]\w*[?!]?`, kw: "alias and begin break case class def defined? do else elsif end ensure for if in module next not or redo rescue retry return self super then undef unless until when while yield require require_relative attr_accessor attr_reader puts", lit: "true false nil" });
+  defLang("ex", { com: String.raw`#[^\n]*`, str: TQ + "|" + DQ + "|" + SQ, p: String.raw`(?<!:):[A-Za-z_]\w*[?!]?|@[A-Za-z_]\w*`, id: String.raw`[A-Za-z_]\w*[?!]?`, kw: "after alias and case catch cond def defp defmodule defmacro defstruct defimpl defprotocol do else end fn for if import in not or quote raise receive require rescue try unless unquote use when with", lit: "true false nil" });
+  defLang("lua", { com: String.raw`--\[\[[\s\S]*?\]\]|--[^\n]*`, str: String.raw`\[\[[\s\S]*?\]\]|` + DQ + "|" + SQ, kw: "and break do else elseif end for function goto if in local not or repeat return then until while", lit: "true false nil" });
+  defLang("hs", { com: String.raw`\{-[\s\S]*?-\}|--[^\n]*`, str: DQ + String.raw`|'(?:\\.|[^'\\\n])'`, id: String.raw`[A-Za-z_][\w']*`, kw: "case class data default deriving do else forall if import in infix infixl infixr instance let module newtype of qualified then type where", lit: "True False" });
+  defLang("html", { com: "<!--[\\s\\S]*?-->", str: String.raw`"[^"]*"|'[^']*'`, x: String.raw`<\/?[A-Za-z][\w-]*|\/?>|<!DOCTYPE[^>]*>`, p: String.raw`[\w:@.-]+(?==)`, num: "(?!)", id: "(?!)", kw: "", types: false });
+  defLang("css", { com: String.raw`\/\*[\s\S]*?\*\/`, x: String.raw`@[\w-]+|!important`, p: String.raw`--[\w-]+|[\w-]+(?=\s*:[^:{]*[;}])`, num: String.raw`#[\da-fA-F]{3,8}\b|-?\b\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw|s|ms|fr|deg)?`, id: String.raw`[A-Za-z_][\w-]*`, kw: "", lit: "none auto inherit initial unset", types: false });
+  defLang("dockerfile", { com: String.raw`#[^\n]*`, p: String.raw`--[\w-]+|\$\{?\w+\}?`, kw: "FROM AS RUN CMD ENTRYPOINT COPY ADD ENV ARG WORKDIR EXPOSE VOLUME USER LABEL HEALTHCHECK SHELL ONBUILD STOPSIGNAL", types: false });
+  defLang("ini", { com: String.raw`^\s*[;#][^\n]*`, x: String.raw`^\s*\[[^\]\n]+\]`, xCls: "tok-type", p: String.raw`^\s*[\w.-]+(?=\s*=)`, kw: "", lit: "true false yes no on off", types: false });
+
+  function highlightGeneric(code, g) {
+    const re = g.re;
+    re.lastIndex = 0;
+    let out = "", last = 0, m;
+    while ((m = re.exec(code)) !== null) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      const tok = m[0];
+      const cls = m[1] ? "tok-com" : m[2] ? "tok-str" : m[3] ? g.xCls : m[4] ? "tok-prop" : m[5] ? "tok-num"
+        : g.kw.has(tok) ? "tok-kw" : g.lit.has(tok) ? "tok-num"
+        : /^\s*\(/.test(code.slice(m.index + tok.length)) ? "tok-fn"
+        : g.types && /^[A-Z]/.test(tok) ? "tok-type" : "";
+      out += esc(code.slice(last, m.index)) + (cls ? `<span class="${cls}">${esc(tok)}</span>` : esc(tok));
+      last = m.index + tok.length;
+    }
+    return out + esc(code.slice(last));
+  }
+
   function highlightCode(src, lang = "ts") {
     const code = String(src ?? "");
+    if (GENERIC[lang]) return highlightGeneric(code, GENERIC[lang]);
     const re = TOKENIZERS[lang];
     if (!re) return esc(code);
     re.lastIndex = 0;
@@ -103,6 +154,22 @@
     toml: `<svg viewBox="0 0 16 16" fill="none"><path d="M3 3h10v2H9v8H7V5H3V3z" fill="#94a3b8"/></svg>`,
     file: `<svg viewBox="0 0 16 16" fill="none"><path d="M3.5 2A1.2 1.2 0 0 1 4.7 1h4.6L13 4.7v9.1a1.2 1.2 0 0 1-1.2 1.2H4.7a1.2 1.2 0 0 1-1.2-1.2V2z" fill="#86efac"/><path d="M9.2 1v3.7H13" fill="#15803d"/><path d="M5.5 7.5h5M5.5 9.8h5M5.5 12h3.2" stroke="#0d1017" stroke-width="1.2" stroke-linecap="round"/></svg>`
   };
+  // Language badges for the generic languages: [bg, label, fg]
+  const BADGES = {
+    php: ["#777bb4", "php"], rb: ["#cc342d", "rb"], c: ["#5c6bc0", "C"], h: ["#7e57c2", "H"], cpp: ["#00599c", "C++"],
+    go: ["#00add8", "Go"], java: ["#e76f00", "J"], kt: ["#7f52ff", "K"], cs: ["#68217a", "C#"], swift: ["#f05138", "S"],
+    ex: ["#6e4a7e", "ex"], dart: ["#0175c2", "D"], html: ["#e34f26", "<>"], css: ["#1572b6", "#"], zig: ["#f7a41d", "Z", "#151923"],
+    lua: ["#000080", "Lua"], hs: ["#5e5086", "λ"], scala: ["#dc322f", "S"], docker: ["#2496ed", "🐳"]
+  };
+  for (const [k, [bg, label, fg = "#fff"]] of Object.entries(BADGES)) {
+    NF_SVG[k] = `<svg viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="${bg}"/><text x="8" y="11" text-anchor="middle" font-family="Menlo,monospace" font-weight="700" font-size="${label.length > 2 ? 5.2 : label.length > 1 ? 6.5 : 8.5}" fill="${fg}">${label.replace("<", "&lt;").replace(">", "&gt;")}</text></svg>`;
+  }
+  const EXT_META = {
+    php: ["php", "php", "PHP"], rb: ["rb", "rb", "Ruby"], c: ["c", "c", "C"], h: ["h", "c", "C Header"], cpp: ["cpp", "cpp", "C++"],
+    go: ["go", "go", "Go"], java: ["java", "java", "Java"], kt: ["kt", "kt", "Kotlin"], cs: ["cs", "cs", "C#"], swift: ["swift", "swift", "Swift"],
+    ex: ["ex", "ex", "Elixir"], exs: ["ex", "ex", "Elixir"], dart: ["dart", "dart", "Dart"], html: ["html", "html", "HTML"], css: ["css", "css", "CSS"],
+    zig: ["zig", "zig", "Zig"], lua: ["lua", "lua", "Lua"], hs: ["hs", "hs", "Haskell"], scala: ["scala", "scala", "Scala"]
+  };
   const nfIcon = (k) => `<span class="nf-icon" aria-hidden="true">${NF_SVG[k] || NF_SVG.file}</span>`;
 
   function getFileMeta(path) {
@@ -116,6 +183,9 @@
     if (name.endsWith(".toml")) return { iconKey: "toml", lang: "toml", langLabel: "TOML" };
     if (name.endsWith(".yml") || name.endsWith(".yaml")) return { iconKey: "toml", lang: "yaml", langLabel: "YAML" };
     if (name.startsWith(".git")) return { iconKey: "git", lang: "bash", langLabel: "Ignore" };
+    if (name === "Dockerfile" || name.startsWith("Dockerfile.") || name.endsWith(".dockerfile")) return { iconKey: "docker", lang: "dockerfile", langLabel: "Dockerfile" };
+    const ext = EXT_META[name.slice(name.lastIndexOf(".") + 1)];
+    if (name.includes(".") && ext) return { iconKey: ext[0], lang: ext[1], langLabel: ext[2] };
     return { iconKey: "file", lang: "bash", langLabel: "Plain Text" };
   }
 
