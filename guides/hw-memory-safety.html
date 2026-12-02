@@ -6,6 +6,7 @@
   <title>メモリ安全性の仕組み（バッファオーバーフロー・use-after-free・ASan・Rust）</title>
   <meta name="description" content="範囲外アクセスと戻りアドレスの上書き・解放後の使用・AddressSanitizer とスタックカナリア・範囲検査と GC と Rust の所有権を、シミュレータと clang / rustc / Go の実出力で体験する" />
   <meta name="guide-category" content="computer" />
+  <meta name="guide-rewrite" content="2" />
   <link rel="stylesheet" href="../assets/guide.css" />
 </head>
 <body>
@@ -61,8 +62,10 @@
     {
       navTitle: "メモリ安全性とは",
       titleHtml: "メモリ安全性 — 「自分のものではないメモリ」に触らないこと",
-      leadHtml: "C や C++ では、プログラムがメモリのどこでも読み書きできてしまいます。配列の範囲外に書き込む、解放済みのメモリを使う、といった誤りは、すぐに落ちるとは限らず、<strong>別のデータを静かに壊したり、攻撃者に任意のコードを実行されたり</strong>します。Microsoft や Chromium プロジェクトは、自分たちの深刻な脆弱性の約 7 割がこの種の誤りだったと報告しています。<strong>メモリ安全</strong>な言語（Rust・Go・Java・Python など）は、言語の仕組みでこれを防ぎます。",
+      leadHtml: "配列の外や、解放済みのメモリを触ると、すぐ落ちずに別のデータを壊します。メモリ安全な言語は、仕組みでこれを防ぎます。",
       blocks: [
+        {"type":"callout","variant":"warn","title":"約 7 割","html":"C や C++ は、メモリのどこでも読み書きできます。攻撃者に任意のコードを実行されることもあります。Microsoft や Chromium は、深刻な脆弱性の約 7 割がこの種だったと報告しています。Rust・Go・Java・Python などは、言語の仕組みで防ぎます。"},
+        {"type":"diagram","steps":[{"label":"範囲外","sub":"別のデータを壊す"},{"label":"解放後","sub":"任意のコード"},{"label":"言語の仕組み","sub":"Rust Go Java"}],"arrows":["静かに壊れる","防ぐ"],"caption":"すぐ落ちないことが、この誤りの怖さ"},
         {
           type: "comparison-table",
           heading: "メモリ安全性の誤りの種類",
@@ -78,6 +81,7 @@
         },
         {
           type: "code-playground",
+          guideSteps: ["メモリはただのバイトの並びを実行する", "範囲の外が隣のデータを壊す行を見る"],
           heading: "メモリはただのバイトの並び",
           tag: { text: "ライブ", kind: "live" },
           filename: "flat-memory.js",
@@ -111,10 +115,13 @@ console.log("\\nメモリ安全な言語では名前は長さを持った独立�
     {
       navTitle: "バッファオーバーフロー",
       titleHtml: "スタックのバッファオーバーフロー",
-      leadHtml: "関数のローカル変数は <strong>スタック</strong>に置かれ、その近くには「関数が終わったらどこに戻るか」という <strong>戻りアドレス</strong>も保存されています。ローカルの配列に長すぎる入力をコピーすると、あふれた分が戻りアドレスを上書きし、関数が終わるときに <strong>攻撃者が指定した場所へジャンプ</strong>してしまいます。これが古典的なスタックバッファオーバーフロー攻撃です。今のコンパイラと OS は何重もの防御を持っていますが、根本は「長さを確かめずにコピーする」コードです。",
+      leadHtml: "配列にあふれた分が、戻る場所を上書きします。関数が終わると、攻撃者の指定した場所へ飛びます。",
       blocks: [
+        {"type":"callout","variant":"warn","title":"長さを確かめない","html":"ローカル変数はスタックにあり、近くに戻りアドレスがあります。これが古典的なスタックバッファオーバーフローです。今のコンパイラと OS は何重もの防御を持っていますが、根本は長さを確かめずにコピーするコードです。"},
+        {"type":"diagram","steps":[{"label":"長すぎる入力","sub":"配列にあふれる"},{"label":"戻りアドレス","sub":"上書き"},{"label":"ジャンプ","sub":"指定した場所"}],"arrows":["スタック","オーバーフロー"],"caption":"関数が終わったとき、戻る場所が攻撃者のものになる"},
         {
           type: "code-playground",
+          guideSteps: ["戻りアドレスが書き換わる様子を実行する", "あふれた分が戻る場所を上書きする行を見る"],
           heading: "戻りアドレスが書き換わる様子",
           tag: { text: "ライブ", kind: "live" },
           filename: "stack-smash.js",
@@ -146,6 +153,7 @@ console.log("長い入力（カナリアあり）:", call(attack, true));`
         },
         {
           type: "vsc-workbench",
+          guideSteps: ["コマンドを上から順にクリックする", "防御が効いている行と、無いときの行を見る"],
           workspaceName: "memsafety-lab",
           runtimeLabel: "Apple clang 21（実出力）",
           initialExpanded: [],
@@ -177,10 +185,13 @@ console.log("長い入力（カナリアあり）:", call(attack, true));`
     {
       navTitle: "解放後の使用",
       titleHtml: "use-after-free — 解放したメモリは、もう他人のもの",
-      leadHtml: "<code>free()</code> したメモリは、メモリ管理の仕組み（アロケータ）に返され、<strong>次の <code>malloc()</code> で別の用途に再利用</strong>されます。それなのに古いポインタ（<strong>ダングリングポインタ</strong>）を使い続けると、別のオブジェクトのデータを読み書きしてしまいます。攻撃者が再利用されるタイミングを制御できると、関数ポインタなどを好きな値に差し替えられるため、ブラウザの脆弱性の代表的な原因になっています。",
+      leadHtml: "free したメモリは、次の malloc で別の用途に再利用されます。古いポインタを使うと、別のデータを読み書きします。",
       blocks: [
+        {"type":"callout","variant":"warn","title":"ダングリング","html":"アロケータに返したメモリを、古いポインタで使い続けると、別のオブジェクトを触ります。再利用のタイミングを制御できると、関数ポインタを好きな値に差し替えられます。ブラウザの脆弱性の代表的な原因です。"},
+        {"type":"diagram","steps":[{"label":"free","sub":"アロケータへ返す"},{"label":"malloc","sub":"別の用途に再利用"},{"label":"古いポインタ","sub":"別のデータを触る"}],"arrows":["返却","差し替え"],"caption":"解放したポインタは、もうそのデータのものではない"},
         {
           type: "code-playground",
+          guideSteps: ["アロケータの再利用を実行する", "古いポインタが別のデータを触る行を見る"],
           heading: "アロケータの再利用で何が起きるか",
           tag: { text: "ライブ", kind: "live" },
           filename: "uaf.js",
@@ -213,6 +224,7 @@ console.log("\\n対策: 解放後にポインタを NULL にする・所有者�
         },
         {
           type: "vsc-workbench",
+          guideSteps: ["コマンドを上から順にクリックする", "解放後の使用が検出される行を見る"],
           workspaceName: "memsafety-lab",
           runtimeLabel: "Apple clang 21 + ASan（実出力）",
           initialExpanded: [],
@@ -251,8 +263,10 @@ console.log("\\n対策: 解放後にポインタを NULL にする・所有者�
     {
       navTitle: "検出と緩和",
       titleHtml: "見つける道具と、悪用しにくくする仕組み",
-      leadHtml: "C / C++ のコードを守る対策は 2 種類あります。<strong>見つける道具</strong>（AddressSanitizer・Valgrind・ファジング）は開発やテストのときに誤りを見つけます。<strong>緩和策</strong>（スタックカナリア・ASLR・実行禁止メモリ・CFI など）は、誤りが残っていても攻撃を成功させにくくします。緩和策は破られることもあるので、誤りそのものを減らすことが本筋です。",
+      leadHtml: "見つける道具は、テストのときに誤りを出します。緩和策は、誤りが残っていても攻撃を成功させにくくします。",
       blocks: [
+        {"type":"callout","variant":"tip","title":"破られることもある","html":"AddressSanitizer・Valgrind・ファジングが見つける道具です。スタックカナリア・ASLR・実行禁止メモリ・CFI が緩和策です。緩和策は破られることもあるので、誤りそのものを減らすことが本筋です。"},
+        {"type":"diagram","steps":[{"label":"見つける","sub":"ASan ファジング"},{"label":"緩和する","sub":"カナリア ASLR"},{"label":"誤りを減らす","sub":"本筋"}],"arrows":["テスト","残っても成功しにくく"],"caption":"緩和は保険で、誤りを消す代わりにはならない"},
         {
           type: "comparison-table",
           heading: "主な対策",
@@ -270,6 +284,7 @@ console.log("\\n対策: 解放後にポインタを NULL にする・所有者�
         },
         {
           type: "flag-builder",
+          guideSteps: ["安全寄りの設定を切り替える", "カナリアや ASLR がどの誤りを難しくするかを見る"],
           heading: "C / C++ の安全寄りのビルド設定",
           tag: { text: "ライブ", kind: "live" },
           selects: [
@@ -307,10 +322,13 @@ console.log("\\n対策: 解放後にポインタを NULL にする・所有者�
     {
       navTitle: "言語による防止",
       titleHtml: "言語で防ぐ — 範囲検査・GC・所有権",
-      leadHtml: "メモリ安全な言語は、誤りを仕組みで防ぎます。<strong>範囲検査</strong>: 配列の範囲外へのアクセスは、メモリを壊す前にエラー（例外・パニック）にする。<strong>ガベージコレクション</strong>: まだ参照があるオブジェクトは解放しないので、解放後の使用が起きない（Java・Go・Python・JavaScript）。<strong>所有権と借用</strong>: Rust はコンパイル時に「誰がいつまでそのメモリを使えるか」を検査し、GC なしで解放後の使用やデータ競合を防ぎます。",
+      leadHtml: "範囲の外は、壊す前にエラーにします。Rust は、誰がいつまで使えるかをコンパイル時に検査します。",
       blocks: [
+        {"type":"callout","variant":"tldr","title":"3 つの仕組み","html":"範囲検査は、範囲外を例外やパニックにします。ガベージコレクション（Java・Go・Python・JavaScript）は、参照がある間は解放しないので、解放後の使用が起きません。Rust の所有権と借用は、GC なしで解放後の使用やデータ競合を防ぎます。"},
+        {"type":"diagram","steps":[{"label":"範囲検査","sub":"壊す前にエラー"},{"label":"GC","sub":"参照がある間は残す"},{"label":"所有権","sub":"コンパイル時"}],"arrows":["実行時","借用"],"caption":"言語が、誤りをメモリ破壊にしない"},
         {
           type: "vsc-workbench",
+          guideSteps: ["コマンドを上から順にクリックする", "所有権の検査で止まる行を見る"],
           workspaceName: "safe-langs",
           runtimeLabel: "rustc 1.99 / Go 1.26（実出力）",
           initialExpanded: [],
@@ -351,6 +369,7 @@ console.log("\\n対策: 解放後にポインタを NULL にする・所有者�
         },
         {
           type: "code-compare",
+          guideSteps: ["左右の同じ処理を見比べる", "C では通る操作が Rust では検査される行を見る"],
           heading: "C と Rust の同じ処理",
           tag: { text: "比較", kind: "diff" },
           leftTitle: "C（誤りがそのまま動く）",
