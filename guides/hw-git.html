@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Git の内部構造（blob・tree・commit・ブランチ）</title>
+  <meta name="description" content="Git のオブジェクトとハッシュ・cat-file で覗く .git の中身・インデックス・ブランチとマージとリベースを、ブラウザでの SHA-1 計算と Git の実出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "Git の内部構造 実践ガイド",
+    badge: "Computer · Git internals",
+    storageKey: "tg_hw_git_v1",
+    defaultTheme: "dark",
+    accent: "#f97316",
+    accentWarm: "#f43f5e",
+    sidebarNote: "blob・tree・commit のハッシュはブラウザの Web Crypto で Git と同じ計算をしています。ターミナルの出力は Git 2.56 の実出力です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gt)"/>
+      <circle cx="11" cy="9" r="2.6" fill="#0b0d12"/><circle cx="11" cy="23" r="2.6" fill="#0b0d12"/><circle cx="21" cy="14" r="2.6" fill="#0b0d12"/>
+      <path d="M11 11.6v8.8M21 16.6c0 3-4 3.4-8 5" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+      <defs><linearGradient id="gt" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f97316"/><stop offset="1" stop-color="#f43f5e"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Git はデータベース",
+      titleHtml: "Git の正体 — 中身のハッシュを名前にするデータベース",
+      leadHtml: "Git の中心は、<strong>中身のハッシュ値をそのまま名前（ID）にする</strong>オブジェクトの保管庫（<code>.git/objects</code>）です。保存されるのは 4 種類だけ: ファイルの中身 <strong>blob</strong>、ディレクトリ <strong>tree</strong>、スナップショットと履歴 <strong>commit</strong>、注釈付きの <strong>tag</strong>。ブランチや HEAD は、コミットのハッシュを書いた <strong>小さなテキストファイル</strong>にすぎません。中身が同じなら ID も同じになるので、重複は自然に 1 つにまとまり、1 ビットでも変われば ID が変わるので改ざんも分かります。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "Git のオブジェクトと参照",
+          tag: { text: "整理", kind: "" },
+          headers: ["種類", "中身", "例（cat-file -p で見える物）"],
+          rows: [
+            ["<strong>blob</strong>", "ファイルの中身だけ（名前や権限は持たない）", "<code>hello</code>"],
+            ["<strong>tree</strong>", "名前・モード・blob / tree の ID の一覧（= ディレクトリ）", "<code>100644 blob ce0136… hello.txt</code>"],
+            ["<strong>commit</strong>", "ルートの tree・親コミット・作者・日時・メッセージ", "<code>tree 03fc9a… / parent … / author …</code>"],
+            ["<strong>tag</strong>（注釈付き）", "対象のオブジェクト・タグ名・作成者・メッセージ（署名も可）", "<code>object … / type commit / tag v1.0</code>"],
+            ["<strong>ブランチ (ref)</strong>", "コミット ID を 1 行書いたファイル", "<code>.git/refs/heads/main</code>"],
+            ["<strong>HEAD</strong>", "今いるブランチへの参照（またはコミット ID）", "<code>ref: refs/heads/main</code>"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "blob とハッシュ",
+      titleHtml: "blob とハッシュ — 同じ中身なら、どこでも同じ ID",
+      leadHtml: "blob の ID は <code>\"blob \" + バイト数 + \"\\0\" + 中身</code> の SHA-1 です（SHA-256 のリポジトリも作れますが、まだ SHA-1 が既定）。下のコードはブラウザの <code>crypto.subtle</code> で同じ計算をします。<code>echo hello | git hash-object --stdin</code> の結果 <code>ce013625…</code> と一致することを確かめてください。tree と commit も同じ方式で、中身（子の ID を含む）のハッシュが ID になります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "Git と同じ方法でハッシュを計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "git-hash.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "blob",
+              label: "blob",
+              code: `// Git のオブジェクト ID = SHA-1("<種類> <バイト数>\\0" + 中身)
+async function gitHash(type, body) {
+  const header = new TextEncoder().encode(\`\${type} \${body.length}\\0\`);
+  const data = new Uint8Array(header.length + body.length);
+  data.set(header); data.set(body, header.length);
+  const digest = await crypto.subtle.digest("SHA-1", data);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const enc = (s) => new TextEncoder().encode(s);
+
+console.log("hello\\\\n  →", await gitHash("blob", enc("hello\\n")));
+console.log("（git の実出力: ce013625030ba8dba906f756967f9e9ca394464a）");
+console.log("hello   →", await gitHash("blob", enc("hello")), "← 改行が無いだけで全く別の ID");
+console.log("\\nファイル名はハッシュに入らないので、別名の同じ中身のファイルは 1 つの blob を共有する");`
+            },
+            {
+              id: "tree",
+              label: "tree と commit",
+              code: `// 前章の実リポジトリ（hello.txt と src/app.js、最初のコミット）の ID を、ブラウザで再計算する
+async function gitHash(type, body) {
+  const header = new TextEncoder().encode(\`\${type} \${body.length}\\0\`);
+  const data = new Uint8Array(header.length + body.length);
+  data.set(header); data.set(body, header.length);
+  const d = await crypto.subtle.digest("SHA-1", data);
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const enc = (s) => new TextEncoder().encode(s);
+const fromHex = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
+const concat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
+
+// tree の中身: 「モード 名前\\0」+ 子の ID（20 バイトの生の値）を名前順に並べたもの
+const blobHello = await gitHash("blob", enc("hello\\n"));
+const blobApp = await gitHash("blob", enc('console.log("hi");\\n'));
+const treeSrc = await gitHash("tree", concat(enc("100644 app.js\\0"), fromHex(blobApp)));
+const treeRoot = await gitHash("tree", concat(enc("100644 hello.txt\\0"), fromHex(blobHello), enc("40000 src\\0"), fromHex(treeSrc)));
+console.log("tree src :", treeSrc, "（git: f901409b…）");
+console.log("tree /   :", treeRoot, "（git: 03fc9a09…）");
+
+// commit の中身はただのテキスト
+const commitText = \`tree \${treeRoot}\\nauthor Alice <alice@example.com> 1796173200 +0900\\ncommitter Alice <alice@example.com> 1796173200 +0900\\n\\nfirst commit\\n\`;
+console.log("commit   :", await gitHash("commit", enc(commitText)), "（git: 56f146ea…）");
+console.log("\\nファイルを 1 文字変えると blob → それを含む tree → commit の ID が連鎖して全部変わる");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "中身を覗く",
+      titleHtml: ".git の中を覗く — cat-file で生のオブジェクトを見る",
+      leadHtml: "<code>git cat-file -p &lt;ID&gt;</code> でオブジェクトの中身を、<code>-t</code> で種類を表示できます。下は、作者と日時を固定して作った小さなリポジトリでの <strong>Git 2.56 の実出力</strong>です（同じ手順なら手元でも同じハッシュになります）。コマンド候補を上から順に試すと、HEAD → ブランチ → commit → tree → blob と辿れます。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "gitdemo",
+          runtimeLabel: "Git 2.56（実出力）",
+          initialExpanded: ["src"],
+          welcomeCommand: "cat .git/HEAD",
+          welcomeButtonLabel: "▶ HEAD の中身を見る",
+          initialFiles: {
+            "hello.txt": "hello\n",
+            "src/app.js": "console.log(\"hi\");\n",
+            "make-repo.sh": "# 作者と日時を固定すると、誰が作っても同じハッシュになる\nexport GIT_AUTHOR_NAME=Alice GIT_AUTHOR_EMAIL=alice@example.com\nexport GIT_COMMITTER_NAME=Alice GIT_COMMITTER_EMAIL=alice@example.com\nexport GIT_AUTHOR_DATE=2026-12-02T10:00:00+09:00 GIT_COMMITTER_DATE=2026-12-02T10:00:00+09:00\ngit init -b main gitdemo && cd gitdemo\nprintf 'hello\\n' > hello.txt\nmkdir src && printf 'console.log(\"hi\");\\n' > src/app.js\ngit add . && git commit -m \"first commit\"\n"
+          },
+          commands: [
+            { cmd: "cat .git/HEAD", step: "STEP 1", stepLabel: "HEAD", desc: "HEAD は「今いるブランチ」を指すテキスト", output: ["ref: refs/heads/main"] },
+            { cmd: "cat .git/refs/heads/main", step: "STEP 2", stepLabel: "ブランチ", desc: "ブランチはコミット ID を 1 行書いただけのファイル", output: ["56f146ea0e667d350ad670b7207252049bed6a2d"] },
+            {
+              cmd: "git cat-file -p 56f146e", step: "STEP 3", stepLabel: "commit", desc: "commit の中身（最初のコミットなので parent が無い）",
+              output: ["tree 03fc9a09ef91831031476fd4c596ac8816a0a820", "author Alice &lt;alice@example.com&gt; 1796173200 +0900", "committer Alice &lt;alice@example.com&gt; 1796173200 +0900", "", "first commit"]
+            },
+            {
+              cmd: "git cat-file -p 03fc9a0", step: "STEP 4", stepLabel: "tree", desc: "ルートの tree（ディレクトリ）",
+              output: ["100644 blob ce013625030ba8dba906f756967f9e9ca394464a\thello.txt", "040000 tree f901409b49cc802742d3af473cc02868967d683b\tsrc"]
+            },
+            { cmd: "git cat-file -p ce01362", step: "STEP 5", stepLabel: "blob", desc: "blob はファイルの中身だけ", output: ["hello"] },
+            {
+              cmd: "find .git/objects -type f", desc: "オブジェクトは ID の先頭 2 文字をディレクトリ名にして保存される（zlib で圧縮済み）",
+              output: [".git/objects/03/fc9a09ef91831031476fd4c596ac8816a0a820", ".git/objects/56/f146ea0e667d350ad670b7207252049bed6a2d", ".git/objects/ce/013625030ba8dba906f756967f9e9ca394464a", ".git/objects/d9/14c6066c43346e10107448c111670dbfd43a4f", ".git/objects/f9/01409b49cc802742d3af473cc02868967d683b", `<span class="tok-com"># commit 1・tree 2（/ と src）・blob 2（hello.txt と app.js）= 5 個</span>`]
+            },
+            {
+              cmd: "git ls-files --stage", desc: "インデックス（ステージングエリア）の中身: 次のコミットに入る blob の一覧",
+              output: ["100644 ce013625030ba8dba906f756967f9e9ca394464a 0\thello.txt", "100644 d914c6066c43346e10107448c111670dbfd43a4f 0\tsrc/app.js"]
+            },
+            {
+              cmd: "echo 'hello' | git hash-object --stdin", desc: "中身から blob の ID を計算する（保存はしない）",
+              output: ["ce013625030ba8dba906f756967f9e9ca394464a"]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "3 つの場所",
+      titleHtml: "作業ツリー・インデックス・リポジトリ",
+      leadHtml: "Git には 3 つの場所があります。実際に編集する <strong>作業ツリー</strong>、次のコミットの中身を組み立てる <strong>インデックス</strong>（ステージングエリア、<code>.git/index</code>）、確定したコミットが並ぶ <strong>リポジトリ</strong>（<code>.git/objects</code>）。<code>git add</code> はファイルを blob にして保存し、インデックスに登録します。<code>git commit</code> はインデックスから tree を作り、commit オブジェクトを作ってブランチを進めます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "add と commit で何が起きるか",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "three-areas.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "areas",
+              label: "add / commit / status",
+              code: `// 中身 → 短い ID（説明用に簡易ハッシュ。本物は SHA-1）
+const id = (s) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h.toString(16).padStart(8, "0").slice(0, 7); };
+const objects = new Map();          // .git/objects
+const work = { "hello.txt": "hello\\n" };
+let index = {};                     // ファイル名 → blob ID
+let head = null;                    // 最新コミット
+const commits = new Map();
+
+function add(path) { const b = id(work[path]); objects.set(b, work[path]); index[path] = b; console.log(\`git add \${path}  → blob \${b} を保存しインデックスへ\`); }
+function commit(msg) {
+  const tree = id(JSON.stringify(index));
+  const c = id(tree + head + msg);
+  commits.set(c, { tree, parent: head, msg, files: { ...index } });
+  head = c;
+  console.log(\`git commit → tree \${tree} / commit \${c} "\${msg}"（ブランチがここへ進む）\`);
+}
+function status() {
+  const committed = head ? commits.get(head).files : {};
+  for (const p of new Set([...Object.keys(work), ...Object.keys(index)])) {
+    const w = work[p] !== undefined ? id(work[p]) : null, i = index[p] || null, h = committed[p] || null;
+    const staged = i !== h ? "コミット待ち（staged）" : "";
+    const unstaged = w !== i ? (i ? "変更あり（未 add）" : "未追跡") : "";
+    console.log(\`  \${p}: \${[staged, unstaged].filter(Boolean).join(" ＋ ") || "変更なし"}\`);
+  }
+}
+add("hello.txt"); commit("first");
+work["hello.txt"] = "hello\\nworld\\n";
+console.log("hello.txt を編集した後の status:"); status();
+add("hello.txt");
+work["hello.txt"] = "hello\\nworld\\n!!!\\n";
+console.log("add した後にさらに編集した status:"); status();
+console.log(\`\\n保存された blob の数: \${objects.size}（add した古い版の blob も消えずに残る）\`);`
+            }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "どの場所を、どのコマンドが動かすか",
+          leftHeader: "移動",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["作業ツリー → インデックス", "ステージする", "git add hello.txt"],
+            ["インデックス → リポジトリ", "コミットする", "git commit -m \"msg\""],
+            ["インデックスから外す", "作業ツリーは変えない", "git restore --staged hello.txt"],
+            ["作業ツリーの変更を捨てる", "インデックスの版に戻す", "git restore hello.txt"],
+            ["作業ツリー と インデックス の差", "", "git diff"],
+            ["インデックス と HEAD の差", "", "git diff --staged"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ブランチ・マージ・リベース",
+      titleHtml: "ブランチ・マージ・リベース — 指す先を動かすだけ",
+      leadHtml: "ブランチの作成は「コミット ID を書いたファイルを 1 つ増やす」だけなので一瞬です。<strong>マージ</strong>は、2 つのブランチの共通の祖先（<strong>マージベース</strong>）からの変更を合わせ、<strong>親を 2 つ持つコミット</strong>を作ります（片方がもう片方の祖先なら、ブランチを進めるだけの <strong>fast-forward</strong>）。<strong>リベース</strong>は自分のコミットを相手の先に <strong>作り直す</strong>操作で、親が変わるのでコミット ID も全部変わります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "コミットグラフのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "branch-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "merge",
+              label: "merge と rebase",
+              code: `let n = 0;
+const commits = {};                                   // ID → { msg, parents }
+const refs = { main: null };
+let HEAD = "main";
+const newId = (msg, parents) => { const id = "c" + (++n); commits[id] = { msg, parents }; return id; };
+const commit = (msg) => { refs[HEAD] = newId(msg, refs[HEAD] ? [refs[HEAD]] : []); };
+const ancestors = (id) => { const s = new Set(), st = [id]; while (st.length) { const c = st.pop(); if (c && !s.has(c)) { s.add(c); st.push(...commits[c].parents); } } return s; };
+const mergeBase = (a, b) => { const A = ancestors(a); return [...ancestors(b)].find((c) => A.has(c)); };
+const log = (title) => {
+  console.log(\`--- \${title}\`);
+  for (const [b, id] of Object.entries(refs)) {
+    const line = []; let c = id;
+    while (c) { line.push(c + (commits[c].parents.length > 1 ? "(merge)" : "")); c = commits[c].parents[0]; }
+    console.log(\`  \${(b === HEAD ? "*" : " ") + b.padEnd(8)} \${line.join(" ← ")}\`);
+  }
+};
+
+commit("first"); commit("second");
+refs.feature = refs.main; HEAD = "feature";           // git switch -c feature（ファイル 1 個増えるだけ）
+commit("feat A"); commit("feat B");
+HEAD = "main"; commit("hotfix");
+log("分岐した状態");
+console.log("  マージベース:", mergeBase(refs.main, refs.feature));
+
+// 1) git merge feature: 親を 2 つ持つコミットを作る
+const saved = { ...refs };
+refs.main = newId("Merge feature", [refs.main, refs.feature]);
+log("git merge feature（main 上で）");
+
+// 2) 代わりに git rebase main（feature 上で）: feature のコミットを main の先に作り直す
+Object.assign(refs, saved); HEAD = "feature";
+const base = mergeBase(refs.main, refs.feature);
+const mine = []; let c = refs.feature; while (c !== base) { mine.unshift(c); c = commits[c].parents[0]; }
+refs.feature = refs.main;
+for (const old of mine) { refs.feature = newId(commits[old].msg + "'", [refs.feature]); console.log(\`  \${old} を作り直して → \${refs.feature}\`); }
+log("git rebase main（feature 上で）→ 履歴が一直線に。ID は新しくなる");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "知っておくと安全なこと",
+          cards: [
+            { title: "コミットは消えにくい", items: [
+              "リベースや reset で「消えた」コミットも、オブジェクトはしばらく残っている",
+              "<code>git reflog</code> で HEAD が指してきた履歴を辿り、<code>git switch -c rescue &lt;ID&gt;</code> で取り戻せる",
+              "どこからも辿れないオブジェクトは <code>git gc</code> が猶予期間の後に掃除する"
+            ] },
+            { title: "リベースの注意", items: [
+              "他の人がすでに取り込んだブランチをリベースすると、ID が変わって相手の履歴と食い違う",
+              "共有ブランチへのリベース後の強制 push は避ける（使うなら <code>--force-with-lease</code>）",
+              "オブジェクトは大きくなると <strong>packfile</strong> にまとめられ、似た版は差分（デルタ）で保存される"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "マージの実出力",
+      titleHtml: "マージコミットの中身（実出力）",
+      leadHtml: "前章と同じことを本物の Git でやってみた結果です（作者・日時固定、Git 2.56）。<code>feature</code> で hello.txt を、<code>main</code> で app.js を変更してからマージしました。マージコミットには <code>parent</code> 行が 2 つあることに注目してください。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "gitdemo",
+          runtimeLabel: "Git 2.56（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "git log --oneline --graph",
+          welcomeButtonLabel: "▶ マージ後の履歴を見る",
+          initialFiles: { "hello.txt": "hello\nworld\n", "src/app.js": "console.log(\"hi!\");\n" },
+          commands: [
+            {
+              cmd: "git log --oneline --graph", step: "STEP 1", stepLabel: "graph", desc: "マージ後のコミットグラフ",
+              output: ["*   e9ab7d7 Merge branch 'feature'", "|\\  ", "| * 8fddb3a add world", "* | 5a72df9 fix app", "|/  ", "* 56f146e first commit"]
+            },
+            {
+              cmd: "git cat-file -p HEAD", step: "STEP 2", stepLabel: "merge commit", desc: "マージコミットは親が 2 つ",
+              output: ["tree 5ed9ada062ab715278307981f52c43206ab4b98a", "parent 5a72df91422cbfbc4468e8251278a1c6f73a81cd", "parent 8fddb3a2e89bb95ebae8e668d842fc071fc9551c", "author Alice &lt;alice@example.com&gt; 1796174100 +0900", "committer Alice &lt;alice@example.com&gt; 1796174100 +0900", "", "Merge branch 'feature'"]
+            },
+            {
+              cmd: "git merge-base 5a72df9 8fddb3a", step: "STEP 3", stepLabel: "merge-base", desc: "2 つのブランチの共通の祖先",
+              output: ["56f146ea0e667d350ad670b7207252049bed6a2d"]
+            },
+            {
+              cmd: "git cat-file -p 8fddb3a", desc: "feature 側のコミット（parent が 1 つ）",
+              output: ["tree 96efaa00e57cd4307d6f0b23354fe2039c71ef97", "parent 56f146ea0e667d350ad670b7207252049bed6a2d", "author Alice &lt;alice@example.com&gt; 1796173500 +0900", "committer Alice &lt;alice@example.com&gt; 1796173500 +0900", "", "add world"]
+            },
+            {
+              cmd: "git count-objects -v | head -3", desc: "まだ packfile にまとめられていない（loose）オブジェクトの数",
+              output: ["count: 14", "size: 56", "in-pack: 0", `<span class="tok-com"># git gc を実行すると packfile にまとめられ in-pack が増える</span>`]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "Git のオブジェクト・参照・マージとリベースの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "Git 内部構造 理解度クイズ",
+          questions: [
+            { q: "Q1. blob オブジェクトが持っていないものは？", options: ["ファイルの中身", "ファイル名", "中身のバイト数（ハッシュの計算に使う）", "ID"], ans: 1, exp: "ファイル名とモードは tree が持ちます。だから同じ中身のファイルは名前が違っても 1 つの blob を共有します。" },
+            { q: "Q2. ブランチを作るとディスク上で起きることは？", options: ["全ファイルがコピーされる", "コミット ID を書いた小さなファイル（ref）が 1 つ増える", "新しいリポジトリができる", "全コミットが複製される"], ans: 1, exp: "ブランチは refs/heads/ の下のファイル 1 つです。だから作成も切り替えも速いのです。" },
+            { q: "Q3. ファイルを 1 文字変えてコミットすると、ID が変わるものは？", options: ["その blob だけ", "blob・それを含む tree（親ディレクトリまで）・commit", "全ての blob", "何も変わらない"], ans: 1, exp: "tree は子の ID を含み、commit は tree の ID を含むので、変更は根まで連鎖します。変わらない部分の blob や tree は使い回されます。" },
+            { q: "Q4. マージコミットの特徴は？", options: ["親が無い", "親が 2 つ以上ある", "tree を持たない", "ID が無い"], ans: 1, exp: "2 つの歴史を合流させるので、parent 行が 2 つ並びます。" },
+            { q: "Q5. リベースすると自分のコミットの ID が変わる理由は？", options: ["日付が変わるから", "親が変わり、親の ID は commit の中身の一部なので、ハッシュが変わるから", "Git がランダムに付け直すから", "ブランチ名が変わるから"], ans: 1, exp: "コミットを新しい親の上に作り直すため、中身（parent 行）が変わって ID も変わります。" },
+            { q: "Q6. reset --hard で消してしまったコミットを取り戻す手掛かりは？", options: ["無い", "git reflog", "git init", "git clone"], ans: 1, exp: "reflog に HEAD の移動履歴が残っているので、そこからコミット ID を見つけてブランチを作り直せます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "内部を覗くコマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["オブジェクトの中身", "commit / tree / blob", "git cat-file -p HEAD"],
+            ["オブジェクトの種類", "", "git cat-file -t <ID>"],
+            ["ルートの tree", "", "git cat-file -p 'HEAD^{tree}'"],
+            ["中身から ID を計算", "保存しない", "git hash-object hello.txt"],
+            ["インデックスの中身", "ステージングエリア", "git ls-files --stage"],
+            ["ref が指すコミット", "", "git rev-parse main"],
+            ["共通の祖先", "", "git merge-base main feature"],
+            ["HEAD の移動履歴", "取り戻すときに", "git reflog"],
+            ["グラフで履歴", "", "git log --oneline --graph --all"],
+            ["オブジェクトの数", "loose / pack", "git count-objects -v"],
+            ["packfile にまとめる", "", "git gc"],
+            ["安全な強制 push", "", "git push --force-with-lease"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
