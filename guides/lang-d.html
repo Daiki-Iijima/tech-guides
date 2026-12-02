@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>D 言語 入門 — C++ の後継を目指した言語を ranges・CTFE・@nogc で理解</title>
+  <meta name="description" content="C 系の文法で GC と低レベル操作を両立する D を、dub と LDC、UFCS と ranges、コンパイル時関数実行と契約と unittest、RAII と @nogc、shared とメッセージパッシングのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは D を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは D を実行できません。LDC 1.43（DMD 2.113 ベース）でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "D 言語 入門ガイド",
+        badge: "D 2 / LDC",
+        storageKey: "tg_lang_d_v1",
+        defaultTheme: "dark",
+        accent: "#ef4444",
+        accentWarm: "#fb923c",
+        sidebarNote: "D の実行結果はすべて LDC 1.43 と dub で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gd)"/>
+          <path d="M10 8h5.5a8 8 0 0 1 0 16H10V8z" stroke="#0b0d12" stroke-width="3" stroke-linejoin="round"/>
+          <defs><linearGradient id="gd" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#ef4444"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "D とは・位置づけ",
+          titleHtml: "D とは — C++ を作り直したらどうなるか",
+          leadHtml: "D は C++ コンパイラの作者 Walter Bright が設計し、2001 年に公開した言語です（現在の D2 は Andrei Alexandrescu らとともに発展）。<strong>C / C++ に近い文法とネイティブの速さを保ちながら、GC・モジュール・強力なテンプレートとコンパイル時実行・組み込みの unittest</strong>を備えています。GC を使うのが既定ですが、<code>@nogc</code> や <code>-betterC</code> で GC 無しのコードも書けます。コンパイラは公式の DMD、LLVM ベースの LDC、GCC ベースの GDC の 3 つがあります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C++・Rust・Go との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "D", "C++", "Rust", "Go"],
+              rows: [
+                ["<strong>メモリ</strong>", "GC が既定 + RAII + @nogc", "RAII・手動", "所有権", "GC"],
+                ["<strong>メタプログラミング</strong>", "テンプレート + CTFE + <code>static if</code> + mixin", "テンプレート・constexpr", "マクロ・ジェネリクス", "go generate"],
+                ["<strong>テスト</strong>", "<code>unittest</code> ブロックが言語機能", "外部ライブラリ", "<code>#[test]</code>", "<code>go test</code>"],
+                ["<strong>スレッド間の共有</strong>", "変数は既定でスレッドローカル。共有は <code>shared</code> 型", "何でも共有できる", "Send / Sync", "何でも共有できる"],
+                ["<strong>C との互換</strong>", "<code>extern(C)</code> で直接、ImportC で C ヘッダも", "ほぼ上位互換", "FFI", "cgo"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "D の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "ranges", title: "UFCS と ranges", sub: "遅延評価のパイプライン", detailTitle: "x.f(y) と f(x, y) が同じ", badge: "第 3 章", descHtml: "<code>filter</code>・<code>map</code> などは ranges という遅延評価の仕組みで、つなげても中間配列を作りません。", lang: "d", code: `users.filter!(u => u.age >= 30).map!(u => u.name)` },
+                { id: "ctfe", title: "CTFE", sub: "コンパイル時関数実行", detailTitle: "普通の関数をコンパイル時に", badge: "第 3 章", descHtml: "<code>enum</code> に代入するなどコンパイル時に値が必要な場所では、普通の関数がコンパイラの中で実行されます。", lang: "d", code: `enum fib30 = fib(30);  // 実行ファイルには 832040 が埋め込まれる` },
+                { id: "mem", title: "GC と @nogc", sub: "選べるメモリ管理", detailTitle: "楽をする所と速さが要る所を分ける", badge: "第 4 章", descHtml: "<code>new</code> は GC ヒープ。struct のデストラクタや <code>scope(exit)</code> で RAII も書け、<code>@nogc</code> で GC を使わないことを保証できます。", lang: "d", code: `@nogc int sum(const int[] xs) { ... }` },
+                { id: "shared", title: "スレッドローカル既定", sub: "shared / immutable", detailTitle: "共有は型で宣言する", badge: "第 5 章", descHtml: "グローバル変数も既定でスレッドごと。共有するなら <code>shared</code> を付け、アトミック操作かロックが必要になります。", lang: "d", code: `shared int counter;\natomicOp!"+="(counter, 1);` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "script", label: "公式スクリプト", cmd: "curl -fsS https://dlang.org/install.sh | bash -s ldc   # dmd / ldc / gdc を選べる" },
+                { id: "brew", label: "Homebrew", cmd: "brew install ldc dub" },
+                { id: "ver", label: "確認", cmd: "ldc2 --version && dub --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "dub とビルド",
+          titleHtml: "ビルドの流れ — dub と LDC",
+          leadHtml: "D のプロジェクトはパッケージマネージャ兼ビルドツールの <strong>dub</strong> で管理します。<code>dub init</code> で雛形を作り、<code>dub run</code> でビルドと実行、<code>dub test</code> で unittest を実行します。依存は <code>dub.json</code>（または <code>dub.sdl</code>）に書き、code.dlang.org から取得されます（出力は dub 1.43 + LDC で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "dub 1.43 · LDC 1.43 · サンプル出力",
+              initialExpanded: ["source"],
+              welcomeCommand: "dub init -n hello",
+              welcomeButtonLabel: "▶ dub init",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "dub init -n hello", step: "STEP 1", stepLabel: "init",
+                  desc: "対話なし（-n）で雛形を作る",
+                  openFile: "dub.json",
+                  output: [`     <span style="color:#34d399;">Success</span> created empty project in ~/hello`, `             Package successfully created in hello`],
+                  mutate: (f) => {
+                    f.set("dub.json", `{\n\t"description": "A minimal D application.",\n\t"authors": [\n\t\t"Your Name"\n\t],\n\t"license": "proprietary",\n\t"name": "hello"\n}`);
+                    f.set("source/app.d", `import std.stdio;\n\nvoid main()\n{\n\twriteln("Edit source/app.d to start your project.");\n}`);
+                    f.set(".gitignore", `.dub\ndocs.json\n__dummy.html\ndocs/\n/hello\nhello.so\nhello.dylib\nhello.dll\nlibhello.a\nhello.a\nhello.lib\nhello-test-*\n*.exe\n*.pdb\n*.o\n*.obj\n*.lst`);
+                  }
+                },
+                {
+                  cmd: "dub run --compiler=ldc2", step: "STEP 2", stepLabel: "run",
+                  desc: "ビルドして実行（既定は debug ビルド）",
+                  openFile: "source/app.d",
+                  output: [`    <span style="color:#34d399;">Starting</span> Performing "debug" build using ldc2 for aarch64, arm_hardfloat.`, `    <span style="color:#34d399;">Building</span> hello ~master: building configuration [application]`, `     <span style="color:#34d399;">Linking</span> hello`, `     <span style="color:#34d399;">Running</span> hello `, `<span style="color:#fde047;">Edit source/app.d to start your project.</span>`],
+                  mutate: (f) => f.set("hello", "(バイナリ: 実行ファイル)")
+                },
+                { cmd: "dub build --build=release --compiler=ldc2", step: "STEP 3", stepLabel: "release", desc: "最適化ビルド（契約・assert の検査が外れる）", output: [`    <span style="color:#34d399;">Starting</span> Performing "release" build using ldc2 for aarch64, arm_hardfloat.`, `<span class="tok-com"># ...（以下同様）</span>`] },
+                { cmd: "ldc2 -O2 app.d", desc: "dub を使わず 1 ファイルを直接コンパイル（DMD なら dmd -O app.d）", output: [`<span class="tok-com"># 出力なし。app ができる</span>`] },
+                { cmd: "ldc2 --version", desc: "コンパイラの版", output: [`LDC - the LLVM D compiler (1.43.0):`, `  based on DMD v2.113.0 and LLVM 23.1.2`] },
+                { cmd: "cat dub.json", desc: "パッケージ定義を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "3 つのコンパイラ",
+              cards: [
+                { title: "使い分け", items: ["<strong>DMD</strong>: 公式（リファレンス）実装。コンパイルが非常に速い。開発中向け", "<strong>LDC</strong>: LLVM バックエンド。最適化が強く、多くの CPU に対応。リリース向け", "<strong>GDC</strong>: GCC の一部として配布", "どれも同じフロントエンド（言語仕様の実装）を共有"] },
+                { title: "よく使うフラグ", items: ["<code>-O</code> / <code>-release</code>: 最適化 / 契約と assert を外す", "<code>-unittest</code>: unittest ブロックを有効化", "<code>-betterC</code>: D ランタイムと GC を使わない C 互換モード", "<code>-vgc</code>（DMD）: GC で確保している箇所を一覧表示"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ranges・CTFE・契約",
+          titleHtml: "型と表現力 — ranges・CTFE・契約・unittest",
+          leadHtml: "D は C 系の見た目に、関数型風のデータ処理（UFCS と ranges）、<strong>コンパイル時関数実行（CTFE）</strong>、関数の<strong>契約</strong>（<code>in</code> / <code>out</code>）、<strong>組み込みの unittest</strong> を加えています。テンプレート関数は <code>twice(T)(T x)</code> のように型引数を書くだけで、呼び出し時に推論されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "app.d",
+              lang: "d",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "ranges", label: "UFCS と ranges", code: `import std.stdio;\nimport std.algorithm : filter, map, sum, sort;\nimport std.array : array;\nimport std.range : iota;\n\nstruct User { string name; int age; }\n\nvoid main()\n{\n    auto users = [User("alice", 30), User("bob", 25), User("carol", 41)];\n    // UFCS: f(x, y) を x.f(y) と書ける。ranges は遅延評価\n    auto names = users.filter!(u => u.age >= 30).map!(u => u.name);\n    writeln(names);\n    writeln(iota(1, 11).filter!(x => x % 2 == 0).map!(x => x * x).sum);\n    auto xs = [5, 3, 8, 1];\n    xs.sort();\n    writeln(xs);\n}` },
+                { id: "ctfe", label: "CTFE・テンプレート・契約", code: `import std.stdio;\n\nulong fib(uint n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }\n\nenum fib30 = fib(30);          // enum に入れるとコンパイル時に計算（CTFE）\n\nT twice(T)(T x) { return x + x; }   // テンプレート関数\n\nint div(int a, int b)\nin (b != 0, "b must not be zero")   // 契約: 事前条件\n{\n    return a / b;\n}\n\nunittest                       // テストを言語に内蔵\n{\n    assert(twice(21) == 42);\n    assert(div(10, 2) == 5);\n}\n\nvoid main()\n{\n    writeln("fib(30) = ", fib30);\n    writeln(twice(21), " ", twice(1.5));\n    writeln(div(10, 3));\n    writeln(div(1, 0));\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["twice(\"", "Error: invalid array operation `x + x` (possible missing [])\n       did you mean to concatenate (`x ~ x`) instead ?\nError: template instance `twice!string` error instantiating\n\n※ 文字列の連結は + ではなく ~。テンプレートは使われた型ごとに検査される"],
+                ["fib30", "fib(30) = 832040\n42 3\n3\ncore.exception.AssertError@app.d(10): b must not be zero\n----------------\n??:? _d_assert_msg [0x101019e43]\n...\n\n※ div(1, 0) が事前条件に違反して停止。-release でビルドすると契約は外れ、検査されなくなる。\n   ldc2 -unittest でビルドすると main の前に unittest が走り「1 modules passed unittests」と表示される"],
+                ["filter!", "[\"alice\", \"carol\"]\n220\n[1, 3, 5, 8]"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C++ と D",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C++",
+              rightTitle: "D",
+              lang: "d",
+              tabs: [
+                {
+                  id: "static_if", label: "型で分岐するテンプレート", summary: "static if",
+                  left: [
+                    { t: "template <typename T>", d: "" },
+                    { t: "std::string describe(T x) {", d: "" },
+                    { t: "    if constexpr (std::is_integral_v<T>) return \"int\";", d: "" },
+                    { t: "    else return \"other\";", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "string describe(T)(T x) {", d: "" },
+                    { t: "    static if (__traits(isIntegral, T)) return \"int\";", d: "add" },
+                    { t: "    else return \"other\";", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "test", label: "テスト", summary: "言語に内蔵",
+                  left: [
+                    { t: "// GoogleTest などを導入して", d: "del" },
+                    { t: "TEST(Math, Twice) { EXPECT_EQ(twice(21), 42); }", d: "del" }
+                  ],
+                  right: [
+                    { t: "unittest {", d: "add" },
+                    { t: "    assert(twice(21) == 42);", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリ管理",
+          titleHtml: "メモリ — GC・RAII・@nogc を使い分ける",
+          leadHtml: "D では <code>new</code> したクラスや動的配列は <strong>GC ヒープ</strong>に置かれ、解放を気にせず書けます。一方で <strong>struct は値型</strong>で、デストラクタ（<code>~this</code>）がスコープ終了時に確実に呼ばれる RAII が使えます。<code>scope(exit)</code> で後片付けを書け、速さが要る関数には <code>@nogc</code> を付けて「GC を使わない」ことをコンパイラに検査させられます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mem.d",
+              lang: "d",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "mem", label: "RAII・scope(exit)・@nogc", code: `import std.stdio;\n\nstruct Resource                 // struct は値型。デストラクタで RAII\n{\n    string name;\n    ~this() { writeln("release ", name); }\n}\n\nclass Node                      // class は参照型。GC が管理\n{\n    int value;\n    this(int v) { value = v; }\n}\n\n@nogc int sumNoGc(const int[] xs)   // @nogc: GC を使わないことをコンパイラが保証\n{\n    int s = 0;\n    foreach (x; xs) s += x;\n    return s;\n}\n\nvoid main()\n{\n    {\n        auto r = Resource("file");\n        scope (exit) writeln("scope(exit) runs");\n        writeln("using ", r.name);\n    }\n    auto n = new Node(42);      // GC ヒープに確保。free は不要\n    writeln("node = ", n.value);\n    int[4] buf = [1, 2, 3, 4];  // 固定長配列はスタック\n    writeln("sum = ", sumNoGc(buf[]));\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /@nogc[^{]*\{[^}]*\bnew\b/.test(c), "Error: allocating with `new` causes a GC allocation in `@nogc` function `sumNoGc`\n\n※ @nogc の関数の中で GC を使う操作（new・配列の連結など）を書くとコンパイルエラー"],
+                ["Resource", "using file\nscope(exit) runs\nrelease file\nnode = 42\nsum = 10\n\n※ scope(exit) は登録と逆順に、デストラクタより先に実行される"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "D のメモリの置き場所",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["書き方", "置き場所", "解放"],
+              rows: [
+                ["<code>struct S</code> のローカル変数", "スタック（値型）", "スコープ終了で自動（デストラクタが呼ばれる）"],
+                ["<code>new C()</code>（class）", "GC ヒープ", "GC"],
+                ["<code>int[] a = [1, 2]</code> / <code>a ~= 3</code>", "GC ヒープ（スライス）", "GC"],
+                ["<code>int[4] a</code>", "スタック（固定長配列）", "自動"],
+                ["<code>malloc</code> / <code>free</code>（core.stdc.stdlib）", "C のヒープ", "手動。<code>@nogc</code> や <code>-betterC</code> で使う"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "並行処理",
+          titleHtml: "並行処理 — スレッドローカル既定と shared",
+          leadHtml: "D の大きな特徴は、<strong>グローバル変数も既定でスレッドローカル</strong>なことです。スレッド間で共有するには <code>shared</code> を付け、<code>shared</code> な変数への <code>++</code> のような危険な操作は<strong>コンパイルエラー</strong>になり、アトミック操作を使うよう促されます。スレッド間の通信は <code>std.concurrency</code> のメッセージパッシング、データ並列は <code>std.parallelism</code> が使えます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "conc.d",
+              lang: "d",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "conc", label: "spawn/send と parallel", code: `import std.stdio;\nimport std.concurrency;\nimport std.parallelism : parallel;\nimport std.range : iota;\nimport core.atomic;\n\nvoid worker(Tid owner)\n{\n    auto n = receiveOnly!int();       // メッセージを受け取る\n    owner.send(n * n);                // 結果を送り返す\n}\n\nshared int counter;                   // shared: スレッド間で共有することを型で明示\n\nvoid main()\n{\n    auto tid = spawn(&worker, thisTid);\n    tid.send(7);\n    writeln("7^2 = ", receiveOnly!int());\n\n    foreach (i; parallel(iota(400_000)))   // 並列 foreach（スレッドプール）\n        atomicOp!"+="(counter, 1);\n    writeln("counter = ", atomicLoad(counter));\n}` },
+                { id: "bad", label: "shared に ++", code: `void main()\n{\n    import std.parallelism : parallel;\n    import std.range : iota;\n    shared int s;\n    foreach (i; parallel(iota(10)))\n        s++;          // shared への ++ は禁止\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /s\+\+/.test(c) && /shared int s/.test(c), "race.d(7): Error: read-modify-write operations are not allowed for `shared` variables\n        s++;          // shared への ++ は禁止\n        ^\nrace.d(7):        Use `core.atomic.atomicOp!\"+=\"(s, 1)` instead\n\n※ 直し方までコンパイラが教えてくれる"],
+                ["spawn(", "7^2 = 49\ncounter = 400000"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "並行処理の道具",
+              cards: [
+                { title: "標準ライブラリ", items: ["<code>std.concurrency</code>: <code>spawn</code> / <code>send</code> / <code>receive</code>（アクター風）", "<code>std.parallelism</code>: <code>parallel</code> foreach・<code>taskPool.map</code>", "<code>core.atomic</code>: <code>atomicOp</code> / <code>atomicLoad</code>", "<code>core.sync.mutex</code> と <code>synchronized</code> 文"] },
+                { title: "型による安全", items: ["<code>immutable</code> なデータは自由にスレッド間で渡せる", "<code>shared</code> でないデータを別スレッドに送ろうとするとコンパイルエラー", "<code>__gshared</code> は検査を外す抜け道（C 連携用）", "vibe.d: ファイバーを使った非同期 I/O の Web フレームワーク"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "D を選ぶ場面・選ばない場面",
+          leadHtml: "D は「C++ の力はほしいが、もっと素直に・安全に・速く書きたい」ときの選択肢です。一方で利用者の数は C++ / Rust / Go より少なく、ライブラリや情報の量で差があります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "D の評価"],
+              rows: [
+                ["速さが要るツール・数値処理", "<strong>向く</strong>: ネイティブの速さを GC 付きの書きやすさで"],
+                ["C / C++ 資産の置き換え", "<strong>可</strong>: <code>extern(C)</code>・<code>extern(C++)</code>・ImportC で段階的に"],
+                ["コンパイル時に計算・生成したい処理", "<strong>向く</strong>: CTFE と mixin が強力"],
+                ["大規模チーム・採用", "<strong>要検討</strong>: 人材とライブラリは少なめ"],
+                ["GC を完全に避けたい組み込み", "<strong>可</strong>: <code>-betterC</code> で C の代わりに使える"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Go と D の並行処理",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Go",
+              rightTitle: "D",
+              lang: "d",
+              tabs: [
+                {
+                  id: "msg", label: "メッセージで受け渡し", summary: "チャネル vs メールボックス",
+                  left: [
+                    { t: "ch := make(chan int)", d: "" },
+                    { t: "go func() { n := <-ch; ch <- n * n }()", d: "" },
+                    { t: "ch <- 7", d: "" },
+                    { t: "fmt.Println(<-ch)", d: "" }
+                  ],
+                  right: [
+                    { t: "auto tid = spawn(&worker, thisTid);", d: "" },
+                    { t: "tid.send(7);", d: "" },
+                    { t: "writeln(receiveOnly!int());", d: "" },
+                    { t: "// 各スレッドが自分のメールボックスを持つ", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; D チートシート",
+          leadHtml: "ranges・CTFE・メモリ・shared の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "D 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>enum x = fib(30);</code> の fib はいつ実行される？", options: ["プログラム起動時", "コンパイル時（CTFE）", "初めて x を読んだとき", "実行されない"], ans: 1, exp: "コンパイル時に値が必要な場所では、普通の関数がコンパイラ内で実行されます。" },
+                { q: "Q2. D のグローバル変数は既定で？", options: ["全スレッドで共有", "スレッドローカル", "読み取り専用", "GC 対象外"], ans: 1, exp: "共有するには shared（または C 連携用の __gshared）を付けます。" },
+                { q: "Q3. <code>@nogc</code> を付けた関数の中で <code>new</code> すると？", options: ["GC が無効になる", "コンパイルエラー", "malloc に置き換わる", "警告だけ"], ans: 1, exp: "GC を使わないことをコンパイラが保証します。" },
+                { q: "Q4. D で文字列を連結する演算子は？", options: ["+", "~", "&", "."], ans: 1, exp: "<code>\"ab\" ~ \"cd\"</code>。+ は数値の足し算専用です。" },
+                { q: "Q5. unittest ブロックを実行するには？", options: ["外部ライブラリを入れる", "-unittest でビルド（dub test）", "assert を書く", "-release でビルド"], ans: 1, exp: "テストは言語機能で、dub test でまとめて実行できます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "D チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "D の書き方（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "dub", "dub init -n app"],
+                ["実行 / テスト", "dub", "dub run && dub test"],
+                ["リリースビルド", "LDC", "dub build --build=release --compiler=ldc2"],
+                ["1 ファイルをコンパイル", "直接", "ldc2 -O2 app.d"],
+                ["テンプレート関数", "型引数", "T twice(T)(T x) { return x + x; }"],
+                ["コンパイル時に計算", "CTFE", "enum table = makeTable();"],
+                ["パイプライン", "UFCS + ranges", "xs.filter!(x => x > 0).map!(x => x * 2)"],
+                ["文字列連結", "~", "auto s = \"Hello, \" ~ name;"],
+                ["後片付け", "scope(exit)", "scope (exit) file.close();"],
+                ["GC を使わない", "@nogc", "@nogc nothrow int f() { ... }"],
+                ["共有変数", "shared + atomic", "shared int c; atomicOp!\"+=\"(c, 1);"],
+                ["並列 foreach", "std.parallelism", "foreach (x; parallel(xs)) { ... }"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
