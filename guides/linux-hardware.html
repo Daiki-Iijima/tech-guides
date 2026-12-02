@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ハードウェア情報を調べる — lscpu・lsblk・lspci・sensors</title>
+  <meta name="description" content="/proc と /sys、CPU のソケット・コア・スレッド（lscpu 計算ツール付き）、メモリとディスク、PCI・USB とドライバ、温度と inxi" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- lscpu の出力を本当に読んで、物理 CPU・コア・スレッドの関係を計算する ----
+    const lscpuRun = (code) => {
+      const f = {};
+      for (const raw of code.split("\n")) {
+        const m = raw.match(/^\s*([^:]+):\s*(.*)$/);
+        if (m) f[m[1].trim()] = m[2].trim();
+      }
+      const num = (k) => (f[k] && /^\d+$/.test(f[k]) ? Number(f[k]) : null);
+      const cpus = num("CPU(s)"), tpc = num("Thread(s) per core");
+      const cps = num("Core(s) per socket") ?? num("Core(s) per cluster");
+      const sockets = num("Socket(s)") ?? num("Cluster(s)") ?? 1;
+      const out = [];
+      if (f["Architecture"]) out.push(`アーキテクチャ: ${f["Architecture"]}${f["Architecture"] === "x86_64" ? "（Intel / AMD の 64 ビット）" : f["Architecture"] === "aarch64" ? "（ARM の 64 ビット）" : ""}`);
+      if (f["Model name"] && f["Model name"] !== "-") out.push(`CPU の名前: ${f["Model name"]}`);
+      if (f["Vendor ID"]) out.push(`メーカー: ${f["Vendor ID"]}`);
+      if (f["Hypervisor vendor"]) out.push(`仮想マシン（${f["Hypervisor vendor"]}）の中: ソケット・コアの数はホストが見せている仮想の値`);
+      out.push("");
+      if (cpus == null || tpc == null || cps == null) return out.concat("CPU(s)・Thread(s) per core・Core(s) per socket の行が必要です。").join("\n");
+      const cores = cps * sockets;
+      out.push(`ソケット（物理 CPU）: ${sockets}`, `物理コア: ${cps} × ${sockets} = ${cores}`, `論理 CPU: ${cores} × ${tpc}（コアあたりのスレッド）= ${cores * tpc}`);
+      out.push(cores * tpc === cpus ? `→ CPU(s): ${cpus} と一致。top や nproc が数えるのはこの論理 CPU です。` : `→ CPU(s): ${cpus} と一致しない（一部の CPU がオフライン、またはハイブリッド CPU で種類の違うコアが混ざっている可能性）`);
+      out.push(tpc > 1 ? `→ ハイパースレッディング（SMT）が有効。1 コアで ${tpc} つの処理を交互に進めるので、性能は ${tpc} 倍にはならない。` : "→ 1 コア 1 スレッド（SMT なし）。");
+      out.push("", `load average の目安: 1 分平均が ${cpus} を超え続けたら、CPU が足りていない可能性`);
+      const flags = (f["Flags"] || "").split(/\s+/);
+      const known = { vmx: "Intel の仮想化支援（KVM が使える）", svm: "AMD の仮想化支援（KVM が使える）", avx2: "AVX2（ベクトル演算）", avx512f: "AVX-512", aes: "AES の暗号化命令", lm: "64 ビット対応", sha2: "SHA-2 の命令（ARM）", asimd: "ARM の SIMD（NEON）" };
+      const hit = flags.filter(x => known[x]);
+      if (hit.length) out.push("", "主な Flags:", ...hit.map(x => `  ${x.padEnd(8)} ${known[x]}`));
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ハードウェア情報を調べる — lscpu・lsblk・lspci・sensors",
+        badge: "Linux · Hardware",
+        storageKey: "tg_linux_hardware_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#38bdf8",
+        sidebarNote: "lscpu の計算はブラウザ内で行っています。ARM の lscpu の例は Docker（Apple シリコン上の Ubuntu 24.04）で実際に実行した出力、その他の出力は x86_64 の PC での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxghw)"/>
+          <rect x="10" y="10" width="12" height="12" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M13 6v4M19 6v4M13 22v4M19 22v4M6 13h4M6 19h4M22 13h4M22 19h4" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxghw" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "どこに書いてあるか",
+          titleHtml: "ハードウェアの情報はどこにあるか",
+          leadHtml: "Linux はカーネルが見つけたハードウェアの情報を <code>/proc</code> と <code>/sys</code> にファイルとして出しています。<code>lscpu</code> や <code>lsblk</code> などの <code>ls○○</code> コマンドは、それを読みやすく並べ直す道具です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "知りたいことと道具",
+              tag: { text: "対応表", kind: "" },
+              highlightCol: 1,
+              headers: ["知りたいこと", "コマンド", "元の情報"],
+              rows: [
+                ["CPU", "<code>lscpu</code> / <code>nproc</code>", "<code>/proc/cpuinfo</code>・<code>/sys/devices/system/cpu</code>"],
+                ["メモリ", "<code>free -h</code> / <code>sudo dmidecode -t memory</code>", "<code>/proc/meminfo</code>・BIOS（SMBIOS）"],
+                ["ディスク", "<code>lsblk</code> / <code>sudo smartctl -a</code>", "<code>/sys/block</code>"],
+                ["PCI（GPU・NIC など）", "<code>lspci -k</code>（pciutils）", "<code>/sys/bus/pci</code>"],
+                ["USB", "<code>lsusb</code>（usbutils）", "<code>/sys/bus/usb</code>"],
+                ["マザーボード・BIOS", "<code>sudo dmidecode -t system</code>", "SMBIOS"],
+                ["温度・ファン", "<code>sensors</code>（lm-sensors）", "<code>/sys/class/hwmon</code>"],
+                ["全部まとめて", "<code>inxi -Fz</code> / <code>sudo lshw -short</code>", "上のすべて"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "こんな時に調べる",
+              cards: [
+                {
+                  title: "よくある場面",
+                  items: [
+                    "借りたサーバー・VM のスペックを確かめる",
+                    "ドライバが効いているか（Wi-Fi・GPU が動かない）",
+                    "メモリを増設できるか（空きスロット）",
+                    "熱で遅くなっていないか"
+                  ]
+                },
+                {
+                  title: "注意",
+                  items: [
+                    "<code>dmidecode</code> や <code>smartctl</code> は root が必要",
+                    "仮想マシン・コンテナの中では、見える情報が仮想のものになる",
+                    "シリアル番号が含まれるので、そのまま共有しない（<code>inxi -z</code> で隠す）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "CPU",
+          titleHtml: "CPU — ソケット・コア・スレッド",
+          leadHtml: "<code>lscpu</code> の「CPU(s)」は <strong>論理 CPU</strong> の数で、<strong>ソケット × コア × スレッド</strong> です。下に <code>lscpu</code> の出力を貼って実行すると、関係を計算して説明します（ブラウザ内で計算）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "lscpu.txt",
+              lang: "bash",
+              runLabel: "▶ 計算する",
+              autoRunInitial: true,
+              presets: [
+                { id: "desk", label: "デスクトップ（x86_64）", code: "Architecture:             x86_64\n  CPU op-mode(s):         32-bit, 64-bit\nCPU(s):                   16\n  On-line CPU(s) list:    0-15\nVendor ID:                GenuineIntel\n  Model name:             Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz\n    Thread(s) per core:   2\n    Core(s) per socket:   8\n    Socket(s):            1\n    Flags:                fpu vme lm vmx aes avx2" },
+                { id: "srv", label: "2 ソケットのサーバー", code: "Architecture:             x86_64\nCPU(s):                   64\nVendor ID:                AuthenticAMD\n  Model name:             AMD EPYC 7302 16-Core Processor\n    Thread(s) per core:   2\n    Core(s) per socket:   16\n    Socket(s):            2\n    Flags:                lm svm aes avx2" },
+                { id: "arm", label: "ARM（実際の出力）", code: "Architecture:                            aarch64\nCPU op-mode(s):                          64-bit\nByte Order:                              Little Endian\nCPU(s):                                  10\nOn-line CPU(s) list:                     0-9\nVendor ID:                               Apple\nModel name:                              -\nThread(s) per core:                      1\nCore(s) per cluster:                     10\nSocket(s):                               -\nCluster(s):                              1\nFlags:                                   fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics" },
+                { id: "vm", label: "VM（2 vCPU）", code: "Architecture:             x86_64\nCPU(s):                   2\nVendor ID:                GenuineIntel\n  Model name:             Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\n    Thread(s) per core:   2\n    Core(s) per socket:   1\n    Socket(s):            1\n    Flags:                lm aes avx2\nHypervisor vendor:        KVM" }
+              ],
+              run: lscpuRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "メモリとディスク",
+          titleHtml: "メモリとディスクを調べる",
+          leadHtml: "<code>free</code> は OS から見たメモリの使われ方、<code>dmidecode</code> はマザーボードに挿さっているメモリそのもの（枚数・速度・空きスロット）です。ディスクは <code>lsblk</code> で一覧し、<strong>ROTA</strong>（1 = 回転する HDD、0 = SSD）や <strong>TRAN</strong>（つながり方）で種類が分かります。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "desktop-pc",
+              runtimeLabel: "サンプル出力 · x86_64",
+              initialFiles: {},
+              welcomeCommand: "free -h",
+              welcomeButtonLabel: "▶ free",
+              commands: [
+                { cmd: "free -h", step: "STEP 1", stepLabel: "free", desc: "OS から見たメモリ（available が本当に使える量）", output: lines("               total        used        free      shared  buff/cache   available\nMem:            31Gi       6.2Gi        18Gi       412Mi       7.3Gi        24Gi\nSwap:          8.0Gi          0B       8.0Gi") },
+                { cmd: "sudo dmidecode -t memory | grep -E 'Size|Speed|Locator' | grep -v Bank", step: "STEP 2", stepLabel: "dmidecode", desc: "スロットごとのメモリ（No Module Installed = 空き）", output: lines("\tSize: 16 GB\n\tLocator: DIMM_A1\n\tSpeed: 3200 MT/s\n\tSize: No Module Installed\n\tLocator: DIMM_A2\n\tSize: 16 GB\n\tLocator: DIMM_B1\n\tSpeed: 3200 MT/s\n\tSize: No Module Installed\n\tLocator: DIMM_B2") },
+                { cmd: "lsblk -d -o NAME,SIZE,ROTA,TRAN,MODEL", step: "STEP 3", stepLabel: "lsblk", desc: "ディスクの一覧（-d でパーティションを省く）", output: lines("NAME      SIZE ROTA TRAN   MODEL\nsda       3.6T    1 sata   WDC WD40EFRX-68N32N0\nnvme0n1 931.5G    0 nvme   Samsung SSD 970 EVO Plus 1TB") },
+                { cmd: "cat /sys/block/nvme0n1/queue/rotational", desc: "lsblk の ROTA の元のファイル", output: lines("0") },
+                { cmd: "nproc && grep -c ^processor /proc/cpuinfo", desc: "論理 CPU の数（nproc は使ってよい数＝制限を反映）", output: lines("16\n16") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "PCI と USB",
+          titleHtml: "PCI と USB — ドライバが効いているか",
+          leadHtml: "GPU・ネットワークカード・Wi-Fi は PCI（PCIe）でつながっています。<code>lspci -k</code> の <strong>Kernel driver in use</strong> が空なら、<strong>ドライバが読み込まれていない</strong> ので動きません。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "desktop-pc",
+              runtimeLabel: "サンプル出力 · pciutils 3.10",
+              initialFiles: {},
+              welcomeCommand: "lspci",
+              welcomeButtonLabel: "▶ lspci",
+              commands: [
+                { cmd: "lspci", step: "STEP 1", stepLabel: "lspci", desc: "PCI 機器の一覧（先頭の番号はバス:デバイス.機能）", output: lines("00:00.0 Host bridge: Intel Corporation Comet Lake-S 6c Host Bridge/DRAM Controller (rev 05)\n00:02.0 VGA compatible controller: Intel Corporation CometLake-S GT2 [UHD Graphics 630] (rev 05)\n00:14.0 USB controller: Intel Corporation Comet Lake PCH-V USB Controller\n00:1f.6 Ethernet controller: Intel Corporation Ethernet Connection (11) I219-V\n01:00.0 Non-Volatile memory controller: Samsung Electronics Co Ltd NVMe SSD Controller SM981/PM981/PM983\n02:00.0 Network controller: Intel Corporation Wi-Fi 6 AX200 (rev 1a)") },
+                { cmd: "lspci -k -s 02:00.0", step: "STEP 2", stepLabel: "-k", desc: "Wi-Fi のドライバ（in use があれば効いている）", output: lines("02:00.0 Network controller: Intel Corporation Wi-Fi 6 AX200 (rev 1a)\n\tSubsystem: Intel Corporation Wi-Fi 6 AX200NGW\n\tKernel driver in use: iwlwifi\n\tKernel modules: iwlwifi") },
+                { cmd: "lspci -nn -s 02:00.0", step: "STEP 3", stepLabel: "-nn", desc: "ベンダー:デバイスの ID（[8086:2723]）。ドライバを探す時の検索キー", output: lines("02:00.0 Network controller [0280]: Intel Corporation Wi-Fi 6 AX200 [8086:2723] (rev 1a)") },
+                { cmd: "lsusb", desc: "USB 機器の一覧", output: lines("Bus 002 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub\nBus 001 Device 003: ID 046d:c52b Logitech, Inc. Unifying Receiver\nBus 001 Device 002: ID 0bda:5411 Realtek Semiconductor Corp. RTS5411 Hub\nBus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub") },
+                { cmd: "sudo dmesg | grep -i iwlwifi | tail -3", desc: "ドライバの起動時のメッセージ（ファームウェアが無いなどのエラーもここ）", output: lines("[    4.812345] iwlwifi 0000:02:00.0: Detected Intel(R) Wi-Fi 6 AX200 160MHz, REV=0x340\n[    4.901234] iwlwifi 0000:02:00.0: loaded firmware version 77.f92b5fed.0 cc-a0-77.ucode op_mode iwlmvm\n[    5.102345] iwlwifi 0000:02:00.0 wlp2s0: renamed from wlan0") }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "動かない機器の調べ方",
+              tag: { text: "手順", kind: "diff" },
+              leftTitle: "症状",
+              rightTitle: "確かめること",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "nodrv", label: "Kernel driver in use が無い",
+                  summary: "ドライバが無い・読み込まれていない",
+                  left: [
+                    { t: "lspci -k で Kernel driver in use の行が無い", d: "del" }
+                  ],
+                  right: [
+                    { t: "lspci -nn                     # ID で検索してドライバ名を調べる", d: "add" },
+                    { t: "sudo modprobe ドライバ名        # 読み込んでみる", d: "add" },
+                    { t: "sudo dmesg | grep -i firmware # ファームウェアの不足", d: "add" },
+                    { t: "sudo apt install linux-firmware", d: "add" }
+                  ]
+                },
+                {
+                  id: "gpu", label: "GPU のドライバ",
+                  summary: "NVIDIA は独自ドライバを入れることが多い",
+                  left: [
+                    { t: "Kernel driver in use: nouveau   # オープンソース版", d: "" }
+                  ],
+                  right: [
+                    { t: "ubuntu-drivers devices          # おすすめのドライバ", d: "add" },
+                    { t: "sudo ubuntu-drivers install", d: "add" },
+                    { t: "nvidia-smi                      # 入った後の確認", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "温度とまとめ表示",
+          titleHtml: "温度・ファン、そしてまとめて見る",
+          leadHtml: "<code>lm-sensors</code> を入れて <code>sudo sensors-detect</code> で温度センサーを探すと、<code>sensors</code> で温度とファンの回転数が見られます。<code>inxi</code> は全部の情報を 1 画面にまとめてくれます。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "sensors", label: "sensors", code: "sensors" },
+                { id: "inxi", label: "inxi -Fz（抜粋）", code: "inxi -Fz" },
+                { id: "lshw", label: "lshw -short（抜粋）", code: "sudo lshw -short" }
+              ],
+              run: sampleRun([
+                ["sensors", "coretemp-isa-0000\nAdapter: ISA adapter\nPackage id 0:  +48.0°C  (high = +80.0°C, crit = +100.0°C)\nCore 0:        +45.0°C  (high = +80.0°C, crit = +100.0°C)\nCore 1:        +47.0°C  (high = +80.0°C, crit = +100.0°C)\n\nnvme-pci-0100\nAdapter: PCI adapter\nComposite:    +39.9°C  (low  = -273.1°C, high = +84.8°C)\n\n→ high に近い状態が続くと、CPU は自分で速度を落とす（サーマルスロットリング）。"],
+                ["inxi", "System:\n  Kernel: 6.8.0-49-generic arch: x86_64 bits: 64\n  Desktop: GNOME v: 46.0 Distro: Ubuntu 24.04.1 LTS (Noble Numbat)\nMachine:\n  Type: Desktop Mobo: ASUSTeK model: PRIME B460M-A serial: <filter>\nCPU:\n  Info: 8-core model: Intel Core i7-10700 bits: 64 type: MT MCP cache: L2: 2 MiB\nGraphics:\n  Device-1: Intel CometLake-S GT2 [UHD Graphics 630] driver: i915 v: kernel\nDrives:\n  Local Storage: total: 4.55 TiB used: 1.21 TiB (26.6%)\n\n→ -z でシリアル番号などを <filter> に置き換えて表示（共有しても安全）。"],
+                ["lshw", "H/W path         Device      Class          Description\n=========================================================\n                                system         Desktop Computer\n/0                              bus            PRIME B460M-A\n/0/0                            memory         64KiB BIOS\n/0/3e                           processor      Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz\n/0/41                           memory         32GiB System Memory\n/0/100/2                        display        CometLake-S GT2 [UHD Graphics 630]\n/0/100/1f.6      eno1           network        Ethernet Connection (11) I219-V"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ハードウェア調査チートシート",
+          leadHtml: "ハードウェア情報の読み方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ハードウェアクイズ",
+              questions: [
+                {
+                  q: "Q1. 1 ソケット・8 コア・コアあたり 2 スレッドの CPU。lscpu の CPU(s) は？",
+                  options: ["8", "16", "2", "1"],
+                  ans: 1,
+                  exp: "1 × 8 × 2 = 16 個の論理 CPU です。"
+                },
+                {
+                  q: "Q2. lsblk の ROTA が 0 のディスクは？",
+                  options: ["HDD", "SSD（回転しない）", "壊れている", "読み取り専用"],
+                  ans: 1,
+                  exp: "ROTA は rotational。1 なら回転する HDD です（VM では当てにならないことも）。"
+                },
+                {
+                  q: "Q3. Wi-Fi が動かない。lspci -k で確かめるのは？",
+                  options: ["rev の番号", "Kernel driver in use の行", "バス番号", "Subsystem"],
+                  ans: 1,
+                  exp: "ドライバが読み込まれていなければ in use の行がありません。"
+                },
+                {
+                  q: "Q4. メモリの空きスロットを調べるには？",
+                  options: ["free -h", "sudo dmidecode -t memory", "lsblk", "top"],
+                  ans: 1,
+                  exp: "No Module Installed が空きスロットです。"
+                },
+                {
+                  q: "Q5. ハードウェアの情報を他人に見せる時に気をつけることは？",
+                  options: ["何もない", "シリアル番号などを隠す（inxi -z）", "root で実行する", "英語にする"],
+                  ans: 1,
+                  exp: "個体を特定できる情報が含まれます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ハードウェア調査チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["CPU", "", "lscpu"],
+                ["論理 CPU の数", "", "nproc"],
+                ["メモリ", "", "free -h"],
+                ["メモリのスロット", "root", "sudo dmidecode -t memory"],
+                ["ディスク", "", "lsblk -d -o NAME,SIZE,ROTA,TRAN,MODEL"],
+                ["PCI とドライバ", "", "lspci -k"],
+                ["PCI の ID", "", "lspci -nn"],
+                ["USB", "", "lsusb"],
+                ["機種・BIOS", "root", "sudo dmidecode -t system"],
+                ["温度", "lm-sensors", "sensors"],
+                ["まとめて", "", "inxi -Fz"],
+                ["ドライバのログ", "", "sudo dmesg | grep -i firmware"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
