@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Socket.IO 実践ガイド — リアルタイム通信の定番ライブラリ</title>
+  <meta name="description" content="イベントの送受信・ルーム・確認応答（ack）を動かして学び、Engine.IO の実際の通信内容を API テスターで覗く Socket.IO 4 入門。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Socket.IO 実践ガイド",
+        badge: "Socket.IO 4",
+        storageKey: "tg_socketio_v1",
+        defaultTheme: "dark",
+        accent: "#e2e8f0",
+        accentWarm: "#34d399",
+        sidebarNote: "通信内容の例は socket.io 4.8 のサーバーに curl で実際に送って取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gsio)"/>
+          <circle cx="16" cy="16" r="8.5" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M17.5 9.5 12 17h4l-1.5 5.5L20 15h-4l1.5-5.5z" fill="#0b0d12"/>
+          <defs><linearGradient id="gsio" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f8fafc"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "Socket.IO とは",
+          titleHtml: "Socket.IO とは — WebSocket に「便利さ」を足したもの",
+          leadHtml: "Socket.IO はサーバーとブラウザの間で <strong>イベントを双方向にやり取り</strong> するライブラリです。チャット・通知・共同編集・ゲームなどでよく使われます。素の WebSocket と違い、<strong>自動再接続</strong>・<strong>ルーム（グループ配信）</strong>・<strong>確認応答（ack）</strong>・<strong>WebSocket が使えない環境でのロングポーリングへの切り替え</strong> が最初から入っています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "素の WebSocket との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "WebSocket（ブラウザ標準 + ws）", "Socket.IO"],
+              rows: [
+                ["<strong>送るもの</strong>", "文字列 / バイナリ", "<code>emit(\"イベント名\", データ…)</code>（JSON・Buffer 混在可）"],
+                ["<strong>再接続</strong>", "自分で実装", "自動（間隔は指数的に延びる）"],
+                ["<strong>つながらない環境</strong>", "失敗する", "HTTP ロングポーリングで動き、後で WebSocket に切り替え"],
+                ["<strong>グループ配信</strong>", "自分で管理", "<code>socket.join(\"room\")</code> + <code>io.to(\"room\").emit()</code>"],
+                ["<strong>返事を待つ</strong>", "自分でID管理", "ack コールバック / <code>emitWithAck()</code>"],
+                ["<strong>互換性</strong>", "どの WebSocket クライアントともつながる", "<strong>Socket.IO クライアント同士でしか話せない</strong>（独自プロトコル）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Socket.IO の 4 つの道具",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "emit", title: "emit / on", sub: "イベントの送受信",
+                  detailTitle: "名前付きイベントでやり取り", badge: "双方向",
+                  descHtml: "サーバーでもクライアントでも、<code>emit</code> で送り <code>on</code> で受けます。",
+                  lang: "js",
+                  code: `// サーバー\nio.on("connection", (socket) => {\n  socket.on("chat message", (msg) => io.emit("chat message", msg));\n});\n// ブラウザ\nsocket.emit("chat message", "hello");`
+                },
+                {
+                  id: "rooms", title: "ルーム", sub: "join / to",
+                  detailTitle: "サーバー側だけで管理するグループ", badge: "部屋ごとに配信",
+                  descHtml: "ルームはサーバーだけが知っている集合。チャンネルやドキュメント単位の配信に使います。",
+                  lang: "js",
+                  code: `socket.join("room:42");\nio.to("room:42").emit("message", text);      // 全員に\nsocket.to("room:42").emit("typing", user);   // 自分以外に`
+                },
+                {
+                  id: "ack", title: "ack", sub: "確認応答",
+                  detailTitle: "相手からの返事を受け取る", badge: "RPC 風",
+                  descHtml: "最後の引数に関数を渡すと、相手がそれを呼んだときに返事が届きます。<code>emitWithAck</code> なら Promise で受け取れます。",
+                  lang: "js",
+                  code: `// クライアント\nconst res = await socket.timeout(5000).emitWithAck("save", doc);\n// サーバー\nsocket.on("save", async (doc, callback) => {\n  callback({ ok: true });\n});`
+                },
+                {
+                  id: "ns", title: "名前空間", sub: "io.of(\"/admin\")",
+                  detailTitle: "1 本の接続の中で用途を分ける", badge: "認証も別に",
+                  descHtml: "名前空間ごとにイベントハンドラ・ルーム・ミドルウェアを分けられます。既定は <code>/</code>。",
+                  lang: "js",
+                  code: `const admin = io.of("/admin");\nadmin.use(requireAdmin);\nadmin.on("connection", (socket) => { /* … */ });`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "server", label: "サーバー", cmd: "npm install socket.io" },
+                { id: "client", label: "クライアント（バンドラー利用時）", cmd: "npm install socket.io-client" },
+                { id: "redis", label: "複数サーバー（Redis）", cmd: "npm install @socket.io/redis-adapter redis" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "最初のチャット",
+          titleHtml: "最小のチャットを作る",
+          leadHtml: "サーバー 1 ファイルと HTML 1 ファイルでチャットが動きます。サーバーはクライアント用スクリプトを <code>/socket.io/socket.io.js</code> で自動配信するので、ブラウザ側はインストール不要です。出力はサンプルです。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "chat",
+              runtimeLabel: "Node.js + Socket.IO",
+              welcomeCommand: "npm init -y",
+              welcomeButtonLabel: "▶ npm init -y を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "npm init -y", step: "STEP 1", stepLabel: "npm init",
+                  desc: "package.json を作る",
+                  openFile: "package.json",
+                  output: [`Wrote to /home/you/chat/package.json`],
+                  mutate: (files) => files.set("package.json", JSON.stringify({ name: "chat", version: "1.0.0", type: "module" }, null, 2))
+                },
+                {
+                  cmd: "npm install socket.io", step: "STEP 2", stepLabel: "install",
+                  desc: "Socket.IO サーバーを追加",
+                  openFile: "package.json",
+                  output: [``, `added 21 packages in 383ms`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"chat","type":"module"}');
+                    p.dependencies = { "socket.io": "^4.8.4" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code server.js index.html", step: "STEP 3", stepLabel: "コードを書く",
+                  desc: "サーバーと画面を書く（自動で書き込まれます）",
+                  openFile: "server.js",
+                  output: [`<span class="tok-com">server.js と index.html を作成しました</span>`],
+                  mutate: (files) => {
+                    files.set("server.js", `import { createServer } from "node:http";\nimport { readFile } from "node:fs/promises";\nimport { Server } from "socket.io";\n\nconst httpServer = createServer(async (req, res) => {\n  res.writeHead(200, { "content-type": "text/html" });\n  res.end(await readFile("index.html"));\n});\n\nconst io = new Server(httpServer);\n\nio.on("connection", (socket) => {\n  console.log("connected:", socket.id);\n  socket.on("chat message", (msg) => {\n    io.emit("chat message", msg);   // 送信者も含めて全員へ\n  });\n  socket.on("disconnect", (reason) => console.log("disconnected:", reason));\n});\n\nhttpServer.listen(3000, () => console.log("http://localhost:3000"));`);
+                    files.set("index.html", `<!DOCTYPE html>\n<ul id="messages"></ul>\n<form id="form"><input id="input" autocomplete="off" /><button>Send</button></form>\n\n<script src="/socket.io/socket.io.js"><\/script>\n<script>\n  const socket = io();\n  form.addEventListener("submit", (e) => {\n    e.preventDefault();\n    if (input.value) socket.emit("chat message", input.value);\n    input.value = "";\n  });\n  socket.on("chat message", (msg) => {\n    const li = document.createElement("li");\n    li.textContent = msg;\n    messages.appendChild(li);\n  });\n<\/script>`);
+                  }
+                },
+                {
+                  cmd: "node server.js", step: "STEP 4", stepLabel: "起動",
+                  desc: "起動して 2 つのブラウザタブで開く",
+                  openFile: "server.js",
+                  output: [`<span style="color:#fde047;">http://localhost:3000</span>`, `connected: ewRnbDDIOKp_rsKqAAAA`, `connected: Ztq0bB8r3mIdXyHuAAAC`, `<span class="tok-com">（片方で送ると両方のタブに表示される）</span>`]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "送り先の選び方",
+          titleHtml: "誰に送る？ — emit・broadcast・ルーム・ack",
+          leadHtml: "Socket.IO で一番迷うのが <strong>送り先の指定</strong> です。下はサーバーの送り分けを再現したシミュレーター（ブラウザで実行）です。3 人が接続し、2 人がルーム <code>room:1</code> に入っています。各行のコメントを外したり書き換えたりして、誰に届くかを確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "emit-cheatsheet.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "targets",
+                  label: "送り先",
+                  code: `// --- Socket.IO の送り先の意味を再現した小さなシミュレーター ---
+    const sockets = ["alice", "bob", "carol"].map(id => ({ id, rooms: new Set([id]) }));
+    const [alice, bob, carol] = sockets;
+    alice.rooms.add("room:1"); bob.rooms.add("room:1");      // alice と bob が room:1 に参加
+
+    const deliver = (label, targets, event) =>
+      console.log(label.padEnd(36), "→", targets.map(s => s.id).join(", ") || "(誰にも届かない)");
+    const inRoom = (room) => sockets.filter(s => s.rooms.has(room));
+
+    // alice が送信者だとする
+    deliver('socket.emit("hi")',                    [alice]);
+    deliver('io.emit("hi")',                        sockets);
+    deliver('socket.broadcast.emit("hi")',          sockets.filter(s => s !== alice));
+    deliver('io.to("room:1").emit("hi")',           inRoom("room:1"));
+    deliver('socket.to("room:1").emit("hi")',       inRoom("room:1").filter(s => s !== alice));
+    deliver('io.to(bob.id).emit("hi")  // 個別',     inRoom(bob.id));
+    deliver('io.except("room:1").emit("hi")',       sockets.filter(s => !s.rooms.has("room:1")));`
+                },
+                {
+                  id: "ack",
+                  label: "ack とタイムアウト",
+                  code: `// emitWithAck: 相手の返事を Promise で待つ（timeout 付き）
+    function fakeServer(event, payload, callback) {
+      if (event === "save") setTimeout(() => callback({ ok: true, id: 7 }), 30);   // 30ms で返事
+      if (event === "slow") setTimeout(() => callback({ ok: true }), 500);         // 500ms かかる
+    }
+    const socket = {
+      timeout(ms) {
+        return {
+          emitWithAck: (event, payload) => new Promise((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error("operation has timed out")), ms);
+            fakeServer(event, payload, (res) => { clearTimeout(t); resolve(res); });
+          })
+        };
+      }
+    };
+
+    console.log(await socket.timeout(200).emitWithAck("save", { title: "memo" }));
+    try {
+      await socket.timeout(200).emitWithAck("slow", {});
+    } catch (e) {
+      console.log("エラー:", e.message);
+    }`
+                }
+              ]
+            }
+          ]
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "通信の中身",
+          titleHtml: "通信の中身を覗く — Engine.IO のパケット",
+          leadHtml: "Socket.IO は最初に <strong>HTTP のロングポーリング</strong> で接続し、その後 WebSocket に切り替えます。ポーリングは普通の HTTP なので、上から順にプリセットを押すと実際のやり取りを再現できます。<code>0</code>＝ハンドシェイク、<code>40</code>＝名前空間に接続、<code>42</code>＝イベント、<code>43</code>＝ack の返事です。<strong>テスターは本文を送れないため、POST の本文を URL の <code>#</code> 以降に書いて表しています</strong>（<code>#</code> 以降はサーバーに送られない部分です）。応答は socket.io 4.8 で実際に取得したものです。",
+          blocks: (() => {
+            const SID = "Vp11eyeEWQ1pwkWUAAAA";
+            const SOCKET_ID = "ewRnbDDIOKp_rsKqAAAA";
+            let handshaken = false, connected = false;
+            let queue = [];
+            const T = "text/plain; charset=UTF-8";
+            const t = (routeId, label, status, body, ct = T) => ({ routeId, routeLabel: label, status, contentType: ct, body, isJson: false });
+            const errJ = (code, message) => ({ routeId: "engine", routeLabel: "Engine.IO のエラー", status: 400, contentType: "application/json", body: JSON.stringify({ code, message }, null, 2), isJson: true });
+            return [
+              {
+                type: "api-tester",
+                filename: "server.js",
+                lang: "js",
+                initialPresetIndex: null,
+                codeBlocks: [
+                  { id: "engine", code: `const io = new Server(httpServer);   // /socket.io/ 以下は Engine.IO が処理\n` },
+                  { id: "connection", code: `io.on("connection", (socket) => {     // 「40」で名前空間 / に接続したとき\n  console.log("connected:", socket.id);\n` },
+                  { id: "chat", code: `  socket.on("chat message", (msg) => {  // 42["chat message", …]\n    io.emit("chat message", msg);\n  });\n` },
+                  { id: "ack", code: `  socket.on("ping2", (callback) => {     // 421["ping2"]（1 は ack の番号）\n    callback("pong");                    // → 431["pong"]\n  });` },
+                  { id: null, code: `});` }
+                ],
+                presets: [
+                  { method: "GET", path: "/socket.io/?EIO=4&transport=polling", label: "① ハンドシェイク" },
+                  { method: "POST", path: `/socket.io/?EIO=4&transport=polling&sid=${SID}#40`, label: "② 接続 (40)" },
+                  { method: "GET", path: `/socket.io/?EIO=4&transport=polling&sid=${SID}`, label: "③ 受信 (poll)" },
+                  { method: "POST", path: `/socket.io/?EIO=4&transport=polling&sid=${SID}#42["chat message","hello"]`, label: "④ emit (42)" },
+                  { method: "GET", path: `/socket.io/?EIO=4&transport=polling&sid=${SID}`, label: "⑤ 受信 (poll)" },
+                  { method: "POST", path: `/socket.io/?EIO=4&transport=polling&sid=${SID}#421["ping2"]`, label: "⑥ ack 付き (421)" },
+                  { method: "GET", path: `/socket.io/?EIO=4&transport=polling&sid=${SID}`, label: "⑦ 受信 (poll)" },
+                  { method: "GET", path: "/socket.io/?EIO=4&transport=polling&sid=bogus", label: "不明な sid" },
+                  { method: "GET", path: "/socket.io/?EIO=3&transport=polling", label: "古いプロトコル" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const [beforeHash, body = ""] = path.split("#");
+                  const qs = new URLSearchParams(beforeHash.split("?")[1] || "");
+                  if (!beforeHash.startsWith("/socket.io/")) return t("engine", "Socket.IO 以外のパス", 404, "（この例の httpServer は index.html を返す）");
+                  if (qs.get("EIO") !== "4") return errJ(5, "Unsupported protocol version");
+                  const sid = qs.get("sid");
+                  if (!sid) {
+                    handshaken = true; connected = false; queue = [];
+                    return t("engine", "ハンドシェイク（0 = open）", 200, `0{"sid":"${SID}","upgrades":["websocket"],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}`);
+                  }
+                  if (sid !== SID || !handshaken) return errJ(1, "Session ID unknown");
+                  if (method === "POST") {
+                    const packet = decodeURIComponent(body);
+                    if (packet === "40") { connected = true; queue.push(`40{"sid":"${SOCKET_ID}"}`); return t("connection", "本文 40 → connection イベント", 200, "ok"); }
+                    if (!connected) return t("engine", "まだ名前空間に接続していない（無視される）", 200, "ok");
+                    let m;
+                    if ((m = packet.match(/^42(\[.*\])$/))) { try { const [ev, ...args] = JSON.parse(m[1]); if (ev === "chat message") queue.push(`42${JSON.stringify(["chat message", ...args])}`); } catch {} return t("chat", `本文 ${packet} → socket.on("chat message")`, 200, "ok"); }
+                    if ((m = packet.match(/^42(\d+)\["ping2"\]$/))) { queue.push(`43${m[1]}["pong"]`); return t("ack", `本文 ${packet} → ack 番号 ${m[1]}`, 200, "ok"); }
+                    return t("engine", "解釈できないパケット", 200, "ok");
+                  }
+                  if (!queue.length) return t("engine", "ポーリング（届く物が無いと最大 pingInterval 待つ）", 200, "2   ← 待っている間に ping（2）が届くことも");
+                  const out = queue.join("\u001e");   // 複数パケットは区切り文字 0x1E で連結
+                  const label = queue[0].startsWith("40") ? "接続の確認（40 + socket.id）" : queue[0].startsWith("43") ? "ack の返事（43）" : 'io.emit("chat message") の配信（42）';
+                  queue = [];
+                  return t(label.includes("ack") ? "ack" : label.includes("40") ? "connection" : "chat", label, 200, out);
+                }
+              },
+              {
+                type: "comparison-table",
+                heading: "パケットの先頭の数字",
+                tag: { text: "プロトコル", kind: "" },
+                headers: ["数字", "層", "意味"],
+                rows: [
+                  ["<code>0</code>", "Engine.IO", "open（ハンドシェイク。sid・ping 間隔など）"],
+                  ["<code>2</code> / <code>3</code>", "Engine.IO", "ping / pong（接続の生存確認）"],
+                  ["<code>4</code>", "Engine.IO", "message（中身は Socket.IO のパケット）"],
+                  ["<code>40</code>", "Socket.IO", "CONNECT（名前空間へ接続）"],
+                  ["<code>41</code>", "Socket.IO", "DISCONNECT"],
+                  ["<code>42</code>", "Socket.IO", "EVENT（<code>[\"イベント名\", …引数]</code>）"],
+                  ["<code>43</code>", "Socket.IO", "ACK（ack の返事。続く数字が ack 番号）"],
+                  ["<code>44</code>", "Socket.IO", "CONNECT_ERROR（ミドルウェアで拒否など）"]
+                ]
+              }
+            ];
+          })()
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "認証とスケール",
+          titleHtml: "認証ミドルウェアと複数サーバー",
+          leadHtml: "接続時の認証は <code>io.use()</code> のミドルウェアで、サーバーを複数台にするときは <strong>アダプター</strong>（Redis など）でイベントを共有します。下のビルダーでサーバーのオプションを組み合わせてみましょう。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使うパターン",
+              tag: { text: "コード", kind: "diff" },
+              leftTitle: "サーバー",
+              rightTitle: "クライアント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "auth",
+                  label: "認証",
+                  summary: "失敗すると connect_error",
+                  left: [
+                    { t: "io.use(async (socket, next) => {", d: "add" },
+                    { t: "  const token = socket.handshake.auth.token;", d: "add" },
+                    { t: "  const user = await verify(token);", d: "" },
+                    { t: '  if (!user) return next(new Error("unauthorized"));', d: "add" },
+                    { t: "  socket.data.user = user;", d: "add" },
+                    { t: "  next();", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: 'const socket = io("https://api.example.com", {', d: "" },
+                    { t: "  auth: { token: localStorage.getItem(\"token\") },", d: "add" },
+                    { t: "});", d: "" },
+                    { t: 'socket.on("connect_error", (err) => {', d: "add" },
+                    { t: "  console.log(err.message);   // \"unauthorized\"", d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "redis",
+                  label: "複数サーバー",
+                  summary: "Redis アダプターで全台に届く",
+                  left: [
+                    { t: "// 1 台だと io.emit は自分のプロセスの接続にしか届かない", d: "" },
+                    { t: "const io = new Server(httpServer);", d: "del" }
+                  ],
+                  right: [
+                    { t: 'import { createAdapter } from "@socket.io/redis-adapter";', d: "add" },
+                    { t: 'import { createClient } from "redis";', d: "add" },
+                    { t: "const pub = createClient({ url: process.env.REDIS_URL });", d: "add" },
+                    { t: "const sub = pub.duplicate();", d: "add" },
+                    { t: "await Promise.all([pub.connect(), sub.connect()]);", d: "add" },
+                    { t: "const io = new Server(httpServer, { adapter: createAdapter(pub, sub) });", d: "add" },
+                    { t: "// ロードバランサーはスティッキーセッションが必要（ポーリング時）", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "new Server() オプションビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "transports", label: "transports", options: [{ value: "both", label: "polling + websocket（既定）" }, { value: "ws", label: "websocket のみ" }] }
+              ],
+              flags: [
+                { id: "cors", flag: "cors", desc: "別オリジンのフロントから接続を許可", checked: true },
+                { id: "recovery", flag: "connectionStateRecovery", desc: "一時的な切断後にルームと取りこぼしたイベントを復元", checked: false },
+                { id: "ping", flag: "pingInterval", desc: "生存確認の間隔を変える（既定 25000ms）", checked: false },
+                { id: "buf", flag: "maxHttpBufferSize", desc: "1 メッセージの最大サイズ（既定 1e6 バイト）", checked: false }
+              ],
+              build: (st) => {
+                const opts = [];
+                if (st.cors) opts.push('  cors: { origin: "https://app.example.com" },');
+                if (st.transports === "ws") opts.push('  transports: ["websocket"],');
+                if (st.recovery) opts.push("  connectionStateRecovery: { maxDisconnectionDuration: 2 * 60 * 1000 },");
+                if (st.ping) opts.push("  pingInterval: 10000,");
+                if (st.buf) opts.push("  maxHttpBufferSize: 5e6,");
+                const code = opts.length ? `const io = new Server(httpServer, {\n${opts.join("\n")}\n});` : "const io = new Server(httpServer);";
+                const tokens = opts.length ? ["new Server(httpServer, {", ...opts.map(o => o.trim()), "})"] : ["new Server(httpServer)"];
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return {
+                  tokens,
+                  plain: code,
+                  previewHtml: `<pre style="margin:0 0 6px; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code)}</pre>${st.transports === "ws" ? '<span style="color:var(--text-muted); font-size:0.78rem;">websocket のみにするとロングポーリングへの切り替えが無くなり、スティッキーセッションが不要になる代わりに、WebSocket を通さないプロキシ環境ではつながらない。</span>' : ""}`
+                };
+              }
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "送り先の指定とプロトコルの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Socket.IO 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 「送った本人以外の全員」に送るのは？",
+                  options: ["io.emit()", "socket.emit()", "socket.broadcast.emit()", "io.to(socket.id).emit()"],
+                  ans: 2,
+                  exp: "<code>socket.broadcast.emit()</code> は送信者以外の全員。<code>io.emit()</code> は送信者を含む全員です。"
+                },
+                {
+                  q: "Q2. 素の WebSocket クライアント（new WebSocket(url)）は Socket.IO サーバーにつながる？",
+                  options: ["そのままつながる", "つながらない（Socket.IO 独自のプロトコルのため）", "HTTPS ならつながる", "Chrome だけつながる"],
+                  ans: 1,
+                  exp: "Socket.IO は Engine.IO の上の独自プロトコルなので、Socket.IO クライアントが必要です。"
+                },
+                {
+                  q: "Q3. <code>socket.to(\"room:1\").emit()</code> は誰に届く？",
+                  options: ["room:1 の全員", "room:1 の、送信者以外の全員", "送信者だけ", "room:1 以外の全員"],
+                  ans: 1,
+                  exp: "<code>socket.to()</code> は送信者を除きます。送信者も含めるなら <code>io.to(\"room:1\")</code>。"
+                },
+                {
+                  q: "Q4. パケット <code>42[\"chat message\",\"hi\"]</code> の <code>42</code> の意味は？",
+                  options: ["HTTP ステータス", "Engine.IO の message(4) + Socket.IO の EVENT(2)", "ポート番号の一部", "メッセージ ID"],
+                  ans: 1,
+                  exp: "先頭の 4 が Engine.IO の message、続く 2 が Socket.IO の EVENT です。"
+                },
+                {
+                  q: "Q5. サーバーを複数台に増やしたとき、<code>io.emit()</code> を全台の接続に届けるには？",
+                  options: ["何もしなくてよい", "アダプター（Redis など）を設定する", "ポートを揃える", "transports を websocket にする"],
+                  ans: 1,
+                  exp: "アダプターがサーバー間でイベントを中継します。ポーリングを使うならロードバランサーのスティッキーセッションも必要です。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Socket.IO チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["サーバー作成", "http サーバーに付ける", "const io = new Server(httpServer, { cors: { origin: \"*\" } });"],
+                ["接続を受ける", "サーバー", "io.on(\"connection\", (socket) => {});"],
+                ["接続する", "ブラウザ", "const socket = io(\"http://localhost:3000\");"],
+                ["送る / 受ける", "両側", "socket.emit(\"event\", data); socket.on(\"event\", handler);"],
+                ["全員へ", "送信者を含む", "io.emit(\"event\", data);"],
+                ["自分以外の全員へ", "", "socket.broadcast.emit(\"event\", data);"],
+                ["ルームに参加", "サーバー", "socket.join(\"room:1\");"],
+                ["ルームへ配信", "送信者を含む", "io.to(\"room:1\").emit(\"event\", data);"],
+                ["返事を待つ", "Promise", "await socket.timeout(5000).emitWithAck(\"save\", doc);"],
+                ["接続時の認証", "ミドルウェア", "io.use((socket, next) => next());"],
+                ["名前空間", "用途で分ける", "io.of(\"/admin\").on(\"connection\", handler);"],
+                ["切断理由", "サーバー", "socket.on(\"disconnect\", (reason) => {});"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
