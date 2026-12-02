@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dapper 実践ガイド — SQL を書いてオブジェクトに詰める .NET のマイクロ ORM</title>
+  <meta name="description" content=".NET のマイクロ ORM「Dapper」を、Query / Execute 系の拡張メソッド・パラメーター・IN 句の展開・複数マッピング・トランザクション・EF Core との使い分けのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Dapper 実践ガイド",
+        badge: "C# · Dapper 2.1",
+        storageKey: "tg_dapper_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#a78bfa",
+        sidebarNote: "C# のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（Dapper 2.1.100 + Microsoft.Data.Sqlite / .NET 9 で取得）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#dpg1)"/>
+          <path d="M10 8h6a8 8 0 010 16h-6z" stroke="#0b0d12" stroke-width="2.4" stroke-linejoin="round"/>
+          <path d="M14 13h2a3 3 0 010 6h-2" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+          <defs><linearGradient id="dpg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Dapper の全体像",
+          titleHtml: "Dapper とは — IDbConnection に生える拡張メソッド",
+          leadHtml: "Dapper は Stack Overflow のチームが作った <strong>.NET のマイクロ ORM</strong>。<code>IDbConnection</code>（<code>SqliteConnection</code>・<code>SqlConnection</code>・<code>NpgsqlConnection</code> など）に <code>Query&lt;T&gt;</code> や <code>Execute</code> といった<strong>拡張メソッドを足すだけ</strong>のライブラリです。SQL は自分で書き、結果の行を<strong>クラスや record に自動で詰めて</strong>くれます。変更追跡やマイグレーションはありません。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "EF Core / ADO.NET との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Dapper", "EF Core", "ADO.NET（素）"],
+              rows: [
+                ["<strong>SQL</strong>", "自分で書く", "LINQ から生成", "自分で書く"],
+                ["<strong>結果の変換</strong>", "自動（列名 → プロパティ）", "自動", "<code>reader.GetString(…)</code> を自分で"],
+                ["<strong>変更追跡・SaveChanges</strong>", "なし", "あり", "なし"],
+                ["<strong>マイグレーション</strong>", "なし（別ツール）", "あり", "なし"],
+                ["<strong>向いている所</strong>", "細かく調整した SQL・読み取り中心・既存 DB", "業務アプリの CRUD", "最小依存"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Dapper の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "query", title: "Query 系", sub: "行を読む",
+                  detailTitle: "Query / QueryFirst / QuerySingle", badge: "Query<T>",
+                  descHtml: "<code>Query&lt;T&gt;</code> は複数行、<code>QueryFirst</code>・<code>QuerySingle</code>（と <code>…OrDefault</code>）は 1 行。列名とプロパティ名（大文字小文字は無視）で対応付けます。",
+                  lang: "cs",
+                  code: `var users = conn.Query<User>("SELECT id, name, email FROM users ORDER BY id").ToList();\n\npublic record User(long Id, string Name, string Email);`
+                },
+                {
+                  id: "exec", title: "Execute 系", sub: "書き込み",
+                  detailTitle: "影響行数を返す", badge: "Execute / ExecuteScalar",
+                  descHtml: "<code>Execute</code> は影響を受けた行数、<code>ExecuteScalar&lt;T&gt;</code> は 1 つの値（<code>COUNT(*)</code> や <code>RETURNING id</code>）を返します。",
+                  lang: "cs",
+                  code: `var id = conn.ExecuteScalar<long>(\n    "INSERT INTO users (name, email) VALUES (@Name, @Email) RETURNING id",\n    new { Name = "Mio", Email = "mio@example.com" });`
+                },
+                {
+                  id: "param", title: "パラメーター", sub: "@名前",
+                  detailTitle: "匿名型のプロパティが @名前 に入る", badge: "SQL インジェクション対策",
+                  descHtml: "SQL の <code>@Name</code> に、渡したオブジェクトの <code>Name</code> プロパティが入ります。<strong>文字列連結で SQL を作らない</strong>のが鉄則です。",
+                  lang: "cs",
+                  code: `conn.QuerySingleOrDefault<User>(\n    "SELECT id, name, email FROM users WHERE id = @id", new { id = 99 });`
+                },
+                {
+                  id: "multi", title: "複数マッピング", sub: "JOIN の結果を分ける",
+                  detailTitle: "1 行を 2 つのオブジェクトに", badge: "splitOn",
+                  descHtml: "JOIN の結果を <code>Query&lt;Post, User, Post&gt;</code> で 2 つの型に分け、ラムダで組み合わせます（4 章）。",
+                  lang: "cs",
+                  code: `conn.Query<Post, User, Post>(sql, (p, u) => p with { Author = u }, splitOn: "id");`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入（Dapper + DB のドライバー）",
+              tabs: [
+                { id: "sqlite", label: "SQLite", cmd: "dotnet add package Dapper && dotnet add package Microsoft.Data.Sqlite" },
+                { id: "sqlserver", label: "SQL Server", cmd: "dotnet add package Dapper && dotnet add package Microsoft.Data.SqlClient" },
+                { id: "pg", label: "PostgreSQL", cmd: "dotnet add package Dapper && dotnet add package Npgsql" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最初の一歩",
+          titleHtml: "接続して、書いて、読む",
+          leadHtml: "メモリ上の SQLite で、テーブル作成 → 一括 INSERT → SELECT までを通します。<strong>出力は実際に dotnet run したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "app",
+              runtimeLabel: ".NET + Dapper",
+              initialExpanded: [],
+              welcomeCommand: "dotnet new console -o app",
+              welcomeButtonLabel: "▶ dotnet new console を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "dotnet new console -o app",
+                  step: "STEP 1", stepLabel: "new",
+                  desc: "コンソールアプリ",
+                  openFile: "Program.cs",
+                  output: [`テンプレート "コンソール アプリ" が正常に作成されました。`],
+                  mutate: (f) => { f.set("Program.cs", `Console.WriteLine("Hello, World!");\n`); }
+                },
+                {
+                  cmd: "dotnet add package Dapper && dotnet add package Microsoft.Data.Sqlite",
+                  step: "STEP 2", stepLabel: "add package",
+                  desc: "Dapper と SQLite のドライバー",
+                  openFile: "app.csproj",
+                  output: [`info : PackageReference for package 'Dapper' version '2.1.100' added`, `info : PackageReference for package 'Microsoft.Data.Sqlite' … added`],
+                  mutate: (f) => { f.set("app.csproj", `<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net9.0</TargetFramework>\n  </PropertyGroup>\n  <ItemGroup>\n    <PackageReference Include="Dapper" Version="2.1.100" />\n    <PackageReference Include="Microsoft.Data.Sqlite" Version="9.*" />\n  </ItemGroup>\n</Project>\n`); }
+                },
+                {
+                  cmd: "code Program.cs",
+                  step: "STEP 3", stepLabel: "コード",
+                  desc: "テーブル作成・一括 INSERT・SELECT",
+                  openFile: "Program.cs",
+                  output: [`<span class="tok-com">Program.cs を書き換えました</span>`],
+                  mutate: (f) => { f.set("Program.cs", `using Dapper;\nusing Microsoft.Data.Sqlite;\n\nusing var conn = new SqliteConnection("Data Source=:memory:");\nconn.Open();\nconn.Execute("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE)");\n\n// 配列を渡すと 1 件ずつ実行される\nvar n = conn.Execute("INSERT INTO users (name, email) VALUES (@Name, @Email)",\n    new[] { new { Name = "Aiko", Email = "aiko@example.com" }, new { Name = "Ren", Email = "ren@example.com" } });\nConsole.WriteLine($"inserted rows = {n}");\n\nvar id = conn.ExecuteScalar<long>("INSERT INTO users (name, email) VALUES (@Name, @Email) RETURNING id",\n    new { Name = "Mio", Email = "mio@example.com" });\nConsole.WriteLine($"new id = {id}");\n\nforeach (var u in conn.Query<User>("SELECT id, name, email FROM users ORDER BY id"))\n    Console.WriteLine(u);\n\npublic record User(long Id, string Name, string Email);\n`); }
+                },
+                {
+                  cmd: "dotnet run",
+                  step: "STEP 4", stepLabel: "run",
+                  desc: "実行",
+                  output: [
+                    `inserted rows = 2`,
+                    `new id = 3`,
+                    `<span style="color:#34d399;">User { Id = 1, Name = Aiko, Email = aiko@example.com }</span>`,
+                    `<span style="color:#34d399;">User { Id = 2, Name = Ren, Email = ren@example.com }</span>`,
+                    `<span style="color:#34d399;">User { Id = 3, Name = Mio, Email = mio@example.com }</span>`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メソッドの使い分け",
+          titleHtml: "Query / Single / First / Scalar を選ぶ",
+          leadHtml: "「何行返ってくる想定か」でメソッドを選びます。選ぶと<strong>実際の実行結果</strong>が表示されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Program.cs",
+              lang: "cs",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [
+                { id: "sod", label: "QuerySingleOrDefault（0 件）", code: `var one = conn.QuerySingleOrDefault<User>(\n    "SELECT id, name, email FROM users WHERE id = @id", new { id = 99 });\nConsole.WriteLine($"QuerySingleOrDefault(99) = {(one is null ? "null" : one)}");` },
+                { id: "single", label: "QuerySingle（0 件）", code: `try { conn.QuerySingle<User>("SELECT id, name, email FROM users WHERE id = @id", new { id = 99 }); }\ncatch (Exception e) { Console.WriteLine($"QuerySingle(99): {e.GetType().Name}: {e.Message}"); }` },
+                { id: "in", label: "IN @ids", code: `var names = conn.Query<string>("SELECT name FROM users WHERE id IN @ids",\n    new { ids = new[] { 1, 3 } });\nConsole.WriteLine("IN @ids => " + string.Join(", ", names));` },
+                { id: "scalar", label: "ExecuteScalar", code: `var count = conn.ExecuteScalar<int>("SELECT COUNT(*) FROM users");\nConsole.WriteLine($"count = {count}");` },
+                { id: "dyn", label: "dynamic", code: `dynamic d = conn.QueryFirst("SELECT name, email FROM users WHERE id = 1");\nConsole.WriteLine($"dynamic: {d.name} / {d.email}");` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（Dapper 2.1.100 + SQLite）\n\n";
+                if (code.includes("QuerySingleOrDefault")) return h + "QuerySingleOrDefault(99) = null\n\n// → 見つからなければ null（0 件かもしれない時はこれ）";
+                if (code.includes("QuerySingle<")) return h + "QuerySingle(99): InvalidOperationException: Sequence contains no elements\n\n// → Single は「ちょうど 1 件」。0 件でも 2 件以上でも例外\n// → First は「先頭の 1 件」。2 件以上でも例外にならない";
+                if (code.includes("IN @ids")) return h + "IN @ids => Aiko, Mio\n\n// → 配列を渡すと Dapper が IN (@ids1, @ids2) のように展開する\n//   （SQL に括弧は書かない）";
+                if (code.includes("ExecuteScalar")) return h + "count = 3";
+                if (code.includes("dynamic")) return h + "dynamic: Aiko / aiko@example.com\n\n// → 型を指定しないと dynamic で返る。手早いが型チェックが効かない";
+                return h + "（プリセットを選んでください）";
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "1 行を取るメソッドの違い",
+              tag: { text: "対応表", kind: "" },
+              headers: ["メソッド", "0 件", "2 件以上"],
+              rows: [
+                ["<code>QueryFirst</code>", "例外", "先頭を返す"],
+                ["<code>QueryFirstOrDefault</code>", "<code>null</code> / 既定値", "先頭を返す"],
+                ["<code>QuerySingle</code>", "例外（実測: Sequence contains no elements）", "例外"],
+                ["<code>QuerySingleOrDefault</code>", "<code>null</code>（実測）", "例外"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "JOIN と Tx",
+          titleHtml: "JOIN の結果を分ける・トランザクション・エラー",
+          leadHtml: "関連するデータは JOIN で 1 回で取り、<strong>複数マッピング</strong>で 2 つのオブジェクトに分けます。<strong>すべて実際の出力</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使う 3 つの場面",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "サンプル出力",
+              lang: "cs",
+              tabs: [
+                {
+                  id: "multi", label: "複数マッピング", summary: "splitOn で列を分ける",
+                  left: [
+                    { t: "var rows = conn.Query<Post, User, Post>(", d: "" },
+                    { t: "    \"SELECT p.id, p.title, u.id, u.name, u.email \" +", d: "" },
+                    { t: "    \"FROM posts p JOIN users u ON u.id = p.user_id ORDER BY p.id\",", d: "" },
+                    { t: "    (p, u) => p with { Author = u },", d: "add" },
+                    { t: "    splitOn: \"id\");  // 2 つ目の id 列から User", d: "add" },
+                    { t: "foreach (var p in rows) Console.WriteLine($\"{p.Title} by {p.Author?.Name}\");", d: "" }
+                  ],
+                  right: [
+                    { t: "Hello Dapper by Aiko", d: "add" },
+                    { t: "SQL by Aiko", d: "add" },
+                    { t: "Hi by Ren", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// splitOn の既定は \"Id\"。別名の列で区切るなら列名を指定", d: "" }
+                  ]
+                },
+                {
+                  id: "tx", label: "トランザクション", summary: "transaction: tx を渡す",
+                  left: [
+                    { t: "using (var tx = conn.BeginTransaction())", d: "" },
+                    { t: "{", d: "" },
+                    { t: "    conn.Execute(\"UPDATE users SET name = 'X' WHERE id = 1\", transaction: tx);", d: "add" },
+                    { t: "    tx.Rollback();  // 確定するなら tx.Commit()", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "Console.WriteLine(\"after rollback: \" + conn.ExecuteScalar<string>(\"SELECT name FROM users WHERE id = 1\"));", d: "" }
+                  ],
+                  right: [
+                    { t: "after rollback: Aiko", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// Commit せずに Dispose されるとロールバック", d: "" },
+                    { t: "// tx を渡し忘れると、ドライバーによっては例外になる", d: "del" }
+                  ]
+                },
+                {
+                  id: "err", label: "一意制約違反", summary: "ドライバーの例外がそのまま",
+                  left: [
+                    { t: "try {", d: "" },
+                    { t: "    conn.Execute(\"INSERT INTO users (name, email) VALUES (@Name, @Email)\",", d: "" },
+                    { t: "        new { Name = \"A2\", Email = \"aiko@example.com\" });", d: "" },
+                    { t: "} catch (SqliteException e) {", d: "add" },
+                    { t: "    Console.WriteLine($\"{e.GetType().Name} {e.SqliteErrorCode}: {e.Message}\");", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "SqliteException 19: SQLite Error 19: 'UNIQUE constraint failed: users.email'.", d: "del" },
+                    { t: "", d: "" },
+                    { t: "// Dapper は例外を包まない。DB ごとの例外型（SqlException / PostgresException）で判定する", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Web API で使う",
+          titleHtml: "ASP.NET Core と組み合わせる",
+          leadHtml: "Dapper には DbContext のような仕組みがないので、<strong>接続を作る役</strong>を DI に登録し、リクエストごとに接続を開いて閉じます（接続プールはドライバーが管理）。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "登録と利用の例",
+              tag: { text: "パターン", kind: "" },
+              leftTitle: "Program.cs",
+              rightTitle: "エンドポイント",
+              lang: "cs",
+              tabs: [
+                {
+                  id: "api", label: "Minimal API", summary: "接続文字列から都度作る",
+                  left: [
+                    { t: "var builder = WebApplication.CreateBuilder(args);", d: "" },
+                    { t: "var cs = builder.Configuration.GetConnectionString(\"Default\")!;", d: "" },
+                    { t: "builder.Services.AddScoped<IDbConnection>(_ => new NpgsqlConnection(cs));", d: "add" },
+                    { t: "var app = builder.Build();", d: "" }
+                  ],
+                  right: [
+                    { t: "app.MapGet(\"/users/{id:long}\", async (long id, IDbConnection db) =>", d: "" },
+                    { t: "    await db.QuerySingleOrDefaultAsync<User>(", d: "add" },
+                    { t: "        \"SELECT id, name, email FROM users WHERE id = @id\", new { id })", d: "add" },
+                    { t: "    is { } u ? Results.Ok(u) : Results.NotFound());", d: "" },
+                    { t: "", d: "" },
+                    { t: "// Dapper は閉じた接続を自動で開いて閉じる", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "EF Core と併用するのもあり",
+              cards: [
+                {
+                  title: "Dapper を選ぶ場面",
+                  items: [
+                    "集計・レポートなど、SQL を細かく調整したい読み取り",
+                    "既存の DB やストアドプロシージャを使う（<code>commandType: CommandType.StoredProcedure</code>）",
+                    "依存と仕組みを最小にしたい"
+                  ]
+                },
+                {
+                  title: "注意点",
+                  items: [
+                    "SQL は文字列なので、列名の間違いは実行するまで分からない",
+                    "非同期版（<code>QueryAsync</code> など）を Web では使う",
+                    "変更追跡がないので、更新は UPDATE 文を自分で書く"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Dapper チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Dapper 理解度クイズ",
+              questions: [
+                { q: "Q1. Dapper の正体は？", options: ["LINQ から SQL を作る ORM", "IDbConnection の拡張メソッド集", "DB サーバー", "マイグレーションツール"], ans: 1, exp: "接続オブジェクトに Query / Execute などを足すライブラリです。" },
+                { q: "Q2. 0 件のとき QuerySingle は（実測）？", options: ["null", "例外", "空のリスト", "既定値の User"], ans: 1, exp: "InvalidOperationException（Sequence contains no elements）でした。0 件かもしれないなら QuerySingleOrDefault。" },
+                { q: "Q3. WHERE id IN @ids に配列を渡すと？", options: ["エラー", "Dapper が IN (@ids1, @ids2, …) に展開", "最初の要素だけ使う", "文字列連結される"], ans: 1, exp: "実測でも Aiko, Mio の 2 件が取れました。SQL に括弧は書きません。" },
+                { q: "Q4. Execute の戻り値は？", options: ["新しい ID", "影響を受けた行数", "bool", "なし"], ans: 1, exp: "2 件の配列を渡した INSERT で 2 が返りました。ID が欲しいなら ExecuteScalar + RETURNING。" },
+                { q: "Q5. SQL にユーザー入力を入れる正しい方法は？", options: ["文字列連結", "$\"…{name}…\" で埋め込む", "@name パラメーターで渡す", "エスケープして連結"], ans: 2, exp: "パラメーターなら SQL インジェクションを防げます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Dapper チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "", "dotnet add package Dapper"],
+                ["複数行", "", "conn.Query<User>(\"SELECT * FROM users\")"],
+                ["1 行（なければ null）", "", "conn.QuerySingleOrDefault<User>(sql, new { id })"],
+                ["値 1 つ", "", "conn.ExecuteScalar<int>(\"SELECT COUNT(*) FROM users\")"],
+                ["書き込み", "", "conn.Execute(\"UPDATE users SET name = @name WHERE id = @id\", new { name, id })"],
+                ["一括", "", "conn.Execute(sql, listOfObjects)"],
+                ["IN 句", "", "conn.Query<User>(\"SELECT * FROM users WHERE id IN @ids\", new { ids })"],
+                ["JOIN", "", "conn.Query<Post, User, Post>(sql, (p, u) => …, splitOn: \"id\")"],
+                ["複数結果", "", "using var multi = conn.QueryMultiple(\"SELECT …; SELECT …\");"],
+                ["非同期", "", "await conn.QueryAsync<User>(sql)"],
+                ["Tx", "", "conn.Execute(sql, param, transaction: tx)"],
+                ["ストアド", "", "conn.Query<User>(\"sp_name\", p, commandType: CommandType.StoredProcedure)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
