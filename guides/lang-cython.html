@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cython 入門 — Python に C の型を足して拡張モジュールにコンパイルする</title>
+  <meta name="description" content="Python のコードを C に変換して高速な拡張モジュールにする Cython を、cythonize と setup.py でのビルド、cdef による型付けと速度の違い、C の整数のオーバーフロー、with nogil によるスレッド並列のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Cython をビルドできないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Cython をビルドできません。Cython 3.3.2 / CPython 3.11（macOS arm64）でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"fib_py.py": "def fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n\ndef sum_sq(n):\n    s = 0.0\n    for i in range(n):\n        s += i * i\n    return s", "fib_typed.pyx": "# cython: language_level=3\n# cdef で C の型を付けると、その変数は Python オブジェクトではなく C の値になる\ndef sum_sq(long n):\n    cdef double s = 0.0\n    cdef long i\n    for i in range(n):\n        s += i * i\n    return s\n\ncpdef long fib(int n):\n    cdef long a = 0, b = 1, t\n    cdef int _\n    for _ in range(n):\n        t = a + b\n        a = b\n        b = t\n    return a", "setup.py": "from setuptools import setup\nfrom Cython.Build import cythonize\n\nsetup(ext_modules=cythonize([\"fib_plain.pyx\", \"fib_typed.pyx\"], annotate=True))", "bench.py": "import time\nimport fib_py, fib_plain, fib_typed\n\nN = 10_000_000\nfor name, mod in [(\"Python\", fib_py), (\"Cython (型なし)\", fib_plain), (\"Cython (cdef)\", fib_typed)]:\n    t = time.perf_counter()\n    r = mod.sum_sq(N)\n    print(f\"{name:16s} {time.perf_counter() - t:7.3f} s  result={r:.6g}\")\nprint(fib_typed.fib(90))", "bad.pyx": "def f():\n    cdef int x = 1\n    x = \"hello\"\n    return x", "par.pyx": "# cython: language_level=3\n# nogil: GIL（Python の全体ロック）を手放して C だけで計算する\ncdef double work(long n) noexcept nogil:\n    cdef double s = 0.0\n    cdef long i\n    for i in range(n):\n        s += (i % 7) * 0.5\n    return s\n\ndef run(long n):\n    cdef double r\n    with nogil:\n        r = work(n)\n    return r\n\ndef run_gil(long n):\n    return work(n)", "threads.py": "import time\nfrom concurrent.futures import ThreadPoolExecutor\nimport par\n\nN = 300_000_000\nfor name, fn in [(\"GIL を持ったまま\", par.run_gil), (\"with nogil\", par.run)]:\n    t = time.perf_counter()\n    with ThreadPoolExecutor(4) as ex:\n        results = list(ex.map(fn, [N] * 4))\n    print(f\"{name:12s} 4 スレッド: {time.perf_counter() - t:.2f} s\")"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Cython 入門ガイド",
+        badge: "Cython 3",
+        storageKey: "tg_lang_cython_v1",
+        defaultTheme: "dark",
+        accent: "#fde047",
+        accentWarm: "#60a5fa",
+        sidebarNote: "Cython の実行結果はすべて Cython 3.3.2 / CPython 3.11（macOS arm64）で実際にビルド・実行したサンプル出力です。速度は環境によって変わります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gcy)"/>
+          <path d="M21 11a6 6 0 1 0 0 10" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" fill="none"/>
+          <defs><linearGradient id="gcy" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fde047"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Cython とは・位置づけ",
+          titleHtml: "Cython とは — Python と C の間を埋める言語",
+          leadHtml: "Cython は、<strong>Python のコードに C の型宣言を足せる言語</strong>で、<code>.pyx</code> ファイルを <strong>C のコードに変換し、C コンパイラで Python の拡張モジュール（.so / .pyd）にします</strong>。普通の Python のコードもほぼそのままコンパイルでき、<code>cdef</code> で型を付けた部分は C の速度で動きます。C / C++ のライブラリを Python から呼ぶ橋渡しにも使われ、<strong>scikit-learn・pandas・SciPy・lxml</strong> などの有名ライブラリの内部で使われています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "速くする方法の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Cython", "C 拡張を手書き", "Numba", "Rust + PyO3"],
+              rows: [
+                ["<strong>書く言語</strong>", "Python + 型宣言", "C（Python C API）", "Python（デコレータ）", "Rust"],
+                ["<strong>コンパイル</strong>", "事前（C 経由）", "事前", "実行時（JIT）", "事前"],
+                ["<strong>C ライブラリ連携</strong>", "得意（<code>cdef extern</code>）", "直接", "限定的", "FFI で可能"],
+                ["<strong>学習コスト</strong>", "低〜中", "高（参照カウントの管理）", "低", "中〜高"],
+                ["<strong>得意なこと</strong>", "既存の Python の一部を速く・C との橋渡し", "最大限の制御", "数値ループ", "安全で速い拡張"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Cython の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "compile", title: "Python → C", sub: ".pyx → .c → .so", detailTitle: "拡張モジュールを生成", badge: "第 2 章", descHtml: "Cython が C のコードを生成し、C コンパイラが拡張モジュールにします。Python からは普通に import するだけ。", lang: "bash", code: `python setup.py build_ext --inplace` },
+                { id: "cdef", title: "cdef で型付け", sub: "C の変数にする", detailTitle: "型を付けた所が速くなる", badge: "第 3 章", descHtml: "<code>cdef long i</code> のように型を付けると、Python オブジェクトではなく C の値として扱われます。", lang: "python", code: `cdef double s = 0.0\ncdef long i` },
+                { id: "extern", title: "C との連携", sub: "cdef extern from", detailTitle: "C の関数をそのまま呼ぶ", badge: "第 4 章", descHtml: "C のヘッダを宣言すれば、C の関数を Python から呼べるラッパーが作れます。", lang: "python", code: `cdef extern from "math.h":\n    double sqrt(double x)` },
+                { id: "nogil", title: "nogil", sub: "GIL を外す", detailTitle: "スレッドで本当に並列", badge: "第 5 章", descHtml: "Python オブジェクトに触らない C の処理は <code>with nogil:</code> で GIL を手放し、複数スレッドで同時に動けます。", lang: "python", code: `with nogil:\n    r = work(n)` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "pip", label: "pip", cmd: "pip install cython setuptools   # C コンパイラ（Xcode CLT / gcc / MSVC）も必要" },
+                { id: "uv", label: "uv", cmd: "uv add --dev cython" },
+                { id: "ver", label: "確認", cmd: "cython --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドの流れ",
+          titleHtml: "ビルドの流れ — cythonize → C コンパイラ → import",
+          leadHtml: "<code>setup.py</code> で <code>cythonize()</code> を呼び、<code>build_ext --inplace</code> を実行すると、<strong><code>.pyx</code> から <code>.c</code> が生成され、cc でコンパイルされて <code>.so</code> ができます</strong>。<code>annotate=True</code> を付けると、<strong>どの行が Python の API 呼び出し（遅い）になったか</strong>を色分けした HTML が出ます（出力は Cython 3.3.2 / CPython 3.11 / macOS arm64 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "cython-demo",
+              runtimeLabel: "Cython 3.3.2 · CPython 3.11 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "python setup.py build_ext --inplace",
+              welcomeButtonLabel: "▶ build_ext",
+              initialFiles: { "setup.py": SRC["setup.py"], "fib_typed.pyx": SRC["fib_typed.pyx"], "fib_plain.pyx": SRC["fib_py.py"], "fib_py.py": SRC["fib_py.py"], "bench.py": SRC["bench.py"] },
+              commands: [
+                {
+                  cmd: "python setup.py build_ext --inplace", step: "STEP 1", stepLabel: "build", desc: "Cython で C を生成し、cc で拡張モジュールにする（一部を抜粋）",
+                  output: [`Compiling fib_plain.pyx because it changed.`, `Compiling fib_typed.pyx because it changed.`, `[1/2] Cythonizing fib_plain.pyx`, `[2/2] Cythonizing fib_typed.pyx`, `running build_ext`, `building 'fib_plain' extension`, `cc -DNDEBUG -g -fwrapv -O3 -Wall -O3 -arch arm64 ... -c fib_plain.c -o build/temp.macosx-11.0-arm64-cpython-311/fib_plain.o`, `cc -bundle -undefined dynamic_lookup -arch arm64 ... -o build/lib.macosx-11.0-arm64-cpython-311/fib_plain.cpython-311-darwin.so`, `building 'fib_typed' extension`, `...`],
+                  mutate: (f) => { f.set("fib_plain.c", "/* Cython が生成した C のコード */"); f.set("fib_typed.c", "/* Cython が生成した C のコード（8251 行） */"); f.set("fib_plain.cpython-311-darwin.so", "(バイナリ: 拡張モジュール)"); f.set("fib_typed.cpython-311-darwin.so", "(バイナリ: 拡張モジュール)"); f.set("fib_typed.html", "<!-- annotate=True で生成。Python API を呼ぶ行ほど濃い黄色 -->"); }
+                },
+                { cmd: "wc -l fib_typed.pyx fib_typed.c", step: "STEP 2", stepLabel: "size", desc: "17 行の .pyx から生成された C のコード", output: [`      17 fib_typed.pyx`, `    8251 fib_typed.c`] },
+                { cmd: "python bench.py", step: "STEP 3", stepLabel: "bench", desc: "同じ関数を 3 通りで実行して比べる", openFile: "bench.py", output: [`Python             0.426 s  result=3.33333e+20`, `Cython (型なし)       0.284 s  result=3.33333e+20`, `<span style="color:#86efac;">Cython (cdef)      0.005 s  result=3.33333e+20</span>`, `2880067194370816120`] },
+                { cmd: "cython --version", desc: "バージョン確認", output: [`Cython version 3.3.2`] },
+                { cmd: "cat fib_typed.pyx", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ビルドの方法",
+              cards: [
+                { title: "方法", items: ["<code>setup.py</code> + <code>cythonize()</code>（伝統的）", "<code>pyproject.toml</code> + meson-python / scikit-build-core（新しいプロジェクト）", "<code>cythonize -i file.pyx</code>: コマンド 1 つで試す", "Jupyter の <code>%%cython</code> マジック"] },
+                { title: "注意", items: ["拡張モジュールは Python のバージョンと OS・CPU ごとにビルドが必要", "配布は cibuildwheel などで各環境の wheel を作る", "<code>annotate=True</code> の HTML で遅い行を探す", "生成された C は読むものではない（大きい）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "cdef と速度",
+          titleHtml: "cdef と速度 — 型を付けた所だけ C になる",
+          leadHtml: "型の無い Python のコードをそのままコンパイルしても、変数は Python オブジェクトのままなので<strong>少ししか速くなりません</strong>（上の計測では 0.43 秒 → 0.28 秒）。<code>cdef</code> でループ変数や合計に C の型を付けると、ループ全体が C の計算になり、<strong>0.005 秒</strong>になりました。<code>def</code> は Python から呼べる関数、<code>cdef</code> は C からだけ呼べる関数、<code>cpdef</code> はその両方です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Python と型付き Cython",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Python（fib_py.py）",
+              rightTitle: "Cython（fib_typed.pyx）",
+              lang: "python",
+              tabs: [
+                {
+                  id: "sum", label: "sum_sq", summary: "0.426 s → 0.005 s",
+                  left: [
+                    { t: "def sum_sq(n):", d: "" },
+                    { t: "    s = 0.0", d: "" },
+                    { t: "    for i in range(n):", d: "" },
+                    { t: "        s += i * i", d: "" },
+                    { t: "    return s", d: "" }
+                  ],
+                  right: [
+                    { t: "def sum_sq(long n):", d: "add" },
+                    { t: "    cdef double s = 0.0", d: "add" },
+                    { t: "    cdef long i", d: "add" },
+                    { t: "    for i in range(n):        # C の for ループになる", d: "" },
+                    { t: "        s += i * i", d: "" },
+                    { t: "    return s                  # 戻すときに Python の float に変換", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "fib_typed.pyx",
+              lang: "python",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "typed", label: "fib(92) と fib(93)", code: SRC["fib_typed.pyx"] + "\n\n# python -c \"import fib_typed, fib_py; print(fib_typed.fib(92), fib_py.fib(92)); print(fib_typed.fib(93), fib_py.fib(93))\"" },
+                { id: "bad", label: "C の型に文字列を入れる", code: SRC["bad.pyx"] }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /x = "hello"/.test(c), "$ cython bad.pyx\n\nError compiling Cython file:\n------------------------------------------------------------\n...\ndef f():\n    cdef int x = 1\n    x = \"hello\"\n        ^\n------------------------------------------------------------\nbad.pyx:3:8: Only single-character string literals can be coerced into ints.\n\n※ cdef で型を付けた変数は、Cython のコンパイル時に検査される"],
+                ["cpdef long fib", "7540113804746346429 7540113804746346429\n-6246583658587674878 12200160415121876738\n\n※ fib(93) は 64 ビットの long に収まらず、C の整数として桁あふれして負の数になった（-fwrapv で折り返す）。Python の int は桁あふれしない。fib_typed.fib('x') は TypeError: an integer is required"]
+              ])
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリと C 連携",
+          titleHtml: "メモリ — Python オブジェクトと C の値が混在する",
+          leadHtml: "Cython のコードには 2 種類の値が混在します。<strong>Python オブジェクト</strong>は CPython の参照カウント（と循環 GC）で管理され、Cython が参照カウントの増減を自動で生成します。<strong><code>cdef</code> の C の値</strong>はスタック上にあり、<code>malloc</code> で確保したメモリは<strong>自分で <code>free</code> する</strong>必要があります。C のヘッダを <code>cdef extern from</code> で宣言すれば、C ライブラリの関数を直接呼べます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "C のメモリと Python のメモリ",
+              tag: { text: "メモリ", kind: "diff" },
+              leftTitle: "C のメモリ（自分で解放）",
+              rightTitle: "Python オブジェクト（自動）",
+              lang: "python",
+              tabs: [
+                {
+                  id: "malloc", label: "配列の確保", summary: "malloc/free vs list",
+                  left: [
+                    { t: "from libc.stdlib cimport malloc, free", d: "" },
+                    { t: "cdef double* buf = <double*> malloc(n * sizeof(double))", d: "" },
+                    { t: "try:", d: "add" },
+                    { t: "    ...  # buf[i] で読み書き", d: "" },
+                    { t: "finally:", d: "add" },
+                    { t: "    free(buf)   # 忘れるとメモリリーク", d: "add" }
+                  ],
+                  right: [
+                    { t: "buf = [0.0] * n", d: "" },
+                    { t: "...  # 参照カウントが 0 になれば自動で解放", d: "" }
+                  ]
+                },
+                {
+                  id: "extern", label: "C の関数を呼ぶ", summary: "cdef extern from",
+                  left: [
+                    { t: "cdef extern from \"math.h\":", d: "add" },
+                    { t: "    double sqrt(double x)", d: "add" },
+                    { t: "", d: "" },
+                    { t: "def c_sqrt(double x):", d: "" },
+                    { t: "    return sqrt(x)   # C の sqrt を直接呼ぶ", d: "" }
+                  ],
+                  right: [
+                    { t: "import math", d: "" },
+                    { t: "", d: "" },
+                    { t: "def py_sqrt(x):", d: "" },
+                    { t: "    return math.sqrt(x)", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "関数の種類",
+              tag: { text: "型", kind: "" },
+              headers: ["宣言", "Python から呼べる", "C から速く呼べる", "用途"],
+              rows: [
+                ["<code>def</code>", "○", "×（Python の呼び出し）", "公開する関数"],
+                ["<code>cdef</code>", "×", "○", "内部の高速な関数"],
+                ["<code>cpdef</code>", "○", "○", "両方から使う関数"],
+                ["<code>cdef class</code>", "○（型として）", "○（属性が C の構造体）", "拡張型（速いクラス）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "nogil と並列",
+          titleHtml: "並行処理 — with nogil で GIL を外す",
+          leadHtml: "CPython には <strong>GIL（グローバルインタプリタロック）</strong>があり、普通は 1 度に 1 スレッドしか Python のコードを実行できません。Cython では、Python オブジェクトに触らない C の処理を <code>nogil</code> 関数にし、<strong><code>with nogil:</code> の中で呼ぶと GIL を手放せる</strong>ので、複数のスレッドが本当に同時に動きます。OpenMP が使える環境では <code>prange</code> で並列ループも書けます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "par.pyx",
+              lang: "python",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "par", label: "nogil の関数", code: SRC["par.pyx"] },
+                { id: "threads", label: "4 スレッドで比べる", code: SRC["threads.py"] }
+              ],
+              run: (code) => sampleRun(code, [
+                ["ThreadPoolExecutor", "GIL を持ったまま   4 スレッド: 0.70 s\nwith nogil   4 スレッド: 0.18 s\n\n※ 同じ C の計算を 4 スレッドで実行。GIL を持ったままだと 1 つずつしか動かないが、手放すと同時に動く"],
+                ["noexcept nogil", "$ python threads.py\nGIL を持ったまま   4 スレッド: 0.70 s\nwith nogil   4 スレッド: 0.18 s\n\n※ nogil 関数の中では Python オブジェクトを扱えない（コンパイル時に検査される）"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "nogil の規則", items: ["nogil の中では Python オブジェクトを作れない・触れない", "例外を出さない関数は <code>noexcept</code> を付ける", "C の共有データは自分でロックする", "Python 3.13 以降の free-threaded ビルドへの対応も進んでいる"] },
+                { title: "並列の道具", items: ["<code>with nogil:</code> + <code>threading</code> / <code>concurrent.futures</code>", "<code>cython.parallel.prange</code>（OpenMP が必要。macOS の Apple clang は既定で非対応）", "<code>multiprocessing</code>（GIL と関係なく並列）", "NumPy の配列は typed memoryview（<code>double[:]</code>）で速く扱う"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他の方法との比較",
+          titleHtml: "Cython を選ぶ場面・選ばない場面",
+          leadHtml: "Cython は「既存の Python のコードの遅い部分を、少しずつ型を足して速くする」「C のライブラリを Python から使えるようにする」場面に向いています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Cython の評価"],
+              rows: [
+                ["Python のホットスポットの高速化", "<strong>向く</strong>: 型を足すだけで大きく速くなる"],
+                ["C / C++ ライブラリのラッパー", "<strong>向く</strong>: 多くの有名ライブラリが採用"],
+                ["NumPy の配列を使う数値ループ", "<strong>向く</strong>（Numba も有力）"],
+                ["新しく大きな拡張を書く", "<strong>要検討</strong>: Rust + PyO3 も選択肢"],
+                ["ビルドなしで配布したい", "<strong>不向き</strong>: 環境ごとの wheel が必要"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Numba と Cython",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Numba（実行時 JIT）",
+              rightTitle: "Cython（事前コンパイル）",
+              lang: "python",
+              tabs: [
+                {
+                  id: "jit", label: "同じループ", summary: "デコレータ vs 型宣言",
+                  left: [
+                    { t: "from numba import njit", d: "" },
+                    { t: "@njit", d: "add" },
+                    { t: "def sum_sq(n):", d: "" },
+                    { t: "    s = 0.0", d: "" },
+                    { t: "    for i in range(n): s += i * i", d: "" },
+                    { t: "    return s", d: "" }
+                  ],
+                  right: [
+                    { t: "def sum_sq(long n):", d: "add" },
+                    { t: "    cdef double s = 0.0", d: "add" },
+                    { t: "    cdef long i", d: "add" },
+                    { t: "    for i in range(n): s += i * i", d: "" },
+                    { t: "    return s", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Cython チートシート",
+          leadHtml: "ビルド・cdef・メモリ・nogil の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Cython 理解度クイズ",
+              questions: [
+                { q: "Q1. Cython の .pyx はどうやって実行される？", options: ["Python がそのまま解釈する", "C に変換され、C コンパイラで拡張モジュールになる", "JVM で動く", "WebAssembly になる"], ans: 1, exp: ".pyx → .c → .so（.pyd）です。" },
+                { q: "Q2. 型を付けずにコンパイルしたときの速度は？", options: ["C と同じ", "少しだけ速くなる（変数は Python オブジェクトのまま）", "遅くなる", "動かない"], ans: 1, exp: "計測では 0.43 秒 → 0.28 秒。cdef を付けて 0.005 秒。" },
+                { q: "Q3. <code>cdef long</code> の値が 64 ビットを超えると？", options: ["自動で Python の int になる", "C の整数として桁あふれする", "例外", "コンパイルエラー"], ans: 1, exp: "fib(93) が負の数になりました。" },
+                { q: "Q4. malloc で確保したメモリは？", options: ["GC が解放", "自分で free する", "参照カウントで解放", "プログラム終了まで使えない"], ans: 1, exp: "C の世界のメモリは C の規則です。" },
+                { q: "Q5. <code>with nogil:</code> の効果は？", options: ["例外を無視する", "GIL を手放し、他のスレッドと同時に動ける", "GC を止める", "型検査を外す"], ans: 1, exp: "4 スレッドで 0.70 秒 → 0.18 秒になりました。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Cython チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Cython の書き方（クリックでコピー）",
+              rows: [
+                ["その場でビルド", "cythonize", "cythonize -i module.pyx"],
+                ["setup.py でビルド", "build_ext", "python setup.py build_ext --inplace"],
+                ["遅い行を見る", "annotate", "cythonize -a -i module.pyx"],
+                ["C の変数", "cdef", "cdef double s = 0.0"],
+                ["引数に型", "def", "def f(long n):"],
+                ["両方から呼べる関数", "cpdef", "cpdef long fib(int n):"],
+                ["C の関数を宣言", "extern", "cdef extern from \"math.h\":\n    double sqrt(double x)"],
+                ["libc を使う", "cimport", "from libc.stdlib cimport malloc, free"],
+                ["GIL を外す", "nogil", "with nogil:\n    r = work(n)"],
+                ["配列を速く", "memoryview", "def f(double[:] a):"],
+                ["速いクラス", "cdef class", "cdef class Point:\n    cdef double x, y"],
+                ["言語レベル", "ディレクティブ", "# cython: language_level=3"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
