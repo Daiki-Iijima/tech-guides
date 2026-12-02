@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>位置情報の仕組み（緯度経度・GPS・ジオハッシュ・地図タイル）</title>
+  <meta name="description" content="緯度経度と大円距離・GPS の三辺測量と時計のずれ・相対論の補正・ジオハッシュによる近傍検索・Web メルカトルの地図タイルを、ブラウザで実際に計算して体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "位置情報の仕組み 実践ガイド",
+    badge: "Computer · Location",
+    storageKey: "tg_hw_gps_v1",
+    defaultTheme: "dark",
+    accent: "#10b981",
+    accentWarm: "#3b82f6",
+    sidebarNote: "距離の計算・GPS の測位・相対論の補正・ジオハッシュ・地図タイルの番号は、ページ内で実際に計算します。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ggp)"/>
+      <path d="M16 26s-7-7.2-7-12.5a7 7 0 0 1 14 0C23 18.8 16 26 16 26z" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+      <circle cx="16" cy="13.5" r="2.6" fill="#0b0d12"/>
+      <defs><linearGradient id="ggp" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#10b981"/><stop offset="1" stop-color="#3b82f6"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "緯度経度と距離",
+      titleHtml: "緯度・経度 — 球の上の座標と距離",
+      leadHtml: "地球上の位置は <strong>緯度</strong>（赤道からの南北の角度）と <strong>経度</strong>（グリニッジからの東西の角度）で表します。GPS やスマホの地図が使っているのは <strong>WGS84</strong> という基準で、地球を少しつぶれた楕円体とみなしています。2 点間の距離は、平面のように三平方の定理では求められず、球の上の <strong>大円距離</strong>（haversine の公式など）で計算します。経度 1 度の長さは、赤道では約 111 km ですが、緯度が高いほど短くなります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "2 点間の距離を計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "distance.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "haversine",
+              label: "haversine の公式",
+              code: `// 地球を半径 6371 km の球とみなした大円距離（楕円体で厳密に計算すると最大 0.5% ほど違う）
+const R = 6371;
+const rad = (d) => (d * Math.PI) / 180;
+function haversine([lat1, lon1], [lat2, lon2]) {
+  const dLat = rad(lat2 - lat1), dLon = rad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+const tokyo = [35.6812, 139.7671], osaka = [34.7025, 135.4959], sapporo = [43.0687, 141.3508], nyc = [40.7128, -74.006];
+console.log(\`東京駅 → 大阪駅:     \${haversine(tokyo, osaka).toFixed(0)} km\`);
+console.log(\`東京駅 → 札幌駅:     \${haversine(tokyo, sapporo).toFixed(0)} km\`);
+console.log(\`東京駅 → ニューヨーク: \${haversine(tokyo, nyc).toFixed(0)} km\`);
+
+// 間違いやすい: 緯度経度をそのまま平面の座標として三平方の定理
+const naive = Math.hypot(osaka[0] - tokyo[0], osaka[1] - tokyo[1]) * 111.32;
+console.log(\`\\n平面だと思って計算した東京 → 大阪: \${naive.toFixed(0)} km ← 経度方向の縮みを無視しているので大きすぎる\`);
+for (const lat of [0, 35, 60]) console.log(\`緯度 \${lat}° での経度 1 度の長さ: \${(111.32 * Math.cos(rad(lat))).toFixed(1)} km\`);
+console.log("小数点以下 5 桁（0.00001 度）は、緯度方向で約 1.1 m");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "GPS の測位",
+      titleHtml: "GPS — 衛星からの「時刻」で距離を測る",
+      leadHtml: "GPS 衛星は高度約 2 万 km を回りながら、<strong>正確な原子時計の時刻と自分の位置</strong>を電波で送り続けています。受信機は「その電波がいつ送られたか」と「いつ届いたか」の差に光の速さを掛けて、衛星までの距離を求めます。3 つの衛星からの距離が分かれば、球の交わりで位置が決まります（<strong>三辺測量</strong>）。ただしスマホの時計は原子時計ほど正確ではないので、<strong>自分の時計のずれ</strong>も未知数に加え、<strong>4 つ以上の衛星</strong>で x・y・z・時計のずれを同時に解きます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "時計のずれごと位置を解く（2 次元版）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "trilateration.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "solve",
+              label: "衛星 3 つ（2 次元＋時計）",
+              code: `// 平面上で考える: 未知数は x, y と時計のずれ b（距離に換算）。3 つの「擬似距離」から解く
+const sats = [[0, 100], [80, -40], [-90, -50]];
+const truth = { x: 12, y: -7, bias: 15 };              // 受信機の時計が少しずれていて、全部の距離が 15 だけ長く見える
+const pseudo = sats.map(([sx, sy]) => Math.hypot(sx - truth.x, sy - truth.y) + truth.bias);
+
+// ガウス・ニュートン法: 推定を少しずつ直す
+let x = 0, y = 0, b = 0;
+for (let iter = 0; iter < 8; iter++) {
+  const rows = sats.map(([sx, sy], i) => {
+    const d = Math.hypot(x - sx, y - sy);
+    return { j: [(x - sx) / d, (y - sy) / d, 1], r: pseudo[i] - (d + b) };
+  });
+  // 3×3 の連立方程式 J·Δ = r を解く（クラメルの公式）
+  const det3 = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const J = rows.map((r) => r.j), rv = rows.map((r) => r.r), D = det3(J);
+  const delta = [0, 1, 2].map((c) => det3(J.map((row, i) => row.map((v, k) => (k === c ? rv[i] : v)))) / D);
+  x += delta[0]; y += delta[1]; b += delta[2];
+  if (iter < 3 || iter === 7) console.log(\`反復 \${iter + 1}: x=\${x.toFixed(3)} y=\${y.toFixed(3)} 時計のずれ=\${b.toFixed(3)}\`);
+}
+console.log(\`本当の値: x=\${truth.x} y=\${truth.y} 時計のずれ=\${truth.bias}\`);
+console.log("\\n3 次元ではこれに z が加わるので、衛星が 4 つ必要。実際は見えている衛星を全部使い、最小二乗法で誤差を均す");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "衛星測位システム（GNSS）",
+          tag: { text: "整理", kind: "" },
+          headers: ["名前", "運用", "メモ"],
+          rows: [
+            ["<strong>GPS</strong>", "アメリカ", "最初に全世界で使えるようになったシステム"],
+            ["<strong>GLONASS</strong>", "ロシア", ""],
+            ["<strong>Galileo</strong>", "EU", "民間向けの精度の高い信号"],
+            ["<strong>BeiDou（北斗）</strong>", "中国", ""],
+            ["<strong>みちびき（QZSS）</strong>", "日本", "日本の真上付近に長く留まる軌道で、ビルの谷間でも見えやすい。GPS を補う"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "時刻と誤差",
+      titleHtml: "時刻がすべて — 1 マイクロ秒で 300 m、そして相対性理論",
+      leadHtml: "電波は 1 秒に約 30 万 km 進むので、時刻が <strong>1 マイクロ秒ずれると距離は約 300 m</strong> ずれます。だから衛星の原子時計はとても正確に保たれ、さらに <strong>相対性理論の補正</strong>まで入っています。衛星は速く動いているので時計が遅れ（特殊相対論、1 日約 7 µs）、地上より重力が弱いので時計が進みます（一般相対論、1 日約 45 µs）。差し引き <strong>1 日約 38 µs 進む</strong>ため、補正しなければ 1 日で約 10 km ずつ位置がずれていきます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "時刻のずれと距離のずれ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "timing.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "relativity",
+              label: "相対論の補正",
+              code: `const c = 299792458;                       // 光速 m/s
+for (const err of [1e-9, 1e-8, 1e-6, 1e-3]) console.log(\`時刻のずれ \${err * 1e9} ns → 距離のずれ \${(c * err).toFixed(1)} m\`);
+
+// 衛星の時計の進み方（概算）
+const GM = 3.986004418e14;                 // 地球の重力定数 m^3/s^2
+const Re = 6.371e6, r = 26.56e6;           // 地球の半径・GPS 衛星の軌道半径（m）
+const v = Math.sqrt(GM / r);               // 円軌道の速さ ≒ 3.87 km/s
+const day = 86400;
+const special = -(v * v) / (2 * c * c) * day;            // 速く動く時計は遅れる
+const general = (GM / (c * c)) * (1 / Re - 1 / r) * day;  // 重力が弱い所の時計は進む
+console.log(\`\\n特殊相対論: \${(special * 1e6).toFixed(1)} µs/日\`);
+console.log(\`一般相対論: +\${(general * 1e6).toFixed(1)} µs/日\`);
+console.log(\`合計: +\${((special + general) * 1e6).toFixed(1)} µs/日 → 補正しないと距離で約 \${((special + general) * c / 1000).toFixed(1)} km/日 ずれる\`);
+console.log("（地上の自転の速さなどを無視した概算。衛星の時計は打ち上げ前にわずかに遅く調整されている）");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "スマホの位置がずれる理由と補い方",
+          cards: [
+            { title: "誤差の原因", items: [
+              "電離層・対流圏で電波が遅れる",
+              "ビルに反射した電波を受ける（マルチパス）。都心のビルの谷間で大きくずれる",
+              "見えている衛星が空の一方に偏っている（DOP が悪い）",
+              "屋内・地下では電波がほとんど届かない"
+            ] },
+            { title: "補う仕組み", items: [
+              "<strong>A-GPS</strong>: 衛星の軌道情報を携帯回線で先にもらい、測位を速くする",
+              "<strong>Wi-Fi・携帯基地局</strong>: 周りのアクセスポイントの一覧から位置を推定（屋内でも使える）",
+              "<strong>センサー</strong>: 加速度・ジャイロ・地磁気・気圧で動きと高さを補う",
+              "<strong>補強信号</strong>: みちびきのセンチメータ級測位補強サービス（CLAS）や RTK で cm 単位に"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ジオハッシュ",
+      titleHtml: "ジオハッシュ — 位置を文字列にして「近く」を探す",
+      leadHtml: "「近くのお店を探す」には、緯度経度の 2 つの数をうまく 1 つの索引にする必要があります。<strong>ジオハッシュ</strong>は、世界を縦横に半分ずつ区切る操作を繰り返し、その結果を 32 進数の文字列にしたものです。<strong>先頭が同じ文字列ほど近い場所</strong>になるので、普通の文字列の前方一致で範囲を絞れます。データベースでは、ほかに R ツリー（PostGIS など）や、Google の S2・Uber の H3 といった空間インデックスもよく使われます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ジオハッシュを計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "geohash.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "geohash",
+              label: "符号化と近さ",
+              code: `const BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz";   // a, i, l, o は使わない
+function geohash(lat, lon, len) {
+  let latR = [-90, 90], lonR = [-180, 180], bits = 0, bitCount = 0, even = true, out = "";
+  while (out.length < len) {
+    const range = even ? lonR : latR, val = even ? lon : lat;   // 経度と緯度を交互に半分に切る
+    const mid = (range[0] + range[1]) / 2;
+    if (val >= mid) { bits = bits * 2 + 1; range[0] = mid; } else { bits = bits * 2; range[1] = mid; }
+    even = !even;
+    if (++bitCount === 5) { out += BASE32[bits]; bits = 0; bitCount = 0; }
+  }
+  return out;
+}
+console.log("検証用（Wikipedia の例 57.64911, 10.40744）:", geohash(57.64911, 10.40744, 11), "← u4pruydqqvj なら正しい");
+const places = { "東京駅": [35.6812, 139.7671], "有楽町駅": [35.6751, 139.7630], "新宿駅": [35.6896, 139.7006], "大阪駅": [34.7025, 135.4959] };
+for (const [name, [lat, lon]] of Object.entries(places)) console.log(\`\${name.padEnd(5, "　")} \${geohash(lat, lon, 7)}\`);
+console.log("\\n東京駅と有楽町駅は先頭 5 文字が共通 → 前方一致で近くを絞れる");
+console.log("長さの目安: 5 文字 ≒ 約 5 km 四方、6 文字 ≒ 約 1.2 km × 0.6 km、7 文字 ≒ 約 150 m 四方");
+console.log("注意: 区画の境目をまたぐと、近いのに先頭が全く違うことがある → 周囲 8 区画も一緒に調べる");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "地図タイル",
+      titleHtml: "地図タイル — 世界を 256 ピクセルの正方形に切る",
+      leadHtml: "Web の地図（OpenStreetMap・Google マップ・地理院地図など）は、球体の地球を <strong>Web メルカトル図法</strong>で正方形の平面に広げ、ズームレベル z ごとに 2<sup>z</sup> × 2<sup>z</sup> 枚の <strong>タイル画像</strong>に分けて配信しています。表示している範囲のタイルだけを読み込むので、世界地図でも軽く動きます。メルカトル図法は高緯度ほど拡大されるので、グリーンランドがアフリカ並みに大きく見え、北緯・南緯約 85.05 度より先は表示できません。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "緯度経度 → タイルの番号",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "tiles.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "tile",
+              label: "東京駅のタイル",
+              code: `// OpenStreetMap などで使われる「スリッピーマップ」のタイル番号（z/x/y）
+function tile(lat, lon, z) {
+  const n = 2 ** z, latR = (lat * Math.PI) / 180;
+  const x = Math.floor(((lon + 180) / 360) * n);
+  const y = Math.floor(((1 - Math.log(Math.tan(latR) + 1 / Math.cos(latR)) / Math.PI) / 2) * n);
+  return { x, y };
+}
+const [lat, lon] = [35.6812, 139.7671];
+for (const z of [0, 5, 10, 15, 18]) {
+  const { x, y } = tile(lat, lon, z);
+  console.log(\`z=\${String(z).padStart(2)}: タイル \${z}/\${x}/\${y}  （世界全体で \${(4 ** z).toLocaleString()} 枚）\`);
+}
+console.log("\\n例: https://tile.openstreetmap.org/15/29105/12903.png のような URL で 1 枚ずつ取得する");
+// メルカトル図法の拡大率
+for (const l of [0, 35, 60, 80]) console.log(\`緯度 \${l}°: 赤道の \${(1 / Math.cos((l * Math.PI) / 180)).toFixed(2)} 倍に拡大して描かれる\`);`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "ブラウザで現在地を取得する",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "よくない書き方",
+          rightTitle: "よい書き方",
+          lang: "js",
+          tabs: [
+            {
+              id: "geo", label: "Geolocation API", summary: "許可・精度・エラーを扱う",
+              left: [
+                { t: "navigator.geolocation.getCurrentPosition((pos) => {", d: "" },
+                { t: "  show(pos.coords.latitude, pos.coords.longitude);", d: "del" },
+                { t: "});   // 拒否・タイムアウトを無視、精度も見ていない", d: "del" }
+              ],
+              right: [
+                { t: "navigator.geolocation.getCurrentPosition(", d: "" },
+                { t: "  (pos) => show(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy),  // accuracy はメートル", d: "add" },
+                { t: "  (err) => fallback(err.code),   // 1: 拒否 2: 取得できない 3: タイムアウト", d: "add" },
+                { t: "  { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }", d: "add" },
+                { t: ");  // HTTPS のページでのみ動き、利用者の許可が必要", d: "" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "緯度経度・GPS・時刻・ジオハッシュ・地図タイルの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "位置情報 理解度クイズ",
+          questions: [
+            { q: "Q1. 緯度経度から 2 点間の距離を求めるのに適切なのは？", options: ["緯度と経度の差で三平方の定理", "haversine の公式などの大円距離", "経度の差だけを見る", "緯度の差だけを見る"], ans: 1, exp: "経度 1 度の長さは緯度によって変わるので、球面上の距離として計算します。" },
+            { q: "Q2. GPS の 3 次元測位に衛星が最低 4 つ必要な理由は？", options: ["法律で決まっているから", "x・y・z に加えて受信機の時計のずれも未知数だから", "1 つは予備", "衛星同士が通信するため"], ans: 1, exp: "受信機の時計は原子時計ほど正確でないので、そのずれも一緒に解きます。" },
+            { q: "Q3. 時刻が 1 マイクロ秒ずれると、距離はおよそどれだけずれる？", options: ["30 cm", "300 m", "3 km", "ずれない"], ans: 1, exp: "光速 約 30 万 km/秒 × 1 µs ≒ 300 m です。" },
+            { q: "Q4. GPS 衛星の時計に相対論の補正が必要な理由は？", options: ["衛星が古いから", "速く動くことによる遅れと、重力が弱いことによる進みの差で、1 日約 38 µs 進むから", "雨が降るから", "補正は不要"], ans: 1, exp: "補正しなければ、1 日で約 10 km ずつ位置がずれていきます。" },
+            { q: "Q5. ジオハッシュの性質として正しいのは？", options: ["先頭が同じ文字列ほど近い場所（ただし境目では例外あり）", "完全に暗号化された位置", "長いほど範囲が広い", "緯度だけを表す"], ans: 0, exp: "前方一致で範囲を絞れます。境目をまたぐ近い点を取りこぼさないよう、周囲の区画も調べます。" },
+            { q: "Q6. Web 地図でズームレベル z のとき、世界全体のタイルの枚数は？", options: ["z 枚", "2z 枚", "2^z × 2^z 枚", "256 枚"], ans: 2, exp: "1 段ズームするごとに 1 枚が縦横 2 つずつ、4 枚に分かれます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コード チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コード（クリックでコピー）",
+          rows: [
+            ["GPS などが使う座標の基準", "", "WGS84"],
+            ["衛星測位システムの総称", "GPS・Galileo・みちびきなど", "GNSS"],
+            ["球面上の 2 点間の距離", "", "haversine の公式"],
+            ["位置を前方一致で絞れる文字列に", "", "ジオハッシュ"],
+            ["Web 地図の図法", "EPSG:3857", "Web メルカトル"],
+            ["タイルの URL の形", "", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+            ["ブラウザで現在地", "HTTPS・許可が必要", "navigator.geolocation.getCurrentPosition(ok, ng, { timeout: 10000 })"],
+            ["位置を追い続ける", "", "navigator.geolocation.watchPosition(ok, ng)"],
+            ["PostGIS で半径 1 km 以内", "geography 型", "SELECT * FROM shops WHERE ST_DWithin(geog, ST_MakePoint(139.7671, 35.6812)::geography, 1000);"],
+            ["Redis で近くを探す", "Redis 6.2+", "GEOSEARCH shops FROMLONLAT 139.7671 35.6812 BYRADIUS 1 km ASC"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
