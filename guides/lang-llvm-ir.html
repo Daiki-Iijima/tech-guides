@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LLVM IR 入門 — Clang・Rust・Swift が共通で使う「コンパイラの中間言語」</title>
+  <meta name="description" content="多くのコンパイラが経由する LLVM IR を、clang -emit-llvm・opt・llc・lli のパイプライン、SSA と型の規則、alloca と mem2reg、-O2 の最適化、atomicrmw のデモで読み書きできるようにする" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは LLVM を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは LLVM を実行できません。Homebrew LLVM 23.1.6（macOS arm64）でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"add.c": "int add(int a, int b) {\n    return a + b;\n}\n\nint sum(int n) {\n    int s = 0;\n    for (int i = 1; i <= n; i++) s += i;\n    return s;\n}", "hello.ll": "; 手書きの LLVM IR。@ はグローバル、% はローカル（レジスタ）\n@msg = private constant [14 x i8] c\"Hello, LLVM!\\0A\\00\"\n\ndeclare i32 @printf(ptr, ...)\n\ndefine i32 @main() {\nentry:\n  %r = call i32 (ptr, ...) @printf(ptr @msg)\n  ret i32 0\n}", "fact.ll": "@fmt = private constant [12 x i8] c\"10! = %lld\\0A\\00\"\n\ndeclare i32 @printf(ptr, ...)\n\n; 階乗をループで計算。phi は「どのブロックから来たか」で値を選ぶ\ndefine i64 @fact(i64 %n) {\nentry:\n  br label %loop\n\nloop:\n  %i   = phi i64 [ 1, %entry ], [ %i.next, %loop ]\n  %acc = phi i64 [ 1, %entry ], [ %acc.next, %loop ]\n  %acc.next = mul i64 %acc, %i\n  %i.next   = add i64 %i, 1\n  %done     = icmp sgt i64 %i.next, %n\n  br i1 %done, label %exit, label %loop\n\nexit:\n  ret i64 %acc.next\n}\n\ndefine i32 @main() {\n  %v = call i64 @fact(i64 10)\n  call i32 (ptr, ...) @printf(ptr @fmt, i64 %v)\n  ret i32 0\n}", "ssa.ll": "define i32 @f(i32 %a) {\n  %x = add i32 %a, 1\n  %x = mul i32 %x, 2      ; 同じ名前にもう一度代入する\n  ret i32 %x\n}", "type.ll": "define i64 @g(i32 %a, i64 %b) {\n  %r = add i64 %a, %b     ; i32 と i64 を混ぜる\n  ret i64 %r\n}", "hello_bad.ll": "; 手書きの LLVM IR。@ はグローバル、% はローカル（レジスタ）\n@msg = private constant [15 x i8] c\"Hello, LLVM!\\0A\\00\"\n\ndeclare i32 @printf(ptr, ...)\n\ndefine i32 @main() {\nentry:\n  %r = call i32 (ptr, ...) @printf(ptr @msg)\n  ret i32 0\n}"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "LLVM IR 入門ガイド",
+        badge: "LLVM 23",
+        storageKey: "tg_lang_llvm_ir_v1",
+        defaultTheme: "dark",
+        accent: "#a5b4fc",
+        accentWarm: "#fca5a5",
+        sidebarNote: "LLVM IR とアセンブリの出力はすべて Homebrew LLVM / Clang 23.1.6（macOS arm64）で実際に生成したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gllvm)"/>
+          <path d="M8 10h6M8 16h10M8 22h6" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+          <path d="M20 9l4 7-4 7" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gllvm" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a5b4fc"/><stop offset="1" stop-color="#fca5a5"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "LLVM IR とは・位置づけ",
+          titleHtml: "LLVM IR とは — 言語と CPU の間にある共通の言葉",
+          leadHtml: "LLVM は、Chris Lattner がイリノイ大学で始めたコンパイラ基盤です。<strong>Clang（C / C++ / Objective-C）、Rust、Swift、Zig、Julia</strong>など多くの言語のコンパイラは、ソースを直接機械語にせず、いったん <strong>LLVM IR（中間表現）</strong>に変換します。LLVM はその IR を最適化し、x86-64・ARM64・RISC-V・WebAssembly などの機械語に変換します。IR は<strong>型付きの低レベルな言語</strong>で、テキスト形式（<code>.ll</code>）で読み書きできます。IR を読めると「コンパイラが自分のコードをどう解釈し、どう最適化したか」が分かります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "アセンブリ・JVM バイトコード・WebAssembly との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "LLVM IR", "アセンブリ", "JVM バイトコード", "WebAssembly"],
+              rows: [
+                ["<strong>目的</strong>", "コンパイラ内部の最適化と変換", "CPU が直接実行", "JVM で実行・配布", "ブラウザ等で安全に実行・配布"],
+                ["<strong>レジスタ</strong>", "無限個の仮想レジスタ（SSA）", "CPU の実レジスタ", "スタックマシン", "スタックマシン + ローカル変数"],
+                ["<strong>型</strong>", "<code>i32</code>・<code>i64</code>・<code>ptr</code>・<code>double</code> など", "ほぼ無い", "あり", "<code>i32</code>・<code>i64</code>・<code>f32</code>・<code>f64</code> など"],
+                ["<strong>CPU 依存</strong>", "一部ある（データレイアウト・ABI）", "完全に依存", "非依存", "非依存"],
+                ["<strong>安定性</strong>", "バージョンで変わる（ビットコード互換は限定的）", "CPU の仕様", "安定", "安定"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "LLVM IR の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "ssa", title: "SSA 形式", sub: "変数への代入は 1 回だけ", detailTitle: "最適化しやすい形", badge: "第 3 章", descHtml: "<code>%x</code> は一度しか定義できません。分岐の合流では <code>phi</code> で「どこから来たか」によって値を選びます。", lang: "llvm", code: `%i = phi i64 [ 1, %entry ], [ %i.next, %loop ]` },
+                { id: "types", title: "型", sub: "i32・i64・ptr", detailTitle: "すべての値に型がある", badge: "第 3 章", descHtml: "整数はビット幅で表し（<code>i1</code> は真偽）、ポインタは型なしの <code>ptr</code>。型の合わない命令は読み込み時にエラーです。", lang: "llvm", code: `%r = add i64 %a, %b` },
+                { id: "mem", title: "メモリ命令", sub: "alloca / load / store", detailTitle: "スタックとヒープへのアクセス", badge: "第 4 章", descHtml: "ローカル変数は <code>alloca</code> でスタックに確保し、<code>load</code> / <code>store</code> で読み書き。<code>mem2reg</code> がそれをレジスタに置き換えます。", lang: "llvm", code: `%p = alloca i32\nstore i32 0, ptr %p` },
+                { id: "pipe", title: "パス", sub: "opt で最適化", detailTitle: "変換の組み合わせ", badge: "第 5 章", descHtml: "最適化は IR → IR の変換（パス）の連なりです。<code>opt -passes=...</code> で 1 つずつ試せます。", lang: "bash", code: `opt -S -passes=mem2reg in.ll` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "道具をそろえる",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install llvm   # opt・llc・lli・llvm-as は /opt/homebrew/opt/llvm/bin に入る" },
+                { id: "deb", label: "Ubuntu / Debian", cmd: "sudo apt install llvm clang" },
+                { id: "web", label: "ブラウザ", cmd: "# Compiler Explorer（godbolt.org）でコンパイラに -emit-llvm を付けると IR を見られる" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "パイプライン",
+          titleHtml: "パイプライン — clang → opt → llc、lli で直接実行",
+          leadHtml: "<code>clang -S -emit-llvm</code> で C から IR（<code>.ll</code>）を出力し、<code>opt</code> で最適化パスをかけ、<code>llc</code> で機械語のアセンブリにします。<code>lli</code> は IR を JIT で直接実行するツールです。<code>llvm-as</code> は テキストの IR をビットコード（<code>.bc</code>）にし、そのとき検査も行います（出力は Homebrew LLVM 23.1.6 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "llvm-demo",
+              runtimeLabel: "LLVM 23.1.6 · arm64 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "clang -S -emit-llvm -O2 add.c -o add.ll",
+              welcomeButtonLabel: "▶ C から IR を出力",
+              initialFiles: { "add.c": SRC["add.c"], "hello.ll": SRC["hello.ll"] },
+              commands: [
+                {
+                  cmd: "clang -S -emit-llvm -O2 add.c -o add.ll", step: "STEP 1", stepLabel: "emit", desc: "C を最適化して IR に（add 関数の部分）",
+                  output: [`define i32 @add(i32 noundef %0, i32 noundef %1) local_unnamed_addr #0 {`, `  %3 = add nsw i32 %1, %0`, `  ret i32 %3`, `}`],
+                  mutate: (f) => f.set("add.ll", "; clang -O2 が出力した IR（第 5 章で全体を見る）")
+                },
+                { cmd: "llc -O2 add.ll -o -", step: "STEP 2", stepLabel: "llc", desc: "IR を ARM64 のアセンブリに（add 関数の部分）", output: [`_add:                                   ; @add`, `	.cfi_startproc`, `; %bb.0:`, `	add	w0, w1, w0`, `	ret`] },
+                { cmd: "lli hello.ll", step: "STEP 3", stepLabel: "lli", desc: "手書きの IR を JIT で直接実行", openFile: "hello.ll", output: [`<span style="color:#fde047;">Hello, LLVM!</span>`] },
+                { cmd: "clang hello.ll -o hello && ./hello", step: "STEP 4", stepLabel: "link", desc: "IR から実行ファイルを作る（target 指定が無いので現在の環境に合わせたという警告）", output: [`warning: overriding the module target triple with arm64-apple-macosx26.0.0 [-Woverride-module]`, `1 warning generated.`, `Hello, LLVM!`] },
+                { cmd: "llc --version", desc: "バージョン確認", output: [`Homebrew LLVM version 23.1.6`, `  Optimized build.`] },
+                { cmd: "cat add.c", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ツール一覧",
+              cards: [
+                { title: "変換", items: ["<code>clang -S -emit-llvm</code>: C → IR（テキスト）", "<code>rustc --emit=llvm-ir</code>: Rust → IR", "<code>llvm-as</code> / <code>llvm-dis</code>: テキスト ⇔ ビットコード", "<code>llc</code>: IR → アセンブリ / オブジェクト"] },
+                { title: "実験", items: ["<code>opt -passes=...</code>: 最適化パスを個別に適用", "<code>lli</code>: IR を直接実行", "<code>-Xclang -disable-O0-optnone</code>: -O0 の IR にも opt を効かせる", "Compiler Explorer で言語ごとの IR を比べる"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "SSA と型",
+          titleHtml: "SSA と型 — 1 回だけ代入、型は必ず一致",
+          leadHtml: "LLVM IR の命令は <code>%名前 = 命令 型 オペランド</code> の形です。<strong>SSA（静的単一代入）</strong>なので同じ名前を 2 回定義できず、ループで値を更新するには <strong><code>phi</code></strong> を使います。<code>@</code> はグローバル（関数や定数）、<code>%</code> はローカル、<code>名前:</code> は基本ブロックのラベルです。型の不一致や SSA の違反は、IR を読み込んだ時点でエラーになります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "fact.ll",
+              lang: "llvm",
+              runLabel: "▶ lli で実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "fact", label: "phi でループ", code: SRC["fact.ll"] },
+                { id: "hello", label: "Hello", code: SRC["hello.ll"] },
+                { id: "ssa", label: "2 回代入", code: SRC["ssa.ll"] },
+                { id: "type", label: "型の不一致", code: SRC["type.ll"] },
+                { id: "len", label: "文字列の長さ違い", code: SRC["hello_bad.ll"] }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("[15 x i8]"), "lli: hello.ll:2:35: error: constant expression type mismatch: got type '[14 x i8]' but expected '[15 x i8]'\n@msg = private constant [15 x i8] c\"Hello, LLVM!\\0A\\00\"\n                                  ^\n\n※ 文字列は 12 文字 + 改行 + 終端の \\00 で 14 バイト。配列の長さも型の一部"],
+                [(c) => /%x = mul i32 %x/.test(c), "llvm-as: ssa.ll:3:3: error: multiple definition of local value named 'x'\n  %x = mul i32 %x, 2      ; 同じ名前にもう一度代入する\n\n※ SSA なので、新しい値には新しい名前（%x2 など）を付ける"],
+                [(c) => /add i64 %a, %b/.test(c), "llvm-as: type.ll:2:16: error: '%a' defined with type 'i32' but expected 'i64'\n  %r = add i64 %a, %b     ; i32 と i64 を混ぜる\n\n※ 暗黙の型変換は無い。sext i32 %a to i64 のように明示的に変換する"],
+                ["@fact", "10! = 3628800\n\n※ 1 周目は entry から来るので %i = 1、2 周目以降は loop から来るので %i = %i.next"],
+                ["Hello, LLVM!", "Hello, LLVM!"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "よく出る命令",
+              tag: { text: "命令", kind: "" },
+              headers: ["命令", "例", "意味"],
+              rows: [
+                ["<code>add</code> / <code>sub</code> / <code>mul</code>", "<code>%c = add nsw i32 %a, %b</code>", "整数演算（nsw = 符号付きオーバーフローしない前提）"],
+                ["<code>icmp</code>", "<code>%t = icmp slt i32 %a, %b</code>", "比較（slt = 符号付き &lt;）。結果は <code>i1</code>"],
+                ["<code>br</code>", "<code>br i1 %t, label %yes, label %no</code>", "分岐"],
+                ["<code>phi</code>", "<code>%v = phi i32 [0, %a], [%x, %b]</code>", "来たブロックで値を選ぶ"],
+                ["<code>call</code> / <code>ret</code>", "<code>%r = call i64 @fact(i64 10)</code>", "関数呼び出し / 戻る"],
+                ["<code>sext</code> / <code>zext</code> / <code>trunc</code>", "<code>%w = sext i32 %a to i64</code>", "ビット幅の変換"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリと mem2reg",
+          titleHtml: "メモリ — alloca・load・store と mem2reg",
+          leadHtml: "Clang は -O0 では、ローカル変数を素直に<strong><code>alloca</code>（スタック領域）に置き、毎回 <code>load</code> / <code>store</code> する</strong> IR を出します。こうすると SSA を意識せずに IR を作れます。そのあと <strong><code>mem2reg</code> パス</strong>が、アドレスを取られていない変数をレジスタ（SSA の値と <code>phi</code>）に置き換えます。ヒープは IR の命令ではなく、<code>malloc</code> などの関数呼び出しです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "-O0 の IR と mem2reg 後",
+              tag: { text: "最適化", kind: "diff" },
+              leftTitle: "clang -O0（-disable-O0-optnone）",
+              rightTitle: "opt -passes=mem2reg",
+              lang: "llvm",
+              tabs: [
+                {
+                  id: "add", label: "add 関数", summary: "スタック経由 → 直接",
+                  left: [
+                    { t: "define i32 @add(i32 noundef %0, i32 noundef %1) #0 {", d: "" },
+                    { t: "  %3 = alloca i32, align 4", d: "del" },
+                    { t: "  %4 = alloca i32, align 4", d: "del" },
+                    { t: "  store i32 %0, ptr %3, align 4", d: "del" },
+                    { t: "  store i32 %1, ptr %4, align 4", d: "del" },
+                    { t: "  %5 = load i32, ptr %3, align 4", d: "del" },
+                    { t: "  %6 = load i32, ptr %4, align 4", d: "del" },
+                    { t: "  %7 = add nsw i32 %5, %6", d: "" },
+                    { t: "  ret i32 %7", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "define i32 @add(i32 noundef %0, i32 noundef %1) #0 {", d: "" },
+                    { t: "  %3 = add nsw i32 %0, %1", d: "add" },
+                    { t: "  ret i32 %3", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "sum", label: "ループ", summary: "変数 → phi",
+                  left: [
+                    { t: "  %3 = alloca i32, align 4      ; s", d: "del" },
+                    { t: "  %4 = alloca i32, align 4      ; i", d: "del" },
+                    { t: "  store i32 0, ptr %3, align 4", d: "del" },
+                    { t: "  store i32 1, ptr %4, align 4", d: "del" },
+                    { t: "  br label %5", d: "" },
+                    { t: "5:", d: "" },
+                    { t: "  %6 = load i32, ptr %4, align 4", d: "del" },
+                    { t: "  %7 = load i32, ptr %2, align 4", d: "del" },
+                    { t: "  %8 = icmp sle i32 %6, %7", d: "" }
+                  ],
+                  right: [
+                    { t: "  br label %2", d: "" },
+                    { t: "2:", d: "" },
+                    { t: "  %.01 = phi i32 [ 0, %1 ], [ %5, %6 ]   ; s", d: "add" },
+                    { t: "  %.0 = phi i32 [ 1, %1 ], [ %7, %6 ]    ; i", d: "add" },
+                    { t: "  %3 = icmp sle i32 %.0, %0", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "add.c",
+              lang: "c",
+              runLabel: "▶ IR を出力（サンプル）",
+              autoRunInitial: false,
+              presets: [
+                { id: "addc", label: "C のソース", code: SRC["add.c"] }
+              ],
+              run: (code) => sampleRun(code, [
+                ["int sum", "$ clang -S -emit-llvm -O0 add.c -o -   （add の部分）\n\n; Function Attrs: noinline nounwind optnone ssp uwtable(sync)\ndefine i32 @add(i32 noundef %0, i32 noundef %1) #0 {\n  %3 = alloca i32, align 4\n  %4 = alloca i32, align 4\n  store i32 %0, ptr %3, align 4\n  store i32 %1, ptr %4, align 4\n  %5 = load i32, ptr %3, align 4\n  %6 = load i32, ptr %4, align 4\n  %7 = add nsw i32 %5, %6\n  ret i32 %7\n}\n\n※ optnone 属性が付くので、このままでは opt をかけても変わらない。-Xclang -disable-O0-optnone で外す"]
+              ])
+            }
+          ]
+        },
+
+        {
+          navTitle: "最適化とアトミック",
+          titleHtml: "最適化 — -O2 はループを式に変えた／並行処理は atomicrmw",
+          leadHtml: "<code>-O2</code> では、多数のパスが IR を書き換えます。下の例では <code>1 + 2 + ... + n</code> のループが、<strong>ループの無い式（閉じた形）</strong>に置き換えられました。また、スレッド間で共有する変数は IR では <strong><code>atomicrmw</code> などのアトミック命令</strong>とメモリ順序（<code>seq_cst</code> など）で表され、CPU ごとの命令（ARM64 では <code>ldaddal</code>）に変換されます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "sum 関数: -O0 → -O2",
+              tag: { text: "最適化", kind: "diff" },
+              leftTitle: "C のソース",
+              rightTitle: "clang -O2 の IR",
+              lang: "llvm",
+              tabs: [
+                {
+                  id: "closed", label: "ループの消去", summary: "for → 乗算とシフト",
+                  left: [
+                    { t: "int sum(int n) {", d: "" },
+                    { t: "    int s = 0;", d: "" },
+                    { t: "    for (int i = 1; i <= n; i++) s += i;", d: "del" },
+                    { t: "    return s;", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "  %2 = icmp slt i32 %0, 1", d: "" },
+                    { t: "  br i1 %2, label %14, label %3", d: "" },
+                    { t: "3:", d: "" },
+                    { t: "  %4 = shl nuw i32 %0, 1", d: "add" },
+                    { t: "  %5 = add nsw i32 %0, -1", d: "add" },
+                    { t: "  %6 = zext nneg i32 %5 to i33", d: "add" },
+                    { t: "  %7 = add nsw i32 %0, -2", d: "add" },
+                    { t: "  %8 = zext i32 %7 to i33", d: "add" },
+                    { t: "  %9 = mul i33 %6, %8", d: "add" },
+                    { t: "  %10 = lshr i33 %9, 1", d: "add" },
+                    { t: "  %11 = trunc nuw i33 %10 to i32", d: "add" },
+                    { t: "  %12 = add i32 %4, %11", d: "add" },
+                    { t: "  %13 = add i32 %12, -1", d: "add" },
+                    { t: "  br label %14", d: "" },
+                    { t: "14:", d: "" },
+                    { t: "  %15 = phi i32 [ 0, %1 ], [ %13, %3 ]", d: "" },
+                    { t: "  ret i32 %15", d: "" }
+                  ]
+                },
+                {
+                  id: "atomic", label: "アトミック", summary: "atomicrmw → ldaddal",
+                  left: [
+                    { t: "#include <stdatomic.h>", d: "" },
+                    { t: "atomic_int counter;", d: "" },
+                    { t: "void inc(void) { atomic_fetch_add(&counter, 1); }", d: "" },
+                    { t: "int plain;", d: "" },
+                    { t: "void inc_plain(void) { plain++; }", d: "" }
+                  ],
+                  right: [
+                    { t: "; inc: 1 命令の不可分な加算", d: "" },
+                    { t: "%1 = atomicrmw add ptr @counter, i32 1 seq_cst, align 4", d: "add" },
+                    { t: "; → ARM64: ldaddal w9, w8, [x8]", d: "add" },
+                    { t: "; inc_plain: 読む・足す・書くの 3 命令（競合しうる）", d: "" },
+                    { t: "%1 = load i32, ptr @plain, align 4", d: "del" },
+                    { t: "%2 = add nsw i32 %1, 1", d: "del" },
+                    { t: "store i32 %2, ptr @plain, align 4", d: "del" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "最適化を読むコツ",
+              cards: [
+                { title: "見るところ", items: ["<code>nsw</code> / <code>nuw</code>: オーバーフローしない前提（C の符号付きオーバーフローが未定義動作であることを使う）", "<code>i33</code>: 途中の掛け算があふれないように 1 ビット広げている", "<code>local_unnamed_addr</code> や関数属性: 最適化の手がかり", "<code>!tbaa</code> などのメタデータ: 型に基づくエイリアス情報"] },
+                { title: "並行処理", items: ["<code>atomicrmw</code> / <code>cmpxchg</code> / <code>fence</code> がアトミック命令", "メモリ順序: <code>monotonic</code>（relaxed）・<code>acquire</code>・<code>release</code>・<code>seq_cst</code>", "C++ / Rust の atomic がそのまま対応する", "通常の load / store は、データ競合が無い前提で並べ替えられる"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "活用場面",
+          titleHtml: "LLVM IR を読む・書く場面",
+          leadHtml: "普段のアプリ開発で IR を書くことはありませんが、<strong>性能の調査</strong>や<strong>自作言語のコンパイラ</strong>では強力な道具になります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "使い道",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "どう使うか"],
+              rows: [
+                ["自作言語のコンパイラ", "<strong>IR を出力すれば</strong>、最適化と多くの CPU 向けコード生成を LLVM に任せられる（C++ API や inkwell / llvmlite などのバインディング）"],
+                ["性能の調査", "ベクトル化されたか、関数がインライン化されたか、境界チェックが消えたかを IR で確認"],
+                ["言語の比較", "同じ処理を C・Rust・Swift で書き、IR の違いを見る"],
+                ["コンパイラのバグ報告", "最小の .ll を作って <code>opt</code> / <code>llc</code> で再現"],
+                ["配布形式", "<strong>不向き</strong>: IR はバージョン間の互換性が限定的（配布には WebAssembly などを使う）"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "WebAssembly と LLVM IR",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "WebAssembly（WAT）",
+              rightTitle: "LLVM IR",
+              lang: "llvm",
+              tabs: [
+                {
+                  id: "add", label: "add 関数", summary: "スタック vs レジスタ",
+                  left: [
+                    { t: "(func $add (param $a i32) (param $b i32) (result i32)", d: "" },
+                    { t: "  local.get $a", d: "" },
+                    { t: "  local.get $b", d: "" },
+                    { t: "  i32.add)", d: "" }
+                  ],
+                  right: [
+                    { t: "define i32 @add(i32 %a, i32 %b) {", d: "" },
+                    { t: "  %c = add i32 %a, %b", d: "" },
+                    { t: "  ret i32 %c", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; LLVM IR チートシート",
+          leadHtml: "SSA・型・メモリ命令・パイプラインの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "LLVM IR 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>%x</code> を 2 回定義すると？", options: ["後の定義で上書き", "multiple definition of local value のエラー", "警告だけ", "自動で %x2 に改名"], ans: 1, exp: "SSA なので各値は 1 回だけ定義されます。" },
+                { q: "Q2. ループで更新される値を表すのは？", options: ["phi", "alloca だけ", "goto", "select だけ"], ans: 0, exp: "phi は「どのブロックから来たか」で値を選びます（alloca + load/store でも書けるが mem2reg で phi になる）。" },
+                { q: "Q3. <code>mem2reg</code> パスがすることは？", options: ["ヒープを確保する", "alloca と load/store を SSA の値と phi に置き換える", "機械語を出力する", "関数をインライン化する"], ans: 1, exp: "-O0 の IR をレジスタ中心の形にします。" },
+                { q: "Q4. IR を JIT で直接実行するツールは？", options: ["llc", "lli", "opt", "llvm-dis"], ans: 1, exp: "llc はアセンブリを出力、opt は最適化、llvm-dis はビットコード → テキスト。" },
+                { q: "Q5. C の atomic_fetch_add は IR で何になる？", options: ["load と store", "atomicrmw add", "call @lock", "phi"], ans: 1, exp: "メモリ順序（seq_cst など）付きの atomicrmw になり、ARM64 では ldaddal などに変換されます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "LLVM IR チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "コマンド・書き方（クリックでコピー）",
+              rows: [
+                ["C から IR", "clang", "clang -S -emit-llvm -O2 main.c -o main.ll"],
+                ["Rust から IR", "rustc", "rustc --emit=llvm-ir -O main.rs"],
+                ["パスを適用", "opt", "opt -S -passes=mem2reg in.ll -o out.ll"],
+                ["アセンブリに", "llc", "llc -O2 main.ll -o main.s"],
+                ["直接実行", "lli", "lli main.ll"],
+                ["実行ファイルに", "clang", "clang main.ll -o main"],
+                ["検査してビットコードに", "llvm-as", "llvm-as main.ll -o main.bc"],
+                ["関数の定義", "define", "define i32 @add(i32 %a, i32 %b) {"],
+                ["外部関数の宣言", "declare", "declare i32 @printf(ptr, ...)"],
+                ["文字列定数", "constant", "@msg = private constant [6 x i8] c\"hello\\00\""],
+                ["分岐", "br", "br i1 %cond, label %then, label %else"],
+                ["型変換", "sext / zext / trunc", "%w = sext i32 %a to i64"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
