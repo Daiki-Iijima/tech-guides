@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Exposed 実践ガイド — Kotlin で書く型安全な SQL（JetBrains 製）</title>
+  <meta name="description" content="JetBrains の Kotlin 向け SQL ライブラリ Exposed を、テーブル定義・DSL と DAO の 2 つの書き方・transaction ブロック・実際に発行される SQL・Ktor との組み合わせのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Exposed 実践ガイド",
+        badge: "Kotlin · Exposed 1.6",
+        storageKey: "tg_exposed_v1",
+        defaultTheme: "dark",
+        accent: "#a855f7",
+        accentWarm: "#f97316",
+        sidebarNote: "Kotlin のコードはブラウザでは実行できないため、SQL や出力は「実際に実行した時のサンプル出力」です（Exposed 1.6.1 + H2 / Kotlin 2.4 で取得）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#exg1)"/>
+          <path d="M9 8l14 16M23 8L9 24" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+          <defs><linearGradient id="exg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a855f7"/><stop offset="1" stop-color="#f97316"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Exposed の全体像",
+          titleHtml: "Exposed とは — SQL を Kotlin の式で書く",
+          leadHtml: "Exposed は JetBrains が開発する <strong>Kotlin 向けの SQL ライブラリ</strong>。テーブルを Kotlin の <code>object</code> として定義し、<strong>DSL</strong>（SQL に近い書き方: <code>Users.selectAll().where { … }</code>）と <strong>DAO</strong>（エンティティ: <code>User.new { … }</code>）の 2 つの書き方を選べます。すべての操作は <code>transaction { }</code> ブロックの中で行います。2026 年 1 月に 1.0 となり、パッケージが <code>org.jetbrains.exposed.v1.*</code> に変わりました。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "DSL と DAO、他の手段との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Exposed DSL", "Exposed DAO", "Spring Data JPA", "jOOQ"],
+              rows: [
+                ["<strong>書き方</strong>", "<code>Users.selectAll().where { … }</code>", "<code>User.findById(1)</code>", "リポジトリのインターフェース", "SQL 風の Java DSL"],
+                ["<strong>結果</strong>", "<code>ResultRow</code>（<code>row[Users.name]</code>）", "エンティティ（<code>user.name</code>）", "エンティティ", "Record"],
+                ["<strong>変更の保存</strong>", "UPDATE を明示", "プロパティ代入で自動", "変更検知", "明示"],
+                ["<strong>スキーマ</strong>", "Kotlin の object", "同じ", "@Entity", "DB からコード生成"],
+                ["<strong>言語</strong>", "Kotlin 専用", "Kotlin 専用", "Java / Kotlin", "Java / Kotlin"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Exposed の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "table", title: "テーブル定義", sub: "object : Table",
+                  detailTitle: "列は object のプロパティ", badge: "IntIdTable",
+                  descHtml: "<code>IntIdTable</code> は自動採番の <code>id</code> 列付き。<code>reference</code> で外部キーを張ります。",
+                  lang: "kotlin",
+                  code: `object Users : IntIdTable("users") {\n    val name = varchar("name", 50)\n    val email = varchar("email", 100).uniqueIndex()\n}\nobject Posts : IntIdTable("posts") {\n    val title = varchar("title", 200)\n    val author = reference("author_id", Users)\n}`
+                },
+                {
+                  id: "dsl", title: "DSL", sub: "SQL に近い",
+                  detailTitle: "insert / selectAll / update", badge: "ResultRow",
+                  descHtml: "列オブジェクトを使って条件を書くので、列名の打ち間違いや型の違いはコンパイルで見つかります。",
+                  lang: "kotlin",
+                  code: `Users.insert { it[name] = "Ren"; it[email] = "ren@example.com" }\nUsers.selectAll().where { Users.name like "A%" }\n    .forEach { println(it[Users.name]) }`
+                },
+                {
+                  id: "dao", title: "DAO", sub: "エンティティ",
+                  detailTitle: "オブジェクトとして扱う", badge: "IntEntity",
+                  descHtml: "<code>IntEntity</code> を継承したクラスで、<code>User.new { }</code>・<code>User.findById</code>・プロパティ代入による更新ができます。関連は <code>referrersOn</code> / <code>referencedOn</code>。",
+                  lang: "kotlin",
+                  code: `class User(id: EntityID<Int>) : IntEntity(id) {\n    companion object : IntEntityClass<User>(Users)\n    var name by Users.name\n    var email by Users.email\n    val posts by Post referrersOn Posts.author\n}`
+                },
+                {
+                  id: "tx", title: "transaction", sub: "必須のブロック",
+                  detailTitle: "ブロックを抜けるとコミット", badge: "例外でロールバック",
+                  descHtml: "<code>transaction { }</code> の中でだけ DB を操作できます。正常に抜ければコミット、例外が出ればロールバックします。",
+                  lang: "kotlin",
+                  code: `Database.connect("jdbc:h2:mem:test;DB_CLOSE_DELAY=-1", driver = "org.h2.Driver")\ntransaction {\n    addLogger(StdOutSqlLogger)  // SQL を表示\n    SchemaUtils.create(Users, Posts)\n}`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入（Gradle Kotlin DSL）",
+              tabs: [
+                { id: "core", label: "DSL", cmd: "implementation(\"org.jetbrains.exposed:exposed-core:1.6.1\") / exposed-jdbc:1.6.1" },
+                { id: "dao", label: "DAO も", cmd: "implementation(\"org.jetbrains.exposed:exposed-dao:1.6.1\")" },
+                { id: "driver", label: "JDBC ドライバー", cmd: "implementation(\"com.h2database:h2:2.4.240\") または org.postgresql:postgresql" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "テーブルを作る",
+          titleHtml: "接続してテーブルを作る",
+          leadHtml: "<code>SchemaUtils.create</code> がテーブル定義から CREATE TABLE を発行します。<strong>以下は Exposed 1.6.1 + H2 で実際に出力された SQL</strong> です（<code>StdOutSqlLogger</code> は値を埋め込んで表示しますが、実際はプリペアドステートメントで送られます）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-exposed",
+              runtimeLabel: "Kotlin + Exposed",
+              initialExpanded: ["src", "src/main", "src/main/kotlin"],
+              welcomeCommand: "code build.gradle.kts",
+              welcomeButtonLabel: "▶ build.gradle.kts を書く",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "code build.gradle.kts",
+                  step: "STEP 1", stepLabel: "Gradle",
+                  desc: "Kotlin JVM + Exposed + H2",
+                  openFile: "build.gradle.kts",
+                  output: [`<span class="tok-com">build.gradle.kts を作成しました</span>`],
+                  mutate: (f) => { f.set("build.gradle.kts", `plugins {\n    kotlin("jvm") version "2.4.21"\n    application\n}\napplication { mainClass.set("MainKt") }\nrepositories { mavenCentral() }\nval exposed = "1.6.1"\ndependencies {\n    implementation("org.jetbrains.exposed:exposed-core:$exposed")\n    implementation("org.jetbrains.exposed:exposed-jdbc:$exposed")\n    implementation("org.jetbrains.exposed:exposed-dao:$exposed")\n    implementation("com.h2database:h2:2.4.240")\n}\nkotlin { jvmToolchain(21) }\n`); }
+                },
+                {
+                  cmd: "code src/main/kotlin/Main.kt",
+                  step: "STEP 2", stepLabel: "Main.kt",
+                  desc: "テーブル定義と作成",
+                  openFile: "src/main/kotlin/Main.kt",
+                  output: [`<span class="tok-com">Main.kt を作成しました</span>`],
+                  mutate: (f) => { f.set("src/main/kotlin/Main.kt", `import org.jetbrains.exposed.v1.core.*\nimport org.jetbrains.exposed.v1.core.dao.id.IntIdTable\nimport org.jetbrains.exposed.v1.jdbc.*\nimport org.jetbrains.exposed.v1.jdbc.transactions.transaction\n\nobject Users : IntIdTable("users") {\n    val name = varchar("name", 50)\n    val email = varchar("email", 100).uniqueIndex()\n}\n\nobject Posts : IntIdTable("posts") {\n    val title = varchar("title", 200)\n    val author = reference("author_id", Users)\n}\n\nfun main() {\n    Database.connect("jdbc:h2:mem:test;DB_CLOSE_DELAY=-1", driver = "org.h2.Driver")\n    transaction {\n        addLogger(StdOutSqlLogger)\n        SchemaUtils.create(Users, Posts)\n    }\n}\n`); }
+                },
+                {
+                  cmd: "gradle run",
+                  step: "STEP 3", stepLabel: "run",
+                  desc: "発行された SQL",
+                  output: [
+                    `SQL: CREATE TABLE IF NOT EXISTS USERS (ID INT AUTO_INCREMENT PRIMARY KEY, "name" VARCHAR(50) NOT NULL, EMAIL VARCHAR(100) NOT NULL)`,
+                    `SQL: ALTER TABLE USERS ADD CONSTRAINT USERS_EMAIL_UNIQUE UNIQUE (EMAIL)`,
+                    `SQL: CREATE TABLE IF NOT EXISTS POSTS (ID INT AUTO_INCREMENT PRIMARY KEY, TITLE VARCHAR(200) NOT NULL, AUTHOR_ID INT NOT NULL, CONSTRAINT FK_POSTS_AUTHOR_ID__ID FOREIGN KEY (AUTHOR_ID) REFERENCES USERS(ID) ON DELETE RESTRICT …)`
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "出力から読み取れること",
+              cards: [
+                {
+                  title: "定義と SQL の対応",
+                  items: [
+                    "<code>IntIdTable</code> → <code>ID INT AUTO_INCREMENT PRIMARY KEY</code>",
+                    "列は既定で <code>NOT NULL</code>。NULL を許すなら <code>.nullable()</code>",
+                    "<code>reference(\"author_id\", Users)</code> → 外部キー（既定で ON DELETE RESTRICT）"
+                  ]
+                },
+                {
+                  title: "本番では",
+                  items: [
+                    "<code>SchemaUtils.create</code> は学習・テスト向け。本番のスキーマ変更は Flyway などのマイグレーションで",
+                    "<code>name</code> が予約語なので H2 では <code>\"name\"</code> と引用符付きになった",
+                    "接続プール（HikariCP）の <code>DataSource</code> を <code>Database.connect(dataSource)</code> に渡すのが定番"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "DSL",
+          titleHtml: "DSL で読み書きする",
+          leadHtml: "SQL に近い DSL の書き方です。選ぶと<strong>実際に発行された SQL と結果</strong>が表示されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Main.kt",
+              lang: "kotlin",
+              runLabel: "▶ SQL と結果を見る",
+              autoRunInitial: true,
+              presets: [
+                { id: "insert", label: "insert", code: `val aikoId = Users.insertAndGetId {\n    it[name] = "Aiko"\n    it[email] = "aiko@example.com"\n}\nPosts.insert { it[title] = "Hello Exposed"; it[author] = aikoId }` },
+                { id: "select", label: "selectAll + where", code: `Users.selectAll()\n    .where { Users.name like "A%" }\n    .forEach { println("\${it[Users.id]} \${it[Users.name]}") }` },
+                { id: "join", label: "innerJoin", code: `(Posts innerJoin Users)\n    .select(Posts.title, Users.name)\n    .forEach { println("\${it[Posts.title]} by \${it[Users.name]}") }` },
+                { id: "update", label: "update", code: `val n = Users.update({ Users.name eq "Ren" }) { it[name] = "Ren2" }\nprintln("updated = $n")` },
+                { id: "count", label: "count", code: `println(Users.selectAll().count())` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（Exposed 1.6.1 + H2）\n\n";
+                if (code.includes("insertAndGetId")) return h + "SQL: INSERT INTO USERS (\"name\", EMAIL) VALUES ('Aiko', 'aiko@example.com')\nSQL: INSERT INTO POSTS (TITLE, AUTHOR_ID) VALUES ('Hello Exposed', 1)\n\n// insertAndGetId は採番された id（EntityID）を返す";
+                if (code.includes("like")) return h + "SQL: SELECT USERS.ID, USERS.\"name\", USERS.EMAIL FROM USERS WHERE USERS.\"name\" LIKE 'A%'\n1 Aiko";
+                if (code.includes("innerJoin")) return h + "SQL: SELECT POSTS.TITLE, USERS.\"name\" FROM POSTS INNER JOIN USERS ON USERS.ID = POSTS.AUTHOR_ID\nHello Exposed by Aiko\nKotlin by Aiko\n\n// ON 句は reference の定義から自動で作られる";
+                if (code.includes("Users.update")) return h + "SQL: UPDATE USERS SET \"name\"='Ren2' WHERE USERS.\"name\" = 'Ren'\nupdated = 1";
+                if (code.includes("count()")) return h + "SQL: SELECT COUNT(*) FROM USERS\n2";
+                return h + "（プリセットを選んでください）";
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "DSL の演算子（抜粋）",
+              tag: { text: "対応表", kind: "" },
+              headers: ["Exposed", "SQL"],
+              rows: [
+                ["<code>Users.name eq \"Ren\"</code>", "<code>name = 'Ren'</code>"],
+                ["<code>Users.name like \"A%\"</code>", "<code>name LIKE 'A%'</code>"],
+                ["<code>Users.id greater 10</code>", "<code>id &gt; 10</code>"],
+                ["<code>Users.id inList listOf(1, 2)</code>", "<code>id IN (1, 2)</code>"],
+                ["<code>(a) and (b)</code> / <code>(a) or (b)</code>", "<code>AND</code> / <code>OR</code>"],
+                ["<code>.orderBy(Users.name to SortOrder.DESC).limit(10)</code>", "<code>ORDER BY … DESC LIMIT 10</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "DAO",
+          titleHtml: "DAO でオブジェクトとして扱う",
+          leadHtml: "DAO ではエンティティクラスを通して操作し、<strong>プロパティに代入するだけで UPDATE</strong> されます。DSL と DAO は同じプロジェクトで混ぜて使えます。<strong>すべて実際の出力</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "DAO の操作と発行された SQL",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "発行された SQL / 出力",
+              lang: "kotlin",
+              tabs: [
+                {
+                  id: "new", label: "new / findById", summary: "作成と主キー検索",
+                  left: [
+                    { t: "val mio = User.new { name = \"Mio\"; email = \"mio@example.com\" }", d: "add" },
+                    { t: "println(\"new id = ${mio.id.value}\")", d: "" },
+                    { t: "", d: "" },
+                    { t: "println(\"findById(99) = ${User.findById(99)}\")", d: "add" }
+                  ],
+                  right: [
+                    { t: "SQL: INSERT INTO USERS (\"name\", EMAIL) VALUES ('Mio', 'mio@example.com')", d: "add" },
+                    { t: "new id = 3", d: "" },
+                    { t: "SQL: SELECT USERS.ID, USERS.\"name\", USERS.EMAIL FROM USERS WHERE USERS.ID = 99", d: "add" },
+                    { t: "findById(99) = null", d: "" }
+                  ]
+                },
+                {
+                  id: "rel", label: "関連", summary: "referrersOn は触った時に SELECT",
+                  left: [
+                    { t: "val u = User.findById(1)!!", d: "" },
+                    { t: "println(\"${u.name}: ${u.posts.map { it.title }}\")", d: "add" }
+                  ],
+                  right: [
+                    { t: "SQL: SELECT USERS.ID, USERS.\"name\", USERS.EMAIL FROM USERS WHERE USERS.ID = 1", d: "" },
+                    { t: "SQL: SELECT POSTS.ID, POSTS.TITLE, POSTS.AUTHOR_ID FROM POSTS WHERE POSTS.AUTHOR_ID = 1", d: "add" },
+                    { t: "Aiko: [Hello Exposed, Kotlin]", d: "" },
+                    { t: "// 一覧のループで触ると N+1。.with(User::posts) で事前に読み込める", d: "del" }
+                  ]
+                },
+                {
+                  id: "upd", label: "代入で更新", summary: "トランザクション終了時に UPDATE",
+                  left: [
+                    { t: "mio.name = \"Mio2\"", d: "add" },
+                    { t: "// update を呼んでいない", d: "" }
+                  ],
+                  right: [
+                    { t: "SQL: UPDATE USERS SET \"name\"='Mio2' WHERE ID = 3", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// 変更は transaction ブロックの終了時（または次のクエリの前）にまとめて送られる", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "トランザクション",
+          titleHtml: "transaction ブロックとエラー",
+          leadHtml: "<code>transaction { }</code> を正常に抜ければコミット、例外か <code>rollback()</code> で取り消しです。<strong>実際の実行結果</strong>で確かめましょう。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "ロールバックとエラー",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "出力",
+              lang: "kotlin",
+              tabs: [
+                {
+                  id: "rb", label: "rollback()", summary: "変更が取り消される",
+                  left: [
+                    { t: "transaction {", d: "" },
+                    { t: "    Users.update({ Users.id eq 1 }) { it[name] = \"X\" }", d: "" },
+                    { t: "    rollback()", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "println(\"after rollback = \" +", d: "" },
+                    { t: "    transaction { Users.selectAll().where { Users.id eq 1 }.single()[Users.name] })", d: "" }
+                  ],
+                  right: [
+                    { t: "after rollback = Aiko", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// transaction は最後の式の値を返せる", d: "" }
+                  ]
+                },
+                {
+                  id: "dup", label: "一意制約違反", summary: "ExposedSQLException に包まれる",
+                  left: [
+                    { t: "try {", d: "" },
+                    { t: "    transaction { Users.insert { it[name] = \"A2\"; it[email] = \"aiko@example.com\" } }", d: "" },
+                    { t: "} catch (e: Exception) {", d: "" },
+                    { t: "    println(\"dup: ${e::class.simpleName}: ${e.message?.lineSequence()?.first()}\")", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "dup: ExposedSQLException: org.h2.jdbc.JdbcSQLIntegrityConstraintViolationException:", d: "del" },
+                    { t: "     ユニークインデックス、またはプライマリキー違反: \"PUBLIC.USERS_EMAIL_UNIQUE …\"", d: "del" },
+                    { t: "", d: "" },
+                    { t: "// 元の JDBC 例外は cause に入っている（SQLState で判定できる）", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Ktor と組み合わせるとき",
+              cards: [
+                {
+                  title: "定番の形",
+                  items: [
+                    "起動時に一度だけ <code>Database.connect(HikariDataSource(…))</code>",
+                    "コルーチンの中では <code>suspendTransaction { }</code>（Exposed 1.x の suspend 版）を使う",
+                    "ルートの中で <code>call.respond(dbQuery { … })</code> のようなヘルパーを作るのが定番"
+                  ]
+                },
+                {
+                  title: "注意点",
+                  items: [
+                    "DAO のエンティティを transaction の外で使うと、遅延読み込みできずに失敗する",
+                    "応答用には data class に詰め替える",
+                    "長いトランザクションは接続を占有するので、外部 API 呼び出しは外で"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Exposed チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Exposed 理解度クイズ",
+              questions: [
+                { q: "Q1. Exposed で DB を操作できる場所は？", options: ["どこでも", "transaction { } ブロックの中", "main 関数の中だけ", "コルーチンの中だけ"], ans: 1, exp: "すべての操作は transaction（または suspendTransaction）の中で行います。" },
+                { q: "Q2. Users.selectAll().where { Users.name like \"A%\" } の結果の型は？", options: ["List<User>", "ResultRow の並び", "String", "Map"], ans: 1, exp: "DSL は ResultRow を返し、<code>row[Users.name]</code> で値を取ります。DAO ならエンティティ。" },
+                { q: "Q3. DAO で mio.name = \"Mio2\" と代入すると（実測）？", options: ["何も起きない", "UPDATE が発行される", "例外", "INSERT される"], ans: 1, exp: "<code>UPDATE USERS SET \"name\"='Mio2' WHERE ID = 3</code> が発行されました。" },
+                { q: "Q4. 列の既定の NULL 制約は？", options: ["NULL 可", "NOT NULL（NULL を許すなら .nullable()）", "DB に任せる", "列ごとにランダム"], ans: 1, exp: "生成された CREATE TABLE はすべて NOT NULL でした。" },
+                { q: "Q5. Exposed 1.x のパッケージは？", options: ["org.jetbrains.exposed.sql", "org.jetbrains.exposed.v1.core / v1.jdbc", "kotlinx.exposed", "io.exposed"], ans: 1, exp: "1.0 で v1 付きのパッケージに変わりました。古い記事のコードは import を直す必要があります。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Exposed チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["接続", "", "Database.connect(\"jdbc:postgresql://localhost/app\", user = \"app\", password = \"…\")"],
+                ["テーブル", "", "object Users : IntIdTable(\"users\") { val name = varchar(\"name\", 50) }"],
+                ["作成", "", "SchemaUtils.create(Users)"],
+                ["SQL 表示", "", "addLogger(StdOutSqlLogger)"],
+                ["追加", "DSL", "Users.insert { it[name] = \"Aiko\" }"],
+                ["検索", "DSL", "Users.selectAll().where { Users.name eq \"Aiko\" }.toList()"],
+                ["更新", "DSL", "Users.update({ Users.id eq 1 }) { it[name] = \"X\" }"],
+                ["削除", "DSL", "Users.deleteWhere { Users.id eq 1 }"],
+                ["追加", "DAO", "User.new { name = \"Mio\" }"],
+                ["主キー", "DAO", "User.findById(1)"],
+                ["条件", "DAO", "User.find { Users.name like \"A%\" }"],
+                ["Tx", "", "transaction { /* … */ }"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
