@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GSAP 実践ガイド</title>
+  <meta name="description" content="フレームワークを問わず使えるアニメーションライブラリ GSAP を、tween の基本・タイムラインの位置パラメーターの模型・ScrollTrigger・React での useGSAP まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- GSAP のタイムラインの「位置パラメーター」を計算して横棒グラフにする模型 ----
+    function runTimeline(code) {
+      const logs = [];
+      const rows = [];
+      function timeline(opts = {}) {
+        const defaults = { duration: 0.5, ...(opts.defaults || {}) };   // GSAP の既定 duration は 0.5 秒
+        const labels = {};
+        let end = 0, prev = null;
+        const resolve = (pos) => {
+          if (pos === undefined) return end;
+          if (typeof pos === "number") return pos;
+          let m;
+          if ((m = pos.match(/^([+-])=([\d.]+)$/))) return end + (m[1] === "+" ? 1 : -1) * Number(m[2]);
+          if ((m = pos.match(/^([<>])([+-]?[\d.]+)?$/))) { const base = prev ? (m[1] === "<" ? prev.start : prev.end) : 0; return base + Number(m[2] || 0); }
+          if ((m = pos.match(/^([A-Za-z_]\w*)(?:([+-])=([\d.]+))?$/))) {
+            if (!(m[1] in labels)) { labels[m[1]] = end; logs.push(`（ラベル "${m[1]}" が無いので末尾 ${end.toFixed(2)}s に作成）`); }
+            return labels[m[1]] + (m[2] ? (m[2] === "+" ? 1 : -1) * Number(m[3]) : 0);
+          }
+          throw new Error(`位置パラメーター "${pos}" は模型では未対応`);
+        };
+        const add = (kind, target, vars, pos) => {
+          const start = Math.max(0, resolve(pos));
+          const dur = vars.duration ?? defaults.duration;
+          const props = Object.keys(vars).filter((k) => !["duration", "ease", "delay", "stagger"].includes(k));
+          const n = Array.isArray(target) ? target.length : 1;
+          const stagger = vars.stagger || 0;
+          const total = dur + stagger * (n - 1);
+          const s = start + (vars.delay || 0);
+          prev = { start: s, end: s + total };
+          end = Math.max(end, prev.end);
+          rows.push({ name: Array.isArray(target) ? `${target[0]}…×${n}` : target, start: s, end: s + total, label: `${kind}(${props.join(",")})${stagger ? ` stagger ${stagger}` : ""}`, pos });
+          return tl;
+        };
+        const tl = {
+          to: (t, v, p) => add("to", t, v, p),
+          from: (t, v, p) => add("from", t, v, p),
+          fromTo: (t, f, v, p) => add("fromTo", t, v, p),
+          addLabel: (name, p) => { labels[name] = resolve(p); logs.push(`ラベル "${name}" = ${labels[name].toFixed(2)}s`); return tl; },
+          duration: () => end
+        };
+        return tl;
+      }
+      const gsap = { timeline };
+      try { new Function("gsap", code)(gsap); }
+      catch (e) { return "エラー: " + e.message; }
+      const total = Math.max(...rows.map((r) => r.end), 0.1);
+      const W = 40;
+      const col = (t) => Math.round((t / total) * W);
+      const out = rows.map((r) => {
+        const a = col(r.start), b = Math.max(a + 1, col(r.end));
+        return `${String(r.name).padEnd(9).slice(0, 9)} |${" ".repeat(a)}${"█".repeat(b - a)}${" ".repeat(Math.max(0, W - b))}| ${r.start.toFixed(2)}→${r.end.toFixed(2)}s  ${r.label}${r.pos !== undefined ? `  位置 ${JSON.stringify(r.pos)}` : ""}`;
+      });
+      return [...logs, ...out, `${" ".repeat(10)}0s${" ".repeat(W - 4)}${total.toFixed(2)}s`, "", `全体の長さ: ${total.toFixed(2)} 秒`, "（GSAP の位置パラメーターの計算を真似たページ内の模型）"].join("\n");
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "GSAP 実践ガイド",
+        badge: "GSAP 3",
+        storageKey: "tg_gsap_v1",
+        defaultTheme: "dark",
+        accent: "#4ade80",
+        accentWarm: "#0ae448",
+        sidebarNote: "フレームワークを問わず使える高機能なアニメーションライブラリ GSAP を、tween・タイムラインの位置パラメーター・ScrollTrigger・React での使い方まで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="#0e100f"/>
+          <path d="M22 11.5c-1-1.6-2.9-2.6-5.2-2.6-3.9 0-6.8 3-6.8 7.1s2.9 7.1 6.9 7.1c3.5 0 5.9-2.2 6.1-5.6H16.6" stroke="#0ae448" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・特徴",
+          titleHtml: "GSAP とは — どこでも動く、細かく制御できるアニメーション",
+          leadHtml: "GSAP（GreenSock Animation Platform）は、CSS・SVG・Canvas・任意の JS オブジェクトの値を動かせる JavaScript のアニメーションライブラリです。フレームワークに依存せず、<strong>複数のアニメーションを時間軸に並べるタイムライン</strong>と、<strong>スクロール連動の ScrollTrigger</strong> が特に強力です。現在は Webflow の支援により、SplitText などの旧有料プラグインも含めて<strong>商用でも無料</strong>で使えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "アニメーションの手段の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "CSS アニメーション", "GSAP", "Motion（React）"],
+              rows: [
+                ["<strong>対象</strong>", "CSS プロパティ", "CSS・SVG 属性・任意のオブジェクトの数値", "主に React の要素"],
+                ["<strong>順番の制御</strong>", "delay を手で計算", "タイムライン + 位置パラメーター", "variants / stagger"],
+                ["<strong>スクロール連動</strong>", "scroll-driven animations（対応ブラウザ）", "ScrollTrigger（固定・スクラブ）", "useScroll"],
+                ["<strong>制御</strong>", "限定的", "play・pause・reverse・seek・速度変更", "props で宣言"],
+                ["<strong>向いている</strong>", "単純な動き", "演出の多いサイト・複雑な連続アニメーション", "React アプリの UI"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "GSAP の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "tween", title: "tween", sub: "gsap.to など", detailTitle: "1 つのアニメーション", badge: "to / from / fromTo", descHtml: "対象と、目標の値・時間・イージングを渡します。", lang: "js", code: `gsap.to('.box', { x: 200, rotation: 360, duration: 1, ease: 'power2.out' });` },
+                { id: "timeline", title: "タイムライン", sub: "gsap.timeline", detailTitle: "順番と重なりを管理", badge: "位置パラメーター", descHtml: "tween を並べると順番に再生。第 3 引数で開始位置をずらせます。", lang: "js", code: `const tl = gsap.timeline();\ntl.to('.a', { x: 100 })\n  .to('.b', { y: 50 }, '<');   // 前と同時に開始` },
+                { id: "scroll", title: "ScrollTrigger", sub: "プラグイン", detailTitle: "スクロールと連動", badge: "pin・scrub", descHtml: "要素が画面に入った時に再生、スクロール量に合わせて進める、画面に固定する、などができます。", lang: "js", code: `gsap.registerPlugin(ScrollTrigger);\ngsap.to('.hero', {\n  scale: 0.8,\n  scrollTrigger: { trigger: '.hero', scrub: true },\n});` },
+                { id: "ease", title: "イージング", sub: "ease", detailTitle: "速さの変化", badge: "power・back・elastic", descHtml: "<code>power1〜4</code> の <code>.in</code> / <code>.out</code> / <code>.inOut</code> や、行き過ぎる <code>back</code>、弾む <code>elastic</code>・<code>bounce</code> など。", lang: "js", code: `ease: 'back.out(1.7)'` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install gsap" },
+                { id: "import", label: "import", cmd: "import { gsap } from 'gsap'; import { ScrollTrigger } from 'gsap/ScrollTrigger';" },
+                { id: "react", label: "React", cmd: "npm install gsap @gsap/react" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "tween の基本",
+          titleHtml: "to・from・fromTo と主な指定",
+          leadHtml: "<code>gsap.to</code> は今の値から指定の値へ、<code>gsap.from</code> は指定の値から今の値へ、<code>gsap.fromTo</code> は両方を指定します。<code>x</code> / <code>y</code> / <code>rotation</code> / <code>scale</code> は transform の省略形です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "tween の書き方",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "to", label: "to / from", summary: "どこへ / どこから",
+                  left: [
+                    { t: "gsap.to('.box', { x: 200, duration: 1 });", d: "add" },
+                    { t: "gsap.from('.title', { opacity: 0, y: 40, duration: 0.8 });", d: "add" },
+                    { t: "gsap.fromTo('.bar', { scaleX: 0 }, { scaleX: 1, duration: 1.2 });", d: "add" }
+                  ],
+                  right: [
+                    { t: "to: 今の値 → 指定の値", d: "" },
+                    { t: "from: 指定の値 → 今の値（登場アニメーションに便利）", d: "" },
+                    { t: "fromTo: 開始と終了を両方指定（何度再生しても同じ）", d: "" }
+                  ]
+                },
+                {
+                  id: "stagger", label: "stagger", summary: "複数をずらす",
+                  left: [
+                    { t: "gsap.from('.card', {", d: "" },
+                    { t: "  y: 30,", d: "" },
+                    { t: "  opacity: 0,", d: "" },
+                    { t: "  stagger: 0.1,           // 0.1 秒ずつずらす", d: "add" },
+                    { t: "});", d: "" },
+                    { t: "gsap.to('.dot', { y: -10, stagger: { each: 0.05, from: 'center' } });", d: "add" }
+                  ],
+                  right: [
+                    { t: "セレクターに合う全要素が対象", d: "" },
+                    { t: "from: 'center' / 'end' / 'random' などで順番を変えられる", d: "" }
+                  ]
+                },
+                {
+                  id: "control", label: "制御", summary: "戻り値で操作",
+                  left: [
+                    { t: "const anim = gsap.to('.box', { x: 200, paused: true });", d: "add" },
+                    { t: "", d: "" },
+                    { t: "playBtn.onclick = () => anim.play();", d: "" },
+                    { t: "backBtn.onclick = () => anim.reverse();", d: "" },
+                    { t: "anim.progress(0.5);     // 半分の位置へ", d: "" },
+                    { t: "anim.timeScale(2);      // 2 倍速", d: "" }
+                  ],
+                  right: [
+                    { t: "tween もタイムラインも同じ操作ができる", d: "" },
+                    { t: "kill() で止めて破棄", d: "" }
+                  ]
+                },
+                {
+                  id: "options", label: "その他の指定", summary: "repeat / yoyo / callbacks",
+                  left: [
+                    { t: "gsap.to('.pulse', {", d: "" },
+                    { t: "  scale: 1.1,", d: "" },
+                    { t: "  repeat: -1,             // 無限に繰り返し", d: "add" },
+                    { t: "  yoyo: true,             // 行って戻る", d: "add" },
+                    { t: "  ease: 'sine.inOut',", d: "" },
+                    { t: "  onComplete: () => console.log('done'),", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "repeat: -1 で無限", d: "" },
+                    { t: "onStart / onUpdate / onComplete などのコールバック", d: "" },
+                    { t: "gsap.set() は時間 0 で値を設定", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "タイムライン",
+          titleHtml: "タイムラインと位置パラメーター",
+          leadHtml: "タイムラインに足した tween は既定で<strong>前の tween の後に</strong>続きます。第 3 引数の<strong>位置パラメーター</strong>で開始位置を自由にずらせます。コードを書き換えて、横棒（開始〜終了）がどう動くか確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "timeline.js",
+              lang: "js",
+              runLabel: "▶ タイムラインを計算",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "basic",
+                  label: "位置パラメーター",
+                  code: `const tl = gsap.timeline({ defaults: { duration: 1 } });
+
+    tl.to("logo", { opacity: 1 })              // 0 から
+      .to("title", { y: 0 }, "-=0.5")           // 前の終わりの 0.5 秒前から
+      .to("subtitle", { y: 0 }, "<")            // 直前と同時に
+      .to("button", { scale: 1 }, "+=0.3")      // 終わりから 0.3 秒あけて
+      .to("bg", { opacity: 0.5, duration: 3 }, 0); // 絶対位置 0 秒`
+                },
+                {
+                  id: "labels",
+                  label: "ラベル",
+                  code: `const tl = gsap.timeline();
+
+    tl.addLabel("intro")
+      .from("header", { y: -50, duration: 0.6 }, "intro")
+      .from("menu", { opacity: 0 }, "intro+=0.2")
+      .addLabel("content", "+=0.5")
+      .from("cards", { y: 30, duration: 0.8 }, "content")
+      .from("footer", { opacity: 0 }, "content+=0.4");`
+                },
+                {
+                  id: "stagger",
+                  label: "stagger",
+                  code: `const tl = gsap.timeline();
+
+    tl.from(["card1", "card2", "card3", "card4"], { y: 30, duration: 0.5, stagger: 0.15 })
+      .to("cta", { scale: 1.2, duration: 0.3 }, ">-0.1")   // 直前の終わりの 0.1 秒前
+      .to("cta", { scale: 1, duration: 0.3 });`
+                }
+              ],
+              run: (code) => runTimeline(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "位置パラメーターの早見表",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["書き方", "開始位置"],
+              rows: [
+                ["（省略）", "タイムラインの末尾"],
+                ["<code>1</code>", "絶対位置 1 秒"],
+                ["<code>\"+=0.5\"</code> / <code>\"-=0.5\"</code>", "末尾から 0.5 秒後 / 0.5 秒前"],
+                ["<code>\"&lt;\"</code>", "直前に追加した tween の開始と同時"],
+                ["<code>\"&gt;\"</code>", "直前に追加した tween の終了時"],
+                ["<code>\"&lt;0.2\"</code> / <code>\"&gt;-0.1\"</code>", "直前の開始の 0.2 秒後 / 直前の終了の 0.1 秒前"],
+                ["<code>\"intro\"</code> / <code>\"intro+=0.3\"</code>", "ラベルの位置 / その 0.3 秒後（無いラベルは末尾に作られる）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ScrollTrigger",
+          titleHtml: "ScrollTrigger — スクロールに合わせて動かす",
+          leadHtml: "ScrollTrigger は、<strong>要素が画面のどこに来たら始まり、どこで終わるか</strong>を <code>start</code> / <code>end</code> で指定します。<code>scrub</code> を付けるとスクロール量にアニメーションの進み具合が連動し、<code>pin</code> で要素を画面に固定できます。開発中は <code>markers: true</code> で位置を表示すると分かりやすくなります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使うパターン",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "toggle", label: "入ったら再生", summary: "toggleActions",
+                  left: [
+                    { t: "gsap.registerPlugin(ScrollTrigger);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "gsap.from('.feature', {", d: "" },
+                    { t: "  y: 60, opacity: 0,", d: "" },
+                    { t: "  scrollTrigger: {", d: "add" },
+                    { t: "    trigger: '.feature',", d: "add" },
+                    { t: "    start: 'top 80%',       // 要素の上端が画面の 80% の位置に来たら", d: "add" },
+                    { t: "    toggleActions: 'play none none reverse',", d: "add" },
+                    { t: "    markers: true,", d: "add" },
+                    { t: "  },", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "start は「要素の位置 画面の位置」の順", d: "" },
+                    { t: "toggleActions は 入る / 出る / 戻って入る / 戻って出る 時の動作", d: "" },
+                    { t: "markers は確認用（本番では外す）", d: "" }
+                  ]
+                },
+                {
+                  id: "scrub", label: "スクロール連動", summary: "scrub",
+                  left: [
+                    { t: "gsap.to('.progress', {", d: "" },
+                    { t: "  scaleX: 1,", d: "" },
+                    { t: "  ease: 'none',", d: "add" },
+                    { t: "  scrollTrigger: {", d: "" },
+                    { t: "    trigger: 'article',", d: "" },
+                    { t: "    start: 'top top',", d: "" },
+                    { t: "    end: 'bottom bottom',", d: "" },
+                    { t: "    scrub: true,             // 数値なら追従の遅れ（秒）", d: "add" },
+                    { t: "  },", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "スクロール量 = アニメーションの進み具合", d: "" },
+                    { t: "進み具合と位置を一致させるなら ease: 'none'", d: "" },
+                    { t: "scrub: 0.5 のように数値で滑らかに", d: "" }
+                  ]
+                },
+                {
+                  id: "pin", label: "固定して順に見せる", summary: "pin + timeline",
+                  left: [
+                    { t: "const tl = gsap.timeline({", d: "" },
+                    { t: "  scrollTrigger: {", d: "" },
+                    { t: "    trigger: '.story',", d: "" },
+                    { t: "    start: 'top top',", d: "" },
+                    { t: "    end: '+=2000',           // 2000px スクロールする間", d: "add" },
+                    { t: "    pin: true,               // .story を画面に固定", d: "add" },
+                    { t: "    scrub: 1,", d: "" },
+                    { t: "  },", d: "" },
+                    { t: "});", d: "" },
+                    { t: "tl.to('.step1', { opacity: 0 }).from('.step2', { opacity: 0 });", d: "" }
+                  ],
+                  right: [
+                    { t: "タイムラインごとスクロールに連動させられる", d: "" },
+                    { t: "pin 中は後ろの要素が押し下げられる（pinSpacing）", d: "" },
+                    { t: "画像やフォントの読み込みで高さが変わったら ScrollTrigger.refresh()", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "React で使う",
+          titleHtml: "React での使い方 — useGSAP と後片付け",
+          leadHtml: "React ではコンポーネントが消える時にアニメーションや ScrollTrigger を片付ける必要があります。<code>@gsap/react</code> の <code>useGSAP</code> を使うと、中で作ったものが自動で元に戻され、<code>scope</code> でセレクターの範囲をそのコンポーネント内に限定できます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "useEffect から useGSAP へ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "useEffect",
+              rightTitle: "useGSAP",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "basic", label: "基本", summary: "自動で後片付け",
+                  left: [
+                    { t: "useEffect(() => {", d: "" },
+                    { t: "  const ctx = gsap.context(() => {", d: "del" },
+                    { t: "    gsap.from('.item', { y: 20, opacity: 0, stagger: 0.1 });", d: "" },
+                    { t: "  }, container);", d: "del" },
+                    { t: "  return () => ctx.revert();", d: "del" },
+                    { t: "}, []);", d: "" }
+                  ],
+                  right: [
+                    { t: "import { useGSAP } from '@gsap/react';", d: "add" },
+                    { t: "gsap.registerPlugin(useGSAP);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "useGSAP(() => {", d: "add" },
+                    { t: "  gsap.from('.item', { y: 20, opacity: 0, stagger: 0.1 });", d: "" },
+                    { t: "}, { scope: container });   // '.item' はこのコンポーネント内だけ", d: "add" }
+                  ]
+                },
+                {
+                  id: "events", label: "イベントで動かす", summary: "contextSafe",
+                  left: [
+                    { t: "const onClick = () => {", d: "" },
+                    { t: "  gsap.to('.box', { rotation: '+=90' });   // 後片付けの対象外になる", d: "del" },
+                    { t: "};", d: "" }
+                  ],
+                  right: [
+                    { t: "const { contextSafe } = useGSAP({ scope: container });", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const onClick = contextSafe(() => {", d: "add" },
+                    { t: "  gsap.to('.box', { rotation: '+=90' });", d: "" },
+                    { t: "});", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "実務のコツ",
+              cards: [
+                {
+                  title: "性能",
+                  items: [
+                    "動かすのはなるべく transform（x・y・scale・rotation）と opacity",
+                    "ScrollTrigger はレイアウトが決まってから作る（または refresh）",
+                    "大量の要素には stagger とタイムラインで 1 つにまとめる",
+                    "<code>gsap.matchMedia()</code> で画面幅ごとにアニメーションを切り替え・自動で片付け"
+                  ]
+                },
+                {
+                  title: "アクセシビリティ",
+                  items: [
+                    "<code>gsap.matchMedia()</code> で <code>(prefers-reduced-motion: reduce)</code> の時は動きを抑える",
+                    "スクロールを乗っ取りすぎない（pin を多用しない）",
+                    "アニメーションしないと内容が読めない作りにしない（from の初期状態に注意）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; GSAP 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "GSAP 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>gsap.from('.title', { opacity: 0 })</code> の動きは？",
+                  options: ["今の値から 0 へ", "0 から今の値へ", "0 のまま", "1 から 0 へ繰り返す"],
+                  ans: 1,
+                  exp: "from は指定の値から現在の値へ向かいます（登場のアニメーションに便利）。"
+                },
+                {
+                  q: "Q2. タイムラインで「直前の tween と同時に開始」する位置パラメーターは？",
+                  options: ["\"+=0\"", "\"&lt;\"", "\"&gt;\"", "0"],
+                  ans: 1,
+                  exp: "\"&lt;\" は直前に追加した tween の開始位置、\"&gt;\" は終了位置です。"
+                },
+                {
+                  q: "Q3. タイムラインで位置パラメーターを省略すると？",
+                  options: ["0 秒から", "タイムラインの末尾から", "ランダム", "直前と同時"],
+                  ans: 1,
+                  exp: "既定では順番に（前の tween の後に）並びます。"
+                },
+                {
+                  q: "Q4. スクロール量にアニメーションの進み具合を連動させる指定は？",
+                  options: ["pin: true", "scrub: true", "markers: true", "toggleActions"],
+                  ans: 1,
+                  exp: "scrub で連動。数値を指定すると追従が滑らかになります。"
+                },
+                {
+                  q: "Q5. React でアニメーションの後片付けとセレクターの範囲指定をしてくれるのは？",
+                  options: ["useEffect だけで十分", "@gsap/react の useGSAP（scope 付き）", "useLayoutEffect", "gsap.set"],
+                  ans: 1,
+                  exp: "useGSAP は中で作ったアニメーションを自動で revert し、scope でセレクターを限定します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "GSAP 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install gsap"],
+                ["今の値から", "-", "gsap.to('.box', { x: 200, duration: 1 })"],
+                ["指定の値から", "-", "gsap.from('.title', { opacity: 0, y: 40 })"],
+                ["開始と終了を指定", "-", "gsap.fromTo('.bar', { scaleX: 0 }, { scaleX: 1 })"],
+                ["すぐに設定", "-", "gsap.set('.box', { x: 0 })"],
+                ["ずらして", "-", "stagger: 0.1"],
+                ["繰り返し", "-", "repeat: -1, yoyo: true"],
+                ["イージング", "-", "ease: 'power2.out'"],
+                ["タイムライン", "-", "const tl = gsap.timeline({ defaults: { duration: 0.5 } })"],
+                ["同時に", "位置", "tl.to('.b', { y: 0 }, '<')"],
+                ["少し重ねて", "位置", "tl.to('.c', { x: 0 }, '-=0.2')"],
+                ["スクロールで再生", "ScrollTrigger", "scrollTrigger: { trigger: '.el', start: 'top 80%' }"],
+                ["スクロール連動", "ScrollTrigger", "scrollTrigger: { trigger: '.el', scrub: true }"],
+                ["固定", "ScrollTrigger", "scrollTrigger: { trigger: '.el', pin: true, end: '+=1000' }"],
+                ["React", "@gsap/react", "useGSAP(() => { ... }, { scope: container })"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
