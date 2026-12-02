@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lodash 実践ガイド</title>
+  <meta name="description" content="定番のユーティリティライブラリ Lodash を、debounce / throttle のタイミング シミュレーター・標準の JavaScript での置き換え・データ整形・バンドルサイズまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- debounce / throttle の呼び出しタイミングを仮想時間で再現する模型（lodash の leading / trailing の意味に合わせる） ----
+    function timingSim(st) {
+      const events = [0, 80, 160, 240, 320, 400, 900, 980, 1060, 1600];
+      const wait = Number(st.wait);
+      const calls = [];
+      const leading = !!st.leading, trailing = !!st.trailing;
+      if (st.kind === "debounce") {
+        let timer = null, pendingArgs = null, lastCall = -Infinity;
+        // 単純化: 連続呼び出しの最後から wait 経過で trailing、最初の呼び出しで leading
+        let burstStart = true;
+        for (let i = 0; i < events.length; i++) {
+          const t = events[i];
+          if (timer !== null && t >= timer) { if (trailing && pendingArgs !== null) calls.push(timer); pendingArgs = null; timer = null; burstStart = true; }
+          if (burstStart && leading) { calls.push(t); pendingArgs = null; } else pendingArgs = t;
+          burstStart = false;
+          timer = t + wait;
+        }
+        if (timer !== null && trailing && pendingArgs !== null) calls.push(timer);
+      } else {
+        // throttle = maxWait 付きの debounce と同じ考え方: wait ごとに最大 1 回
+        let windowEnd = -Infinity, pending = false;
+        for (const t of events) {
+          while (windowEnd !== -Infinity && t >= windowEnd) {
+            if (pending && trailing) { calls.push(windowEnd); pending = false; windowEnd += wait; }
+            else { windowEnd = -Infinity; }
+          }
+          if (windowEnd === -Infinity) { if (leading) calls.push(t); else pending = true; windowEnd = t + wait; }
+          else pending = true;
+        }
+        while (pending && trailing && windowEnd !== -Infinity) { calls.push(windowEnd); pending = false; }
+      }
+      return { events, calls: [...new Set(calls)].sort((a, b) => a - b) };
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Lodash 実践ガイド",
+        badge: "Lodash 4",
+        storageKey: "tg_lodash_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#3492ff",
+        sidebarNote: "定番のユーティリティライブラリ Lodash を、debounce / throttle の動き・配列やオブジェクトの操作・標準の JavaScript で置き換えられるもの・バンドルサイズまで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="#3492ff"/>
+          <path d="M9 8v16h14" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・今の位置付け",
+          titleHtml: "Lodash とは — 配列・オブジェクト・関数の便利関数集",
+          leadHtml: "Lodash は、配列・オブジェクト・文字列・関数を扱う 300 近い関数をまとめたユーティリティライブラリです。かつては標準の JavaScript に無い機能を補う必須の道具でしたが、今は <code>map</code>・<code>includes</code>・<code>Object.entries</code>・<code>structuredClone</code>・<code>Object.groupBy</code> など<strong>多くが標準で書けます</strong>。それでも <strong><code>debounce</code> / <code>throttle</code>・深い比較・パスでの取得</strong>などは今もよく使われます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Lodash の選択肢",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: -1,
+              headers: ["項目", "lodash", "lodash-es", "es-toolkit など", "標準の JS"],
+              rows: [
+                ["<strong>形式</strong>", "CommonJS", "ES モジュール", "ES モジュール・TypeScript", "-"],
+                ["<strong>ツリーシェイク</strong>", "効きにくい（関数単位の import で回避）", "効く", "効く", "-"],
+                ["<strong>API</strong>", "本家", "本家と同じ", "Lodash 互換のレイヤーを持つものも", "一部だけ"],
+                ["<strong>向いている</strong>", "既存の Node.js コード", "フロントエンド", "新規・サイズ重視", "まずはこれ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "今もよく使われる 4 分野",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "function", title: "関数の制御", sub: "debounce / throttle", detailTitle: "呼び出し回数を減らす", badge: "最もよく使う", descHtml: "入力やスクロールのように頻繁に起きるイベントで、処理の回数を抑えます。", lang: "ts", code: `import { debounce } from 'lodash-es';\n\nconst search = debounce((q: string) => fetchResults(q), 300);\ninput.addEventListener('input', (e) => search(e.target.value));` },
+                { id: "object", title: "オブジェクト", sub: "get / set / merge", detailTitle: "深い場所を安全に", badge: "isEqual も", descHtml: "パス文字列での取得・深いマージ・深い比較など、標準では手間のかかる処理。", lang: "ts", code: `get(config, 'db.replicas[0].host', 'localhost');\nmerge({}, defaults, userOptions);\nisEqual(a, b);   // 深い比較` },
+                { id: "collection", title: "配列・コレクション", sub: "groupBy / chunk / uniqBy", detailTitle: "データの整形", badge: "標準で書けるものも", descHtml: "分割・重複除去・並べ替え・グループ化など。", lang: "ts", code: `chunk([1, 2, 3, 4, 5], 2);        // [[1,2],[3,4],[5]]\nuniqBy(users, 'id');\nsortBy(users, ['age', 'name']);` },
+                { id: "string", title: "文字列", sub: "camelCase など", detailTitle: "表記の変換", badge: "キー名の変換に", descHtml: "API のキーの書き方を変える時などに。", lang: "ts", code: `camelCase('user_name');   // 'userName'\nkebabCase('fooBar');      // 'foo-bar'\nescape('<b>');            // '&lt;b&gt;'` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "es", label: "lodash-es", cmd: "npm install lodash-es && npm install -D @types/lodash-es" },
+                { id: "cjs", label: "lodash", cmd: "npm install lodash" },
+                { id: "single", label: "1 関数だけ", cmd: "import debounce from 'lodash/debounce';" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "debounce と throttle",
+          titleHtml: "debounce と throttle — 呼び出しを間引く",
+          leadHtml: "<strong>debounce</strong> は「呼び出しが<strong>止まってから</strong> wait ミリ秒後に 1 回」、<strong>throttle</strong> は「<strong>wait ミリ秒ごとに最大 1 回</strong>」実行します。<code>leading</code>（最初に即実行）と <code>trailing</code>（最後にもう 1 回）で動きが変わります。上の段がイベント、下の段が実際の実行です。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "タイミング シミュレーター",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "kind", label: "関数", options: [{ value: "debounce", label: "debounce" }, { value: "throttle", label: "throttle" }] },
+                { id: "wait", label: "wait", options: [{ value: "200", label: "200ms" }, { value: "300", label: "300ms" }, { value: "500", label: "500ms" }] }
+              ],
+              flags: [
+                { id: "leading", flag: "leading: true", desc: "最初の呼び出しで即実行（既定: debounce は false・throttle は true）", checked: false },
+                { id: "trailing", flag: "trailing: true", desc: "最後の呼び出しの後にも実行（既定 true）", checked: true }
+              ],
+              build: (st) => {
+                const { events, calls } = timingSim(st);
+                const W = 320, X = (t) => 10 + (t / 2200) * (W - 20);
+                const ev = events.map((t) => `<line x1="${X(t)}" x2="${X(t)}" y1="20" y2="40" stroke="#60a5fa" stroke-width="2"/>`).join("");
+                const cl = calls.map((t) => `<circle cx="${X(t)}" cy="80" r="6" fill="#facc15"/>`).join("");
+                const ticks = [0, 500, 1000, 1500, 2000].map((t) => `<text x="${X(t)}" y="108" fill="#888" font-size="9" text-anchor="middle">${t}</text>`).join("");
+                const opts = `{ leading: ${!!st.leading}, trailing: ${!!st.trailing} }`;
+                const code = `${st.kind}(fn, ${st.wait}, ${opts})`;
+                return {
+                  tokens: [code],
+                  plain: `import { ${st.kind} } from 'lodash-es';\nconst handler = ${code};`,
+                  previewHtml: `<svg viewBox="0 0 ${W} 112" width="${W}" height="112" style="background:rgba(0,0,0,.15); border-radius:8px;"><text x="10" y="14" fill="#60a5fa" font-size="10">イベント（${events.length} 回）</text>${ev}<text x="10" y="64" fill="#facc15" font-size="10">fn の実行（${calls.length} 回）</text>${cl}<line x1="10" x2="${W - 10}" y1="96" y2="96" stroke="#555"/>${ticks}</svg><div style="margin-top:4px; font-size:0.82rem;">実行時刻: ${calls.length ? calls.map((t) => t + "ms").join(", ") : "なし"}${!st.leading && !st.trailing ? "（leading も trailing も false だと一度も実行されない）" : ""}</div>`
+                };
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "使いどころと React での注意",
+              tag: { text: "例", kind: "" },
+              leftTitle: "間違いやすい",
+              rightTitle: "正しい",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "react", label: "React", summary: "描画のたびに作り直さない",
+                  left: [
+                    { t: "function Search() {", d: "" },
+                    { t: "  // 描画のたびに新しい debounce が作られ、間引かれない", d: "del" },
+                    { t: "  const onChange = debounce((q) => fetchResults(q), 300);", d: "del" },
+                    { t: "  return <input onChange={(e) => onChange(e.target.value)} />;", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "function Search() {", d: "" },
+                    { t: "  const onChange = useMemo(() => debounce((q) => fetchResults(q), 300), []);", d: "add" },
+                    { t: "  useEffect(() => () => onChange.cancel(), [onChange]);   // アンマウントで取り消し", d: "add" },
+                    { t: "  return <input onChange={(e) => onChange(e.target.value)} />;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "which", label: "どちらを使う", summary: "目安",
+                  left: [
+                    { t: "// debounce: 止まってから 1 回", d: "" },
+                    { t: "検索ボックスの入力 → API 呼び出し", d: "add" },
+                    { t: "ウィンドウのリサイズが終わったら再計算", d: "add" },
+                    { t: "自動保存", d: "add" }
+                  ],
+                  right: [
+                    { t: "// throttle: 一定間隔で", d: "" },
+                    { t: "スクロール位置に応じた表示の更新", d: "add" },
+                    { t: "ドラッグ中の位置の送信", d: "add" },
+                    { t: "連打されるボタン（leading: true, trailing: false）", d: "add" }
+                  ]
+                },
+                {
+                  id: "methods", label: "cancel / flush", summary: "保留中の呼び出し",
+                  left: [
+                    { t: "const save = debounce(saveDraft, 1000);", d: "" },
+                    { t: "", d: "" },
+                    { t: "window.addEventListener('beforeunload', () => {", d: "" },
+                    { t: "  save.flush();    // 保留中なら今すぐ実行", d: "add" },
+                    { t: "});", d: "" },
+                    { t: "cancelButton.onclick = () => save.cancel();   // 保留中を捨てる", d: "add" }
+                  ],
+                  right: [
+                    { t: "debounce / throttle の戻り値は関数 + メソッド", d: "" },
+                    { t: "flush: 保留中の呼び出しを即実行", d: "" },
+                    { t: "cancel: 保留中の呼び出しを取り消し", d: "" },
+                    { t: "maxWait: debounce でも最大これだけ待ったら実行", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "標準の JS で置き換え",
+          titleHtml: "標準の JavaScript で書けるもの",
+          leadHtml: "Lodash を入れる前に、標準で書けないか確認しましょう。ここ数年で、深いコピー・グループ化・配列の非破壊ソートなどが標準に入りました。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Lodash → 標準",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Lodash",
+              rightTitle: "標準の JavaScript",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "clone", label: "コピー", summary: "structuredClone",
+                  left: [
+                    { t: "const copy = _.cloneDeep(state);", d: "del" },
+                    { t: "const shallow = _.clone(obj);", d: "del" }
+                  ],
+                  right: [
+                    { t: "const copy = structuredClone(state);   // Date・Map・Set も", d: "add" },
+                    { t: "const shallow = { ...obj };", d: "add" },
+                    { t: "// 関数・DOM 要素・クラスのメソッドはコピーできない点に注意", d: "" }
+                  ]
+                },
+                {
+                  id: "group", label: "グループ化", summary: "Object.groupBy",
+                  left: [
+                    { t: "const byRole = _.groupBy(users, 'role');", d: "del" },
+                    { t: "const byId = _.keyBy(users, 'id');", d: "del" }
+                  ],
+                  right: [
+                    { t: "const byRole = Object.groupBy(users, (u) => u.role);", d: "add" },
+                    { t: "const byId = Object.fromEntries(users.map((u) => [u.id, u]));", d: "add" }
+                  ]
+                },
+                {
+                  id: "array", label: "配列", summary: "find / flat / at",
+                  left: [
+                    { t: "_.find(users, { id: 3 });", d: "del" },
+                    { t: "_.flattenDeep(nested);", d: "del" },
+                    { t: "_.last(list);", d: "del" },
+                    { t: "_.uniq(tags);", d: "del" },
+                    { t: "_.sortBy(list, 'age');   // 新しい配列", d: "del" }
+                  ],
+                  right: [
+                    { t: "users.find((u) => u.id === 3);", d: "add" },
+                    { t: "nested.flat(Infinity);", d: "add" },
+                    { t: "list.at(-1);", d: "add" },
+                    { t: "[...new Set(tags)];", d: "add" },
+                    { t: "list.toSorted((a, b) => a.age - b.age);   // 元を変えない", d: "add" }
+                  ]
+                },
+                {
+                  id: "object", label: "オブジェクト", summary: "?. / ?? / entries",
+                  left: [
+                    { t: "_.get(user, 'profile.address.city', '不明');", d: "del" },
+                    { t: "_.pick(user, ['id', 'name']);", d: "del" },
+                    { t: "_.isEmpty(obj);", d: "del" }
+                  ],
+                  right: [
+                    { t: "user?.profile?.address?.city ?? '不明';", d: "add" },
+                    { t: "const { id, name } = user; const picked = { id, name };", d: "add" },
+                    { t: "Object.keys(obj).length === 0;", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "Lodash が今も便利なもの",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["関数", "理由"],
+              rows: [
+                ["<code>debounce</code> / <code>throttle</code>", "leading・trailing・maxWait・cancel・flush まで正しく実装するのは手間"],
+                ["<code>isEqual</code>", "深い比較（循環参照・Map・Set・Date も考慮）"],
+                ["<code>merge</code>", "設定の深いマージ"],
+                ["<code>get</code> / <code>set</code>（文字列のパス）", "パスが実行時に決まる場合（フォームのフィールド名など）"],
+                ["<code>chunk</code> / <code>range</code> / <code>sampleSize</code>", "短く書ける（標準でも数行）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "使い方の実例",
+          titleHtml: "データ整形の実例",
+          leadHtml: "API から来たデータを画面用に整える時に、Lodash の関数を組み合わせると短く書けます。同じ処理を標準の書き方と並べて比べましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "reshape.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "orders",
+                  label: "注文の集計（標準の JS で）",
+                  code: `const orders = [
+      { id: 1, user: "ada", total: 1200, status: "paid" },
+      { id: 2, user: "bob", total: 800, status: "pending" },
+      { id: 3, user: "ada", total: 300, status: "paid" },
+      { id: 4, user: "cy", total: 1500, status: "paid" },
+    ];
+
+    // _.groupBy 相当
+    const byUser = Object.groupBy(orders.filter((o) => o.status === "paid"), (o) => o.user);
+
+    // _.mapValues + _.sumBy 相当
+    const totals = Object.fromEntries(
+      Object.entries(byUser).map(([user, list]) => [user, list.reduce((s, o) => s + o.total, 0)])
+    );
+    console.log(totals);
+
+    // _.orderBy(…, ['total'], ['desc']) + _.take(2) 相当
+    const top2 = Object.entries(totals).toSorted((a, b) => b[1] - a[1]).slice(0, 2);
+    console.log(top2);
+
+    // _.chunk 相当
+    const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
+    console.log(chunk(orders.map((o) => o.id), 3));`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Lodash で書くと",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "標準の JS",
+              rightTitle: "Lodash",
+              lang: "js",
+              tabs: [
+                {
+                  id: "orders", label: "上と同じ集計", summary: "読みやすさの比較",
+                  left: [
+                    { t: "const byUser = Object.groupBy(paid, (o) => o.user);", d: "" },
+                    { t: "const totals = Object.fromEntries(", d: "" },
+                    { t: "  Object.entries(byUser).map(([u, l]) => [u, l.reduce((s, o) => s + o.total, 0)])", d: "" },
+                    { t: ");", d: "" }
+                  ],
+                  right: [
+                    { t: "import { groupBy, mapValues, sumBy } from 'lodash-es';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const totals = mapValues(groupBy(paid, 'user'), (l) => sumBy(l, 'total'));", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "サイズと選び方",
+          titleHtml: "バンドルサイズと import の書き方",
+          leadHtml: "<code>import _ from 'lodash'</code> と書くと、使わない関数まで丸ごとバンドルに入ることがあります。フロントエンドでは <strong>lodash-es から名前付きで import</strong> するか、関数単位で import します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "import の書き方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "大きくなりやすい",
+              rightTitle: "必要な分だけ",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "import", label: "import", summary: "lodash-es / 関数単位",
+                  left: [
+                    { t: "import _ from 'lodash';", d: "del" },
+                    { t: "_.debounce(fn, 300);", d: "del" }
+                  ],
+                  right: [
+                    { t: "import { debounce } from 'lodash-es';      // ツリーシェイクが効く", d: "add" },
+                    { t: "import debounce from 'lodash/debounce';    // CommonJS 版でも関数単位なら小さい", d: "add" }
+                  ]
+                },
+                {
+                  id: "alt", label: "代替ライブラリ", summary: "es-toolkit など",
+                  left: [
+                    { t: "import { debounce, isEqual } from 'lodash-es';", d: "" }
+                  ],
+                  right: [
+                    { t: "// 互換性のある軽量な代替も選べる（API の差は要確認）", d: "" },
+                    { t: "import { debounce, isEqual } from 'es-toolkit';", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "使う前の確認",
+              cards: [
+                {
+                  title: "判断の目安",
+                  items: [
+                    "標準の JavaScript で 1〜2 行で書けるなら標準で",
+                    "debounce / throttle / isEqual / merge のように正しく書くのが難しいものは Lodash に任せる",
+                    "フロントエンドでは lodash-es か関数単位の import",
+                    "バンドル分析（rollup-plugin-visualizer など）で実際のサイズを確認"
+                  ]
+                },
+                {
+                  title: "注意",
+                  items: [
+                    "<code>_.merge</code> などに外部入力をそのまま渡さない（プロトタイプ汚染の対策は版で入っているが、入力は検証する）",
+                    "<code>_.template</code> は信頼できない文字列に使わない",
+                    "<code>_.chain</code> はツリーシェイクが効かない",
+                    "依存を減らす方針なら、まず標準で書き換えられる所から"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Lodash 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Lodash 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 「入力が止まってから 300ms 後に検索」に使うのは？",
+                  options: ["throttle(fn, 300)", "debounce(fn, 300)", "delay(fn, 300)", "once(fn)"],
+                  ans: 1,
+                  exp: "debounce は呼び出しが止まってから wait 後に実行します。"
+                },
+                {
+                  q: "Q2. スクロール中に 100ms ごとに最大 1 回処理したい時は？",
+                  options: ["debounce", "throttle", "memoize", "after"],
+                  ans: 1,
+                  exp: "throttle は一定間隔で最大 1 回実行します。"
+                },
+                {
+                  q: "Q3. React のコンポーネント内で debounce を使う時の注意は？",
+                  options: ["特になし", "描画のたびに作り直さない（useMemo など）・アンマウントで cancel", "useEffect の中でしか呼べない", "async にする"],
+                  ans: 1,
+                  exp: "毎回新しい debounce 関数になると、間引きの状態が引き継がれません。"
+                },
+                {
+                  q: "Q4. <code>_.cloneDeep</code> の多くの用途を置き換えられる標準 API は？",
+                  options: ["JSON.stringify だけ", "structuredClone", "Object.assign", "Array.from"],
+                  ans: 1,
+                  exp: "structuredClone は Date・Map・Set なども深くコピーできます（関数は不可）。"
+                },
+                {
+                  q: "Q5. フロントエンドでバンドルを小さくする import は？",
+                  options: ["import _ from 'lodash'", "import { debounce } from 'lodash-es'", "const _ = require('lodash')", "<script src=lodash.min.js>"],
+                  ans: 1,
+                  exp: "ES モジュール版から名前付きで import すると、使う関数だけが含まれます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Lodash 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install lodash-es"],
+                ["止まったら実行", "-", "debounce(fn, 300)"],
+                ["一定間隔で実行", "-", "throttle(fn, 100)"],
+                ["保留中を即実行", "-", "debounced.flush()"],
+                ["深い比較", "-", "isEqual(a, b)"],
+                ["深いマージ", "-", "merge({}, defaults, options)"],
+                ["パスで取得", "-", "get(obj, 'a.b[0].c', defaultValue)"],
+                ["グループ化", "標準", "Object.groupBy(list, (x) => x.type)"],
+                ["深いコピー", "標準", "structuredClone(obj)"],
+                ["重複除去", "標準", "[...new Set(list)]"],
+                ["キーで重複除去", "-", "uniqBy(list, 'id')"],
+                ["分割", "-", "chunk(list, 3)"],
+                ["並べ替え（複数キー）", "-", "orderBy(list, ['age', 'name'], ['desc', 'asc'])"],
+                ["表記変換", "-", "camelCase('user_name')"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
