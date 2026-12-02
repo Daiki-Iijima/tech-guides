@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ruby 入門 — すべてがオブジェクトの言語</title>
+  <meta name="description" content="オブジェクトとブロック・Bundler・メタプログラミングと DSL・YARV と YJIT/ZJIT・落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // JS 以外の言語はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n")[0]));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const RB_NOTE = "# サンプル出力（ブラウザでは Ruby は動きません。ruby 4.0.1 で実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Ruby 入門 — すべてがオブジェクトの言語",
+        badge: "Language",
+        storageKey: "tg_lang_ruby_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#f472b6",
+        sidebarNote: "Ruby のコード実行はサンプル出力です（ruby 4.0.1 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M8 4h16l6 8-14 17L2 12z" fill="url(#grb)"/>
+          <path d="M2 12h28M11 4l5 25M21 4l-5 25" stroke="#0b0d12" stroke-width="1.4" opacity=".45"/>
+          <defs><linearGradient id="grb" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Ruby とは",
+          titleHtml: "Ruby とは — 「書いていて楽しい」を目指したオブジェクト指向言語",
+          leadHtml: "まつもとゆきひろ氏が設計した日本発の言語。<strong>数値も nil もすべてオブジェクト</strong>で、<strong>ブロック</strong>を渡して処理を書くのが基本形です。Web フレームワーク <strong>Ruby on Rails</strong> で広まりました。標準の実装は C で書かれた CRuby（MRI）です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他のスクリプト系言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Ruby", "Python", "PHP", "JavaScript"],
+              rows: [
+                ["<strong>型付け</strong>", "動的・強い型付け（型は RBS / Sorbet で別途）", "動的・強い型付け + 型ヒント", "動的（型宣言で実行時チェック）", "動的・弱い型付け"],
+                ["<strong>オブジェクト</strong>", "すべてがオブジェクト（<code>1.class</code> も Integer）", "すべてがオブジェクト", "スカラー値はオブジェクトではない", "プリミティブとオブジェクトが別"],
+                ["<strong>ブロックの書き方</strong>", "<code>do ... end</code> / <code>{ }</code>", "インデント", "<code>{ }</code>", "<code>{ }</code>"],
+                ["<strong>反復の基本形</strong>", "<code>list.each { |x| ... }</code>", "<code>for x in list:</code>", "<code>foreach ($list as $x)</code>", "<code>for (const x of list)</code>"],
+                ["<strong>パッケージ</strong>", "RubyGems + Bundler（Gemfile）", "PyPI（pip / uv）", "Packagist（Composer）", "npm"],
+                ["<strong>代表的な用途</strong>", "Web（Rails）・DSL・CLI", "データ・AI・自動化", "Web（Laravel / WordPress）", "Web フロント・サーバー"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Ruby の 4 つの持ち味",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "obj", title: "すべてがオブジェクト", sub: "1.even? / nil.to_a",
+                  detailTitle: "数値にもメソッドがある", badge: "純粋オブジェクト指向",
+                  descHtml: "演算子 <code>+</code> も実はメソッド呼び出し（<code>1.+(2)</code>）。メソッド呼び出しの括弧は省略できます。",
+                  lang: "rb", code: `5.times { |i| puts i }\n10.clamp(1, 5)       # => 5\n1.+(2)               # => 3` },
+                { id: "block", title: "ブロック", sub: "each / map / select",
+                  detailTitle: "処理の塊を引数として渡す", badge: "yield",
+                  descHtml: "ループ・後片付け・トランザクションまで、多くの API が「ブロックを受け取るメソッド」として作られています。",
+                  lang: "rb", code: `File.open("a.txt") do |f|\n  puts f.read\nend                  # ブロックを抜けると自動で close` },
+                { id: "dsl", title: "DSL が書きやすい", sub: "Rails / RSpec / Rake",
+                  detailTitle: "設定ファイルのように読めるコード", badge: "メタプログラミング",
+                  descHtml: "括弧の省略・ブロック・<code>instance_eval</code> を組み合わせると、専用言語のように読めるコードが書けます。",
+                  lang: "rb", code: `describe Cart do\n  it "合計を計算する" do\n    expect(cart.total).to eq(1200)\n  end\nend` },
+                { id: "rails", title: "Ruby on Rails", sub: "設定より規約",
+                  detailTitle: "Web アプリの全部入りフレームワーク", badge: "GitHub・Shopify も採用",
+                  descHtml: "モデル・ルーティング・DB マイグレーションまで規約に沿って自動で組み上がります。Ruby の利用者の多くは Rails 経由です。",
+                  lang: "bash", code: `gem install rails\nrails new blog\nbin/rails generate scaffold Post title body:text` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install ruby" },
+                { id: "mise", label: "mise（バージョン管理）", cmd: "mise use -g ruby@4.0" },
+                { id: "apt", label: "Ubuntu / Debian", cmd: "sudo apt install ruby-full" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it ruby:4.0 irb" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Gem と Bundler",
+          titleHtml: "パッケージ管理 — RubyGems と Bundler",
+          leadHtml: "ライブラリは <strong>gem</strong> と呼ばれ、<code>rubygems.org</code> から配布されます。プロジェクトで使う gem は <code>Gemfile</code> に書き、<strong>Bundler</strong> が <code>Gemfile.lock</code> にバージョンを固定します（npm の package.json と lock の関係と同じ）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-rb",
+              runtimeLabel: "Ruby 4.0.1 / Bundler 4.0.3",
+              initialExpanded: [],
+              welcomeCommand: "bundle init",
+              welcomeButtonLabel: "▶ bundle init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "bundle init", step: "STEP 1", stepLabel: "bundle init",
+                  desc: "空の Gemfile を作る", openFile: "Gemfile",
+                  output: [`Writing new Gemfile to /Users/you/hello-rb/Gemfile`],
+                  mutate: (files) => files.set("Gemfile", `# frozen_string_literal: true\n\nsource "https://rubygems.org"\n\n# gem "rails"`)
+                },
+                {
+                  cmd: "bundle add rainbow", step: "STEP 2", stepLabel: "bundle add",
+                  desc: "Gemfile に追記してインストール・Gemfile.lock を生成", openFile: "Gemfile",
+                  output: [
+                    `Fetching gem metadata from https://rubygems.org/..`,
+                    `Resolving dependencies...`,
+                    `Fetching rainbow 3.1.1`,
+                    `<span style="color:#34d399;">Installing rainbow 3.1.1</span>`
+                  ],
+                  mutate: (files) => {
+                    files.set("Gemfile", `# frozen_string_literal: true\n\nsource "https://rubygems.org"\n\n# gem "rails"\n\ngem "rainbow", "~> 3.1"`);
+                    files.set("Gemfile.lock", `GEM\n  remote: https://rubygems.org/\n  specs:\n    rainbow (3.1.1)\n\nPLATFORMS\n  arm64-darwin-24\n  ruby\n\nDEPENDENCIES\n  rainbow (~> 3.1)\n\nCHECKSUMS\n  rainbow (3.1.1) sha256=039491aa3a89f42efa1d6dec2fc4e62ede96eb6acd95e52f1ad581182b79bc6a\n\nBUNDLED WITH\n  4.0.3`);
+                    files.set("app.rb", `require "bundler/setup"\nrequire "rainbow"\n\nputs Rainbow("Hello from Ruby!").green.bright\nputs RUBY_VERSION`);
+                  }
+                },
+                {
+                  cmd: "bundle exec ruby app.rb", step: "STEP 3", stepLabel: "bundle exec",
+                  desc: "Gemfile.lock のバージョンだけが見える状態で実行", openFile: "app.rb",
+                  output: [`<span style="color:#34d399; font-weight:700;">Hello from Ruby!</span>`, `4.0.1`]
+                },
+                {
+                  cmd: "bundle install", step: "STEP 4", stepLabel: "bundle install",
+                  desc: "clone 直後など: Gemfile.lock どおりに全 gem を入れる",
+                  output: [`Bundle complete! 1 Gemfile dependency, 1 gem now installed.`, `Use \`bundle info [gemname]\` to see where a bundled gem is installed.`]
+                },
+                { cmd: "irb", desc: "対話モード（REPL）を起動", output: [`irb(main):001> 1.class`, `=> Integer`, `<span class="tok-com">（Ctrl+D で終了）</span>`] },
+                { cmd: "cat Gemfile.lock", desc: "Gemfile.lock を表示" }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "npm / pip との対応",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["役割", "Ruby", "Node.js", "Python (uv)"],
+              rows: [
+                ["<strong>依存の宣言</strong>", "<code>Gemfile</code>", "<code>package.json</code>", "<code>pyproject.toml</code>"],
+                ["<strong>ロックファイル</strong>", "<code>Gemfile.lock</code>", "<code>package-lock.json</code>", "<code>uv.lock</code>"],
+                ["<strong>追加</strong>", "<code>bundle add rainbow</code>", "<code>npm install chalk</code>", "<code>uv add rich</code>"],
+                ["<strong>ロックどおりに実行</strong>", "<code>bundle exec ...</code>", "<code>npx ...</code> / npm scripts", "<code>uv run ...</code>"],
+                ["<strong>インストール先</strong>", "Ruby ごとの共有ディレクトリ（<code>BUNDLE_PATH</code> で変更可）", "プロジェクトの <code>node_modules</code>", "プロジェクトの <code>.venv</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "オブジェクトとブロック",
+          titleHtml: "すべてがオブジェクト &amp; ブロック",
+          leadHtml: "Ruby では <code>nil</code> も <code>true</code> も数値もオブジェクトです。そして <strong><code>nil</code> と <code>false</code> 以外はすべて真</strong>（<code>0</code> や空文字も真）。配列やハッシュの操作はブロックを渡すメソッドで書きます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.rb",
+              lang: "rb",
+              runLabel: "▶ ruby main.rb（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(RB_NOTE),
+              presets: [
+                {
+                  id: "obj", label: "すべてがオブジェクト",
+                  code: `# すべてがオブジェクト: 数値にもメソッドがある
+p 1.class, nil.class, true.class
+p 3.times.map { |i| i * 10 }
+p 10.between?(1, 100)
+p "ruby".upcase.reverse
+
+# nil と false 以外はすべて真（0 も "" も真）
+[0, "", [], nil, false].each do |v|
+  puts "#{v.inspect.ljust(5)} => #{v ? 'truthy' : 'falsy'}"
+end
+
+# 強い型付け
+begin
+  "1" + 1
+rescue TypeError => e
+  puts "TypeError: #{e.message}"
+end`,
+                  out: `Integer\nNilClass\nTrueClass\n[0, 10, 20]\ntrue\n"YBUR"\n0     => truthy\n""    => truthy\n[]    => truthy\nnil   => falsy\nfalse => falsy\nTypeError: no implicit conversion of Integer into String`
+                },
+                {
+                  id: "block", label: "ブロックと Enumerable",
+                  code: `nums = [3, 1, 4, 1, 5, 9, 2, 6]
+
+p nums.select(&:even?).map { |n| n * n }
+p nums.uniq.sort
+p nums.tally
+p nums.each_slice(3).to_a
+p nums.sum, nums.minmax
+
+# ブロックを受け取るメソッドを自分で書く
+def twice
+  yield 1
+  yield 2
+end
+twice { |x| puts "called with #{x}" }`,
+                  out: `[16, 4, 36]\n[1, 2, 3, 4, 5, 6, 9]\n{3 => 1, 1 => 2, 4 => 1, 5 => 1, 9 => 1, 2 => 1, 6 => 1}\n[[3, 1, 4], [1, 5, 9], [2, 6]]\n31\n[1, 9]\ncalled with 1\ncalled with 2\n\n# &:even? は { |n| n.even? } の省略形`
+                },
+                {
+                  id: "sym", label: "シンボルとハッシュ",
+                  code: `user = { name: "Ann", age: 30 }
+p user
+p user[:name], user["name"]
+p :name.object_id == :name.object_id
+p "name".object_id == "name".object_id
+p user.transform_values(&:to_s)`,
+                  out: `{name: "Ann", age: 30}\n"Ann"\nnil\ntrue\nfalse\n{name: "Ann", age: "30"}\n\n# :name はシンボル（同じ名前なら常に同じオブジェクト）。キー :name と "name" は別物\n# ハッシュの表示 {name: "Ann"} は Ruby 3.4 からの形式（以前は {:name=>"Ann"}）`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Python と並べると",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Python",
+              rightTitle: "Ruby",
+              lang: "rb",
+              tabs: [
+                {
+                  id: "map", label: "配列の加工", summary: "内包表記 → メソッドチェーン",
+                  left: [
+                    { t: "big = [p * 2 for p in prices if p > 100]", d: "del" },
+                    { t: "print(len(big))", d: "del" }
+                  ],
+                  right: [
+                    { t: "big = prices.select { |p| p > 100 }.map { |p| p * 2 }", d: "add" },
+                    { t: "puts big.size", d: "add" }
+                  ]
+                },
+                {
+                  id: "cls", label: "クラス", summary: "self 引数なし・@ でインスタンス変数",
+                  left: [
+                    { t: "class Point:", d: "del" },
+                    { t: "    def __init__(self, x, y):", d: "del" },
+                    { t: "        self.x, self.y = x, y", d: "del" },
+                    { t: "    def __str__(self):", d: "del" },
+                    { t: "        return f\"({self.x}, {self.y})\"", d: "del" }
+                  ],
+                  right: [
+                    { t: "class Point", d: "add" },
+                    { t: "  attr_reader :x, :y", d: "add" },
+                    { t: "  def initialize(x, y) = (@x, @y = x, y)", d: "add" },
+                    { t: "  def to_s = \"(#{x}, #{y})\"", d: "add" },
+                    { t: "end", d: "add" }
+                  ]
+                },
+                {
+                  id: "err", label: "例外", summary: "try/except → begin/rescue",
+                  left: [
+                    { t: "try:", d: "del" },
+                    { t: "    n = int(s)", d: "del" },
+                    { t: "except ValueError:", d: "del" },
+                    { t: "    n = 0", d: "del" }
+                  ],
+                  right: [
+                    { t: "n = begin", d: "add" },
+                    { t: "  Integer(s)", d: "add" },
+                    { t: "rescue ArgumentError", d: "add" },
+                    { t: "  0", d: "add" },
+                    { t: "end", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メタプログラミングと DSL",
+          titleHtml: "オープンクラス・メタプログラミング・DSL",
+          leadHtml: "Ruby のクラスは<strong>いつでも開き直してメソッドを足せます</strong>（オープンクラス）。実行時にメソッドを作る <code>define_method</code>、無いメソッドを拾う <code>method_missing</code>、ブロックの中の <code>self</code> を差し替える <code>instance_eval</code> が Rails や RSpec の「英語のように読める」書き方を支えています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.rb",
+              lang: "rb",
+              runLabel: "▶ ruby main.rb（サンプル出力）",
+              run: sampleRun(RB_NOTE),
+              presets: [
+                {
+                  id: "open", label: "オープンクラス & refinements",
+                  code: `# 既存クラスにメソッドを足せる（オープンクラス）
+class Integer
+  def minutes = self * 60
+end
+p 5.minutes
+
+# 影響範囲を限定する refinements
+module Shout
+  refine String do
+    def shout = upcase + "!"
+  end
+end
+using Shout
+p "hello".shout`,
+                  out: `300\n"HELLO!"\n\n# Integer への追加はプログラム全体に効く（便利だが衝突の元）。\n# refine は using したファイルの中だけで有効`
+                },
+                {
+                  id: "meta", label: "define_method / method_missing",
+                  code: `class Config
+  %w[host port user].each do |key|
+    define_method(key) { @data[key] }
+  end
+
+  def initialize(data) = @data = data
+
+  def method_missing(name, *args)
+    name.end_with?("?") ? !!@data[name.to_s.chomp("?")] : super
+  end
+
+  def respond_to_missing?(name, include_private = false) = name.end_with?("?") || super
+end
+
+c = Config.new("host" => "localhost", "port" => 5432)
+p c.host, c.port, c.user
+p c.port?, c.user?
+p c.respond_to?(:debug?)`,
+                  out: `"localhost"\n5432\nnil\ntrue\nfalse\ntrue`
+                },
+                {
+                  id: "dsl", label: "小さな DSL を作る",
+                  code: `class Router
+  def self.draw(&block) = new.tap { |r| r.instance_eval(&block) }
+  def get(path, to:) = (@routes ||= []) << "GET #{path} -> #{to}"
+  def routes = @routes
+end
+
+r = Router.draw do
+  get "/", to: "home#index"
+  get "/users", to: "users#index"
+end
+puts r.routes`,
+                  out: `GET / -> home#index\nGET /users -> users#index\n\n# Rails の config/routes.rb もこの仕組み（ブロック内の self がルーターになる）`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "メタプログラミングの使いどころ",
+              cards: [
+                { title: "向いている場面", items: [
+                  "似たメソッドを大量に作る（<code>define_method</code>）",
+                  "設定やルーティングを宣言的に書かせたい（DSL）",
+                  "テストでの一時的な差し替え",
+                  "ライブラリ作者が利用者のコードを短くする"
+                ] },
+                { title: "注意点", items: [
+                  "<code>grep</code> で定義が見つからず読みにくくなる",
+                  "標準クラスへのモンキーパッチは gem 同士で衝突しやすい → refinements を検討",
+                  "<code>method_missing</code> を書いたら <code>respond_to_missing?</code> もセットで",
+                  "アプリのコードでは「普通のメソッド」で足りないか先に考える"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "実行モデルと JIT",
+          titleHtml: "実行モデル — YARV・GVL・YJIT / ZJIT",
+          leadHtml: "CRuby はソースを <strong>YARV</strong> という仮想マシンの命令列にコンパイルして実行します。JIT コンパイラ <strong>YJIT</strong>（Rust 製、<code>--yjit</code> で有効）があり、Ruby 4.0（2025 年 12 月）では次世代の <strong>ZJIT</strong>（<code>--zjit</code>）も入りました。スレッドは <strong>GVL</strong> のため Ruby コードを同時に 1 つしか実行しません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.rb",
+              lang: "rb",
+              runLabel: "▶ ruby main.rb（サンプル出力）",
+              run: sampleRun(RB_NOTE),
+              presets: [
+                {
+                  id: "vm", label: "YARV 命令を見る",
+                  code: `code = "def add(a, b) = a + b"
+puts RubyVM::InstructionSequence.compile(code).disasm`,
+                  out: `== disasm: #<ISeq:<compiled>@<compiled>:1 (1,0)-(1,21)>\n0000 definemethod                           :add, add                 (   1)[Li]\n0003 putobject                              :add\n0005 leave\n\n== disasm: #<ISeq:add@<compiled>:1 (1,0)-(1,21)>\nlocal table (size: 2, argc: 2 [opts: 0, rest: -1, post: 0, block: -1, kw: -1@-1, kwrest: -1])\n[ 2] a@0<Arg>   [ 1] b@1<Arg>\n0000 getlocal_WC_0                          a@0                       (   1)[Ca]\n0002 getlocal_WC_0                          b@1\n0004 opt_plus                               <calldata!mid:+, argc:1, ARGS_SIMPLE>[CcCr]\n0006 leave                                  [Re]`
+                },
+                {
+                  id: "thread", label: "スレッドで I/O 待ち",
+                  code: `t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+threads = %w[A B C].map do |name|
+  Thread.new { sleep 1; "#{name} done" }
+end
+p threads.map(&:value)
+printf("%.1f 秒\\n", Process.clock_gettime(Process::CLOCK_MONOTONIC) - t)`,
+                  out: `["A done", "B done", "C done"]\n1.0 秒\n\n# sleep や I/O 待ちの間は GVL が手放されるので、3 本が並行に待てる`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "並行・並列の手段",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["手段", "向いている処理", "CPU を複数使える？", "メモ"],
+              rows: [
+                ["<code>Thread</code>", "I/O 待ち（HTTP・DB）", "いいえ（GVL）", "Puma・Sidekiq などがスレッドで捌く"],
+                ["<code>Fiber</code> / Fiber Scheduler", "大量の I/O 待ち", "いいえ", "<code>async</code> gem などが利用"],
+                ["<code>Ractor</code>", "CPU を使う計算", "はい", "オブジェクトの共有に制限がある並列実行単位（まだ実験的）"],
+                ["プロセス（fork）", "Web サーバーのワーカー", "はい", "Puma の cluster モード・Unicorn など"]
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "ruby コマンドのオプション",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "target", label: "実行対象", options: [
+                  { value: "file", label: "ファイル app.rb" },
+                  { value: "e", label: "1 行コード (-e)" }
+                ] }
+              ],
+              flags: [
+                { id: "w", flag: "-w", desc: "警告を詳しく出す", checked: false },
+                { id: "yjit", flag: "--yjit", desc: "YJIT（JIT コンパイラ）を有効にする", checked: true },
+                { id: "zjit", flag: "--zjit", desc: "ZJIT（Ruby 4.0 の新 JIT）を有効にする", checked: false },
+                { id: "rjson", flag: "-rjson", desc: "起動時に require \"json\" する", checked: false },
+                { id: "I", flag: "-Ilib", desc: "lib/ を require の検索パスに足す", checked: false }
+              ],
+              build: (st) => {
+                const t = ["ruby"];
+                if (st.w) t.push("-w");
+                if (st.yjit && !st.zjit) t.push("--yjit");
+                if (st.zjit) t.push("--zjit");
+                if (st.rjson) t.push("-rjson");
+                if (st.I) t.push("-Ilib");
+                if (st.target === "file") t.push("./app.rb"); else t.push("-e", st.rjson ? "'puts JSON.generate(a: 1)'" : "'puts 1 + 2'");
+                const out = st.target === "e" ? (st.rjson ? "{\"a\":1}" : "3") : "app.rb の出力";
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>出力:</strong> <code>${out}</code>${st.zjit && st.yjit ? " &nbsp;|&nbsp; YJIT と ZJIT は同時に使えないので ZJIT だけを付けています" : ""}` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Ruby で最初にハマる落とし穴",
+          leadHtml: "他言語から来た人がつまずきやすい挙動を集めました。タブを切り替えて結果を確認してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.rb",
+              lang: "rb",
+              runLabel: "▶ ruby main.rb（サンプル出力）",
+              run: sampleRun(RB_NOTE),
+              presets: [
+                {
+                  id: "hash", label: "① Hash.new([])",
+                  code: `h = Hash.new([])
+h[:a] << 1
+h[:b] << 2
+p h, h[:a], h[:zzz]
+
+h = Hash.new { |hash, key| hash[key] = [] }
+h[:a] << 1
+h[:b] << 2
+p h`,
+                  out: `{}\n[1, 2]\n[1, 2]\n{a: [1], b: [2]}\n\n# Hash.new([]) は「同じ 1 つの配列」を既定値として返すだけで、ハッシュには保存しない。\n# キーごとに新しい配列が欲しいならブロック形式を使う`
+                },
+                {
+                  id: "mut", label: "② << と += の違い",
+                  code: `a = "hi"
+b = a
+b << " there"
+p a
+
+c = "hi"
+d = c
+d += " there"
+p c`,
+                  out: `"hi there"\n"hi"\n\n# << は同じ文字列オブジェクトを書き換える（a も b も同じ物）。\n# += は新しい文字列を作って d に入れ直すだけ`
+                },
+                {
+                  id: "doend", label: "③ do...end の結び付き",
+                  code: `puts [1, 2, 3].map do |x|
+  x * 2
+end
+
+puts [1, 2, 3].map { |x| x * 2 }.inspect`,
+                  out: `#<Enumerator:0x00000001229de388>\n[2, 4, 6]\n\n# do...end は puts に渡され、map はブロック無しで Enumerator を返す。\n# { } は直前の map に結び付く（アドレス部分は実行ごとに変わる）`
+                },
+                {
+                  id: "num", label: "④ 整数の割り算",
+                  code: `p 7 / 2, 7.0 / 2, -7 / 2, 7.fdiv(2)
+p 0.1 + 0.2
+p 2 ** 100`,
+                  out: `3\n3.5\n-4\n3.5\n0.30000000000000004\n1267650600228229401496703205376\n\n# Integer 同士の / は切り捨て（負の無限大方向）。Integer は桁あふれしない`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "覚えておくこと",
+              cards: [
+                { title: "真偽と比較", items: [
+                  "偽は <code>nil</code> と <code>false</code> だけ。<code>0</code>・<code>\"\"</code>・<code>[]</code> は真",
+                  "空チェックは <code>empty?</code>、Rails なら <code>blank?</code> / <code>present?</code>",
+                  "<code>==</code> は値、<code>equal?</code> は同一オブジェクト",
+                  "<code>and</code> / <code>or</code> は <code>&amp;&amp;</code> / <code>||</code> より優先順位が低い。条件式では <code>&amp;&amp;</code> を使う"
+                ] },
+                { title: "変更と共有", items: [
+                  "<code>!</code> 付きメソッド（<code>sort!</code> 等）は自分自身を書き換える",
+                  "ファイル先頭の <code># frozen_string_literal: true</code> で文字列リテラルを変更不可にできる",
+                  "定数（大文字始まり）も中身の変更は防げない → <code>.freeze</code>",
+                  "<code>p</code> は inspect 表示（デバッグ向き）、<code>puts</code> は to_s 表示"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Ruby チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方・コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Ruby 理解度クイズ",
+              questions: [
+                { q: "Q1. Ruby で <code>if 0</code> の中身は実行される？", options: ["実行される（0 は真）", "実行されない（0 は偽）", "エラーになる", "警告が出て実行されない"], ans: 0,
+                  exp: "Ruby で偽になるのは <code>nil</code> と <code>false</code> だけです。" },
+                { q: "Q2. Gemfile.lock どおりの gem で実行するコマンドは？", options: ["gem install", "bundle exec ruby app.rb", "ruby --lock app.rb", "rake run"], ans: 1,
+                  exp: "<code>bundle exec</code> は Gemfile.lock に書かれたバージョンだけが読み込まれる状態でコマンドを実行します。" },
+                { q: "Q3. <code>h = Hash.new([]); h[:a] &lt;&lt; 1</code> の後の <code>h</code> は？", options: ["{a: [1]}", "{}", "エラー", "{a: []}"], ans: 1,
+                  exp: "既定値の配列に 1 が追加されるだけで、ハッシュ自体には何も保存されません。<code>Hash.new { |h, k| h[k] = [] }</code> を使います。" },
+                { q: "Q4. CRuby のスレッドについて正しいのは？", options: ["Ruby コードが常に全コアで並列に動く", "GVL のため Ruby コードは同時に 1 つだが、I/O 待ちは並行にできる", "スレッドは使えない", "スレッドは別プロセスとして動く"], ans: 1,
+                  exp: "GVL があるので CPU を使う処理は並列化されませんが、sleep や I/O 待ちの間は他のスレッドが動きます。CPU 並列には Ractor やプロセスを使います。" },
+                { q: "Q5. 既存クラスへの変更を「using したファイルの中だけ」に限定する仕組みは？", options: ["module_function", "refinements", "method_missing", "freeze"], ans: 1,
+                  exp: "<code>refine</code> で定義し <code>using</code> した範囲だけで有効になります。グローバルなモンキーパッチの衝突を避けられます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Ruby チートシート",
+              leftHeader: "Python / 説明",
+              rightHeader: "Ruby（クリックでコピー）",
+              rows: [
+                ["Gemfile を作る", "uv init", "bundle init"],
+                ["依存を追加", "uv add rich", "bundle add rainbow"],
+                ["ロックどおりに入れる", "uv sync", "bundle install"],
+                ["ロックどおりに実行", "uv run main.py", "bundle exec ruby app.rb"],
+                ["対話モード", "python3", "irb"],
+                ["ドキュメントを見る", "pydoc str", "ri String#upcase"],
+                ["配列の加工", "[x * 2 for x in xs if x > 0]", "xs.select { |x| x > 0 }.map { |x| x * 2 }"],
+                ["文字列埋め込み", "f\"Hi {name}\"", "\"Hi #{name}\""],
+                ["None / nil チェック", "x is None", "x.nil?"],
+                ["例外処理", "try / except", "begin / rescue / ensure"],
+                ["JIT を有効に", "-", "ruby --yjit app.rb"],
+                ["Rails アプリを作る", "django-admin startproject", "rails new blog"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
