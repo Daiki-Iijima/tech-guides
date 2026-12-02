@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Docker 入門 — イメージ・コンテナ・Compose</title>
+  <meta name="description" content="イメージとコンテナ、run・ps・logs・exec、Dockerfile とビルド、docker run のフラグ、ボリューム、Docker Compose で複数コンテナ" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const APP_PY = `from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"hello from container\\n")
+
+HTTPServer(("0.0.0.0", 8000), H).serve_forever()`;
+    const DOCKERFILE = `FROM python:3.12-slim
+WORKDIR /app
+COPY app.py .
+EXPOSE 8000
+CMD ["python", "app.py"]`;
+    const COMPOSE = `services:
+  web:
+    build: .
+    ports:
+      - "8080:8000"
+    environment:
+      REDIS_HOST: cache
+    depends_on:
+      - cache
+  cache:
+    image: redis:7-alpine
+    volumes:
+      - redis-data:/data
+
+volumes:
+  redis-data:`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Docker 入門 — イメージ・コンテナ・Compose",
+        badge: "Linux · Docker",
+        storageKey: "tg_linux_docker_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#818cf8",
+        sidebarNote: "ターミナルの出力は Docker で実際に実行した結果を元にしたサンプル出力です（ID・時刻・サイズは実行ごとに変わります）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgd)"/>
+          <rect x="7" y="13" width="5" height="5" fill="#0b0d12"/><rect x="13" y="13" width="5" height="5" fill="#0b0d12"/><rect x="19" y="13" width="5" height="5" fill="#0b0d12"/>
+          <rect x="13" y="7" width="5" height="5" fill="#0b0d12"/><path d="M6 20h20c-1 4-5 6-10 6s-9-2-10-6z" fill="#0b0d12"/>
+          <defs><linearGradient id="lxgd" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Docker の全体像",
+          titleHtml: "Docker — アプリと環境を丸ごと箱に詰めて運ぶ",
+          leadHtml: "Docker は、アプリと動かすのに必要な物（OS のライブラリ・言語・設定）を <strong>イメージ</strong> にまとめ、どこでも同じように <strong>コンテナ</strong> として動かすツールです。中身の仕組み（namespace・cgroup）は <a href=\"linux-container.html\">コンテナの中身</a> の解説で扱います。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "4 つの言葉",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "image", title: "イメージ", sub: "設計図 + 中身",
+                  detailTitle: "読み取り専用のファイル一式", badge: "docker build / pull",
+                  descHtml: "Dockerfile から作る、アプリと環境の固まりです。<code>名前:タグ</code>（例 <code>python:3.12-slim</code>）で区別します。",
+                  lang: "bash",
+                  code: `docker pull nginx:1.27\ndocker images`
+                },
+                {
+                  id: "container", title: "コンテナ", sub: "イメージを動かした物",
+                  detailTitle: "1 つのイメージから何個でも", badge: "docker run",
+                  descHtml: "イメージに書き込み用の層を足して起動したプロセスです。消すと中で書いた変更も消えます。",
+                  lang: "bash",
+                  code: `docker run -d -p 8080:80 nginx\ndocker ps`
+                },
+                {
+                  id: "registry", title: "レジストリ", sub: "イメージの置き場",
+                  detailTitle: "Docker Hub・GHCR など", badge: "docker push",
+                  descHtml: "<code>nginx</code> のような短い名前は Docker Hub の公式イメージです。自分のイメージは push して共有します。",
+                  lang: "bash",
+                  code: `docker tag myapp:1.0 ghcr.io/me/myapp:1.0\ndocker push ghcr.io/me/myapp:1.0`
+                },
+                {
+                  id: "volume", title: "ボリューム", sub: "消えないデータ",
+                  detailTitle: "コンテナの外に置く保存場所", badge: "-v",
+                  descHtml: "DB のデータなど、コンテナを作り直しても残したい物はボリュームに置きます。",
+                  lang: "bash",
+                  code: `docker volume create pgdata\ndocker run -v pgdata:/var/lib/postgresql/data postgres:17`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "ubuntu", label: "Ubuntu（公式スクリプト）", cmd: "curl -fsSL https://get.docker.com | sh && sudo usermod -aG docker $USER" },
+                { id: "mac", label: "macOS / Windows", cmd: "Docker Desktop をインストール（https://www.docker.com/products/docker-desktop/）" },
+                { id: "check", label: "動作確認", cmd: "docker run --rm hello-world" }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "コンテナを動かす",
+          titleHtml: "統合ターミナルでコンテナを動かす・覗く・止める",
+          leadHtml: "よく使うのは <code>run</code>・<code>ps</code>・<code>logs</code>・<code>exec</code>・<code>stop</code>・<code>rm</code> の 6 つです。※ 出力は実際の実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "docker-lab",
+              runtimeLabel: "サンプル出力 · Docker",
+              initialFiles: {},
+              welcomeCommand: "docker run --rm hello-world",
+              welcomeButtonLabel: "▶ hello-world",
+              commands: [
+                { cmd: "docker run --rm hello-world", step: "STEP 1", stepLabel: "hello-world", desc: "イメージが無ければ取ってきて実行。--rm で終了後に自動削除", output: lines("Unable to find image 'hello-world:latest' locally\nlatest: Pulling from library/hello-world\n…\nStatus: Downloaded newer image for hello-world:latest\n\nHello from Docker!\nThis message shows that your installation appears to be working correctly.") },
+                { cmd: "docker run -d --name web -p 8080:80 nginx:1.27", step: "STEP 2", stepLabel: "run -d", desc: "nginx を裏で起動。ホストの 8080 → コンテナの 80", output: lines("70558ed4664a…（コンテナ ID）") },
+                { cmd: "docker ps", step: "STEP 3", stepLabel: "ps", desc: "動いているコンテナ（-a で止まった物も）", output: lines("CONTAINER ID   IMAGE        COMMAND                  CREATED         STATUS         PORTS                                     NAMES\n70558ed4664a   nginx:1.27   \"/docker-entrypoint.…\"   5 seconds ago   Up 4 seconds   0.0.0.0:8080->80/tcp, [::]:8080->80/tcp   web") },
+                { cmd: "curl -sI localhost:8080 | head -n 2", step: "STEP 4", stepLabel: "curl", desc: "ホストからアクセス", output: lines("HTTP/1.1 200 OK\nServer: nginx/1.27.5") },
+                { cmd: "docker logs --tail 1 web", step: "STEP 5", stepLabel: "logs", desc: "コンテナの標準出力（-f で追いかけ）", output: lines("192.168.215.1 - - [02/Dec/2026:02:55:10 +0000] \"HEAD / HTTP/1.1\" 200 0 \"-\" \"curl/8.7.1\" \"-\"") },
+                { cmd: "docker exec -it web sh", step: "STEP 6", stepLabel: "exec", desc: "動いているコンテナの中でシェルを開く（exit で戻る）", output: lines("# nginx -v\nnginx version: nginx/1.27.5\n# exit") },
+                { cmd: "docker stop web && docker rm web", step: "STEP 7", stepLabel: "stop / rm", desc: "止めて（SIGTERM）削除", output: lines("web\nweb") },
+                { cmd: "docker images", desc: "手元のイメージ一覧", output: lines("REPOSITORY    TAG       IMAGE ID       CREATED        SIZE\nnginx         1.27      6784fb0834aa   …              285MB\nhello-world   latest    1e4c05b897a7   …              …\n\n（CREATED とサイズは時期と CPU アーキテクチャで変わる）") },
+                { cmd: "docker system df", desc: "イメージ・コンテナ・ボリュームが使っている容量", output: lines("TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          2         0         285MB     285MB (100%)\nContainers      0         0         0B        0B\nLocal Volumes   0         0         0B        0B\nBuild Cache     0         0         0B        0B") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Dockerfile とビルド",
+          titleHtml: "Dockerfile を書いて自分のイメージを作る",
+          leadHtml: "Dockerfile は「どのイメージから始めて、何を入れて、何を実行するか」を上から順に書いたレシピです。<code>docker build</code> が 1 行ずつ実行して層を重ねます。※ 出力は実際のビルド結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "myapp",
+              runtimeLabel: "サンプル出力 · BuildKit",
+              initialFiles: { "app.py": APP_PY },
+              commands: [
+                {
+                  cmd: "code Dockerfile", step: "STEP 1", stepLabel: "Dockerfile", desc: "レシピを書く", openFile: "Dockerfile", output: [],
+                  mutate: (files) => { files.set("Dockerfile", DOCKERFILE); files.set(".dockerignore", ".git\n__pycache__\n*.log\n"); }
+                },
+                {
+                  cmd: "docker build -t myapp:1.0 .", step: "STEP 2", stepLabel: "build", desc: "今のディレクトリ（.）をビルドコンテキストにしてビルド",
+                  output: (files) => files.has("Dockerfile") ? lines(`[+] Building 6.1s (8/8) FINISHED                                docker:default
+ => [internal] load build definition from Dockerfile                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim       1.2s
+ => [internal] load .dockerignore                                         0.0s
+ => [1/3] FROM docker.io/library/python:3.12-slim@sha256:…                3.9s
+ => [internal] load build context                                         0.0s
+ => [2/3] WORKDIR /app                                                    0.2s
+ => [3/3] COPY app.py .                                                   0.0s
+ => exporting to image                                                    0.4s
+ => => naming to docker.io/library/myapp:1.0                              0.0s`) : [errL("ERROR: failed to build: failed to solve: failed to read dockerfile: open Dockerfile: no such file or directory")]
+                },
+                { cmd: "docker images myapp", step: "STEP 3", stepLabel: "images", desc: "できたイメージ", output: lines("REPOSITORY   TAG       IMAGE ID       CREATED          SIZE\nmyapp        1.0       bad57de807de   10 seconds ago   201MB") },
+                { cmd: "docker run -d --name web -p 8080:8000 myapp:1.0 && curl -s localhost:8080", step: "STEP 4", stepLabel: "run", desc: "起動して確かめる", output: lines("f242565f4b2a…\nhello from container") },
+                { cmd: "docker exec web python --version", desc: "コンテナの中の Python（ホストに無くても良い）", output: lines("Python 3.12.16") },
+                { cmd: "docker build -t myapp:1.0 . (2 回目)", desc: "変更が無い層はキャッシュが使われ一瞬で終わる", output: lines(" => CACHED [2/3] WORKDIR /app                                            0.0s\n => CACHED [3/3] COPY app.py .                                           0.0s") }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "Dockerfile の主な命令",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["命令", "意味"],
+              rows: [
+                ["<code>FROM</code>", "土台のイメージ（<code>-slim</code> や <code>-alpine</code> は小さい）"],
+                ["<code>WORKDIR</code>", "以降の作業ディレクトリ"],
+                ["<code>COPY</code>", "ビルドコンテキスト（docker build の . の中）からファイルをコピー"],
+                ["<code>RUN</code>", "ビルド時にコマンドを実行（パッケージのインストールなど）"],
+                ["<code>ENV</code>", "環境変数"],
+                ["<code>EXPOSE</code>", "使うポートの宣言（ドキュメント。実際の公開は -p）"],
+                ["<code>CMD</code> / <code>ENTRYPOINT</code>", "起動時に実行するコマンド（JSON の配列形式で書く）"],
+                ["<code>USER</code>", "root 以外のユーザーで動かす"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "docker run のフラグ",
+          titleHtml: "<code>docker run</code> のフラグを組み立てる",
+          leadHtml: "よく使うフラグを付け外しすると、コマンドと「何が起きるか」が変わります。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "docker run ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "img", label: "イメージ", options: [{ value: "postgres:17", label: "postgres:17" }, { value: "nginx", label: "nginx" }, { value: "myapp:1.0", label: "myapp:1.0" }] }
+              ],
+              flags: [
+                { id: "d", flag: "-d", desc: "裏で動かす（無いとターミナルを占有）", checked: true },
+                { id: "rm", flag: "--rm", desc: "止まったら自動で削除", checked: false },
+                { id: "name", flag: "--name", desc: "名前を付ける（無いとランダムな名前）", checked: true },
+                { id: "p", flag: "-p", desc: "ポートを公開（ホスト:コンテナ）", checked: true },
+                { id: "v", flag: "-v", desc: "データをボリュームに保存", checked: false },
+                { id: "e", flag: "-e", desc: "環境変数を渡す", checked: false },
+                { id: "restart", flag: "--restart unless-stopped", desc: "落ちた時・ホスト再起動時に自動で起動", checked: false }
+              ],
+              build: (st) => {
+                const spec = {
+                  "postgres:17": { port: "5432:5432", vol: "pgdata:/var/lib/postgresql/data", env: "POSTGRES_PASSWORD=secret", name: "db" },
+                  "nginx": { port: "8080:80", vol: "./site:/usr/share/nginx/html:ro", env: "TZ=Asia/Tokyo", name: "web" },
+                  "myapp:1.0": { port: "8080:8000", vol: "./data:/app/data", env: "LOG_LEVEL=debug", name: "app" }
+                }[st.img];
+                const t = ["docker", "run"];
+                if (st.d) t.push("-d");
+                if (st.rm) t.push("--rm");
+                if (st.name) t.push("--name", spec.name);
+                if (st.p) t.push("-p", spec.port);
+                if (st.v) t.push("-v", spec.vol);
+                if (st.e) t.push("-e", spec.env);
+                if (st.restart) t.push("--restart", "unless-stopped");
+                t.push(st.img);
+                const notes = [];
+                if (st.img === "postgres:17" && !st.e) notes.push("⚠ postgres は POSTGRES_PASSWORD が無いと起動直後にエラーで終了します");
+                if (st.img === "postgres:17" && !st.v) notes.push("⚠ ボリューム無しだと、コンテナを消した時にデータも消えます");
+                if (st.rm && st.restart) notes.push("⚠ --rm と --restart は同時に使えません（エラー）");
+                if (!st.p) notes.push("ポートを公開していないので、ホストからは直接アクセスできません（同じネットワークのコンテナからは可）");
+                if (!st.d) notes.push("フォアグラウンドで動くので、Ctrl + C で止まります");
+                if (st.v && spec.vol.startsWith("./")) notes.push("./ で始まる -v はバインドマウント（ホストのディレクトリをそのまま見せる）");
+                return {
+                  tokens: t,
+                  plain: t.join(" "),
+                  previewHtml: notes.length ? notes.map(n => escH(n)).join("<br>") : `<span style="color:var(--accent-green);">良い組み合わせです。</span>`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "データの置き方",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["方法", "書き方", "向いている物"],
+              rows: [
+                ["<strong>名前付きボリューム</strong>", "<code>-v pgdata:/var/lib/postgresql/data</code>", "DB のデータなど。Docker が管理する場所に保存"],
+                ["<strong>バインドマウント</strong>", "<code>-v ./src:/app/src</code>", "開発中のソースコードをコンテナと共有"],
+                ["<strong>tmpfs</strong>", "<code>--tmpfs /tmp</code>", "消えて良い一時データ（メモリ上）"],
+                ["<strong>何もしない</strong>", "—", "コンテナの書き込み層。消すと一緒に消える"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Docker Compose",
+          titleHtml: "Docker Compose — 複数のコンテナを 1 ファイルで",
+          leadHtml: "Web アプリと Redis のように複数のコンテナを使う時は、<code>compose.yaml</code> に並べて <code>docker compose up</code> で一度に起動します。同じ Compose のコンテナ同士は <strong>サービス名で通信</strong> できます（<code>cache</code> という名前で Redis に届く）。※ 出力は実際の実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "demo",
+              runtimeLabel: "サンプル出力 · Compose v2",
+              initialFiles: { "app.py": APP_PY, "Dockerfile": DOCKERFILE },
+              commands: [
+                { cmd: "code compose.yaml", step: "STEP 1", stepLabel: "compose.yaml", desc: "サービスを 2 つ書く", openFile: "compose.yaml", output: [], mutate: (files) => files.set("compose.yaml", COMPOSE) },
+                {
+                  cmd: "docker compose up -d", step: "STEP 2", stepLabel: "up -d", desc: "ビルドして、依存の順に起動",
+                  output: (files) => files.has("compose.yaml") ? lines(" Network demo_default  Created\n Volume \"demo_redis-data\"  Created\n Container demo-cache-1  Started\n Container demo-web-1  Started") : [errL("no configuration file provided: not found")]
+                },
+                { cmd: "docker compose ps", step: "STEP 3", stepLabel: "ps", desc: "このプロジェクトのコンテナ", output: lines("NAME           IMAGE            SERVICE   STATUS          PORTS\ndemo-cache-1   redis:7-alpine   cache     Up 10 seconds   6379/tcp\ndemo-web-1     demo-web         web       Up 9 seconds    0.0.0.0:8080->8000/tcp, [::]:8080->8000/tcp") },
+                { cmd: "docker compose exec web getent hosts cache", step: "STEP 4", stepLabel: "名前で届く", desc: "web から cache という名前が引ける（Compose が作るネットワークの DNS）", output: lines("192.168.97.2    cache") },
+                { cmd: "docker compose exec cache redis-cli ping", desc: "Redis に直接", output: lines("PONG") },
+                { cmd: "docker compose logs -f web", desc: "サービスのログを追いかけ（Ctrl + C で抜ける）", output: lines("web-1  | 192.168.97.1 - - [02/Dec/2026 02:56:01] \"GET / HTTP/1.1\" 200 -") },
+                { cmd: "docker compose down", step: "STEP 5", stepLabel: "down", desc: "止めて削除（ボリュームは残る。消すなら -v）", output: lines(" Container demo-web-1  Removed\n Container demo-cache-1  Removed\n Network demo_default  Removed") }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "docker run と compose.yaml",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "docker run を並べる",
+              rightTitle: "compose.yaml に書く",
+              lang: "yaml",
+              tabs: [
+                {
+                  id: "cmp", label: "同じ構成",
+                  summary: "ネットワーク作成も名前解決も Compose がやってくれる",
+                  left: [
+                    { t: "docker network create demo", d: "del" },
+                    { t: "docker run -d --name cache --network demo -v redis-data:/data redis:7-alpine", d: "del" },
+                    { t: "docker build -t demo-web .", d: "del" },
+                    { t: "docker run -d --name web --network demo -p 8080:8000 -e REDIS_HOST=cache demo-web", d: "del" }
+                  ],
+                  right: [
+                    { t: "services:", d: "add" },
+                    { t: "  web:", d: "add" },
+                    { t: "    build: .", d: "add" },
+                    { t: "    ports: [\"8080:8000\"]", d: "add" },
+                    { t: "    environment: { REDIS_HOST: cache }", d: "add" },
+                    { t: "  cache:", d: "add" },
+                    { t: "    image: redis:7-alpine", d: "add" },
+                    { t: "    volumes: [\"redis-data:/data\"]", d: "add" },
+                    { t: "volumes: { redis-data: {} }", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Docker チートシート",
+          leadHtml: "イメージ・コンテナ・Compose を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Docker クイズ",
+              questions: [
+                {
+                  q: "Q1. イメージとコンテナの関係は？",
+                  options: ["同じもの", "イメージから動かしたものがコンテナ", "コンテナからイメージは作れない", "コンテナはイメージを含まない"],
+                  ans: 1,
+                  exp: "1 つのイメージから何個でもコンテナを起動できます。"
+                },
+                {
+                  q: "Q2. <code>-p 8080:80</code> の意味は？",
+                  options: ["コンテナの 8080 をホストの 80 に", "ホストの 8080 をコンテナの 80 に", "8080 と 80 の両方を開ける", "80 番を 8080 回使う"],
+                  ans: 1,
+                  exp: "左がホスト、右がコンテナです。"
+                },
+                {
+                  q: "Q3. DB コンテナを作り直してもデータを残すには？",
+                  options: ["--rm を付ける", "ボリュームにデータを置く", "docker commit する", "何もしなくても残る"],
+                  ans: 1,
+                  exp: "コンテナの書き込み層は削除と一緒に消えます。<code>-v 名前:パス</code> でボリュームへ。"
+                },
+                {
+                  q: "Q4. Compose で web から Redis に接続する時のホスト名は？",
+                  options: ["localhost", "サービス名（cache）", "コンテナ ID", "ホストの IP"],
+                  ans: 1,
+                  exp: "Compose が作るネットワークではサービス名で名前解決できます。localhost はコンテナ自身です。"
+                },
+                {
+                  q: "Q5. 動いているコンテナの中でコマンドを実行するのは？",
+                  options: ["<code>docker run</code>", "<code>docker exec</code>", "<code>docker attach</code>", "<code>docker build</code>"],
+                  ans: 1,
+                  exp: "<code>docker exec -it 名前 sh</code> でシェルに入れます。run は新しいコンテナを作ります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Docker チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["起動（裏で）", "", "docker run -d --name web -p 8080:80 nginx"],
+                ["使い捨てで実行", "", "docker run --rm -it ubuntu:24.04 bash"],
+                ["一覧", "止まった物も", "docker ps -a"],
+                ["ログ", "追いかけ", "docker logs -f web"],
+                ["中に入る", "", "docker exec -it web sh"],
+                ["止めて消す", "", "docker rm -f web"],
+                ["ビルド", "", "docker build -t myapp:1.0 ."],
+                ["イメージ一覧", "", "docker images"],
+                ["容量", "", "docker system df"],
+                ["掃除", "使っていない物を削除", "docker system prune"],
+                ["Compose 起動", "", "docker compose up -d"],
+                ["Compose 状態", "", "docker compose ps"],
+                ["Compose ログ", "", "docker compose logs -f"],
+                ["Compose 停止", "ボリュームも消すなら -v", "docker compose down"],
+                ["ボリューム一覧", "", "docker volume ls"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
