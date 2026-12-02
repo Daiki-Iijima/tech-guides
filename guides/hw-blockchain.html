@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ブロックチェーンの仕組み（ハッシュの鎖・マークルツリー・PoW・合意）</title>
+  <meta name="description" content="ハッシュでつないだ鎖と改ざん検知・マークルツリーと包含証明・プルーフ・オブ・ワークのマイニング・最長チェーンと 51% 攻撃・電子署名を、Web Crypto で実際に計算して体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "ブロックチェーンの仕組み 実践ガイド",
+    badge: "Computer · Blockchain",
+    storageKey: "tg_hw_blockchain_v1",
+    defaultTheme: "dark",
+    accent: "#f59e0b",
+    accentWarm: "#8b5cf6",
+    sidebarNote: "ハッシュの鎖・マークルツリー・プルーフ・オブ・ワークは、ブラウザの Web Crypto（SHA-256）で実際に計算します。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gbc)"/>
+      <rect x="5" y="12" width="7" height="8" rx="1.5" stroke="#0b0d12" stroke-width="2"/><rect x="12.5" y="12" width="7" height="8" rx="1.5" stroke="#0b0d12" stroke-width="2"/><rect x="20" y="12" width="7" height="8" rx="1.5" stroke="#0b0d12" stroke-width="2"/>
+      <defs><linearGradient id="gbc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f59e0b"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ハッシュの鎖",
+      titleHtml: "ハッシュの鎖 — 過去を書き換えるとバレる",
+      leadHtml: "ブロックチェーンは、取引などの記録を <strong>ブロック</strong>にまとめ、各ブロックに <strong>1 つ前のブロックのハッシュ値</strong>を入れてつないだものです。ハッシュ関数（SHA-256 など）は入力が 1 文字変わるだけで出力が全く変わるので、過去のブロックを 1 つ書き換えると、そのブロックのハッシュが変わり、次のブロックに書かれた「前のハッシュ」と合わなくなります。つまり <strong>改ざんするには、それ以降の全ブロックを作り直す必要がある</strong>、というのが出発点です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ハッシュでつないだ鎖を改ざんしてみる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "chain.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "chain",
+              label: "鎖を作って書き換える",
+              code: `const sha256 = async (s) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const hashBlock = (b) => sha256(JSON.stringify([b.index, b.prev, b.data]));
+
+// 鎖を作る
+const chain = [];
+let prev = "0".repeat(64);
+for (const [i, data] of ["A → B: 10", "B → C: 3", "C → A: 1"].entries()) {
+  const block = { index: i, prev, data };
+  block.hash = await hashBlock(block);
+  chain.push(block);
+  prev = block.hash;
+}
+async function verify(chain) {
+  for (const [i, b] of chain.entries()) {
+    if ((await hashBlock(b)) !== b.hash) return \`ブロック \${i} の中身とハッシュが合わない\`;
+    if (i > 0 && b.prev !== chain[i - 1].hash) return \`ブロック \${i} の「前のハッシュ」が合わない\`;
+  }
+  return "正しい";
+}
+chain.forEach((b) => console.log(\`#\${b.index} prev=\${b.prev.slice(0, 10)}… hash=\${b.hash.slice(0, 10)}…  \${b.data}\`));
+console.log("検証:", await verify(chain));
+
+chain[0].data = "A → B: 1000";                         // 過去の記録を書き換える
+console.log("\\n#0 を書き換えた後の検証:", await verify(chain));
+chain[0].hash = await hashBlock(chain[0]);             // ハッシュも計算し直すと…
+console.log("#0 のハッシュも直した後:", await verify(chain), "→ 結局、後ろを全部作り直す必要がある");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "ブロックの中身（Bitcoin の例を単純化）",
+          tag: { text: "整理", kind: "" },
+          headers: ["項目", "役割"],
+          rows: [
+            ["<strong>前のブロックのハッシュ</strong>", "鎖をつなぐ。ここが変わると以降が全部変わる"],
+            ["<strong>マークルルート</strong>", "ブロック内の全取引をまとめた 1 つのハッシュ（次の章）"],
+            ["<strong>タイムスタンプ</strong>", "ブロックを作った時刻"],
+            ["<strong>難易度とナンス</strong>", "プルーフ・オブ・ワークで使う（3 章）"],
+            ["<strong>取引の一覧</strong>", "電子署名付きの送金記録など"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "マークルツリー",
+      titleHtml: "マークルツリー — 大量の取引を 1 つのハッシュにまとめる",
+      leadHtml: "ブロックには数千件の取引が入ります。<strong>マークルツリー</strong>は、取引のハッシュを 2 つずつ組にしてハッシュを取る、を繰り返して、最後に 1 つの <strong>マークルルート</strong>にまとめる木です。どの取引が 1 ビット変わってもルートが変わります。さらに、ある取引がブロックに含まれていることを、全取引ではなく <strong>木の高さ分（log₂ n 個）のハッシュだけ</strong>で証明できます。Git や証明書の透明性ログ（Certificate Transparency）、分散ストレージでも同じ考え方が使われています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "マークルルートと包含証明",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "merkle.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "merkle",
+              label: "8 件の取引",
+              code: `const sha256 = async (s) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const txs = ["tx-a", "tx-b", "tx-c", "tx-d", "tx-e", "tx-f", "tx-g", "tx-h"];
+
+// 木を下から作る（各段を levels に保存）
+const levels = [await Promise.all(txs.map(sha256))];
+while (levels.at(-1).length > 1) {
+  const cur = levels.at(-1), next = [];
+  for (let i = 0; i < cur.length; i += 2) next.push(await sha256(cur[i] + (cur[i + 1] ?? cur[i])));   // 奇数なら最後を複製
+  levels.push(next);
+}
+const root = levels.at(-1)[0];
+console.log("マークルルート:", root.slice(0, 16) + "…");
+
+// tx-f（5 番）が含まれている証明: 各段の「相方」のハッシュだけを渡す
+let idx = 5;
+const proof = [];
+for (const level of levels.slice(0, -1)) {
+  const sibling = idx ^ 1;
+  proof.push({ hash: level[sibling] ?? level[idx], left: sibling < idx });
+  idx >>= 1;
+}
+// 検証する側: tx-f と証明だけでルートを計算し直す
+let h = await sha256("tx-f");
+for (const p of proof) h = await sha256(p.left ? p.hash + h : h + p.hash);
+console.log(\`証明に使ったハッシュ: \${proof.length} 個（取引は \${txs.length} 件）\`);
+console.log("計算したルートが一致:", h === root);
+console.log(\`\\n取引が 100 万件でも証明は \${Math.ceil(Math.log2(1e6))} 個のハッシュで済む。スマホの軽量ウォレットはこれで自分の取引を確かめる\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "プルーフ・オブ・ワーク",
+      titleHtml: "プルーフ・オブ・ワーク — 書き換えを「高くつく」ようにする",
+      leadHtml: "ハッシュの鎖だけなら、改ざんした人が後ろを全部計算し直せば済んでしまいます（ハッシュの計算は一瞬です）。Bitcoin は、ブロックのハッシュが <strong>ある値より小さくなる（先頭に 0 が並ぶ）</strong>ことを条件にしました。ハッシュは予測できないので、<strong>ナンス</strong>という数を変えながら当たるまで何度も計算するしかありません。これが <strong>マイニング</strong>です。0 を 1 桁（16 進数）増やすと、平均の試行回数は 16 倍になります。Bitcoin は 2016 ブロックごとに難易度を調整し、平均約 10 分に 1 ブロックになるようにしています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "マイニングしてみる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "pow.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "pow",
+              label: "難易度 1〜3",
+              code: `const sha256 = async (s) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const header = "prev=00ab…|root=9f3c…|time=1700000000";
+
+for (const zeros of [1, 2, 3]) {
+  const target = "0".repeat(zeros);
+  const t0 = performance.now();
+  let nonce = 0, hash;
+  while (!(hash = await sha256(header + "|nonce=" + nonce)).startsWith(target)) nonce++;
+  console.log(\`先頭 0 が \${zeros} 個: ナンス \${String(nonce).padStart(5)} で発見（平均の期待値 \${16 ** zeros} 回）\${(performance.now() - t0).toFixed(0).padStart(5)} ms  \${hash.slice(0, 20)}…\`);
+}
+console.log("\\n検証は 1 回のハッシュ計算で済むのに、見つけるのは大変。この非対称性が「仕事をした証明」になる");
+console.log("今の Bitcoin の難易度は、世界中の専用機（ASIC）が合計で毎秒 10^20 回以上ハッシュを計算して、ようやく 10 分に 1 回当たる水準");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "合意と攻撃",
+      titleHtml: "合意 — 一番長い鎖が正しい、そして 51% 攻撃",
+      leadHtml: "世界中のノードがばらばらにブロックを作ると、鎖が枝分かれ（<strong>フォーク</strong>）します。Bitcoin のルールは「<strong>一番多くの仕事（ハッシュ計算）が積まれた鎖</strong>を正しいとする」です。攻撃者が過去の取引を取り消すには、そのブロック以降を作り直したうえで、正直な人たちの鎖に追いつき追い越す必要があります。計算力が全体の半分未満なら、追いつける確率は後ろに積まれたブロック数とともに急速に小さくなります。これが「<strong>6 承認待つ</strong>」という慣習の根拠です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "攻撃者が追いつく確率",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "catch-up.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "nakamoto",
+              label: "Bitcoin 論文の計算式",
+              code: `// Satoshi Nakamoto「Bitcoin: A Peer-to-Peer Electronic Cash System」11 章の式
+// q = 攻撃者の計算力の割合、z = 取引の後ろに積まれたブロック数
+function attackerSuccess(q, z) {
+  const p = 1 - q;
+  const lambda = z * (q / p);
+  let sum = 1;
+  for (let k = 0; k <= z; k++) {
+    let poisson = Math.exp(-lambda);
+    for (let i = 1; i <= k; i++) poisson *= lambda / i;
+    sum -= poisson * (1 - (q / p) ** (z - k));
+  }
+  return sum;
+}
+for (const q of [0.1, 0.3]) {
+  console.log(\`攻撃者の計算力 \${q * 100}%\`);
+  for (const z of [0, 1, 2, 5, 6, 10]) console.log(\`  z=\${String(z).padStart(2)}  成功確率 \${attackerSuccess(q, z).toFixed(7)}\`);
+}
+console.log("\\nq=0.1 の値は論文の表（z=1: 0.2045873、z=5: 0.0009137）と一致する");
+console.log("計算力が 50% を超えると、待つブロック数に関係なくいずれ必ず追いつける（51% 攻撃）");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "合意の方式",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["方式", "ブロックを作る権利", "例", "特徴"],
+          rows: [
+            ["<strong>プルーフ・オブ・ワーク</strong>", "ハッシュ計算の当たりを引いた人", "Bitcoin", "参加は自由。電力消費が大きい"],
+            ["<strong>プルーフ・オブ・ステーク</strong>", "コインを預けた（ステーク）人から選ばれる", "Ethereum（2022 年に PoW から移行）", "電力は小さい。不正をすると預けたコインを没収される"],
+            ["<strong>BFT 系（PBFT など）</strong>", "決められた参加者の 3 分の 2 以上の合意", "許可型のチェーン", "確定が速い。参加者は限られる"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "署名と使いどころ",
+      titleHtml: "電子署名と、ブロックチェーンが向く場面",
+      leadHtml: "送金の取引には、送り手の <strong>秘密鍵による電子署名</strong>が付いていて、誰でも公開鍵で「本人が出した取引か・改ざんされていないか」を確かめられます。口座の名前の代わりに公開鍵（から作ったアドレス）を使うので、<strong>秘密鍵を失えば誰にも取り戻せません</strong>。ブロックチェーンは「管理者を信頼しなくても、改ざんが極めて難しい記録を共有できる」仕組みですが、遅く・高く・消せないので、信頼できる管理者がいるなら普通のデータベースの方がずっと向いています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "取引に署名して検証する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "sign.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "sign",
+              label: "ECDSA（P-256）",
+              code: `// Bitcoin は secp256k1 という曲線の ECDSA / Schnorr 署名を使う。ブラウザの Web Crypto には無いので、ここでは P-256 で同じ考え方を試す
+const alg = { name: "ECDSA", namedCurve: "P-256" };
+const { privateKey, publicKey } = await crypto.subtle.generateKey(alg, false, ["sign", "verify"]);
+const enc = (s) => new TextEncoder().encode(s);
+const sig = { name: "ECDSA", hash: "SHA-256" };
+
+const tx = JSON.stringify({ from: "alice", to: "bob", amount: 10 });
+const signature = await crypto.subtle.sign(sig, privateKey, enc(tx));
+console.log("取引:", tx);
+console.log("署名:", [...new Uint8Array(signature)].slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("") + "…");
+console.log("検証（そのまま）:", await crypto.subtle.verify(sig, publicKey, signature, enc(tx)));
+
+const forged = tx.replace('"amount":10', '"amount":1000');
+console.log("検証（金額を書き換え）:", await crypto.subtle.verify(sig, publicKey, signature, enc(forged)));
+console.log("\\n秘密鍵が無ければ、書き換えた取引に合う署名は作れない");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "ブロックチェーンと普通のデータベース",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "パブリックなブロックチェーン", "普通のデータベース"],
+          rows: [
+            ["<strong>管理者</strong>", "いない（誰でも参加・検証できる）", "いる（管理者を信頼する）"],
+            ["<strong>改ざん耐性</strong>", "非常に高い（過去を書き換えるのが高くつく）", "管理者なら書き換えられる（監査ログで補う）"],
+            ["<strong>速さ</strong>", "遅い（Bitcoin は 1 ブロック平均 10 分）", "速い（ミリ秒）"],
+            ["<strong>削除・訂正</strong>", "できない（個人情報を載せるのは危険）", "できる"],
+            ["<strong>向く場面</strong>", "信頼できる管理者がいない者同士での価値のやり取り", "ほとんどの業務システム"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "ハッシュの鎖・マークルツリー・PoW・合意・署名の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "ブロックチェーン 理解度クイズ",
+          questions: [
+            { q: "Q1. 過去のブロックを書き換えると、なぜ気づかれる？", options: ["管理者が監視しているから", "そのブロックのハッシュが変わり、次のブロックに入っている「前のハッシュ」と合わなくなるから", "暗号化されているから", "時刻がずれるから"], ans: 1, exp: "隠すには以降の全ブロックを作り直す必要があり、PoW がそれを高くつくものにしています。" },
+            { q: "Q2. マークルツリーの利点は？", options: ["取引を暗号化できる", "全取引を 1 つのハッシュにまとめ、ある取引が含まれることを log₂ n 個のハッシュで証明できる", "マイニングが速くなる", "取引を削除できる"], ans: 1, exp: "軽量なクライアントが、全データを持たずに取引の存在を確かめられます。" },
+            { q: "Q3. PoW で、ハッシュの先頭の 0 を 16 進数で 1 桁増やすと、平均の試行回数は？", options: ["2 倍", "16 倍", "変わらない", "半分"], ans: 1, exp: "16 進数 1 桁は 16 通りなので、条件を満たす確率が 1/16 になります。" },
+            { q: "Q4. 「6 承認待つ」の意味は？", options: ["6 人の承認者がいる", "取引の後ろに 6 ブロック積まれるのを待ち、取り消される確率を十分小さくする", "6 分待つ", "6 回送金する"], ans: 1, exp: "攻撃者の計算力が 10% なら、6 ブロック後に追いつく確率は約 0.02% です。" },
+            { q: "Q5. Ethereum が 2022 年に移行した合意方式は？", options: ["プルーフ・オブ・ワーク", "プルーフ・オブ・ステーク", "中央集権のデータベース", "BFT のみ"], ans: 1, exp: "The Merge と呼ばれる移行で、電力消費が大きく下がりました。" },
+            { q: "Q6. 秘密鍵をなくしたら？", options: ["運営者に頼めば戻る", "そのアドレスの資産は誰も動かせなくなる", "パスワードを再設定できる", "自動で新しい鍵が届く"], ans: 1, exp: "管理者がいない仕組みなので、取り戻す手段がありません。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["前のブロックのハッシュでつなぐ", "", "ハッシュチェーン"],
+            ["全取引をまとめた 1 つのハッシュ", "", "マークルルート"],
+            ["当たりのハッシュを探して変える数", "", "ナンス"],
+            ["計算量でブロックを作る権利を得る", "Bitcoin", "プルーフ・オブ・ワーク（PoW）"],
+            ["預けたコインで選ばれる", "Ethereum", "プルーフ・オブ・ステーク（PoS）"],
+            ["鎖の枝分かれ", "", "フォーク"],
+            ["計算力の過半数で取引を覆す", "", "51% 攻撃"],
+            ["文字列の SHA-256", "macOS / Linux", "printf 'hello' | shasum -a 256"],
+            ["ファイルの SHA-256", "Linux", "sha256sum file"],
+            ["SHA-256 を 2 回（Bitcoin のブロックハッシュの方式）", "OpenSSL", "printf 'hello' | openssl dgst -sha256 -binary | openssl dgst -sha256"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
