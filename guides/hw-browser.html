@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ブラウザの描画の仕組み（DOM・CSS・レイアウト・コンポジット）</title>
+  <meta name="description" content="HTML のパースと DOM・カスケードと詳細度・レイアウトとペイントとコンポジット・defer と async・フレームの予算を、このブラウザで実際に動かして体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "ブラウザの描画の仕組み 実践ガイド",
+    badge: "Computer · Browser",
+    storageKey: "tg_hw_browser_v1",
+    defaultTheme: "dark",
+    accent: "#38bdf8",
+    accentWarm: "#f472b6",
+    sidebarNote: "DOM の構築・スタイルの計算・強制レイアウトの測定・フレームの間隔は、このブラウザで本当に実行しています。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gw)"/>
+      <rect x="7" y="8" width="18" height="16" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+      <path d="M7 12h18" stroke="#0b0d12" stroke-width="2.2"/>
+      <rect x="10" y="15" width="6" height="6" rx="1" fill="#0b0d12"/>
+      <defs><linearGradient id="gw" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "表示までの流れ",
+      titleHtml: "URL を入れてから画面に出るまで",
+      leadHtml: "ブラウザは受け取った HTML・CSS・JavaScript を、<strong>DOM の構築 → スタイルの計算 → レイアウト → ペイント → コンポジット</strong>という流れ（<strong>レンダリングパイプライン</strong>）で画面の画素に変えます。どの段をやり直させるかで、同じ見た目の変化でも重さが桁違いに変わります。この章以降のデモは、いま見ているこのブラウザで実際に実行されます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "レンダリングパイプライン",
+          tag: { text: "整理", kind: "" },
+          headers: ["段", "入力 → 出力", "やること"],
+          rows: [
+            ["<strong>1. パース</strong>", "HTML → DOM、CSS → CSSOM", "タグを木構造に。壊れた HTML も仕様どおりに補って組み立てる"],
+            ["<strong>2. スタイル</strong>", "DOM + CSSOM → 各要素の計算済みスタイル", "どのルールが勝つか（カスケード・詳細度・継承）を決める"],
+            ["<strong>3. レイアウト</strong>", "スタイル → 各ボックスの位置と大きさ", "幅・高さ・折り返し・Flexbox / Grid の計算"],
+            ["<strong>4. ペイント</strong>", "ボックス → 描画命令の一覧", "文字・背景・枠・影をどの順で描くか"],
+            ["<strong>5. コンポジット</strong>", "レイヤー → 画面の画素", "レイヤーを重ねて GPU で合成（スクロールや transform はここだけで済むことが多い）"]
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "その前に起きていること（ネットワーク）",
+          cards: [
+            { title: "HTML が届くまで", items: [
+              "URL のホスト名を DNS で IP アドレスに変換",
+              "TCP 接続 → TLS ハンドシェイク（HTTP/3 なら QUIC で一度に）",
+              "HTTP リクエストを送り、HTML を受け取り始める",
+              "HTML は全部届くのを待たず、届いた分から順にパースを始める（ストリーミング）"
+            ] },
+            { title: "速く見せる工夫", items: [
+              "<code>&lt;link rel=\"preconnect\"&gt;</code> で使うドメインに先につないでおく",
+              "<code>&lt;link rel=\"preload\"&gt;</code> で重要なフォントや画像を先に取りに行く",
+              "ブラウザは HTML を先読みして、後で必要になる CSS・JS・画像のダウンロードを早めに始める（プリロードスキャナ）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "HTML と DOM",
+      titleHtml: "HTML のパースと DOM — 壊れた HTML も木になる",
+      leadHtml: "HTML パーサーは文字列を <strong>DOM（Document Object Model）</strong>という木構造に変えます。HTML の仕様はエラーの扱いまで細かく決めていて、閉じタグが無い・<code>&lt;head&gt;</code> が無いといった HTML でも、どのブラウザでも同じ木になります。下のコードは、ブラウザ内蔵の <code>DOMParser</code> で実際にパースして木を表示します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "HTML を DOM の木にする（DOMParser）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "dom-tree.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "parse",
+              label: "省略だらけの HTML",
+              code: `// html・head・body も、閉じタグも無い HTML。パーサーが仕様どおりに補う
+const html = "<title>Demo</title><p>first<p>second <b>bold <i>both</b> italic?</i><ul><li>a<li>b</ul>";
+const doc = new DOMParser().parseFromString(html, "text/html");
+
+function dump(node, depth = 0) {
+  const pad = "  ".repeat(depth);
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (node.textContent.trim()) console.log(\`\${pad}"\${node.textContent}"\`);
+    return;
+  }
+  console.log(\`\${pad}<\${node.nodeName.toLowerCase()}>\`);
+  for (const child of node.childNodes) dump(child, depth + 1);
+}
+dump(doc.documentElement);
+console.log("\\n<p> は次の <p> で自動的に閉じ、交差した <b><i> は仕様の手順で組み直される");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CSS とスタイル計算",
+      titleHtml: "CSS とスタイルの計算 — どのルールが勝つか",
+      leadHtml: "同じ要素に複数の CSS ルールが当たるとき、ブラウザは <strong>カスケード</strong>の規則で勝者を決めます。主な順番は ① <code>!important</code> などの重要度と出どころ ② <strong>詳細度</strong>（ID > クラス・属性・疑似クラス > 要素名）③ 後に書いたもの。<code>color</code> や <code>font</code> のように親から <strong>継承</strong>される性質もあります。下のコードは、実際に要素を作って <code>getComputedStyle</code> でブラウザが計算した結果を読み出します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "カスケードの結果を実際に計算させる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "cascade.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cascade",
+              label: "詳細度と継承",
+              code: `// 画面外に一時的な要素とスタイルを作り、ブラウザに計算させる
+const host = document.createElement("div");
+host.style.cssText = "position:absolute; left:-9999px;";
+host.innerHTML = \`
+  <style>
+    #box      { color: rgb(255, 0, 0); }      /* ID:     詳細度 (1,0,0) */
+    .note     { color: rgb(0, 128, 0); }      /* クラス: 詳細度 (0,1,0) */
+    p         { color: rgb(0, 0, 255); font-size: 20px; }
+    .parent   { font-style: italic; }
+    .w        { width: 50%; }
+  </style>
+  <div class="parent" style="width: 400px">
+    <p id="box" class="note">text</p>
+    <p class="note w">text</p>
+  </div>\`;
+document.body.appendChild(host);
+const [a, b] = host.querySelectorAll("p");
+const show = (el, label) => {
+  const s = getComputedStyle(el);
+  console.log(\`\${label}: color=\${s.color} font-size=\${s.fontSize} font-style=\${s.fontStyle} width=\${s.width}\`);
+};
+show(a, "#box.note ");   // ID の赤が勝つ
+show(b, ".note.w   ");   // クラスの緑が要素名の青に勝つ。width の 50% は親の 400px から 200px に
+host.remove();
+console.log("\\nfont-style: italic は親から継承された。width の % は親の幅から計算された値になる");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "詳細度の数え方",
+          tag: { text: "整理", kind: "" },
+          headers: ["セレクタ", "(ID, クラス等, 要素)", "説明"],
+          rows: [
+            ["<code>p</code>", "(0, 0, 1)", "要素名 1 つ"],
+            ["<code>.note</code>", "(0, 1, 0)", "クラス 1 つ"],
+            ["<code>ul li.active</code>", "(0, 1, 2)", "クラス 1・要素 2"],
+            ["<code>#box</code>", "(1, 0, 0)", "ID 1 つ。クラスがいくつあっても ID 1 つに負ける"],
+            ["<code>:where(.a)</code>", "(0, 0, 0)", "<code>:where()</code> の中身は詳細度に数えない"],
+            ["<code>style=\"…\"</code>", "セレクタより強い", "インライン指定。さらに強いのは !important"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "レイアウトとペイント",
+      titleHtml: "レイアウト・ペイント・コンポジット — どの段をやり直させるか",
+      leadHtml: "見た目を変えると、変えた性質に応じてパイプラインの途中からやり直しになります。<code>width</code> や <code>top</code> を変えると <strong>レイアウトから</strong>（周りの要素の位置も再計算）、<code>color</code> や <code>background</code> なら <strong>ペイントから</strong>、<code>transform</code> と <code>opacity</code> は多くの場合 <strong>コンポジットだけ</strong>で済みます。アニメーションは transform と opacity で作るのが基本です。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "変える性質と、やり直しになる段",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["変える性質の例", "レイアウト", "ペイント", "コンポジット", "重さ"],
+          rows: [
+            ["<code>width</code>, <code>height</code>, <code>margin</code>, <code>top</code>, <code>font-size</code>, 文字の追加", "○", "○", "○", "重い"],
+            ["<code>color</code>, <code>background-color</code>, <code>box-shadow</code>, <code>visibility</code>", "—", "○", "○", "中"],
+            ["<code>transform</code>, <code>opacity</code>（レイヤーに昇格している場合）", "—", "—", "○", "軽い"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "強制レイアウト（レイアウトスラッシング）を測る",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "layout-thrashing.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "thrash",
+              label: "読む・書くを交互に vs まとめて",
+              code: `// 300 個の箱の幅を、親の幅に合わせて変える。実際にこのブラウザで時間を測る
+const host = document.createElement("div");
+host.style.cssText = "position:absolute; left:-9999px; width:600px;";
+const boxes = Array.from({ length: 300 }, () => {
+  const d = document.createElement("div");
+  d.style.cssText = "height:4px; width:10px;";
+  host.appendChild(d);
+  return d;
+});
+document.body.appendChild(host);
+
+// 悪い例: 書いた直後に読む → 読むたびにブラウザがレイアウトを計算し直す
+let t0 = performance.now();
+for (const b of boxes) {
+  b.style.width = (b.offsetWidth + 1) + "px";      // offsetWidth を読む = 最新のレイアウトが必要
+}
+const bad = performance.now() - t0;
+
+// 良い例: 先に全部読んでから、まとめて書く → レイアウトは 1 回で済む
+t0 = performance.now();
+const widths = boxes.map((b) => b.offsetWidth);
+boxes.forEach((b, i) => { b.style.width = (widths[i] + 1) + "px"; });
+host.offsetWidth;                                   // 最後に 1 回だけレイアウトさせて公平に比べる
+const good = performance.now() - t0;
+
+host.remove();
+console.log(\`読む→書く を交互に: \${bad.toFixed(2)} ms\`);
+console.log(\`読む を先にまとめて: \${good.toFixed(2)} ms\`);
+console.log("\\noffsetWidth・getBoundingClientRect・scrollTop などを読むと、溜まっていた変更のレイアウトがその場で走る");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "JavaScript とパース",
+      titleHtml: "&lt;script&gt; とパース — defer と async",
+      leadHtml: "普通の <code>&lt;script src&gt;</code> は、ダウンロードと実行が終わるまで <strong>HTML のパースを止めます</strong>（スクリプトが <code>document.write</code> などで後ろの HTML を変えるかもしれないため）。<code>defer</code> を付けるとパースと並行してダウンロードし、<strong>パース完了後に書いた順で</strong>実行。<code>async</code> はダウンロードが終わり次第、<strong>順番を問わず</strong>実行します。<code>type=\"module\"</code> は既定で defer と同じ振る舞いです。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "script の読み込み方",
+          tag: { text: "比較", kind: "diff" },
+          highlightCol: 2,
+          headers: ["書き方", "パースを止めるか", "実行のタイミング", "向いている用途"],
+          rows: [
+            ["<code>&lt;script src&gt;</code>", "止める（ダウンロード＋実行の間）", "その場", "パースより前に必ず必要な小さなスクリプト"],
+            ["<code>&lt;script defer src&gt;</code>", "止めない", "パース完了後・DOMContentLoaded の前・書いた順", "ページの本体の JS（基本はこれ）"],
+            ["<code>&lt;script async src&gt;</code>", "ダウンロード中は止めない（実行中は止める）", "届き次第・順不同", "解析タグなど独立したスクリプト"],
+            ["<code>&lt;script type=\"module\"&gt;</code>", "止めない", "defer と同じ（async も付けられる）", "ES モジュール"]
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "head の書き方",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "表示が遅れる",
+          rightTitle: "パースを止めない",
+          lang: "html",
+          tabs: [
+            {
+              id: "head", label: "<head>", summary: "defer にするだけ",
+              left: [
+                { t: "<head>", d: "" },
+                { t: "  <link rel=\"stylesheet\" href=\"/app.css\">", d: "" },
+                { t: "  <script src=\"/vendor.js\"><\/script>   <\!-- 落とし終わるまで本文が組み立たない --\>", d: "del" },
+                { t: "  <script src=\"/app.js\"><\/script>", d: "del" },
+                { t: "</head>", d: "" }
+              ],
+              right: [
+                { t: "<head>", d: "" },
+                { t: "  <link rel=\"stylesheet\" href=\"/app.css\">", d: "" },
+                { t: "  <script defer src=\"/vendor.js\"><\/script>  <\!-- 並行して取得、順番は保たれる --\>", d: "add" },
+                { t: "  <script defer src=\"/app.js\"><\/script>", d: "add" },
+                { t: "  <script async src=\"https://analytics.example/a.js\"><\/script>", d: "add" },
+                { t: "</head>", d: "" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "フレームと滑らかさ",
+      titleHtml: "フレームと滑らかさ — 1 コマ 16.7 ms の予算",
+      leadHtml: "60 Hz の画面なら 1 秒に 60 回、つまり <strong>約 16.7 ms ごと</strong>に新しいコマを描く機会があります。その間に JavaScript・スタイル・レイアウト・ペイントを終えられないと、コマ落ち（カクつき）になります。描画に合わせて処理したいときは <code>requestAnimationFrame</code> を使います。50 ms を超える処理は <strong>ロングタスク</strong>と呼ばれ、クリックへの反応の遅れ（INP の悪化）の原因になります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "requestAnimationFrame の間隔を測る",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "raf.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "raf",
+              label: "フレーム間隔",
+              code: `// 次の 20 コマのタイミングを測る（タブが裏にあると止まる・間引かれるので、表示したまま実行）
+const FRAMES = 20;
+const stamps = [];
+await new Promise((resolve) => {
+  const deadline = setTimeout(resolve, 2000);        // 裏のタブなどで rAF が来ないとき用
+  function frame(t) {
+    stamps.push(t);
+    if (stamps.length <= FRAMES) requestAnimationFrame(frame);
+    else { clearTimeout(deadline); resolve(); }
+  }
+  requestAnimationFrame(frame);
+});
+if (stamps.length < 2) {
+  console.log("requestAnimationFrame が呼ばれなかった（タブが非表示・ヘッドレス環境など）");
+} else {
+  const gaps = stamps.slice(1).map((t, i) => t - stamps[i]);
+  const avg = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+  console.log("フレーム間隔 (ms):", gaps.map((g) => g.toFixed(1)).join(" "));
+  console.log(\`平均 \${avg.toFixed(1)} ms ≒ \${(1000 / avg).toFixed(0)} fps（画面のリフレッシュレートに合わせて呼ばれる）\`);
+}
+console.log("1 コマの中で JS・スタイル・レイアウト・ペイントを全部終える必要がある");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "Core Web Vitals（「良好」の目安）",
+          tag: { text: "整理", kind: "" },
+          headers: ["指標", "測るもの", "良好の目安", "主な改善策"],
+          rows: [
+            ["<strong>LCP</strong>（Largest Contentful Paint）", "一番大きな要素（画像・見出し）が表示されるまで", "2.5 秒以内", "画像の最適化・preload・サーバーの応答を速く"],
+            ["<strong>INP</strong>（Interaction to Next Paint）", "クリックやキー入力から、次の描画まで", "200 ms 以内", "ロングタスクを分割・重い処理を Web Worker へ"],
+            ["<strong>CLS</strong>（Cumulative Layout Shift）", "読み込み中に要素がずれる量", "0.1 以下", "画像に width / height・広告枠を先に確保"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "パース・スタイル・レイアウト・コンポジット・フレームの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "ブラウザの描画 理解度クイズ",
+          questions: [
+            { q: "Q1. アニメーションで最も軽い（コンポジットだけで済みやすい）性質は？", options: ["width", "top", "transform", "font-size"], ans: 2, exp: "transform と opacity はレイアウトもペイントもやり直さずに、合成の段だけで動かせることが多い性質です。" },
+            { q: "Q2. 次のうち、ループの中で style を書いた直後に呼ぶと強制レイアウトを起こすのは？", options: ["classList.add", "offsetWidth を読む", "textContent を読む", "dataset を読む"], ans: 1, exp: "offsetWidth・getBoundingClientRect などのレイアウト情報を読むと、溜まった変更を反映するためにその場でレイアウトが走ります。" },
+            { q: "Q3. <script defer> の実行タイミングは？", options: ["ダウンロードが終わり次第、順不同", "HTML のパース完了後、書いた順", "ページ全体（画像も）の読み込み完了後", "パースを止めてその場"], ans: 1, exp: "defer は DOMContentLoaded の直前に書いた順で実行されます。順不同なのは async です。" },
+            { q: "Q4. #id と .a.b.c のどちらの color が勝つ？（どちらも同じ要素に当たる）", options: [".a.b.c（クラス 3 つ）", "#id", "後に書いた方", "どちらも適用されない"], ans: 1, exp: "詳細度は (ID, クラス等, 要素) の順に比べるので、ID 1 つはクラスいくつにも勝ちます。" },
+            { q: "Q5. 60 Hz の画面で 1 コマに使える時間はおよそ？", options: ["1.6 ms", "16.7 ms", "50 ms", "100 ms"], ans: 1, exp: "1000 ÷ 60 ≒ 16.7 ms。この中で JS からペイントまでを終える必要があります。" },
+            { q: "Q6. 閉じタグを省略した HTML がブラウザごとに違う DOM にならない理由は？", options: ["ブラウザがエラーで止めるから", "HTML の仕様がエラー時の木の組み立て方まで決めているから", "サーバーが直すから", "CSS が直すから"], ans: 1, exp: "HTML Living Standard はパースのアルゴリズムを細かく定めており、壊れた入力も同じ DOM になります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & 道具 チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / API（クリックでコピー）",
+          rows: [
+            ["描画に合わせて実行", "1 コマに 1 回", "requestAnimationFrame(cb)"],
+            ["暇なときに実行", "優先度の低い処理", "requestIdleCallback(cb)"],
+            ["計算済みのスタイル", "カスケードの結果", "getComputedStyle(el)"],
+            ["要素の位置と大きさ", "読むとレイアウトが走る", "el.getBoundingClientRect()"],
+            ["描画の範囲を閉じ込める", "レイアウトの影響を局所化", "contain: layout paint;"],
+            ["画面外は描画を後回し", "長いページ", "content-visibility: auto;"],
+            ["変化を予告", "レイヤー化のヒント（乱用しない）", "will-change: transform;"],
+            ["パースを止めない JS", "", "<script defer src=\"app.js\"><\/script>"],
+            ["先に接続", "", "<link rel=\"preconnect\" href=\"https://cdn.example\">"],
+            ["描画の計測", "DevTools", "Performance パネル"],
+            ["再描画された場所を見る", "DevTools の Rendering", "Paint flashing"],
+            ["ページの総合診断", "DevTools", "Lighthouse"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
