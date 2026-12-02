@@ -8,7 +8,6 @@
   <meta name="guide-category" content="computer" />
   <link rel="stylesheet" href="../assets/guide.css" />
 </head>
-</head>
 <body>
   <canvas id="confettiCanvas"></canvas>
 
@@ -67,6 +66,157 @@
 	ret`
 };
 
+// ---- シミュレータ本体（code-playground の hiddenPrefix に String(関数) で渡す。エディタには出さない）
+function hwEsc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+// おもちゃの CPU: レジスタ 4 本・命令 5 種類。1 命令ごとの PC とレジスタを表にする
+function runToyCpu(program, maxCycles) {
+  const reg = { r0: 0, r1: 0, r2: 0, r3: 0 };
+  const val = (x) => (x in reg ? reg[x] : Number(x));
+  let pc = 0, cycles = 0, rows = "";
+  while (cycles < maxCycles && pc < program.length) {
+    const inst = program[pc];                 // fetch
+    const [op, a, b] = inst.split(/\s+/);     // decode
+    cycles++;
+    let next = pc + 1, jumped = false;
+    if (op === "MOV") reg[a] = val(b);        // execute
+    else if (op === "ADD") reg[a] += val(b);
+    else if (op === "SUB") reg[a] -= val(b);
+    else if (op === "JNZ") { if (reg[a] !== 0) { next = Number(b); jumped = true; } }
+    else if (op === "HALT") next = program.length;
+    else throw new Error(`知らない命令: ${inst}`);
+    rows += `<tr><td>${cycles}</td><td>${pc}</td><td style="text-align:left">${hwEsc(inst)}</td><td>${reg.r0}</td><td>${reg.r1}</td><td>${reg.r2}</td><td class="${jumped ? "out-warn" : ""}">${jumped ? "→ " + next : next}</td></tr>`;
+    pc = next;
+  }
+  return `<table><tr><th>#</th><th>PC</th><th>命令</th><th>r0</th><th>r1</th><th>r2</th><th>次の PC</th></tr>${rows}</table>`
+    + `<p style="margin-top:8px">結果 r0 = <b>${reg.r0}</b>、実行した命令数 ${cycles}${cycles >= maxCycles ? "（上限で打ち切り）" : ""}。黄 = ジャンプで PC を書き換えた</p>`;
+}
+
+// パイプライン図: rows = [[命令, { サイクル: "IF"|"ID"|"EX"|"ME"|"WB"|"--"(ストール)|"xx"(フラッシュ) }]]
+function pipeTable(rows, note) {
+  const last = Math.max(...rows.map(([, c]) => Math.max(...Object.keys(c).map(Number))));
+  let html = "<table><tr><th>命令 ＼ サイクル</th>";
+  for (let c = 1; c <= last; c++) html += `<th>${c}</th>`;
+  html += "</tr>";
+  for (const [text, cells] of rows) {
+    html += `<tr><td style="text-align:left">${hwEsc(text)}</td>`;
+    for (let c = 1; c <= last; c++) {
+      const v = cells[c] || "";
+      html += v === "--" ? `<td class="out-bad">待ち</td>` : v === "xx" ? `<td class="out-warn">捨て</td>` : `<td>${v}</td>`;
+    }
+    html += "</tr>";
+  }
+  return html + `</table><p style="margin-top:8px">${note}　<span class="out-bad">&nbsp;赤 = ストール&nbsp;</span> <span class="out-warn">&nbsp;黄 = フラッシュ&nbsp;</span></p>`;
+}
+
+// 5 段パイプラインのデータハザード: program = [[命令, 書くレジスタ, [読むレジスタ]]]
+function pipelineHazard(program, forwarding) {
+  const done = {};          // レジスタ → 使えるようになる EX サイクル
+  const rows = [];
+  let f = 1, prevE = 0;
+  for (const [text, rd, rs] of program) {
+    const isLoad = /^lw\b/.test(text);
+    const d = Math.max(f + 1, prevE);
+    let e = Math.max(d + 1, prevE + 1);
+    for (const r of rs) if (done[r]) e = Math.max(e, done[r]);
+    const m = e + 1, w = e + 2;
+    if (rd) done[rd] = forwarding ? (isLoad ? m + 1 : e + 1) : w + 1;
+    const cells = { [f]: "IF" };
+    for (let c = f + 1; c < d; c++) cells[c] = "--";
+    cells[d] = "ID";
+    for (let c = d + 1; c < e; c++) cells[c] = "--";
+    cells[e] = "EX"; cells[m] = "ME"; cells[w] = "WB";
+    rows.push([text, cells]);
+    f = d; prevE = e;
+  }
+  const last = Math.max(...rows.map(([, c]) => Math.max(...Object.keys(c).map(Number))));
+  return pipeTable(rows, `${program.length} 命令 / ${last} サイクル（理想は ${program.length + 4}）`);
+}
+
+// 分岐の予測ミス: 分岐は EX で結果が分かる。外れたら取り込んだ 2 命令を捨てて取り直す
+function pipelineBranch(predictTaken, actuallyTaken) {
+  const rows = [];
+  const push = (text, f, flushed) => {
+    const cells = { [f]: "IF", [f + 1]: "ID", [f + 2]: "EX", [f + 3]: "ME", [f + 4]: "WB" };
+    if (flushed) { delete cells[f + 3]; delete cells[f + 4]; cells[f + 2] = "xx"; }
+    rows.push([text, cells]);
+  };
+  push("add r1,r2,r3", 1);
+  push("beq r1,r0,L", 2);
+  let next = 3;
+  const miss = predictTaken !== actuallyTaken;
+  if (miss) { push("sub …（予測で取り込んだ）", 3, true); push("or  …（予測で取り込んだ）", 4, true); next = 5; }
+  push("L: mul r4,r5,r6", next);
+  push("   and r7,r8,r9", next + 1);
+  return pipeTable(rows, miss ? "予測ミス: 2 サイクル損した（実際の CPU は段数が多く、十数サイクル損する）" : "予測成功: 損失なし");
+}
+
+// 2 ビット飽和カウンタで if (x >= threshold) を予測し、ミス回数を数える
+function predictSorted(n, threshold, penalty) {
+  const run = (data) => {
+    let counter = 2, miss = 0;
+    for (const x of data) {
+      const taken = x >= threshold;
+      if ((counter >= 2) !== taken) miss++;
+      counter = taken ? Math.min(3, counter + 1) : Math.max(0, counter - 1);
+    }
+    return miss;
+  };
+  let seed = 42;   // 再現できる擬似乱数（線形合同法）で 0〜255
+  const rand = () => Math.floor((seed = (seed * 1103515245 + 12345) % 2147483648) / 65536) % 256;
+  const data = Array.from({ length: n }, rand);
+  const sorted = [...data].sort((a, b) => a - b);
+  let rows = "";
+  for (const [name, d] of [["ランダム", data], ["ソート済み", sorted]]) {
+    const miss = run(d), rate = miss / d.length * 100;
+    rows += `<tr><td>${name}</td><td class="${rate > 10 ? "out-bad" : "out-good"}">${miss} 回 (${rate.toFixed(2)}%)</td><td>約 ${miss * penalty} サイクル</td></tr>`;
+  }
+  return `<table><tr><th>データ</th><th>予測ミス</th><th>損失</th></tr>${rows}</table>`;
+}
+
+// 周期的な分岐（分岐する × (period-1) → しない）を 3 種類の予測器で比べる
+function predictPattern(period, historyBits, length) {
+  const seq = Array.from({ length }, (_, i) => i % period !== period - 1);
+  const oneBit = () => { let last = true, miss = 0; for (const t of seq) { if (last !== t) miss++; last = t; } return miss; };
+  const twoBit = () => { let c = 2, miss = 0; for (const t of seq) { if ((c >= 2) !== t) miss++; c = t ? Math.min(3, c + 1) : Math.max(0, c - 1); } return miss; };
+  const withHistory = () => {
+    const table = new Array(1 << historyBits).fill(2);
+    let hist = 0, miss = 0;
+    for (const t of seq) {
+      if ((table[hist] >= 2) !== t) miss++;
+      table[hist] = t ? Math.min(3, table[hist] + 1) : Math.max(0, table[hist] - 1);
+      hist = ((hist << 1) | (t ? 1 : 0)) & ((1 << historyBits) - 1);
+    }
+    return miss;
+  };
+  const row = (name, m) => { const r = m / length * 100; return `<tr><td style="text-align:left">${name}</td><td class="${r > 10 ? "out-bad" : r > 2 ? "out-warn" : "out-good"}">${r.toFixed(1)}%</td></tr>`; };
+  return `<table><tr><th>予測器</th><th>ミス率</th></tr>${row("1 ビット（前回と同じ）", oneBit())}${row("2 ビット飽和カウンタ", twoBit())}${row(`履歴 ${historyBits} ビット付き`, withHistory())}</table>`
+    + `<p style="margin-top:8px">パターン: 分岐する × ${period - 1} → しない、の繰り返し（全 ${length} 回）</p>`;
+}
+
+// 部分和 k 本で n 個を足すサイクル数（加算のレイテンシと加算器の数は仮定）
+function simulateIlp(latency, units, n, ks) {
+  const one = (k) => {
+    const ready = new Array(k).fill(0), usedAt = {};
+    let finish = 0;
+    for (let i = 0; i < n; i++) {
+      const acc = i % k;
+      let t = ready[acc];
+      while ((usedAt[t] || 0) >= units) t++;
+      usedAt[t] = (usedAt[t] || 0) + 1;
+      ready[acc] = t + latency;
+      finish = Math.max(finish, ready[acc]);
+    }
+    return finish;
+  };
+  const res = ks.map((k) => [k, one(k)]);
+  const best = Math.min(...res.map(([, c]) => c)), worst = Math.max(...res.map(([, c]) => c));
+  return `<table><tr><th>部分和</th><th>サイクル</th><th></th></tr>${res.map(([k, c]) =>
+    `<tr><td>${k} 本</td><td class="${c === best ? "out-good" : c === worst ? "out-bad" : ""}">${c}</td><td style="text-align:left">${"█".repeat(Math.max(1, Math.round(c / worst * 30)))}</td></tr>`).join("")}</table>`
+    + `<p style="margin-top:8px">レイテンシ × 加算器の数 = ${latency * units} 本あれば演算器が埋まる</p>`;
+}
+const hwRun = (code) => new Function(code)();
+
 const GUIDE_CONFIG = {
   meta: {
     title: "CPU の仕組み 実践ガイド",
@@ -89,59 +239,36 @@ const GUIDE_CONFIG = {
     {
       navTitle: "CPU は何をしているか",
       titleHtml: "CPU は何をしているか — 命令を取ってきて、解読して、実行する",
-      leadHtml: "CPU がやっていることは驚くほど単純で、<strong>メモリから命令を取り出す (fetch) → 何をするか解読する (decode) → 実行する (execute)</strong> の繰り返しです。次に実行する命令の場所は <strong>プログラムカウンタ (PC)</strong> が持ち、計算は高速な <strong>レジスタ</strong>の上で行います。どんな命令があるかの約束事を <strong>命令セットアーキテクチャ (ISA)</strong> と呼びます。",
+      leadHtml: "CPU は <strong>命令を取り出す → 解読する → 実行する</strong> をひたすら繰り返す機械です。まず 4 本のレジスタしかないおもちゃの CPU で確かめます。",
       blocks: [
-        {
-          type: "comparison-table",
-          heading: "主な命令セット (ISA)",
-          tag: { text: "比較", kind: "diff" },
-          headers: ["項目", "x86-64", "ARM64 (AArch64)", "RISC-V"],
-          rows: [
-            ["<strong>系統</strong>", "CISC（命令長が可変 1〜15 バイト）", "RISC（命令長 4 バイト固定）", "RISC（基本 4 バイト、圧縮命令で 2 バイトも）"],
-            ["<strong>汎用レジスタ</strong>", "16 本 (rax, rbx, …, r15)", "31 本 (x0〜x30)", "32 本 (x0 は常に 0)"],
-            ["<strong>主な搭載先</strong>", "Intel / AMD の PC・サーバー", "スマートフォン・Apple シリコン・AWS Graviton", "組み込み・研究・一部の SoC"],
-            ["<strong>ライセンス</strong>", "Intel / AMD など限られた会社", "Arm 社がライセンス", "オープン（誰でも実装できる）"]
-          ]
-        },
+        {"type":"callout","variant":"tldr","html":"この章の用語は 3 つ。次に実行する命令の場所を持つ <strong>プログラムカウンタ (PC)</strong>、計算に使う CPU 内の小さな記憶 <strong>レジスタ</strong>、どんな命令があるかの約束事 <strong>命令セット (ISA)</strong>。"},
+        {"type":"diagram","heading":"1 命令の流れ","steps":[{"label":"fetch","sub":"PC の指す命令をメモリから取る"},{"label":"decode","sub":"命令を分解し、使うレジスタを決める"},{"label":"execute","sub":"計算してレジスタに書く"}],"caption":"終わったら PC を次へ進めて（ジャンプ命令なら書き換えて）また fetch に戻る"},
         {
           type: "code-playground",
           heading: "おもちゃの CPU を動かす",
           tag: { text: "ライブ", kind: "live" },
-          filename: "toy-cpu.js",
+          guideSteps: ["▶ 実行を押し、表の PC と r0・r1 の動きを見る", "<code>MOV r1 5</code> の 5 を 3 に変えて実行する", "「掛け算を足し算で」に切り替え、命令数を比べる"],
+          filename: "program.js",
           lang: "js",
           autoRunInitial: true,
+          outputMode: "html",
+          hiddenPrefix: [hwEsc, runToyCpu].map(String).join("\n") + "\n",
+          hiddenSuffix: "\nreturn runToyCpu(program, MAX_CYCLES);",
+          run: hwRun,
           presets: [
             {
               id: "loop",
               label: "1〜5 の合計",
-              code: `// レジスタ 4 本・命令 5 種類だけの CPU。program を書き換えて ▶ 実行
+              code: `// 命令は MOV / ADD / SUB / JNZ（0 でなければジャンプ）/ HALT の 5 種類
 const program = [
   "MOV r0 0",     // 0: r0 = 0      （合計）
   "MOV r1 5",     // 1: r1 = 5      （カウンタ）
   "ADD r0 r1",    // 2: r0 = r0 + r1
   "SUB r1 1",     // 3: r1 = r1 - 1
-  "JNZ r1 2",     // 4: r1 が 0 でなければ 2 番地へジャンプ
+  "JNZ r1 2",     // 4: r1 が 0 でなければ 2 番地へ
   "HALT",         // 5: 停止
 ];
-
-const reg = { r0: 0, r1: 0, r2: 0, r3: 0 };
-let pc = 0, cycles = 0;
-const val = (x) => (x in reg ? reg[x] : Number(x));
-
-while (cycles < 100) {
-  const inst = program[pc];            // fetch: PC の指す命令を取ってくる
-  const [op, a, b] = inst.split(" ");  // decode: 命令を分解する
-  cycles++;
-  let next = pc + 1;
-  if (op === "MOV") reg[a] = val(b);   // execute
-  else if (op === "ADD") reg[a] += val(b);
-  else if (op === "SUB") reg[a] -= val(b);
-  else if (op === "JNZ") { if (reg[a] !== 0) next = Number(b); }
-  else if (op === "HALT") { console.log(\`[\${cycles}] HALT\`); break; }
-  console.log(\`[\${cycles}] PC=\${pc} \${inst.padEnd(10)} → r0=\${reg.r0} r1=\${reg.r1}\`);
-  pc = next;
-}
-console.log("結果 r0 =", reg.r0, " 実行した命令数 =", cycles);`
+const MAX_CYCLES = 100;   // 無限ループ対策`
             },
             {
               id: "mul",
@@ -156,25 +283,24 @@ const program = [
   "JNZ r2 3",
   "HALT",
 ];
-const reg = { r0: 0, r1: 0, r2: 0, r3: 0 };
-let pc = 0, cycles = 0;
-const val = (x) => (x in reg ? reg[x] : Number(x));
-while (cycles < 200) {
-  const [op, a, b] = program[pc].split(" ");
-  cycles++;
-  let next = pc + 1;
-  if (op === "MOV") reg[a] = val(b);
-  else if (op === "ADD") reg[a] += val(b);
-  else if (op === "SUB") reg[a] -= val(b);
-  else if (op === "JNZ") { if (reg[a] !== 0) next = Number(b); }
-  else if (op === "HALT") break;
-  pc = next;
-}
-console.log("6 × 7 =", reg.r0, " 命令数:", cycles);
-console.log("本物の CPU には乗算器があり、MUL 1 命令（数サイクル）で済む");`
+const MAX_CYCLES = 200;
+// 本物の CPU には乗算器があり、MUL 1 命令（数サイクル）で済む`
             }
           ]
-        }
+        },
+        {
+          type: "comparison-table",
+          heading: "主な命令セット (ISA)",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "x86-64", "ARM64 (AArch64)", "RISC-V"],
+          rows: [
+            ["<strong>系統</strong>", "CISC（命令長が可変 1〜15 バイト）", "RISC（命令長 4 バイト固定）", "RISC（基本 4 バイト、圧縮命令で 2 バイトも）"],
+            ["<strong>汎用レジスタ</strong>", "16 本 (rax, rbx, …, r15)", "31 本 (x0〜x30)", "32 本 (x0 は常に 0)"],
+            ["<strong>主な搭載先</strong>", "Intel / AMD の PC・サーバー", "スマートフォン・Apple シリコン・AWS Graviton", "組み込み・研究・一部の SoC"],
+            ["<strong>ライセンス</strong>", "Intel / AMD など限られた会社", "Arm 社がライセンス", "オープン（誰でも実装できる）"]
+          ]
+        },
+        {"type":"callout","variant":"tip","title":"まとめ","html":"おもちゃの CPU も本物も、やることは fetch → decode → execute の繰り返し。違いは命令の種類（ISA）と、それを 1 サイクルにいくつ重ねられるか（次の章以降）。"}
       ]
     },
 
@@ -182,10 +308,13 @@ console.log("本物の CPU には乗算器があり、MUL 1 命令（数サイ�
     {
       navTitle: "C からアセンブリへ",
       titleHtml: "C のコードは何命令になる？ — コンパイラの出力を見る",
-      leadHtml: "コンパイラは C や Rust のコードを ISA の命令列に翻訳します。<code>-S</code> を付けるとアセンブリが見られます。下の出力は <strong>Apple clang 21 で実際に生成したもの</strong>です（関数 <code>int add(int a, int b) { return a + b; }</code>）。最適化 <code>-O2</code> だと、引数を渡すレジスタ（x86-64 Linux は edi/esi、ARM64 は w0/w1）でそのまま計算して終わります。",
+      leadHtml: "コンパイラは C のコードを ISA の命令列に翻訳します。<code>-S</code> を付けるとその命令列（アセンブリ）が見られます。",
       blocks: [
+        {"type":"diagram","steps":[{"label":"add.c","sub":"int add(int a, int b)"},{"label":"clang -S","sub":"ターゲットと最適化を選ぶ"},{"label":"アセンブリ","sub":"ISA の命令列"},{"label":"機械語","sub":"CPU が fetch するバイト列"}],"arrows":["","出力","アセンブル"]},
+        {"type":"callout","variant":"tip","title":"出力の前提","html":"下は <strong>Apple clang 21 で実際に生成した</strong>出力です。<code>-O2</code> では引数を渡すレジスタ（x86-64 Linux は edi/esi、ARM64 は w0/w1）でそのまま計算して終わります。"},
         {
           type: "flag-builder",
+          guideSteps: ["最適化を -O0 と -O2 で切り替え、命令数を比べる", "ターゲットを ARM64 に変える"],
           heading: "clang のオプションと出力されるアセンブリ",
           tag: { text: "実出力", kind: "live" },
           selects: [
@@ -245,20 +374,27 @@ console.log("本物の CPU には乗算器があり、MUL 1 命令（数サイ�
     {
       navTitle: "パイプライン",
       titleHtml: "パイプライン — 1 命令ずつ待たずに、流れ作業で重ねる",
-      leadHtml: "命令の処理を <strong>IF（取り出し）・ID（解読とレジスタ読み出し）・EX（計算）・MEM（メモリアクセス）・WB（書き戻し）</strong> の段に分け、洗濯機と乾燥機のように重ねて動かすのがパイプラインです。理想では毎サイクル 1 命令が完了します。ただし <strong>前の命令の結果を使う（データハザード）</strong>・<strong>分岐先が分からない（制御ハザード）</strong>ときは待ち（ストール）や捨て（フラッシュ）が起きます。下は教科書的な 5 段パイプラインのシミュレータです。",
+      leadHtml: "命令の処理を 5 つの段に分け、洗濯機と乾燥機のように重ねて動かすのがパイプラインです。理想では毎サイクル 1 命令が終わります。",
       blocks: [
+        {"type":"diagram","heading":"5 つの段","steps":[{"label":"IF","sub":"取り出し"},{"label":"ID","sub":"解読・レジスタ読み出し"},{"label":"EX","sub":"計算"},{"label":"MEM","sub":"メモリ読み書き"},{"label":"WB","sub":"レジスタへ書き戻し"}],"caption":"1 サイクルに 1 段ずつ進む。次の命令は 1 サイクル遅れで後を追う"},
+        {"type":"callout","variant":"tldr","html":"前の命令の結果を待つ <strong>データハザード</strong> では待ち（<strong>ストール</strong>、表の赤）が、分岐先が外れる <strong>制御ハザード</strong> では取り込んだ命令の捨て（<strong>フラッシュ</strong>、表の黄）が起きる。"},
         {
           type: "code-playground",
-          heading: "5 段パイプラインのシミュレータ",
+          heading: "データハザード — 結果を待つと赤が出る",
           tag: { text: "ライブ", kind: "live" },
-          filename: "pipeline.js",
+          guideSteps: ["▶ 実行し、add の行の赤（待ち）を見る", "「フォワーディングなし」に切り替え、赤が増えるのを見る", "「並べ替えて隠す」で赤が消えるのを見る"],
+          filename: "program.js",
           lang: "js",
           autoRunInitial: true,
+          outputMode: "html",
+          hiddenPrefix: [hwEsc, pipeTable, pipelineHazard].map(String).join("\n") + "\n",
+          hiddenSuffix: "\nreturn pipelineHazard(program, FORWARDING);",
+          run: hwRun,
           presets: [
             {
               id: "hazard",
-              label: "データハザード",
-              code: `// FORWARDING を false にすると、結果が WB されるまで待つ（ストール "--" が増える）
+              label: "load の直後に使う",
+              code: `// FORWARDING: EX の結果を次の命令の EX に直接回す
 const FORWARDING = true;
 const program = [
   // [命令, 書き込むレジスタ, 読むレジスタ]
@@ -266,74 +402,57 @@ const program = [
   ["add r3,r1,r4", "r3", ["r1", "r4"]],  // 直前の r1 を使う → load-use ハザード
   ["sub r5,r3,r6", "r5", ["r3", "r6"]],  // 直前の r3 を使う
   ["and r7,r8,r9", "r7", ["r8", "r9"]],  // 依存なし
-];
-
-const done = {};          // レジスタ → { ready: 使えるようになる EX サイクル }
-const rows = [];
-let f = 1, prevE = 0;
-for (const [text, rd, rs] of program) {
-  const isLoad = text.startsWith("lw");
-  const d = Math.max(f + 1, prevE);                  // 前の命令が EX に進めば ID が空く
-  let e = Math.max(d + 1, prevE + 1);
-  for (const r of rs) if (done[r]) e = Math.max(e, done[r]);
-  const m = e + 1, w = e + 2;
-  if (rd) done[rd] = FORWARDING ? (isLoad ? m + 1 : e + 1) : w + 1;
-  const cells = {};
-  cells[f] = "IF"; for (let c = f + 1; c < d; c++) cells[c] = "--";
-  cells[d] = "ID"; for (let c = d + 1; c < e; c++) cells[c] = "--";
-  cells[e] = "EX"; cells[m] = "ME"; cells[w] = "WB";
-  rows.push([text, cells]);
-  f = d; prevE = e;
-}
-const last = Math.max(...rows.map(([, c]) => Math.max(...Object.keys(c).map(Number))));
-let head = "cycle         ";
-for (let c = 1; c <= last; c++) head += String(c).padStart(3);
-console.log(head);
-for (const [text, cells] of rows) {
-  let line = text.padEnd(14);
-  for (let c = 1; c <= last; c++) line += (cells[c] || "").padStart(3);
-  console.log(line);
-}
-console.log(\`\\n\${program.length} 命令 / \${last} サイクル（理想は \${program.length + 4}）\`);`
+];`
             },
             {
-              id: "branch",
-              label: "分岐の予測ミス",
-              code: `// 分岐は EX 段で結果が分かる。「分岐しない」と予測して後続を取り込み、
-// 実際は分岐した → 取り込んだ 2 命令を捨てて（フラッシュ）分岐先から取り直す
-const PREDICT_TAKEN = false;     // true にすると予測が当たる
-const ACTUALLY_TAKEN = true;
-
-const rows = [];
-const push = (text, f, flushed) => {
-  const cells = { [f]: "IF", [f + 1]: "ID", [f + 2]: "EX", [f + 3]: "ME", [f + 4]: "WB" };
-  if (flushed) { for (let c = f + 2; c <= f + 4; c++) delete cells[c]; cells[f + 2] = "xx"; }
-  rows.push([text, cells]);
-};
-push("add r1,r2,r3", 1);
-push("beq r1,r0,L", 2);                    // EX はサイクル 4
-let next = 3;
-if (PREDICT_TAKEN !== ACTUALLY_TAKEN) {
-  push("sub ... (誤)", 3, true);
-  push("or  ... (誤)", 4, true);
-  next = 5;                                // 分岐の EX(4) の次から取り直し
-}
-push("L: mul r4,r5,r6", next);
-push("   and r7,r8,r9", next + 1);
-
-const last = next + 5;
-let head = "cycle            ";
-for (let c = 1; c <= last; c++) head += String(c).padStart(3);
-console.log(head);
-for (const [text, cells] of rows) {
-  let line = text.padEnd(17);
-  for (let c = 1; c <= last; c++) line += (cells[c] || "").padStart(3);
-  console.log(line);
-}
-console.log(PREDICT_TAKEN !== ACTUALLY_TAKEN ? "予測ミス: 2 サイクル損した（実際の CPU は段数が多く、損失は十数サイクルになる）" : "予測成功: 損失なし");`
+              id: "nofwd",
+              label: "フォワーディングなし",
+              code: `// 結果がレジスタに書き戻される（WB）まで待つ
+const FORWARDING = false;
+const program = [
+  ["lw  r1,0(r2)", "r1", ["r2"]],
+  ["add r3,r1,r4", "r3", ["r1", "r4"]],
+  ["sub r5,r3,r6", "r5", ["r3", "r6"]],
+  ["and r7,r8,r9", "r7", ["r8", "r9"]],
+];`
+            },
+            {
+              id: "reorder",
+              label: "並べ替えて隠す",
+              code: `// 依存の無い and を lw の直後に移すと、待ちの間に仕事が入る
+const FORWARDING = true;
+const program = [
+  ["lw  r1,0(r2)", "r1", ["r2"]],
+  ["and r7,r8,r9", "r7", ["r8", "r9"]],
+  ["add r3,r1,r4", "r3", ["r1", "r4"]],
+  ["sub r5,r3,r6", "r5", ["r3", "r6"]],
+];`
             }
           ]
         },
+        {
+          type: "code-playground",
+          heading: "制御ハザード — 予測が外れると黄が出る",
+          tag: { text: "ライブ", kind: "live" },
+          guideSteps: ["▶ 実行し、黄（捨て）の 2 行を見る", "<code>PREDICT_TAKEN</code> を true にして、黄が消えるのを見る"],
+          filename: "branch.js",
+          lang: "js",
+          autoRunInitial: true,
+          outputMode: "html",
+          hiddenPrefix: [hwEsc, pipeTable, pipelineBranch].map(String).join("\n") + "\n",
+          hiddenSuffix: "\nreturn pipelineBranch(PREDICT_TAKEN, ACTUALLY_TAKEN);",
+          run: hwRun,
+          presets: [
+            {
+              id: "branch",
+              label: "分岐の予測ミス",
+              code: `// 分岐 beq の結果は EX 段（サイクル 4）で分かる。それまでは予測で次の命令を取り込む
+const PREDICT_TAKEN = false;   // 「分岐しない」と予測
+const ACTUALLY_TAKEN = true;   // 実際は分岐した`
+            }
+          ]
+        },
+        {"type":"callout","variant":"warn","title":"まとめ・落とし穴","html":"ロードの直後にその値を使うと、フォワーディングがあっても 1 サイクル待つ。コンパイラは依存の無い命令を間に挟んで隠す（「並べ替えて隠す」）。"},
         {
           type: "checklist",
           heading: "ハザードと対策",
@@ -358,75 +477,52 @@ console.log(PREDICT_TAKEN !== ACTUALLY_TAKEN ? "予測ミス: 2 サイクル損�
     {
       navTitle: "分岐予測",
       titleHtml: "分岐予測 — if の行き先を「当てる」と速い",
-      leadHtml: "パイプラインを止めないため、CPU は if やループの分岐を <strong>実行前に予測</strong>して先へ進みます。基本は「最近の結果を数える <strong>2 ビット飽和カウンタ</strong>」で、さらに <strong>過去の分岐の履歴</strong>を使って規則的なパターンも当てます。データがランダムだと外れが増え、同じ計算でも大きく遅くなります（有名な「ソート済み配列のほうが速い」現象）。",
+      leadHtml: "CPU は if やループの行き先を <strong>実行前に予測</strong>して先へ進みます。データがランダムだと外れが増え、同じ計算でも遅くなります。",
       blocks: [
+        {"type":"callout","variant":"tldr","html":"基本は最近の結果を数える <strong>2 ビット飽和カウンタ</strong>（0・1 なら「分岐しない」、2・3 なら「分岐する」と予測し、結果で ±1）。さらに <strong>分岐の履歴</strong>を使うと規則的なパターンも当たる。"},
+        {"type":"diagram","steps":[{"label":"予測","sub":"カウンタ ≥ 2 なら分岐する"},{"label":"実行","sub":"EX で本当の結果が分かる"},{"label":"更新","sub":"分岐したら +1、しなければ −1"}]},
         {
           type: "code-playground",
-          heading: "分岐予測器のシミュレータ",
+          heading: "ソート済みの配列だと速い理由",
           tag: { text: "ライブ", kind: "live" },
-          filename: "branch-predictor.js",
+          guideSteps: ["▶ 実行し、ランダムとソート済みのミス率を比べる", "<code>THRESHOLD</code> を 0 や 256 にして、どちらもミスが減るのを見る"],
+          filename: "config.js",
           lang: "js",
           autoRunInitial: true,
+          outputMode: "html",
+          hiddenPrefix: String(predictSorted) + "\n",
+          hiddenSuffix: "\nreturn predictSorted(N, THRESHOLD, PENALTY);",
+          run: hwRun,
           presets: [
             {
               id: "sorted",
               label: "ソート済み vs ランダム",
-              code: `// for (x of data) if (x >= 128) sum += x;   の if を 2 ビットカウンタで予測する
-// カウンタ 0,1 → 「分岐しない」予測 / 2,3 → 「分岐する」予測。結果で ±1 する
-function run(data) {
-  let counter = 2, miss = 0;
-  for (const x of data) {
-    const taken = x >= 128;
-    const predict = counter >= 2;
-    if (predict !== taken) miss++;
-    counter = taken ? Math.min(3, counter + 1) : Math.max(0, counter - 1);
-  }
-  return miss;
-}
-
-// 再現できるように擬似乱数（線形合同法）で 0〜255 を 10000 個
-let seed = 42;
-const rand = () => Math.floor((seed = (seed * 1103515245 + 12345) % 2147483648) / 65536) % 256;
-const data = Array.from({ length: 10000 }, rand);
-const sorted = [...data].sort((a, b) => a - b);
-
-const PENALTY = 15;   // 予測ミス 1 回の損失（サイクル）。仮定の値
-for (const [name, d] of [["ランダム", data], ["ソート済み", sorted]]) {
-  const miss = run(d);
-  console.log(\`\${name}: 予測ミス \${miss} 回 (\${(miss / d.length * 100).toFixed(2)}%) → 損失 約 \${miss * PENALTY} サイクル\`);
-}`
-            },
+              code: `// for (x of data) if (x >= THRESHOLD) sum += x;  の if を予測する。data は 0〜255 の乱数
+const N = 10000;
+const THRESHOLD = 128;
+const PENALTY = 15;   // 予測ミス 1 回の損失（サイクル）。仮定の値`
+            }
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "パターンと履歴",
+          tag: { text: "ライブ", kind: "live" },
+          guideSteps: ["▶ 実行し、3 つの予測器のミス率を比べる", "<code>PERIOD</code> を 8 にし、<code>HISTORY_BITS</code> が足りないと外れるのを見る"],
+          filename: "config.js",
+          lang: "js",
+          autoRunInitial: true,
+          outputMode: "html",
+          hiddenPrefix: String(predictPattern) + "\n",
+          hiddenSuffix: "\nreturn predictPattern(PERIOD, HISTORY_BITS, 400);",
+          run: hwRun,
+          presets: [
             {
               id: "pattern",
-              label: "パターンと履歴",
-              code: `// 4 回に 1 回だけ抜ける内側ループ（T T T N の繰り返し）を 3 種類の予測器で比べる
-const pattern = [];
-for (let i = 0; i < 400; i++) pattern.push(i % 4 !== 3);   // true = 分岐する
-
-function oneBit(seq) {      // 前回と同じと予測
-  let last = true, miss = 0;
-  for (const t of seq) { if (last !== t) miss++; last = t; }
-  return miss;
-}
-function twoBit(seq) {      // 2 ビット飽和カウンタ
-  let c = 2, miss = 0;
-  for (const t of seq) { if ((c >= 2) !== t) miss++; c = t ? Math.min(3, c + 1) : Math.max(0, c - 1); }
-  return miss;
-}
-function withHistory(seq, bits) {   // 直近 bits 回の結果ごとに別のカウンタを持つ
-  const table = new Array(1 << bits).fill(2);
-  let hist = 0, miss = 0;
-  for (const t of seq) {
-    if ((table[hist] >= 2) !== t) miss++;
-    table[hist] = t ? Math.min(3, table[hist] + 1) : Math.max(0, table[hist] - 1);
-    hist = ((hist << 1) | (t ? 1 : 0)) & ((1 << bits) - 1);
-  }
-  return miss;
-}
-const pct = (m) => (m / pattern.length * 100).toFixed(1) + "%";
-console.log("1 ビット        :", pct(oneBit(pattern)));
-console.log("2 ビット        :", pct(twoBit(pattern)));
-console.log("履歴 3 ビット付き:", pct(withHistory(pattern, 3)), "← 最初の数回で覚えた後は全部当たる");`
+              label: "4 回に 1 回抜けるループ",
+              code: `// 内側ループの分岐: 分岐する × (PERIOD - 1) → しない、を繰り返す
+const PERIOD = 4;
+const HISTORY_BITS = 3;   // 直近何回分の結果ごとに別のカウンタを持つか`
             }
           ]
         },
@@ -455,7 +551,8 @@ console.log("履歴 3 ビット付き:", pct(withHistory(pattern, 3)), "← 最�
               ]
             }
           ]
-        }
+        },
+        {"type":"callout","variant":"warn","title":"まとめ・落とし穴","html":"ランダムなデータの if は予測ミスで遅くなる。ソートする・分岐なしの式にする（コンパイラは <code>cmov</code> / <code>csel</code> に変えることも多い）。"}
       ]
     },
 
@@ -463,43 +560,43 @@ console.log("履歴 3 ビット付き:", pct(withHistory(pattern, 3)), "← 最�
     {
       navTitle: "命令レベル並列と SIMD",
       titleHtml: "命令レベル並列 &amp; SIMD — 1 コアの中でも同時に動いている",
-      leadHtml: "現代の 1 コアは演算器を複数持ち、<strong>依存関係の無い命令</strong>なら同じサイクルに並べて実行します（スーパースカラ＋アウトオブオーダ）。逆に、前の結果を待つ命令が一列に並ぶ <strong>依存チェーン</strong>は、演算器が空いていても速くなりません。さらに <strong>SIMD</strong>（x86 の SSE/AVX、ARM の NEON/SVE）は 1 命令で複数のデータをまとめて計算します。",
+      leadHtml: "現代の 1 コアは演算器を複数持ち、<strong>依存の無い命令</strong>を同じサイクルに並べて実行します。前の結果を待つ命令が一列に並ぶと速くなりません。",
       blocks: [
+        {"type":"callout","variant":"tldr","html":"前の結果を待つ命令の列を <strong>依存チェーン</strong>と呼ぶ。部分和を何本かに分けて鎖を切ると演算器が埋まる。<strong>SIMD</strong> は 1 命令で複数のデータをまとめて計算する。"},
+        {"type":"diagram","heading":"部分和 1 本と 4 本","nested":{"label":"合計 = x0 + x1 + … + x63","children":[{"label":"1 本","sub":"s += x[i] が毎回前の s を待つ（鎖が 64 段）"},{"label":"4 本","sub":"s0〜s3 に交互に足し、最後に 4 つを足す（16 段の鎖 4 本が同時に進む）"}]}},
         {
           type: "code-playground",
           heading: "依存チェーンを切ると速くなる",
           tag: { text: "ライブ", kind: "live" },
-          filename: "ilp.js",
+          guideSteps: ["▶ 実行し、部分和の本数ごとのサイクル数を比べる", "<code>UNITS</code> を 4 にして、必要な本数が増えるのを見る"],
+          filename: "config.js",
           lang: "js",
           autoRunInitial: true,
+          outputMode: "html",
+          hiddenPrefix: String(simulateIlp) + "\n",
+          hiddenSuffix: "\nreturn simulateIlp(LATENCY, UNITS, N, ACCUMULATORS);",
+          run: hwRun,
           presets: [
             {
               id: "acc",
               label: "アキュムレータの数",
-              code: `// 浮動小数点の加算: レイテンシ 4 サイクル・加算器 2 個（仮定の値）
-// 64 個の和を、アキュムレータ（部分和）k 本で計算したときのサイクル数を数える
-const LATENCY = 4, UNITS = 2, N = 64;
-
-function simulate(k) {
-  const ready = new Array(k).fill(0);   // 各部分和が次に使えるサイクル
-  const usedAt = {};                    // サイクル → 使用中の加算器数
-  let finish = 0;
-  for (let i = 0; i < N; i++) {
-    const acc = i % k;                  // s[acc] += x[i]
-    let t = ready[acc];
-    while ((usedAt[t] || 0) >= UNITS) t++;
-    usedAt[t] = (usedAt[t] || 0) + 1;
-    ready[acc] = t + LATENCY;
-    finish = Math.max(finish, ready[acc]);
-  }
-  return finish;
-}
-for (const k of [1, 2, 4, 8, 16]) {
-  const c = simulate(k);
-  console.log(\`部分和 \${String(k).padStart(2)} 本: \${String(c).padStart(4)} サイクル  \${"#".repeat(Math.round(c / 8))}\`);
-}
-console.log("1 本だと毎回 4 サイクル待つ。LATENCY × UNITS = 8 本あれば演算器が埋まる");`
-            },
+              code: `// 浮動小数点の加算を N 個。値は仮定
+const LATENCY = 4;   // 1 回の加算にかかるサイクル
+const UNITS = 2;     // 加算器の数
+const N = 64;
+const ACCUMULATORS = [1, 2, 4, 8, 16];   // 部分和の本数`
+            }
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "SIMD のイメージ",
+          tag: { text: "ライブ", kind: "live" },
+          guideSteps: ["▶ 実行し、スカラと SIMD の命令数を比べる", "<code>LANES</code> を 8 にする"],
+          filename: "simd.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
             {
               id: "simd",
               label: "SIMD のイメージ",
@@ -522,6 +619,7 @@ console.log("AVX-512 なら float 16 個、ARM SVE は実装ごとに 128〜2048
             }
           ]
         },
+        {"type":"callout","variant":"tip","title":"まとめ","html":"SIMD は x86 の SSE/AVX、ARM の NEON/SVE。単純なループならコンパイラが自動でベクトル化する。"},
         {
           type: "comparison-table",
           heading: "1 コアを速くする工夫",
@@ -543,9 +641,12 @@ console.log("AVX-512 なら float 16 個、ARM SVE は実装ごとに 128〜2048
     {
       navTitle: "マルチコア",
       titleHtml: "マルチコア — コアを増やしても速くなるのは並列にできる部分だけ",
-      leadHtml: "1 コアの速さ（周波数）の伸びが鈍った後、CPU は <strong>コア数</strong>で性能を伸ばしてきました。ただし、プログラムのうち並列化できない部分があると、コアを何個足してもそこが上限になります（<strong>アムダールの法則</strong>）。また、各コアは自分のキャッシュを持つので、同じデータを書き換えると <strong>キャッシュコヒーレンス</strong>のやり取りが発生します。",
+      leadHtml: "CPU はコア数で性能を伸ばしてきました。ただし並列化できない部分があると、コアを何個足してもそこが上限になります。",
       blocks: [
+        {"type":"callout","variant":"tldr","html":"上限を決める式が <strong>アムダールの法則</strong>。また各コアは自分のキャッシュを持つので、同じデータを書き換えると <strong>キャッシュコヒーレンス</strong>のやり取りが起きる。"},
+        {"type":"diagram","steps":[{"label":"逐次部分","sub":"1 − p。コアを足しても縮まない"},{"label":"並列部分","sub":"p / n。コア n 個で分ける"},{"label":"速度向上","sub":"1 / ((1 − p) + p / n)"}],"arrows":["＋","＝"]},
         {
+          guideSteps: ["並列化できる割合を 50% にして、上限が 2 倍になるのを見る", "コア数を 1024 にしても上限を超えないことを確かめる"],
           type: "flag-builder",
           heading: "アムダールの法則で速度向上を計算する",
           tag: { text: "ライブ", kind: "live" },
@@ -614,10 +715,12 @@ console.log("AVX-512 なら float 16 個、ARM SVE は実装ごとに 128〜2048
     {
       navTitle: "手元の CPU を調べる",
       titleHtml: "手元の CPU を調べる",
-      leadHtml: "コア数・アーキテクチャ・分岐ミス回数はコマンドで調べられます。下は <strong>サンプル出力</strong>です（macOS は Apple M4 搭載機の実出力、Linux 部分は典型的な例）。<code>perf</code> は Linux のパフォーマンスカウンタを読むツールで、別途インストールが必要です。",
+      leadHtml: "コア数・アーキテクチャ・分岐ミス回数はコマンドで調べられます。下は <strong>サンプル出力</strong>です。",
       blocks: [
+        {"type":"callout","variant":"tip","title":"出力の前提","html":"macOS は Apple M4 搭載機の実出力、Linux 部分は典型的な例です。<code>perf</code> は Linux のパフォーマンスカウンタを読むツールで、別途インストールが必要です。"},
         {
           type: "vsc-workbench",
+          guideSteps: ["「▶ CPU 名を表示」を押す", "STEP 2〜4 を順に実行し、コア数とアセンブリを見る"],
           workspaceName: "cpu-lab",
           runtimeLabel: "サンプル出力",
           initialExpanded: [],
