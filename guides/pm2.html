@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PM2 実践ガイド — Node.js アプリを本番で動かし続けるプロセスマネージャ</title>
+  <meta name="description" content="落ちたら自動で再起動し、CPU の数だけ並べて負荷を分け、ログと設定をまとめて管理する PM2 を、実際のコマンド出力で学ぶ。" />
+  <meta name="guide-category" content="tool" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "PM2 実践ガイド",
+        badge: "PM2 7",
+        storageKey: "tg_pm2_v1",
+        defaultTheme: "dark",
+        accent: "#8b5cf6",
+        accentWarm: "#a78bfa",
+        sidebarNote: "コマンド出力は pm2 7.1.2（Node.js 26 / macOS）で実際に取得したものです。表の列は一部省略しています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gpm)"/>
+          <path d="M9 22V10h5.5a3.5 3.5 0 0 1 0 7H9" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M19 13.5a2.5 2.5 0 0 1 5 0c0 2-5 4.5-5 8.5h5" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gpm" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#5b21b6"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "PM2 とは",
+          titleHtml: "PM2 とは — node app.js の「その後」を引き受ける",
+          leadHtml: "<code>node app.js</code> で起動したサーバーは、例外で落ちればそのまま止まり、ターミナルを閉じれば終わり、CPU も 1 コアしか使いません。PM2 は Node.js 向けの <strong>プロセスマネージャ</strong> で、<strong>落ちたら自動で再起動・CPU の数だけプロセスを並べる（クラスタモード）・ログの保存・設定ファイルでの管理・OS 起動時の自動起動</strong> をまとめて引き受けます。VPS や物理サーバーで Node.js アプリを動かすときの定番です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "動かし方の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "node app.js", "PM2", "Docker / Kubernetes"],
+              rows: [
+                ["<strong>落ちたら</strong>", "止まったまま", "自動で再起動", "コンテナを再起動"],
+                ["<strong>複数コア</strong>", "1 コアだけ", "<code>-i max</code> でコア数だけ並べる", "レプリカ数で調整"],
+                ["<strong>無停止で更新</strong>", "—", "<code>pm2 reload</code>（1 つずつ入れ替え）", "ローリングアップデート"],
+                ["<strong>ログ</strong>", "端末に出るだけ", "<code>~/.pm2/logs</code> に保存", "収集基盤へ"],
+                ["<strong>向いている場面</strong>", "開発", "VPS・単体サーバー", "コンテナ基盤（PM2 は不要なことが多い）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "PM2 の 4 つの機能",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "restart", title: "自動再起動", sub: "落ちても戻る",
+                  detailTitle: "プロセスが終了したら起動し直す", badge: "↺ の列",
+                  descHtml: "<code>pm2 list</code> の <code>↺</code> 列が再起動の回数です。メモリが一定量を超えたら再起動する <code>max_memory_restart</code> もあります。",
+                  lang: "bash",
+                  code: `pm2 start app.js --name api`
+                },
+                {
+                  id: "cluster", title: "クラスタモード", sub: "-i max",
+                  detailTitle: "同じポートを複数プロセスで共有", badge: "exec_mode: cluster",
+                  descHtml: "Node.js の cluster モジュールを使い、同じポートへのリクエストを複数のプロセスに振り分けます。コードの変更は不要です。",
+                  lang: "bash",
+                  code: `pm2 start app.js --name api -i max   # CPU コア数だけ\npm2 scale api 4                       # 後から数を変える`
+                },
+                {
+                  id: "eco", title: "ecosystem ファイル", sub: "設定をコードに",
+                  detailTitle: "起動オプションと環境変数をファイルで管理", badge: "ecosystem.config.js",
+                  descHtml: "<code>pm2 start ecosystem.config.js --env production</code> で、環境ごとの変数を切り替えて起動できます。",
+                  lang: "js",
+                  code: `module.exports = {\n  apps: [{ name: "api", script: "./app.js", instances: "max", exec_mode: "cluster" }],\n};`
+                },
+                {
+                  id: "startup", title: "自動起動", sub: "startup + save",
+                  detailTitle: "OS の再起動後も元通りに", badge: "systemd / launchd",
+                  descHtml: "<code>pm2 startup</code> が表示するコマンドを実行して PM2 を OS のサービスにし、<code>pm2 save</code> で今のプロセス一覧を保存します。",
+                  lang: "bash",
+                  code: `pm2 startup   # 表示された sudo … を実行\npm2 save      # 今の一覧を ~/.pm2/dump.pm2 に保存`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "global", label: "グローバル", cmd: "npm install -g pm2" },
+                { id: "local", label: "プロジェクト内", cmd: "npm install pm2 && npx pm2 --version" },
+                { id: "docker", label: "コンテナ内", cmd: "pm2-runtime start ecosystem.config.js" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "起動と再起動",
+          titleHtml: "起動して、わざと落としてみる",
+          leadHtml: "プロセス ID とインスタンス番号を返すだけの小さな HTTP サーバーを、クラスタモードで 2 つ起動します。<strong>リクエストが 2 つのプロセスに交互に振り分けられる</strong> こと、<code>/crash</code> でプロセスを終了させても <strong>PM2 がすぐ起動し直し、↺ が 1 になる</strong> ことを確かめます。出力は実際のもの（表の列は一部省略）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "pm2-demo",
+              runtimeLabel: "PM2 7",
+              welcomeCommand: "npm install -g pm2",
+              welcomeButtonLabel: "▶ インストール",
+              initialFiles: {
+                "app.js": `const http = require("node:http");\nconst port = process.env.PORT || 3000;\n\nhttp.createServer((req, res) => {\n  if (req.url === "/crash") {\n    console.error("crashing on purpose");\n    process.exit(1);           // わざと落とす\n  }\n  res.end(\`pid \${process.pid} instance \${process.env.NODE_APP_INSTANCE}\\n\`);\n}).listen(port, () => console.log(\`listening on \${port} pid \${process.pid}\`));`
+              },
+              commands: [
+                {
+                  cmd: "npm install -g pm2", step: "STEP 1", stepLabel: "install",
+                  desc: "PM2 をグローバルに入れる",
+                  output: [``, `added 45 packages in 954ms`]
+                },
+                {
+                  cmd: "pm2 start app.js --name api -i 2", step: "STEP 2", stepLabel: "起動",
+                  desc: "クラスタモードで 2 つ起動",
+                  openFile: "app.js",
+                  output: [
+                    `[PM2] Spawning PM2 daemon with pm2_home=/Users/you/.pm2`,
+                    `[PM2] PM2 Successfully daemonized`,
+                    `[PM2] Starting /…/pm2-demo/app.js in cluster_mode (2 instances)`,
+                    `[PM2] Done.`,
+                    `┌────┬────────┬─────────┬──────────┬────────┬──────┬───────────┬──────────┐`,
+                    `│ id │ name   │ mode    │ pid      │ uptime │ ↺    │ status    │ mem      │`,
+                    `├────┼────────┼─────────┼──────────┼────────┼──────┼───────────┼──────────┤`,
+                    `│ 0  │ api    │ cluster │ 44725    │ 0s     │ 0    │ <span style="color:#34d399;">online</span>    │ 67.6mb   │`,
+                    `│ 1  │ api    │ cluster │ 44726    │ 0s     │ 0    │ <span style="color:#34d399;">online</span>    │ 56.8mb   │`,
+                    `└────┴────────┴─────────┴──────────┴────────┴──────┴───────────┴──────────┘`
+                  ]
+                },
+                {
+                  cmd: "for i in 1 2 3 4; do curl -s localhost:3000/; done", step: "STEP 3", stepLabel: "振り分け",
+                  desc: "4 回リクエストする",
+                  output: [`pid 44725 instance 0`, `pid 44726 instance 1`, `pid 44725 instance 0`, `pid 44726 instance 1`, `<span class="tok-com">→ 同じポート 3000 を 2 つのプロセスが交互に処理</span>`]
+                },
+                {
+                  cmd: "curl -sS localhost:3000/crash", step: "STEP 4", stepLabel: "落とす",
+                  desc: "プロセスをわざと終了させる",
+                  output: [`<span style="color:#f87171;">curl: (52) Empty reply from server</span>`]
+                },
+                {
+                  cmd: "pm2 list", step: "STEP 5", stepLabel: "確認",
+                  desc: "自動で再起動されている",
+                  output: [
+                    `│ id │ name   │ mode    │ pid      │ uptime │ ↺    │ status    │ mem      │`,
+                    `│ 0  │ api    │ cluster │ <span style="color:#fbbf24;">45717</span>    │ 2s     │ <span style="color:#fbbf24;">1</span>    │ <span style="color:#34d399;">online</span>    │ 68.0mb   │`,
+                    `│ 1  │ api    │ cluster │ 44726    │ 5s     │ 0    │ <span style="color:#34d399;">online</span>    │ 71.2mb   │`,
+                    `<span class="tok-com">→ id 0 は新しい pid で起動し直され、↺（再起動回数）が 1 に</span>`
+                  ]
+                },
+                {
+                  cmd: "pm2 logs api --nostream --lines 4", step: "STEP 6", stepLabel: "ログ",
+                  desc: "保存されたログを見る（--nostream で流し続けない）",
+                  output: [
+                    `[TAILING] Tailing last 4 lines for [api] process (change the value with --lines option)`,
+                    `/Users/you/.pm2/logs/api-error-0.log last 4 lines:`,
+                    `<span style="color:#f87171;">0|api      | crashing on purpose</span>`,
+                    ``,
+                    `/Users/you/.pm2/logs/api-out-0.log last 4 lines:`,
+                    `0|api      | listening on 3000 pid 44725`,
+                    `0|api      | listening on 3000 pid 45717`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "クラスタを叩く",
+          titleHtml: "クラスタモードの振り分けを試す",
+          leadHtml: "ecosystem ファイルで <code>--env production</code> を付けて起動したアプリ（ここでは 4 インスタンス）に、リクエストを送ってみましょう。送るたびに担当するインスタンスが順番に変わります（ラウンドロビン）。<code>/env</code> はアプリが受け取った環境変数を返すルートです。<code>NODE_APP_INSTANCE</code> は PM2 がインスタンスごとに 0, 1, 2… と付ける番号で、<strong>「1 台だけで定期処理を動かす」</strong> ときの判定に使えます。",
+          blocks: (() => {
+            let turn = 0;
+            const pids = [47250, 47251, 47252, 47253];
+            return [
+              {
+                type: "api-tester",
+                filename: "app.js",
+                lang: "js",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "root", code: `http.createServer((req, res) => {\n  if (req.url === "/env") {\n    res.setHeader("content-type", "application/json");\n    return res.end(JSON.stringify({\n      NODE_ENV: process.env.NODE_ENV,\n      PORT: process.env.PORT,\n      instance: process.env.NODE_APP_INSTANCE,\n    }));\n  }\n` },
+                  { id: "pid", code: `  res.end(\`pid \${process.pid} instance \${process.env.NODE_APP_INSTANCE}\\n\`);\n}).listen(process.env.PORT || 3000);\n` },
+                  { id: "cron", code: `// 定期処理は 1 つのインスタンスだけで\nif (process.env.NODE_APP_INSTANCE === "0") {\n  setInterval(cleanup, 60_000);\n}` }
+                ],
+                presets: [
+                  { method: "GET", path: "/", label: "GET /" },
+                  { method: "GET", path: "/env", label: "GET /env" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const i = turn % 4;
+                  turn++;
+                  const p = path.split("?")[0];
+                  if (p === "/env") return { routeId: "root", routeLabel: `instance ${i} が処理（--env production）`, status: 200, contentType: "application/json", body: JSON.stringify({ NODE_ENV: "production", PORT: "8080", instance: String(i) }, null, 2), isJson: true };
+                  return { routeId: "pid", routeLabel: `instance ${i} が処理（4 つを順番に）`, status: 200, contentType: "（なし）", body: `pid ${pids[i]} instance ${i}\n`, isJson: false };
+                }
+              }
+            ];
+          })()
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "ecosystem ファイル",
+          titleHtml: "ecosystem ファイルで設定を残す",
+          leadHtml: "コマンドの引数で起動すると、何をどう起動したかが手元に残りません。<code>pm2 init simple</code> で雛形を作り、設定をファイルにしておくと再現できます。下で設定を選ぶと <code>ecosystem.config.js</code> が組み上がります。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "ecosystem.config.js ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "inst", label: "インスタンス数", options: [{ value: "max", label: "max（CPU コア数）" }, { value: "2", label: "2" }, { value: "1", label: "1（fork モード）" }] }
+              ],
+              flags: [
+                { id: "envprod", flag: "env_production", desc: "本番用の環境変数", checked: true },
+                { id: "mem", flag: "max_memory_restart", desc: "300MB を超えたら再起動", checked: true },
+                { id: "watch", flag: "watch", desc: "ファイル変更で再起動（開発用）", checked: false },
+                { id: "time", flag: "time", desc: "ログに時刻を付ける", checked: false }
+              ],
+              build: (st) => {
+                const lines = ['name: "api"', 'script: "./app.js"'];
+                if (st.inst === "1") lines.push('exec_mode: "fork"');
+                else lines.push(`instances: ${st.inst === "max" ? '"max"' : st.inst}`, 'exec_mode: "cluster"');
+                if (st.mem) lines.push('max_memory_restart: "300M"');
+                if (st.watch) lines.push("watch: true", 'ignore_watch: ["node_modules", "logs"]');
+                if (st.time) lines.push("time: true");
+                lines.push('env: { NODE_ENV: "development", PORT: 3000 }');
+                if (st.envprod) lines.push('env_production: { NODE_ENV: "production", PORT: 8080 }');
+                const code = `module.exports = {\n  apps: [{\n    ${lines.join(",\n    ")},\n  }],\n};`;
+                const cmd = "pm2 start ecosystem.config.js" + (st.envprod ? " --env production" : "");
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return {
+                  tokens: lines.map(l => l.split(":")[0]),
+                  plain: code,
+                  previewHtml: `<pre style="margin:0 0 8px; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code)}</pre><strong>起動:</strong> <code>${esc(cmd)}</code>${st.inst === "max" ? "<br>10 コアのマシンでは <code>[PM2] App [api] launched (10 instances)</code> と表示された" : ""}${st.watch && st.inst !== "1" ? `<br><span style="color:var(--accent-warm);">⚠ 本番で watch は使わない（ログや一時ファイルの変更でも再起動しうる）</span>` : ""}`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "restart と reload の違い",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["コマンド", "動き", "向いている場面"],
+              rows: [
+                ["<code>pm2 restart api</code>", "全プロセスを止めて起動し直す（一瞬止まる）", "fork モード・設定を大きく変えたとき"],
+                ["<code>pm2 reload api</code>", "クラスタのプロセスを 1 つずつ入れ替える（<code>[PM2] [api](0) ✓</code> …）", "クラスタモードでの無停止デプロイ"],
+                ["<code>pm2 stop api</code>", "止めるだけ（一覧に残る）", "一時停止"],
+                ["<code>pm2 delete api</code>", "止めて一覧から消す", "片付け"]
+              ]
+            }
+          ]
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "サーバーで運用",
+          titleHtml: "サーバー再起動後も動かし続ける",
+          leadHtml: "PM2 は自分自身もプロセスなので、OS を再起動すると止まります。<code>pm2 startup</code> は OS に合った自動起動のコマンド（Linux なら systemd、macOS なら launchd）を <strong>表示するだけ</strong> なので、表示されたコマンドを自分で実行します。下のシミュレーター（ブラウザで実行）で、save をしないと何が起きるかを確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "reboot-sim.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "nosave",
+                  label: "save 忘れ",
+                  code: `// pm2 startup 済みのサーバーを再起動したとき、PM2 は ~/.pm2/dump.pm2 の一覧を復元する
+    let running = [];
+    let dump = [];            // pm2 save で書かれるファイル
+    const pm2 = {
+      start: (n) => { running.push(n); console.log("$ pm2 start", n); },
+      save: () => { dump = [...running]; console.log("$ pm2 save  →  dump.pm2:", JSON.stringify(dump)); },
+      reboot: () => { running = [...dump]; console.log("\\n*** OS 再起動 → PM2 が dump.pm2 を復元 ***"); console.log("起動中:", running.length ? running.join(", ") : "（なし）"); },
+    };
+
+    pm2.start("api");
+    pm2.save();
+    pm2.start("worker");      // ← 追加したのに save していない
+    pm2.reboot();
+    console.log("\\n→ worker が戻らない。一覧を変えたら必ず pm2 save");`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "pm2 startup の出力（実際の例）",
+              tag: { text: "実測", kind: "diff" },
+              leftTitle: "pm2 startup",
+              rightTitle: "やること",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "mac",
+                  label: "macOS",
+                  summary: "launchd",
+                  left: [
+                    { t: "$ pm2 startup", d: "" },
+                    { t: "[PM2] Init System found: launchd", d: "" },
+                    { t: "[PM2] To setup the Startup Script, copy/paste the following command:", d: "" },
+                    { t: "sudo env PATH=$PATH:/…/node/26.8.1/bin /…/pm2/bin/pm2 startup launchd -u you --hp /Users/you", d: "add" }
+                  ],
+                  right: [
+                    { t: "# 1. 表示された sudo … の行をそのまま実行", d: "add" },
+                    { t: "# 2. 動かしたいアプリを起動して", d: "" },
+                    { t: "pm2 start ecosystem.config.js --env production", d: "" },
+                    { t: "# 3. 一覧を保存", d: "" },
+                    { t: "pm2 save", d: "add" }
+                  ]
+                },
+                {
+                  id: "linux",
+                  label: "Linux",
+                  summary: "systemd",
+                  left: [
+                    { t: "$ pm2 startup", d: "" },
+                    { t: "[PM2] Init System found: systemd", d: "" },
+                    { t: "sudo env PATH=$PATH:… pm2 startup systemd -u you --hp /home/you", d: "add" }
+                  ],
+                  right: [
+                    { t: "# 実行すると pm2-you.service が登録される", d: "" },
+                    { t: "systemctl status pm2-you", d: "add" },
+                    { t: "# 解除は pm2 unstartup systemd", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "PM2 の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "PM2 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>pm2 list</code> の <code>↺</code> 列が表すものは？",
+                  options: ["CPU 使用率", "再起動された回数", "インスタンス数", "ログの行数"],
+                  ans: 1,
+                  exp: "プロセスが落ちて PM2 が起動し直すたびに増えます。"
+                },
+                {
+                  q: "Q2. CPU のコア数だけプロセスを並べて起動するオプションは？",
+                  options: ["--cores", "-i max", "--fork", "--watch"],
+                  ans: 1,
+                  exp: "<code>-i max</code>（ecosystem では <code>instances: \"max\"</code> と <code>exec_mode: \"cluster\"</code>）。"
+                },
+                {
+                  q: "Q3. クラスタモードで止めずに新しいコードへ入れ替えるコマンドは？",
+                  options: ["pm2 restart", "pm2 reload", "pm2 stop", "pm2 delete"],
+                  ans: 1,
+                  exp: "reload はプロセスを 1 つずつ入れ替えるので、常にどれかが応答できます。"
+                },
+                {
+                  q: "Q4. <code>pm2 startup</code> を実行した直後の状態は？",
+                  options: ["自動起動が設定済み", "設定用のコマンドが表示されるだけ", "アプリが起動する", "PM2 が削除される"],
+                  ans: 1,
+                  exp: "表示された <code>sudo …</code> の行を自分で実行し、最後に <code>pm2 save</code> します。"
+                },
+                {
+                  q: "Q5. 同じアプリが 4 つ動いているとき、定期処理を 1 つだけで動かすための目印は？",
+                  options: ["process.pid", "process.env.NODE_APP_INSTANCE", "process.env.PORT", "os.cpus()"],
+                  ans: 1,
+                  exp: "PM2 がインスタンスごとに 0, 1, 2… を入れるので、0 のときだけ実行するなどで分けられます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "PM2 チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["起動", "", "pm2 start app.js --name api"],
+                ["クラスタで起動", "", "pm2 start app.js --name api -i max"],
+                ["設定ファイルで", "", "pm2 start ecosystem.config.js --env production"],
+                ["雛形を作る", "", "pm2 init simple"],
+                ["一覧", "", "pm2 list"],
+                ["詳細", "", "pm2 describe api"],
+                ["ログ", "", "pm2 logs api --lines 100"],
+                ["無停止で入れ替え", "", "pm2 reload api"],
+                ["数を変える", "", "pm2 scale api 4"],
+                ["止めて消す", "", "pm2 delete api"],
+                ["自動起動の設定", "", "pm2 startup && pm2 save"],
+                ["リソースの監視", "", "pm2 monit"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
