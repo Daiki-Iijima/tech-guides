@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>warp 実践ガイド — Filter を組み合わせる Rust Web フレームワーク</title>
+  <meta name="description" content="hyper の作者による Rust の Web フレームワーク warp を、Filter の and / or / map と拒否（rejection）の仕組み・テストのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "warp 実践ガイド",
+        badge: "Rust · warp 0.4",
+        storageKey: "tg_warp_v1",
+        defaultTheme: "dark",
+        accent: "#fb923c",
+        accentWarm: "#facc15",
+        sidebarNote: "Rust のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（warp 0.4.4 で取得）。4 章の JS デモは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#wpg1)"/>
+          <path d="M6 10l5 13 5-10 5 10 5-13" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="wpg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#facc15"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "warp の全体像",
+          titleHtml: "warp とは — 「Filter」をレゴのように組み合わせる",
+          leadHtml: "warp は、Rust の HTTP ライブラリ <strong>hyper</strong> の作者 Sean McArthur が作った Web フレームワーク。ルートもヘッダの確認もボディの読み込みも、すべて <strong>Filter</strong> という部品で表し、<code>and</code>（両方満たす）と <code>or</code>（どちらか）でつないで API を組み立てます。条件を満たさなかった Filter は<strong>拒否（rejection）</strong>を返し、最終的に最もふさわしいエラー応答が選ばれます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他の Rust フレームワークとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "warp", "axum", "Actix Web"],
+              rows: [
+                ["<strong>ルート定義</strong>", "<code>warp::path!(\"api\" / \"users\" / u32)</code> を <code>.or()</code> でつなぐ", "<code>Router::route</code>", "<code>#[get]</code> マクロ"],
+                ["<strong>入力の取り出し</strong>", "Filter（<code>warp::body::json()</code>, <code>warp::header</code>…）を <code>.and()</code>", "エクストラクタ（引数の型）", "エクストラクタ"],
+                ["<strong>一致しない時</strong>", "rejection → 次の <code>or</code> を試す", "ルーターが 404 / 405", "404"],
+                ["<strong>土台</strong>", "hyper（同じ作者）", "hyper + tower", "actix の独自ランタイム"],
+                ["<strong>弱点</strong>", "型が深くなりコンパイルが重い・エラーが読みにくい", "—", "—"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "warp の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "filter", title: "Filter", sub: "条件 + 取り出し",
+                  detailTitle: "リクエストから値を取り出すか、拒否するか", badge: "warp::Filter",
+                  descHtml: "<code>warp::path!(\"hello\" / String)</code> は「パスが hello/〇〇 なら 〇〇 を取り出す、違えば拒否」という Filter。<code>.map</code> で取り出した値から応答を作ります。",
+                  lang: "rust",
+                  code: `let hello = warp::path!("hello" / String)\n    .map(|name| format!("Hello, {}!", name));`
+                },
+                {
+                  id: "and", title: "and / or", sub: "組み合わせ",
+                  detailTitle: "条件を重ね、候補を並べる", badge: "取り出した値は引数に増える",
+                  descHtml: "<code>a.and(b)</code> は両方を満たし、両方の値を受け取ります。<code>a.or(b)</code> は a が拒否したら b を試します。API 全体は Filter を <code>or</code> で並べた 1 つの大きな Filter です。",
+                  lang: "rust",
+                  code: `let create = warp::path!("api" / "users")\n    .and(warp::post())\n    .and(warp::body::json())\n    .map(|input: CreateUser| /* … */);\n\nlet routes = hello.or(list).or(get_one).or(create);`
+                },
+                {
+                  id: "reject", title: "Rejection", sub: "拒否の集約",
+                  detailTitle: "一番具体的な失敗理由が応答になる", badge: "404 / 405 / 400 / 415",
+                  descHtml: "どの候補にも当たらない時、warp は集めた拒否の中から最もふさわしいものを選びます。パスは合ったがメソッドが違えば 405、ボディが壊れていれば 400 という具合です（4 章で体験）。",
+                  lang: "rust",
+                  code: `// 自分で形を変えるなら recover\nlet routes = routes.recover(handle_rejection);`
+                },
+                {
+                  id: "test", title: "warp::test", sub: "サーバー無しでテスト",
+                  detailTitle: "Filter に直接リクエストを流す", badge: "request().reply(&filter)",
+                  descHtml: "<code>warp::test::request().path(\"/hello/warp\").reply(&amp;filter).await</code> で、サーバーを立てずに Filter 単体をテストできます。",
+                  lang: "rust",
+                  code: `let res = warp::test::request()\n    .path("/hello/warp")\n    .reply(&hello)\n    .await;\nassert_eq!(res.body(), "Hello, warp!");`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "依存の追加（0.4 は server feature が必要）",
+              tabs: [
+                { id: "add", label: "cargo add", cmd: "cargo add warp --features server && cargo add tokio --features full" },
+                { id: "toml", label: "Cargo.toml", cmd: "warp = { version = \"0.4\", features = [\"server\"] }" },
+                { id: "json", label: "JSON も", cmd: "cargo add serde --features derive && cargo add serde_json" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最小サーバー",
+          titleHtml: "Hello, warp! まで",
+          leadHtml: "公式 README と同じ最小構成です。<strong>出力は warp 0.4.4 で実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-warp",
+              runtimeLabel: "Rust + warp 0.4",
+              initialExpanded: ["src"],
+              welcomeCommand: "cargo new hello-warp",
+              welcomeButtonLabel: "▶ cargo new を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "cargo new hello-warp",
+                  step: "STEP 1", stepLabel: "new",
+                  desc: "バイナリクレートを作る",
+                  openFile: "Cargo.toml",
+                  output: [`    <span style="color:#34d399;">Creating</span> binary (application) \`hello-warp\` package`],
+                  mutate: (f) => { f.set("Cargo.toml", `[package]\nname = "hello-warp"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\n`); f.set("src/main.rs", `fn main() {\n    println!("Hello, world!");\n}\n`); }
+                },
+                {
+                  cmd: "cargo add warp --features server && cargo add tokio --features full",
+                  step: "STEP 2", stepLabel: "cargo add",
+                  desc: "warp（server 機能）と tokio",
+                  openFile: "Cargo.toml",
+                  output: [`      <span style="color:#34d399;">Adding</span> warp v0.4.4 to dependencies`, `             + server`, `      <span style="color:#34d399;">Adding</span> tokio v1.54.1 to dependencies`, `             + full`],
+                  mutate: (f) => { f.set("Cargo.toml", `[package]\nname = "hello-warp"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\ntokio = { version = "1.54.1", features = ["full"] }\nwarp = { version = "0.4.4", features = ["server"] }\n`); }
+                },
+                {
+                  cmd: "code src/main.rs",
+                  step: "STEP 3", stepLabel: "main.rs",
+                  desc: "Filter 1 つのサーバー",
+                  openFile: "src/main.rs",
+                  output: [`<span class="tok-com">src/main.rs を書き換えました</span>`],
+                  mutate: (f) => { f.set("src/main.rs", `use warp::Filter;\n\n#[tokio::main]\nasync fn main() {\n    // GET /hello/warp => 200 OK with body "Hello, warp!"\n    let hello = warp::path!("hello" / String)\n        .map(|name| format!("Hello, {}!", name));\n\n    warp::serve(hello)\n        .run(([127, 0, 0, 1], 3030))\n        .await;\n}\n`); }
+                },
+                {
+                  cmd: "cargo run",
+                  step: "STEP 4", stepLabel: "run",
+                  desc: "ビルドして起動（warp 自体は何も表示しない）",
+                  output: [`   <span style="color:#34d399;">Compiling</span> warp v0.4.4`, `   <span style="color:#34d399;">Compiling</span> hello-warp v0.1.0`, `    <span style="color:#34d399;">Finished</span> \`dev\` profile [unoptimized + debuginfo] target(s)`, `     <span style="color:#34d399;">Running</span> \`target/debug/hello-warp\``]
+                },
+                {
+                  cmd: "curl -i localhost:3030/hello/warp",
+                  step: "STEP 5", stepLabel: "curl",
+                  desc: "別ターミナルから叩く",
+                  output: [`HTTP/1.1 200 OK`, `content-type: text/plain; charset=utf-8`, `content-length: 12`, ``, `<span style="color:#34d399;">Hello, warp!</span>`]
+                },
+                { cmd: "cat Cargo.toml", desc: "Cargo.toml を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Filter で API",
+          titleHtml: "Filter を <code>or</code> で並べた API",
+          leadHtml: "下の 5 つの Filter を <code>hello.or(list).or(get_one).or(create).or(auth)</code> でつないでいます。<code>/api/users/abc</code> は <code>u32</code> に合わず<strong>本文なしの 404</strong>、ヘッダが無い <code>/admin</code> は <strong>400</strong>。<strong>応答は実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "src/main.rs",
+              lang: "rust",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: "hello", code: `let hello = warp::path!("hello" / String).map(|name| format!("Hello, {}!", name));` },
+                { id: "list", code: `let list = warp::path!("api" / "users").and(warp::get())\n    .map(move || warp::reply::json(&users));` },
+                { id: "get", code: `let get_one = warp::path!("api" / "users" / u32).and(warp::get())\n    .map(move |id: u32| match find(id) {\n        Some(u) => with_status(json(u), StatusCode::OK),\n        None => with_status(json(&json!({"error": "user not found"})), StatusCode::NOT_FOUND),\n    });` },
+                { id: "create", code: `let create = warp::path!("api" / "users")\n    .and(warp::post())\n    .and(warp::body::json())\n    .map(|input: CreateUser| with_status(json(&User { id: 3, name: input.name }), StatusCode::CREATED));` },
+                { id: "auth", code: `let auth = warp::path!("admin")\n    .and(warp::header::exact("authorization", "Bearer secret"))\n    .map(|| "admin area");` },
+                { id: null, code: `\nlet routes = hello.or(list).or(get_one).or(create).or(auth);\nwarp::serve(routes).run(([127, 0, 0, 1], 3030)).await;` }
+              ],
+              presets: [
+                { method: "GET", path: "/hello/warp", label: "GET hello/warp" },
+                { method: "GET", path: "/api/users", label: "GET users" },
+                { method: "GET", path: "/api/users/2", label: "GET users/2" },
+                { method: "GET", path: "/api/users/abc", label: "GET users/abc" },
+                { method: "GET", path: "/api/users/9", label: "GET users/9" },
+                { method: "POST", path: "/api/users", label: "POST users" },
+                { method: "DELETE", path: "/api/users", label: "DELETE users（405）" },
+                { method: "GET", path: "/admin", label: "GET /admin（ヘッダ無し）" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ren" }];
+                const j = (routeId, routeLabel, status, obj) => ({ routeId, routeLabel, status, contentType: "application/json", body: JSON.stringify(obj), isJson: true });
+                const t = (routeId, routeLabel, status, body) => ({ routeId, routeLabel, status, contentType: body ? "text/plain; charset=utf-8" : "-（content-length: 0）", body: body || "(本文なし)", isJson: false });
+                let m;
+                if ((m = path.match(/^\/hello\/([^/]+)$/)) && method === "GET") return t("hello", "hello", 200, `Hello, ${m[1]}!`);
+                if (path === "/api/users") {
+                  if (method === "GET") return j("list", "list", 200, users);
+                  if (method === "POST") return j("create", "create", 201, { id: 3, name: "Kenji" });
+                  return t(null, "全候補が拒否（メソッド不一致が最有力）", 405, "HTTP method not allowed");
+                }
+                if ((m = path.match(/^\/api\/users\/([^/]+)$/)) && method === "GET") {
+                  if (!/^\d+$/.test(m[1])) return t(null, "u32 に合わず全候補が拒否", 404, "");
+                  const u = users.find(x => x.id === Number(m[1]));
+                  return u ? j("get", "get_one", 200, u) : j("get", "get_one（NOT_FOUND）", 404, { error: "user not found" });
+                }
+                if (path === "/admin" && method === "GET") return t("auth", "header::exact で拒否", 400, 'Missing request header "authorization"');
+                return t(null, "（該当なし）", 404, "");
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "拒否の仕組み（実行可）",
+          titleHtml: "and / or と Rejection を JS で動かす",
+          leadHtml: "warp の Filter を最小限 JS で再現しました（<strong>本当に実行されます</strong>）。各候補が拒否した理由を集め、<strong>最も具体的なもの</strong>（パスは合ったが…）を応答にする様子を見てみましょう。リクエストを書き換えて試せます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mini-warp.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "or", label: "or と拒否の集約",
+                  code: `// Filter = (req) => { ok: true, values: [...] } または { ok: false, reject: {status, why, rank} }
+const ok = (...values) => ({ ok: true, values });
+const reject = (status, why, rank) => ({ ok: false, reject: { status, why, rank } });
+
+const path = (...segs) => (req) => {
+  const parts = req.path.split("/").filter(Boolean);
+  if (parts.length !== segs.length) return reject(404, "path 不一致", 0);
+  const vals = [];
+  for (let i = 0; i < segs.length; i++) {
+    if (segs[i] === Number) { if (!/^\\d+$/.test(parts[i])) return reject(404, "u32 に変換できない", 0); vals.push(+parts[i]); }
+    else if (segs[i] !== parts[i]) return reject(404, "path 不一致", 0);
+  }
+  return ok(...vals);
+};
+const method = (m) => (req) => req.method === m ? ok() : reject(405, "method 不一致", 1);
+const jsonBody = (req) => { try { return ok(JSON.parse(req.body)); } catch { return reject(400, "body が JSON でない", 2); } };
+const and = (...fs) => (req) => { const vals = []; for (const f of fs) { const r = f(req); if (!r.ok) return r; vals.push(...r.values); } return ok(...vals); };
+const map = (f, fn) => (req) => { const r = f(req); return r.ok ? ok(fn(...r.values)) : r; };
+const or = (...fs) => (req) => {
+  const rejects = [];
+  for (const f of fs) { const r = f(req); if (r.ok) return r; rejects.push(r.reject); }
+  return { ok: false, reject: rejects.sort((a, b) => b.rank - a.rank)[0] };   // 一番具体的な拒否
+};
+
+const routes = or(
+  map(and(path("api", "users"), method("GET")), () => "200 一覧"),
+  map(and(path("api", "users", Number), method("GET")), (id) => "200 user " + id),
+  map(and(path("api", "users"), method("POST"), jsonBody), (b) => "201 created " + b.name),
+);
+
+for (const req of [
+  { method: "GET", path: "/api/users" },
+  { method: "GET", path: "/api/users/2" },
+  { method: "GET", path: "/api/users/abc" },
+  { method: "DELETE", path: "/api/users" },
+  { method: "POST", path: "/api/users", body: '{"name":"Kenji"}' },
+  { method: "POST", path: "/api/users", body: '{"name":' },
+]) {
+  const r = routes(req);
+  console.log((req.method + " " + req.path).padEnd(22), "→", r.ok ? r.values[0] : r.reject.status + "（" + r.reject.why + "）");
+}`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ボディとエラー",
+          titleHtml: "<code>warp::body::json()</code> の失敗と recover",
+          leadHtml: "ボディを読む Filter が失敗すると、warp は理由をテキストで返します。JSON を書き換えて送ってみましょう。<strong>応答は実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "request.json",
+              lang: "json",
+              runLabel: "▶ POST /api/users",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "正しい入力", code: `{"name":"Kenji"}` },
+                { id: "missing", label: "name 無し", code: `{"nick":"k"}` },
+                { id: "broken", label: "壊れた JSON", code: `{"name":"Kenji",` }
+              ],
+              run: (code) => {
+                const h = "// 実行結果（warp 0.4.4 で取得。curl -d で 1 行の JSON を送った場合）\n\n";
+                let v;
+                try { v = JSON.parse(code); } catch (e) { return h + "HTTP/1.1 400 Bad Request\ncontent-type: text/plain; charset=utf-8\n\nRequest body deserialize error: EOF while parsing a value at line 1 column " + code.length; }
+                if (typeof v.name !== "string") return h + "HTTP/1.1 400 Bad Request\ncontent-type: text/plain; charset=utf-8\n\nRequest body deserialize error: missing field `name` at line 1 column " + code.length + "\n\n（Content-Type ヘッダが無いと 415 Unsupported Media Type）";
+                return h + "HTTP/1.1 201 Created\ncontent-type: application/json\n\n" + JSON.stringify({ id: 3, name: v.name });
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "拒否を JSON の応答に変える",
+              tag: { text: "パターン", kind: "" },
+              leftTitle: "既定（テキスト / 空）",
+              rightTitle: "recover で整形",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "recover", label: "recover", summary: "Rejection → 自分の形の応答",
+                  left: [
+                    { t: "let routes = hello.or(list).or(get_one).or(create);", d: "" },
+                    { t: "// 404 → 本文なし / 405 → \"HTTP method not allowed\"", d: "del" },
+                    { t: "// 400 → \"Request body deserialize error: …\"", d: "del" }
+                  ],
+                  right: [
+                    { t: "async fn handle_rejection(err: Rejection) -> Result<impl Reply, Infallible> {", d: "add" },
+                    { t: "    let (code, msg) = if err.is_not_found() {", d: "add" },
+                    { t: "        (StatusCode::NOT_FOUND, \"not found\")", d: "add" },
+                    { t: "    } else if err.find::<warp::filters::body::BodyDeserializeError>().is_some() {", d: "add" },
+                    { t: "        (StatusCode::BAD_REQUEST, \"invalid body\")", d: "add" },
+                    { t: "    } else {", d: "add" },
+                    { t: "        (StatusCode::INTERNAL_SERVER_ERROR, \"unhandled\")", d: "add" },
+                    { t: "    };", d: "add" },
+                    { t: "    Ok(with_status(json(&json!({ \"error\": msg })), code))", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "let routes = routes.recover(handle_rejection);", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "テストと構成",
+          titleHtml: "Filter 単体のテストと、大きくなった時の分け方",
+          leadHtml: "warp は Filter が値なので、関数で Filter を返す形に分けると整理しやすく、テストもしやすくなります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "分け方とテスト",
+              tag: { text: "パターン", kind: "" },
+              leftTitle: "filters.rs（Filter を返す関数）",
+              rightTitle: "tests（warp::test）",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "t", label: "関数に分ける", summary: "impl Filter を返す",
+                  left: [
+                    { t: "pub fn users(db: Db) -> impl Filter<Extract = (impl Reply,), Error = Rejection> + Clone {", d: "add" },
+                    { t: "    list(db.clone()).or(get_one(db.clone())).or(create(db))", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "", d: "" },
+                    { t: "fn with_db(db: Db) -> impl Filter<Extract = (Db,), Error = Infallible> + Clone {", d: "add" },
+                    { t: "    warp::any().map(move || db.clone()) // 状態を渡す定番", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "#[tokio::test]", d: "" },
+                    { t: "async fn get_user() {", d: "" },
+                    { t: "    let api = filters::users(test_db());", d: "add" },
+                    { t: "    let res = warp::test::request()", d: "add" },
+                    { t: "        .method(\"GET\")", d: "add" },
+                    { t: "        .path(\"/api/users/2\")", d: "add" },
+                    { t: "        .reply(&api)", d: "add" },
+                    { t: "        .await;", d: "add" },
+                    { t: "    assert_eq!(res.status(), 200);", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "warp を使う時の注意",
+              cards: [
+                {
+                  title: "コンパイル",
+                  items: [
+                    "Filter をたくさん <code>or</code> でつなぐと型が深くなり、コンパイルが重くなる",
+                    "<code>.boxed()</code> で型を消すと軽くなる（実行時のコストは少し増える）",
+                    "型エラーのメッセージが長い。小さな Filter に分けると原因を追いやすい"
+                  ]
+                },
+                {
+                  title: "順番",
+                  items: [
+                    "<code>or</code> は前から試す。具体的なパスを先に並べる",
+                    "<code>path!</code> は末尾まで一致を要求する（<code>/api/users</code> の Filter は <code>/api/users/2</code> に当たらない）",
+                    "ログは <code>.with(warp::log(\"name\"))</code>（出力には env_logger などが必要）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; warp チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "warp 理解度クイズ",
+              questions: [
+                { q: "Q1. warp で「a が拒否したら b を試す」組み合わせは？", options: ["a.and(b)", "a.or(b)", "a.map(b)", "a.then(b)"], ans: 1, exp: "<code>or</code> は候補を並べ、<code>and</code> は条件を重ねます。" },
+                { q: "Q2. warp::path!(\"api\" / \"users\" / u32) に /api/users/abc が来ると（実測）？", options: ["400", "本文なしの 404", "500", "id = 0"], ans: 1, exp: "u32 に合わず拒否され、他に当たる候補もないので 404 になりました。" },
+                { q: "Q3. /api/users に GET と POST しか無い時、DELETE を送ると（実測）？", options: ["404", "405", "400", "200"], ans: 1, exp: "パスは合ったがメソッドが違う、という拒否が最も具体的なので 405 が選ばれます。" },
+                { q: "Q4. warp::header::exact のヘッダが無いと（実測）？", options: ["404", "400 Missing request header \"authorization\"", "401", "500"], ans: 1, exp: "ヘッダの Filter の拒否は 400 になりました。401 にしたいなら recover で変えます。" },
+                { q: "Q5. サーバーを立てずに Filter をテストするのは？", options: ["warp::test::request().reply(&filter)", "reqwest", "curl", "httptest"], ans: 0, exp: "<code>warp::test</code> モジュールで Filter に直接リクエストを流せます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "warp チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["依存", "", "cargo add warp --features server"],
+                ["パス", "", "warp::path!(\"api\" / \"users\" / u32)"],
+                ["メソッド", "", ".and(warp::get())"],
+                ["JSON ボディ", "", ".and(warp::body::json())"],
+                ["クエリ", "", ".and(warp::query::<Params>())"],
+                ["ヘッダ", "", ".and(warp::header::<String>(\"user-agent\"))"],
+                ["応答（JSON）", "", "warp::reply::json(&value)"],
+                ["ステータス付き", "", "warp::reply::with_status(reply, StatusCode::CREATED)"],
+                ["候補を並べる", "", "let routes = a.or(b).or(c);"],
+                ["エラー整形", "", "routes.recover(handle_rejection)"],
+                ["起動", "", "warp::serve(routes).run(([127, 0, 0, 1], 3030)).await;"],
+                ["テスト", "", "warp::test::request().path(\"/x\").reply(&filter).await"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
