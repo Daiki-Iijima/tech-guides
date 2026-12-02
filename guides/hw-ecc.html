@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>誤り検出と訂正の仕組み（パリティ・CRC・ハミング符号・RAID）</title>
+  <meta name="description" content="ビット化けと冗長性・パリティとチェックサムの弱点・CRC-32・ハミング符号による訂正・RAID と QR コードを、ブラウザで実際に計算して体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "誤り検出と訂正の仕組み 実践ガイド",
+    badge: "Computer · Error Correction",
+    storageKey: "tg_hw_ecc_v1",
+    defaultTheme: "dark",
+    accent: "#f97316",
+    accentWarm: "#22c55e",
+    sidebarNote: "パリティ・チェックサム・CRC-32・ハミング符号・RAID のパリティは、ページ内で実際に計算します。CRC-32 の値は Python の zlib と一致することを確認済みです。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gec)"/>
+      <path d="M7 11h3v3H7zM12 11h3v3h-3zM17 11h3v3h-3zM22 11h3v3h-3z" fill="#0b0d12"/>
+      <path d="M8 21l3 3 6-7" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <defs><linearGradient id="gec" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f97316"/><stop offset="1" stop-color="#22c55e"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ビットは化ける",
+      titleHtml: "ビットは化ける — だから「おまけのビット」を付ける",
+      leadHtml: "通信路の雑音、無線の電波の弱まり、メモリに当たる宇宙線、すり減った SSD のセル。どれも 0 と 1 を時々入れ替えてしまいます。そこでデータに、計算で求めた <strong>冗長なビット</strong>を付け足して送ります。受け取った側が同じ計算をして合わなければ「壊れている」と分かる（<strong>誤り検出</strong>）、さらに工夫すれば「どこが壊れたか」まで分かって直せる（<strong>誤り訂正</strong>）、というのがこの章の主役です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "雑音のある通信路",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "noisy.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "noise",
+              label: "ビットをランダムに反転させる",
+              code: `// 各ビットが確率 p で反転する通信路（二元対称通信路）
+const message = "HELLO WORLD";
+const p = 0.01;
+const bits = [...new TextEncoder().encode(message)].flatMap((b) => [...b.toString(2).padStart(8, "0")].map(Number));
+const received = bits.map((b) => (Math.random() < p ? 1 - b : b));
+const bytes = [];
+for (let i = 0; i < received.length; i += 8) bytes.push(parseInt(received.slice(i, i + 8).join(""), 2));
+const flipped = bits.filter((b, i) => b !== received[i]).length;
+console.log(\`送った:   \${message}\`);
+console.log(\`届いた:   \${new TextDecoder().decode(new Uint8Array(bytes))}\`);
+console.log(\`反転したビット: \${flipped} / \${bits.length}\`);
+console.log("\\n何度か ▶ を押してみよう。受け取った側は、何もしなければ壊れたことにすら気づけない");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "どこで何が使われているか",
+          tag: { text: "整理", kind: "" },
+          headers: ["方式", "できること", "使われている所"],
+          rows: [
+            ["<strong>パリティ</strong>", "1 ビットの誤りを検出", "古いシリアル通信・RAID 5 の考え方の元"],
+            ["<strong>チェックサム</strong>", "簡単な検出", "IPv4 / TCP / UDP のヘッダ（16 ビットの 1 の補数和）"],
+            ["<strong>CRC</strong>", "連続した誤り（バースト）に強い検出", "Ethernet のフレーム・ZIP・PNG・gzip（CRC-32）"],
+            ["<strong>ハミング符号</strong>", "1 ビットの訂正（＋2 ビットの検出）", "ECC メモリ"],
+            ["<strong>リード・ソロモン符号</strong>", "まとまった誤り・欠損の訂正", "QR コード・CD / DVD / Blu-ray・RAID 6"],
+            ["<strong>LDPC 符号など</strong>", "雑音の多い通信路で強力な訂正", "SSD のコントローラ・Wi-Fi・5G・衛星放送"],
+            ["<strong>暗号学的ハッシュ</strong>", "意図的な改ざんの検出", "ダウンロードの検証（SHA-256）。CRC は改ざん対策にならない"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "パリティとチェックサム",
+      titleHtml: "パリティとチェックサム — 一番簡単な検出",
+      leadHtml: "<strong>パリティビット</strong>は、1 の個数が偶数になるように 1 ビット足すだけの方法です。1 ビット反転すれば奇数になって気づけますが、<strong>2 ビット同時に反転すると見逃します</strong>。バイトを足し合わせる単純な <strong>チェックサム</strong>も手軽ですが、バイトの順番が入れ替わっても和は変わらないので気づけません。弱点を知って使い分けることが大切です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "パリティとチェックサムの弱点",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "parity.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "parity",
+              label: "パリティ",
+              code: `// 偶数パリティ: 1 の個数が偶数になるように 1 ビット付ける
+const parity = (bits) => bits.reduce((a, b) => a ^ b, 0);
+const data = [1, 0, 1, 1, 0, 0, 1];
+const sent = [...data, parity(data)];
+const check = (bits) => (parity(bits) === 0 ? "OK（壊れていないように見える）" : "NG（壊れている）");
+console.log("送信:", sent.join(""), check(sent));
+
+const one = [...sent]; one[2] ^= 1;
+console.log("1 ビット反転:", one.join(""), check(one));
+const two = [...sent]; two[2] ^= 1; two[5] ^= 1;
+console.log("2 ビット反転:", two.join(""), check(two), "← 見逃した");`
+            },
+            {
+              id: "checksum",
+              label: "チェックサム",
+              code: `// 単純なチェックサム: バイトの和の下位 8 ビット
+const sum8 = (s) => [...new TextEncoder().encode(s)].reduce((a, b) => (a + b) & 0xff, 0);
+// インターネットのチェックサム（RFC 1071）: 16 ビットずつの 1 の補数和をとり、ビット反転
+function inetChecksum(bytes) {
+  let sum = 0;
+  for (let i = 0; i < bytes.length; i += 2) sum += (bytes[i] << 8) + (bytes[i + 1] ?? 0);
+  while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+  return (~sum & 0xffff).toString(16).padStart(4, "0");
+}
+const enc = (s) => [...new TextEncoder().encode(s)];
+for (const s of ["PAY 1000", "PAY 0010", "PAY 1001"]) {
+  console.log(\`\${s}: 単純な和 0x\${sum8(s).toString(16)}  インターネットチェックサム 0x\${inetChecksum(enc(s))}\`);
+}
+console.log("\\n「1000」と「0010」は金額が違うのに、どちらの方式でも同じ値 → 2 バイト単位の入れ替わりを見逃す（足し算は順番を気にしない）");
+console.log("TCP/IP のチェックサムは計算が軽い代わりに弱いので、Ethernet の CRC や TLS の改ざん検知と組み合わせて守っている");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CRC",
+      titleHtml: "CRC — 割り算の余りで検出する",
+      leadHtml: "<strong>CRC（巡回冗長検査）</strong>は、データを大きな 2 進数と見て、決められた数（<strong>生成多項式</strong>）で「割った余り」をおまけとして付ける方法です。ただし普通の割り算ではなく、繰り上がりの無い XOR の割り算を使うので、ハードウェアならシフトと XOR だけで高速に計算できます。CRC-32 は、32 ビット以下の連続した誤り（バースト誤り）を必ず検出でき、Ethernet・ZIP・PNG などで使われています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "CRC-32 を計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "crc32.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "crc",
+              label: "CRC-32（ZIP・PNG と同じもの）",
+              code: `// CRC-32（IEEE 802.3）。0xEDB88320 は生成多項式 0x04C11DB7 をビットの順に反転したもの
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const b of bytes) {
+    crc ^= b;
+    for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));   // 1 ビットずつ XOR の割り算
+  }
+  return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, "0");
+}
+const enc = (s) => new TextEncoder().encode(s);
+console.log("123456789 →", crc32(enc("123456789")), "← CRC-32 の検査用の値（cbf43926 になれば正しい実装）");
+console.log("hello     →", crc32(enc("hello")));
+console.log("hellp     →", crc32(enc("hellp")), "← 1 文字違うだけで全く違う値");
+console.log("PAY 1000  →", crc32(enc("PAY 1000")));
+console.log("PAY 0010  →", crc32(enc("PAY 0010")), "← チェックサムが見逃した入れ替わりも検出");
+
+// ランダムな位置の 1〜32 ビットの連続した誤りを 1 万回入れて、見逃しを数える
+const data = enc("The quick brown fox jumps over the lazy dog");
+const good = crc32(data);
+let missed = 0;
+for (let t = 0; t < 10000; t++) {
+  const bad = new Uint8Array(data);
+  const len = 1 + Math.floor(Math.random() * 32), start = Math.floor(Math.random() * (bad.length * 8 - len));
+  for (let i = start; i < start + len; i++) if (i === start || i === start + len - 1 || Math.random() < 0.5) bad[i >> 3] ^= 0x80 >> (i & 7);
+  if (crc32(bad) === good) missed++;
+}
+console.log(\`\\n32 ビット以下のバースト誤り 1 万回: 見逃し \${missed} 回\`);`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "crc-check",
+          runtimeLabel: "Python 3.11（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "python3 -c \"import zlib; print(hex(zlib.crc32(b'hello')), hex(zlib.crc32(b'hellp')), hex(zlib.crc32(b'123456789')))\"",
+          welcomeButtonLabel: "▶ 標準ライブラリで確かめる",
+          initialFiles: { "README.md": "# CRC-32 の答え合わせ\n\nPython の zlib.crc32 は、ZIP や PNG と同じ CRC-32 を計算します。上のシミュレータの値と一致します。" },
+          commands: [
+            {
+              cmd: "python3 -c \"import zlib; print(hex(zlib.crc32(b'hello')), hex(zlib.crc32(b'hellp')), hex(zlib.crc32(b'123456789')))\"",
+              step: "STEP 1", stepLabel: "zlib", desc: "標準ライブラリの CRC-32",
+              output: ["0x3610a686 0xbb18ab73 0xcbf43926"]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ハミング符号",
+      titleHtml: "ハミング符号 — どこが壊れたかまで分かる",
+      leadHtml: "検出だけでなく <strong>訂正</strong>するには、「どのビットが壊れたか」を特定できる冗長性が必要です。<strong>ハミング符号 (7,4)</strong> は、4 ビットのデータに 3 ビットのパリティを足して 7 ビットにします。3 つのパリティはそれぞれ違うビットの組み合わせを見張っていて、受信側で計算し直した結果（<strong>シンドローム</strong>）が、そのまま壊れたビットの位置番号になります。サーバー向けの <strong>ECC メモリ</strong>は、これを拡張した方式（64 ビットのデータに 8 ビットの検査ビット）で 1 ビットの誤りを自動で直し、2 ビットの誤りを検出します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ハミング (7,4) で 1 ビットの誤りを直す",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "hamming.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "hamming",
+              label: "符号化 → 反転 → 訂正",
+              code: `// 位置 1〜7 のうち、2 の累乗の位置（1, 2, 4）がパリティ、残り（3, 5, 6, 7）がデータ
+function encode([d1, d2, d3, d4]) {
+  const p1 = d1 ^ d2 ^ d4;       // 位置 1: 位置番号の 1 の位のビットが立つ所（3, 5, 7）を見張る
+  const p2 = d1 ^ d3 ^ d4;       // 位置 2: 2 の位が立つ所（3, 6, 7）
+  const p4 = d2 ^ d3 ^ d4;       // 位置 4: 4 の位が立つ所（5, 6, 7）
+  return [p1, p2, d1, p4, d2, d3, d4];
+}
+function decode(c) {
+  const bit = (i) => c[i - 1];
+  const s1 = bit(1) ^ bit(3) ^ bit(5) ^ bit(7);
+  const s2 = bit(2) ^ bit(3) ^ bit(6) ^ bit(7);
+  const s4 = bit(4) ^ bit(5) ^ bit(6) ^ bit(7);
+  const syndrome = s1 + 2 * s2 + 4 * s4;               // 0 なら誤りなし、それ以外は壊れた位置
+  const fixed = [...c];
+  if (syndrome) fixed[syndrome - 1] ^= 1;
+  return { syndrome, data: [fixed[2], fixed[4], fixed[5], fixed[6]] };
+}
+const data = [1, 0, 1, 1];
+const code = encode(data);
+console.log("データ:", data.join(""), "→ 符号:", code.join(""));
+for (let pos = 1; pos <= 7; pos++) {
+  const bad = [...code]; bad[pos - 1] ^= 1;
+  const r = decode(bad);
+  console.log(\`位置 \${pos} を反転: \${bad.join("")} → シンドローム \${r.syndrome} → 復元 \${r.data.join("")} \${r.data.join("") === data.join("") ? "✓" : "✗"}\`);
+}
+const two = [...code]; two[0] ^= 1; two[4] ^= 1;
+const r2 = decode(two);
+console.log(\`\\n2 ビット反転: シンドローム \${r2.syndrome} → 復元 \${r2.data.join("")} ← 間違った位置を「直して」しまう（1 ビット訂正の限界）\`);
+console.log("全体のパリティをもう 1 ビット足すと（SECDED）、2 ビットの誤りを「直せないが検出はできる」ようになる");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "身近な誤り訂正",
+      titleHtml: "身近な誤り訂正 — RAID・QR コード・SSD",
+      leadHtml: "「どこが壊れたか分かっている」なら、直すのはもっと簡単です。<strong>RAID 5</strong> は、複数のディスクのデータの XOR（パリティ）を別のディスクに置いておき、1 台が壊れたら残りの XOR で中身を作り直します。<strong>QR コード</strong>はリード・ソロモン符号で、汚れや欠けがあっても読めるようになっていて、誤り訂正レベル L・M・Q・H でそれぞれ約 7%・15%・25%・30% の欠損まで復元できます（レベルを上げるほど同じ情報量でコードが大きくなる）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "RAID 5 のパリティで 1 台分を復元する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "raid-parity.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "raid",
+              label: "ディスク 1 台が故障",
+              code: `// 3 台のデータディスクと 1 台分のパリティ（実際の RAID 5 はパリティを各ディスクに分散して置く）
+const disks = [
+  new TextEncoder().encode("DATA"),
+  new TextEncoder().encode("IS  "),
+  new TextEncoder().encode("SAFE"),
+];
+const xor = (arrs) => arrs.reduce((acc, a) => acc.map((v, i) => v ^ a[i]), new Uint8Array(arrs[0].length));
+const parity = xor(disks);
+console.log("パリティ:", [...parity].map((b) => b.toString(16).padStart(2, "0")).join(" "));
+
+const failed = 1;                                        // 2 台目が壊れた
+const survivors = disks.filter((_, i) => i !== failed);
+const rebuilt = xor([...survivors, parity]);             // A ^ C ^ (A ^ B ^ C) = B
+console.log(\`ディスク \${failed + 1} を復元: "\${new TextDecoder().decode(rebuilt)}"\`);
+console.log("\\nXOR は同じ値を 2 回かけると消えるので、残り全部とパリティの XOR が、壊れたディスクの中身になる");
+console.log("2 台同時に壊れると直せない → RAID 6 はリード・ソロモン符号などでパリティを 2 種類持つ");
+console.log("復元中は残りのディスクを全部読むので負荷が高く、その最中にもう 1 台壊れることもある。RAID はバックアップの代わりにはならない");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "身の回りの例",
+          cards: [
+            { title: "誤り訂正（直す）", items: [
+              "<strong>QR コード</strong>: リード・ソロモン符号。中央にロゴを置いても読めるのはこのおかげ",
+              "<strong>CD・DVD・Blu-ray</strong>: 傷で連続して読めない部分を、インターリーブ（データを散らして記録）と組み合わせて訂正",
+              "<strong>SSD</strong>: NAND のセルは誤りが多いので、コントローラが強力な符号（BCH・LDPC など）で常に訂正している",
+              "<strong>ECC メモリ</strong>: 1 ビットの誤りを自動で訂正し、回数を OS に報告する"
+            ] },
+            { title: "誤り検出（気づいて再送）", items: [
+              "<strong>Ethernet</strong>: CRC-32 が合わないフレームは捨て、TCP が再送する",
+              "<strong>ZIP・gzip・PNG</strong>: 展開後の CRC-32 が合わなければ壊れていると報告",
+              "<strong>ZFS・Btrfs</strong>: ファイルシステムがブロックごとのチェックサムで、静かに壊れたデータ（ビット腐敗）を検出する",
+              "<strong>ダウンロードの検証</strong>: 改ざんまで考えるなら CRC ではなく SHA-256 などで確かめる"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "パリティ・チェックサム・CRC・ハミング符号・RAID の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "誤り検出と訂正 理解度クイズ",
+          questions: [
+            { q: "Q1. 偶数パリティで見逃してしまう誤りは？", options: ["1 ビットの反転", "2 ビットの同時反転", "全部検出できる", "先頭ビットの反転"], ans: 1, exp: "2 ビット反転すると 1 の個数の偶奇が元に戻るので、気づけません。" },
+            { q: "Q2. CRC が改ざん対策にならない理由は？", options: ["遅いから", "計算方法が公開されていて、改ざんした後に CRC を計算し直せば合ってしまうから", "32 ビットしかないから", "暗号化されているから"], ans: 1, exp: "偶然の誤りには強いですが、意図的な改ざんには暗号学的ハッシュや MAC・署名を使います。" },
+            { q: "Q3. ハミング (7,4) のシンドロームが 5 だった。意味は？", options: ["5 ビット壊れた", "位置 5 のビットが壊れているので、反転すれば直る", "データが 5", "誤りなし"], ans: 1, exp: "シンドロームは壊れたビットの位置番号を表します（0 なら誤りなし）。" },
+            { q: "Q4. ECC メモリが一般的にできることは？", options: ["何ビット壊れても直す", "1 ビットの誤りの訂正と 2 ビットの誤りの検出（SECDED）", "メモリを増やす", "ウイルスを防ぐ"], ans: 1, exp: "64 ビットのデータに 8 ビットの検査ビットを付ける方式が一般的です。" },
+            { q: "Q5. RAID 5 で 1 台のディスクが壊れたとき、中身を復元する方法は？", options: ["バックアップから戻すしかない", "残りのディスクとパリティの XOR を取る", "CRC から逆算する", "復元できない"], ans: 1, exp: "A ^ C ^ (A ^ B ^ C) = B。ただし 2 台同時の故障は直せません。" },
+            { q: "Q6. QR コードの誤り訂正レベル H の特徴は？", options: ["欠損に一番強い（約 30%）が、同じ情報量でコードが大きくなる", "一番小さくなる", "色が付く", "暗号化される"], ans: 0, exp: "L・M・Q・H の順に、約 7%・15%・25%・30% の欠損まで復元できます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["1 の個数を偶数に", "1 ビットの誤りを検出", "偶数パリティ"],
+            ["XOR の割り算の余り", "Ethernet・ZIP・PNG", "CRC-32"],
+            ["誤りの位置を示す値", "ハミング符号", "シンドローム"],
+            ["1 ビット訂正・2 ビット検出", "ECC メモリ", "SECDED"],
+            ["CRC-32 を計算", "Python", "python3 -c \"import zlib,sys; print(hex(zlib.crc32(open(sys.argv[1],'rb').read())))\" file"],
+            ["ZIP の CRC を検査", "", "unzip -t archive.zip"],
+            ["gzip の整合性を検査", "", "gzip -t file.gz"],
+            ["改ざんの検証", "macOS / Linux", "shasum -a 256 file"],
+            ["ECC メモリの誤り回数", "Linux（EDAC）", "grep . /sys/devices/system/edac/mc/mc*/ce_count"],
+            ["ZFS の全データ検査", "", "zpool scrub tank"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
