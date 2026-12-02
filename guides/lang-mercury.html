@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mercury 入門 — Prolog の論理型を、型・モード・決定性で静的に検査してコンパイルする</title>
+  <meta name="description" content="論理型と関数型を組み合わせた Mercury を、mmc --make による C 経由のビルド、事実と規則・すべての解の収集、決定性（det / semidet / nondet）の検査、一意性モードによる IO 状態の受け渡しのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Mercury を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Mercury を実行できません。Mercury 22.01.9（macOS arm64・グレード hlc.gc）でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"hello": ":- module hello.\n:- interface.\n:- import_module io.\n:- pred main(io::di, io::uo) is det.\n\n:- implementation.\n\nmain(!IO) :-\n    io.write_string(\"Hello, Mercury!\\n\", !IO).", "family": ":- module family.\n:- interface.\n:- import_module io.\n:- pred main(io::di, io::uo) is det.\n\n:- implementation.\n:- import_module list, solutions, string.\n\n% 事実（Prolog と同じ書き方）\n:- pred parent(string::out, string::out) is multi.\nparent(\"tom\", \"bob\").\nparent(\"bob\", \"ann\").\nparent(\"bob\", \"pat\").\n\n% 規則: X は Z の祖父母\n:- pred grandparent(string::out, string::out) is nondet.\ngrandparent(X, Z) :- parent(X, Y), parent(Y, Z).\n\nmain(!IO) :-\n    % すべての解を集める\n    solutions((pred({X, Z}::out) is nondet :- grandparent(X, Z)), Pairs),\n    io.write_line(Pairs, !IO).", "det": ":- module det.\n:- interface.\n:- import_module io.\n:- pred main(io::di, io::uo) is det.\n\n:- implementation.\n\n:- type color ---> red ; green ; blue.\n\n% det と宣言 = 「どの入力にも、必ずちょうど 1 つの答えを返す」\n:- pred code(color::in, int::out) is det.\ncode(red, 1).\ncode(green, 2).\n% blue の場合を書き忘れた\n\nmain(!IO) :-\n    code(green, N),\n    io.write_int(N, !IO),\n    io.nl(!IO).", "io_twice": ":- module io_twice.\n:- interface.\n:- import_module io.\n:- pred main(io::di, io::uo) is det.\n\n:- implementation.\n\n% IO の状態は一意（di/uo）なので、同じ状態を 2 回使えない\nmain(IO0, IO) :-\n    io.write_string(\"first\\n\", IO0, IO1),\n    io.write_string(\"second\\n\", IO0, IO)."};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Mercury 入門ガイド",
+        badge: "Mercury 22.01",
+        storageKey: "tg_lang_mercury_v1",
+        defaultTheme: "dark",
+        accent: "#cbd5e1",
+        accentWarm: "#f59e0b",
+        sidebarNote: "Mercury の実行結果はすべて Mercury 22.01.9（macOS arm64、グレード hlc.gc）で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gmerc)"/>
+          <circle cx="16" cy="17" r="6" stroke="#0b0d12" stroke-width="2.6" fill="none"/>
+          <path d="M11 6c1 3 3 4 5 4s4-1 5-4M16 23v4M13 25h6" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="gmerc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#cbd5e1"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Mercury とは・位置づけ",
+          titleHtml: "Mercury とは — 静的に検査される論理型言語",
+          leadHtml: "Mercury はメルボルン大学で 1990 年代に開発された、<strong>論理型（Prolog の流れ）と関数型を組み合わせた言語</strong>です。Prolog のように<strong>事実と規則</strong>を書き、複数の答えを探索できますが、Prolog と違って<strong>型・モード（引数が入力か出力か）・決定性（答えがいくつあるか）</strong>を宣言し、コンパイラがすべて検査します。その情報を使って<strong>C のコードを生成</strong>し、Prolog よりずっと速く動きます。副作用は<strong>一意性モード</strong>で表した IO 状態を受け渡すことで、純粋さを保ったまま書きます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Prolog・Haskell との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Mercury", "Prolog", "Haskell"],
+              rows: [
+                ["<strong>型</strong>", "静的（宣言 + 推論）", "動的", "静的"],
+                ["<strong>モード</strong>", "宣言して検査（<code>in</code> / <code>out</code>）", "実行時に決まる", "—"],
+                ["<strong>答えの数</strong>", "決定性を宣言して検査", "実行してみるまで分からない", "関数なので 1 つ"],
+                ["<strong>副作用</strong>", "一意な IO 状態を受け渡す", "どこでも", "IO モナド"],
+                ["<strong>実行</strong>", "C などに変換してネイティブ", "インタプリタ / WAM", "ネイティブ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Mercury の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "logic", title: "事実と規則", sub: "論理型プログラミング", detailTitle: "Prolog と同じ書き方", badge: "第 3 章", descHtml: "<code>parent(\"tom\", \"bob\").</code> のような事実と、<code>:-</code> でつないだ規則から答えを探索します。", lang: "prolog", code: `grandparent(X, Z) :- parent(X, Y), parent(Y, Z).` },
+                { id: "mode", title: "型とモード", sub: ":- pred ...", detailTitle: "引数の向きも宣言", badge: "第 3 章", descHtml: "述語ごとに型と、各引数が入力（<code>in</code>）か出力（<code>out</code>）かを宣言します。", lang: "prolog", code: `:- pred code(color::in, int::out) is det.` },
+                { id: "det", title: "決定性", sub: "det・semidet・multi・nondet", detailTitle: "答えの数を検査", badge: "第 4 章", descHtml: "<code>det</code> は必ず 1 つ、<code>semidet</code> は 0 か 1 つ、<code>nondet</code> は 0 個以上。宣言と食い違うとコンパイルエラーです。", lang: "prolog", code: `Declared \`det', inferred \`semidet'.` },
+                { id: "uniq", title: "一意性モード", sub: "io::di, io::uo", detailTitle: "純粋なまま入出力", badge: "第 5 章", descHtml: "IO の状態は「一度しか使えない値」として受け渡します。<code>!IO</code> はその受け渡しを省略して書く記法です。", lang: "prolog", code: `main(!IO) :- io.write_string("Hi\\n", !IO).` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install mercury" },
+                { id: "deb", label: "Debian / Ubuntu", cmd: "# https://dl.mercurylang.org/deb/ のリポジトリを追加して apt install mercury-recommended" },
+                { id: "ver", label: "確認", cmd: "mmc --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "mmc でビルド",
+          titleHtml: "ビルドの流れ — mmc --make で C を経由してネイティブへ",
+          leadHtml: "<code>mmc --make モジュール名</code> は、インターフェースファイル（<code>.int</code>）を作り、<strong>C のコードを生成してコンパイル・リンク</strong>します。中間ファイルは <code>Mercury/</code> ディレクトリにまとめられます。どの方式でコードを生成するかは<strong>グレード</strong>で決まり、この環境の既定は <code>hlc.gc</code>（高水準の C + Boehm GC）でした（出力は Mercury 22.01.9 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "mercury-demo",
+              runtimeLabel: "Mercury 22.01.9 · hlc.gc · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "mmc --make hello",
+              welcomeButtonLabel: "▶ mmc --make",
+              initialFiles: { "hello.m": SRC.hello, "family.m": SRC.family },
+              commands: [
+                {
+                  cmd: "mmc --make hello", step: "STEP 1", stepLabel: "build", desc: "インターフェース → C → オブジェクト → 実行ファイル",
+                  output: [`Making Mercury/int3s/hello.int3`, `Making Mercury/ints/hello.int`, `Making Mercury/cs/hello.c`, `Making Mercury/os/hello.o`, `Making hello`],
+                  mutate: (f) => { f.set("Mercury/cs/hello.c", "/* Mercury が生成した C のコード */"); f.set("hello", "(バイナリ: 約 70 KB)"); }
+                },
+                { cmd: "./hello", step: "STEP 2", stepLabel: "run", desc: "実行", output: [`<span style="color:#fde047;">Hello, Mercury!</span>`] },
+                { cmd: "mmc --make family && ./family", step: "STEP 3", stepLabel: "logic", desc: "事実と規則から、祖父母の組をすべて求める", openFile: "family.m", output: [`[{"tom", "ann"}, {"tom", "pat"}]`] },
+                { cmd: "mmc --output-grade-string", step: "STEP 4", stepLabel: "grade", desc: "既定のグレード", output: [`hlc.gc`] },
+                { cmd: "mmc --version", desc: "バージョン確認", output: [`Mercury Compiler, version 22.01.9, on aarch64-apple-darwin25.6.0`] },
+                { cmd: "cat hello.m", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ファイルの構成",
+              cards: [
+                { title: "モジュール", items: ["<code>:- module 名前.</code> で始める（ファイル名と同じ）", "<code>:- interface.</code> の下が公開部分", "<code>:- implementation.</code> の下が実装", "<code>:- import_module io.</code> で他のモジュールを使う"] },
+                { title: "グレード", items: ["<code>hlc.gc</code>: 高水準の C + Boehm GC（この環境の既定）", "<code>asm_fast.gc</code>: 低水準の C（GCC の拡張を使う）", "<code>.par</code> 付き: スレッドによる並列実行に対応", "Java・C# へ出力するグレードもある"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "事実・規則・解",
+          titleHtml: "論理型 — 事実と規則から答えを探す",
+          leadHtml: "<code>parent(\"tom\", \"bob\").</code> のような<strong>事実</strong>と、<code>grandparent(X, Z) :- parent(X, Y), parent(Y, Z).</code> のような<strong>規則</strong>を書くと、Mercury は条件を満たす X・Z を探索します。答えが複数ある述語は <code>nondet</code>（0 個以上）や <code>multi</code>（1 個以上）と宣言し、<code>solutions</code> ですべての答えをリストに集められます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "family.m",
+              lang: "prolog",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "family", label: "祖父母を探す", code: SRC.family }
+              ],
+              run: (code) => sampleRun(code, [
+                ["grandparent", "[{\"tom\", \"ann\"}, {\"tom\", \"pat\"}]\n\n※ tom → bob → ann と tom → bob → pat の 2 通りが見つかった"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Prolog と Mercury",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Prolog",
+              rightTitle: "Mercury",
+              lang: "prolog",
+              tabs: [
+                {
+                  id: "decl", label: "宣言", summary: "型・モード・決定性を書く",
+                  left: [
+                    { t: "parent(tom, bob).", d: "" },
+                    { t: "grandparent(X, Z) :- parent(X, Y), parent(Y, Z).", d: "" }
+                  ],
+                  right: [
+                    { t: ":- pred parent(string::out, string::out) is multi.", d: "add" },
+                    { t: "parent(\"tom\", \"bob\").", d: "" },
+                    { t: ":- pred grandparent(string::out, string::out) is nondet.", d: "add" },
+                    { t: "grandparent(X, Z) :- parent(X, Y), parent(Y, Z).", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "決定性の検査",
+          titleHtml: "決定性 — 答えの数をコンパイラが確かめる",
+          leadHtml: "Mercury では各述語が<strong>いくつ答えを返すか</strong>を宣言します。<code>det</code>（必ずちょうど 1 つ）と宣言したのに、ある入力では答えが無いかもしれない場合、コンパイラは<strong>「det と宣言されたが semidet と推論された」とエラー</strong>にし、理由（どのケースが漏れているか）まで示します。Prolog では実行して初めて分かる「失敗」を、コンパイル時に防げます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "det.m",
+              lang: "prolog",
+              runLabel: "▶ mmc --make（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "det", label: "ケースの漏れ", code: SRC.det },
+                { id: "ok", label: "blue を足す", code: SRC.det.replace("% blue の場合を書き忘れた", "code(blue, 3).") }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => !/code\(blue, 3\)\./.test(c), "det.m:011: In `code'(in, out):\ndet.m:011:   error: determinism declaration not satisfied.\ndet.m:011:   Declared `det', inferred `semidet'.\ndet.m:011:   The reason for the difference is the following.\ndet.m:012:   The switch on HeadVar__1 does not cover\ndet.m:012:     `blue'/0.\n** Error making `Mercury/cs/det.c'."],
+                ["code(blue, 3).", "2\n\n※ 3 つの色すべてを扱ったので det が満たされた"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "決定性の種類",
+              tag: { text: "決定性", kind: "" },
+              headers: ["宣言", "答えの数", "例"],
+              rows: [
+                ["<code>det</code>", "必ず 1 つ", "足し算、全ケースを扱う変換"],
+                ["<code>semidet</code>", "0 か 1 つ（失敗しうる）", "検索、条件チェック"],
+                ["<code>multi</code>", "1 つ以上", "事実の列挙（必ず 1 つはある）"],
+                ["<code>nondet</code>", "0 個以上", "規則による探索"],
+                ["<code>erroneous</code> / <code>failure</code>", "必ず例外 / 必ず失敗", "エラー処理"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "IO とメモリ",
+          titleHtml: "IO とメモリ — 一意性モードと GC",
+          leadHtml: "Mercury の述語は純粋なので、入出力は <strong>IO の状態を表す値を受け取り、新しい状態を返す</strong>形で書きます。その値は<strong>一意性モード</strong>（<code>di</code> = destructive input、<code>uo</code> = unique output）で、<strong>一度使った状態を再び使うとコンパイルエラー</strong>になるので、入出力の順序が必ず 1 本の流れになります。<code>!IO</code> はこの受け渡しを省略して書く記法です。メモリはグレードに応じて GC（hlc.gc では Boehm GC）が回収し、並列実行は <code>.par</code> グレードでスレッドを使います。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "io_twice.m",
+              lang: "prolog",
+              runLabel: "▶ mmc --make（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "twice", label: "同じ IO 状態を 2 回使う", code: SRC.io_twice },
+                { id: "hello", label: "!IO で書く", code: SRC.hello }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /IO0, IO\)/.test(c), "io_twice.m:010: In clause for `main(di, uo)':\nio_twice.m:010:   in argument 2 of call to predicate `io.write_string'/3:\nio_twice.m:010:   unique-mode error: the called procedure would clobber its\nio_twice.m:010:   argument, but variable `IO0' is still live.\nio_twice.m:010: In clause for predicate `main'/2:\nio_twice.m:010:   warning: variable `IO1' occurs only once in this scope.\n** Error making `Mercury/cs/io_twice.c'.\n\n※ 2 行目は IO1 を使うべきところで IO0 を使った。同じ「世界の状態」から 2 つの未来は作れない"],
+                ["!IO", "Hello, Mercury!\n\n※ main(!IO) は main(IO0, IO) と書いて、IO0 → IO と状態を受け渡すのと同じ"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "!IO の展開",
+              tag: { text: "記法", kind: "diff" },
+              leftTitle: "!IO で書く",
+              rightTitle: "展開した形",
+              lang: "prolog",
+              tabs: [
+                {
+                  id: "io", label: "状態の受け渡し", summary: "同じ意味",
+                  left: [
+                    { t: "main(!IO) :-", d: "" },
+                    { t: "    io.write_string(\"first\\n\", !IO),", d: "" },
+                    { t: "    io.write_string(\"second\\n\", !IO).", d: "" }
+                  ],
+                  right: [
+                    { t: "main(IO0, IO) :-", d: "" },
+                    { t: "    io.write_string(\"first\\n\", IO0, IO1),", d: "add" },
+                    { t: "    io.write_string(\"second\\n\", IO1, IO).", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Mercury を学ぶ意味",
+          leadHtml: "Mercury の利用者は多くありませんが、<strong>論理型プログラミングに静的な型・モード・決定性を加える</strong>と何が得られるかを示した言語です。商用ではオーストラリアの YesLogic 社の組版ソフト Prince（HTML から PDF を作る）が Mercury で書かれていることで知られます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Mercury の評価"],
+              rows: [
+                ["探索・推論の多いプログラム", "<strong>向く</strong>: 論理型の表現力と速さ"],
+                ["Prolog のコードを堅くしたい", "<strong>向く</strong>: 型・モード・決定性の検査"],
+                ["型システム・言語設計を学ぶ", "<strong>向く</strong>: 一意性モードや決定性の考え方"],
+                ["Web・業務アプリ", "<strong>不向き</strong>: ライブラリと利用者が少ない"],
+                ["他の選択肢", "SWI-Prolog（対話的な論理型）、Haskell / OCaml（関数型）"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Haskell と Mercury の副作用",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Haskell（IO モナド）",
+              rightTitle: "Mercury（一意な状態の受け渡し）",
+              lang: "prolog",
+              tabs: [
+                {
+                  id: "io", label: "2 行出力", summary: "考え方の違い",
+                  left: [
+                    { t: "main :: IO ()", d: "" },
+                    { t: "main = do", d: "" },
+                    { t: "  putStrLn \"first\"", d: "" },
+                    { t: "  putStrLn \"second\"", d: "" }
+                  ],
+                  right: [
+                    { t: ":- pred main(io::di, io::uo) is det.", d: "" },
+                    { t: "main(!IO) :-", d: "" },
+                    { t: "    io.write_string(\"first\\n\", !IO),", d: "" },
+                    { t: "    io.write_string(\"second\\n\", !IO).", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Mercury チートシート",
+          leadHtml: "論理型・モード・決定性・一意性の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Mercury 理解度クイズ",
+              questions: [
+                { q: "Q1. Mercury と Prolog の一番の違いは？", options: ["文法が全く違う", "型・モード・決定性を宣言し、コンパイラが検査する", "Mercury は関数型だけ", "Mercury はインタプリタ"], ans: 1, exp: "それにより C に変換して速く実行できます。" },
+                { q: "Q2. <code>det</code> と宣言した述語で、あるケースを書き忘れると？", options: ["実行時に失敗", "Declared det, inferred semidet のコンパイルエラー", "警告だけ", "0 を返す"], ans: 1, exp: "漏れたケース（blue）まで示されます。" },
+                { q: "Q3. <code>nondet</code> の意味は？", options: ["必ず 1 つ", "0 個以上の答え", "失敗しない", "並列実行"], ans: 1, exp: "solutions で全部集められます。" },
+                { q: "Q4. 同じ IO 状態 IO0 を 2 回使うと？", options: ["2 回出力される", "unique-mode error（コンパイルエラー）", "1 回だけ出力", "実行時エラー"], ans: 1, exp: "di / uo の一意性モードで検査されます。" },
+                { q: "Q5. <code>mmc --make</code> は何を経由してネイティブにする？", options: ["LLVM IR", "C のコード", "JVM", "WebAssembly"], ans: 1, exp: "Mercury/cs/ に C が生成されます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Mercury チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Mercury の書き方（クリックでコピー）",
+              rows: [
+                ["ビルド", "mmc --make", "mmc --make hello"],
+                ["グレードを見る", "grade", "mmc --output-grade-string"],
+                ["モジュール", "module", ":- module hello."],
+                ["インポート", "import_module", ":- import_module io, list, string."],
+                ["述語の宣言", "pred", ":- pred code(color::in, int::out) is det."],
+                ["関数の宣言", "func", ":- func double(int) = int."],
+                ["関数の定義", "=", "double(X) = 2 * X."],
+                ["型", "--->", ":- type color ---> red ; green ; blue."],
+                ["規則", ":-", "grandparent(X, Z) :- parent(X, Y), parent(Y, Z)."],
+                ["main", "IO の受け渡し", ":- pred main(io::di, io::uo) is det."],
+                ["出力", "io.write_string", "io.write_string(\"Hi\\n\", !IO)"],
+                ["すべての解", "solutions", "solutions(Pred, List)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
