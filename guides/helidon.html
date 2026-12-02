@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Helidon 実践ガイド — 仮想スレッドで動く Oracle 製 Java マイクロサービス</title>
+  <meta name="description" content="Oracle が開発する Java のマイクロサービスフレームワーク Helidon を、仮想スレッドの WebServer・SE と MP の違い・HttpService・ヘルスチェックのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Helidon 実践ガイド",
+        badge: "Java · Helidon 27",
+        storageKey: "tg_helidon_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#60a5fa",
+        sidebarNote: "Java のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（Helidon SE 27.0.2 / Java 27 で取得）。4 章の JS デモは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#hdg1)"/>
+          <path d="M16 7l8 4.5v9L16 25l-8-4.5v-9z" stroke="#0b0d12" stroke-width="2.4" stroke-linejoin="round"/>
+          <path d="M13 12v8M19 12v8M13 16h6" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="hdg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Helidon の全体像",
+          titleHtml: "Helidon とは — 仮想スレッドで書く「同期スタイル」のマイクロサービス",
+          leadHtml: "Helidon は Oracle が開発するオープンソースの Java マイクロサービスフレームワーク。中心の <strong>WebServer（コードネーム Níma）</strong>は <strong>Java の仮想スレッド</strong>のために一から作られ、リアクティブなサーバー並みの処理量を<strong>普通の同期コード</strong>で書けます。軽量な <strong>Helidon SE</strong>（コードで組み立てる）と、Jakarta EE 流の <strong>Helidon MP</strong>（MicroProfile・アノテーション）の 2 つの書き方があります。Helidon 27 は Java 27 が必要です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "SE と MP、他フレームワークとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Helidon SE", "Helidon MP", "Spring Boot", "Vert.x"],
+              rows: [
+                ["<strong>書き方</strong>", "コードでルーティング（関数型）", "<code>@Path</code> / <code>@GET</code> + CDI", "<code>@RestController</code>", "コード（Router）"],
+                ["<strong>実行モデル</strong>", "仮想スレッド（1 リクエスト 1 仮想スレッド）", "仮想スレッド", "スレッドプール（仮想スレッドも可）", "イベントループ"],
+                ["<strong>非同期の書き方</strong>", "不要（同期コードのまま）", "不要", "不要 / WebFlux", "<code>Future</code>"],
+                ["<strong>標準</strong>", "Helidon 独自 API", "MicroProfile / Jakarta EE", "Spring", "Vert.x"],
+                ["<strong>魔法の少なさ</strong>", "多い（DI 無しでも動く）", "CDI あり", "自動設定", "多い"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Helidon の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "server", title: "WebServer", sub: "仮想スレッド",
+                  detailTitle: "ブロッキングして良いサーバー", badge: "Níma",
+                  descHtml: "各リクエストは仮想スレッドで処理されます。JDBC や外部 HTTP をそのまま同期的に呼んでも、OS のスレッドを占有しないので大量の同時リクエストをさばけます（4 章で考え方を体験）。",
+                  lang: "java",
+                  code: `WebServer server = WebServer.builder()\n        .port(8080)\n        .routing(Main::routing)\n        .build()\n        .start();`
+                },
+                {
+                  id: "routing", title: "ルーティング（SE）", sub: "HttpRouting / HttpService",
+                  detailTitle: "ラムダとサービスクラス", badge: "register で接頭辞",
+                  descHtml: "<code>routing.get(\"/greet\", (req, res) -&gt; …)</code> で直接書くか、<code>HttpService</code> を実装したクラスを <code>register(\"/api/users\", new UserService())</code> で接頭辞付きで登録します。",
+                  lang: "java",
+                  code: `static void routing(HttpRouting.Builder routing) {\n    routing.get("/greet", (req, res) -> res.send("Hello World!"))\n           .register("/api/users", new UserService());\n}`
+                },
+                {
+                  id: "mp", title: "Helidon MP", sub: "MicroProfile",
+                  detailTitle: "Jakarta EE 経験者向け", badge: "@Path / @Inject",
+                  descHtml: "MP では Jakarta REST のリソースクラスと CDI で書きます。MicroProfile Config / Health / Metrics / OpenAPI などの標準 API が使えます。",
+                  lang: "java",
+                  code: `@Path("/greet")\n@ApplicationScoped\npublic class GreetResource {\n    @GET\n    public String hello() { return "Hello World!"; }\n}`
+                },
+                {
+                  id: "observe", title: "Observe", sub: "/observe/health ほか",
+                  detailTitle: "ヘルスチェック・メトリクス", badge: "依存を足すだけ",
+                  descHtml: "<code>helidon-webserver-observe-health</code> を依存に入れると <code>/observe/health</code> が自動で生えます（2 章で実測: チェック未登録なら 204）。",
+                  lang: "bash",
+                  code: `curl -i localhost:8080/observe/health\n# HTTP/1.1 204 No Content（ヘルスチェック未登録・全て正常）`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "プロジェクトの作り方（Java 27 + Maven）",
+              tabs: [
+                { id: "cli", label: "Helidon CLI", cmd: "helidon init --batch -Dflavor=se -Dapp-type=quickstart" },
+                { id: "build", label: "ビルドと起動", cmd: "cd quickstart-se && mvn clean install && java -jar target/quickstart-se.jar" },
+                { id: "web", label: "ブラウザ", cmd: "https://helidon.io/starter で SE / MP を選んで生成" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "SE で起動",
+          titleHtml: "Helidon SE の最小サーバー",
+          leadHtml: "WebServer を組み立て、ラムダのルートとサービスクラスを登録して起動します。起動ログに <strong>有効な機能（features）</strong>と <strong>使っている Java のバージョン</strong>が出ます。<strong>ログは Helidon SE 27.0.2 / Java 27 で実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-helidon",
+              runtimeLabel: "Helidon SE 27",
+              initialExpanded: ["src", "src/main", "src/main/java", "src/main/java/demo"],
+              welcomeCommand: "code build.gradle.kts",
+              welcomeButtonLabel: "▶ build.gradle.kts を書く",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "code build.gradle.kts",
+                  step: "STEP 1", stepLabel: "Gradle",
+                  desc: "BOM + webserver + JSON-P + health（公式は Maven だが Gradle でも動く）",
+                  openFile: "build.gradle.kts",
+                  output: [`<span class="tok-com">build.gradle.kts を作成しました</span>`],
+                  mutate: (f) => {
+                    f.set("settings.gradle.kts", `rootProject.name = "hello-helidon"\n`);
+                    f.set("build.gradle.kts", `plugins { application }\nrepositories { mavenCentral() }\ndependencies {\n    implementation(platform("io.helidon:helidon-dependencies:27.0.2"))\n    implementation("io.helidon.webserver:helidon-webserver")\n    implementation("io.helidon.http.media:helidon-http-media-jsonp")\n    implementation("io.helidon.webserver.observe:helidon-webserver-observe-health")\n    implementation("io.helidon.logging:helidon-logging-jul")\n}\napplication { mainClass.set("demo.Main") }\njava { toolchain { languageVersion.set(JavaLanguageVersion.of(27)) } }\n`);
+                  }
+                },
+                {
+                  cmd: "code src/main/java/demo/Main.java",
+                  step: "STEP 2", stepLabel: "Main.java",
+                  desc: "WebServer とルーティング",
+                  openFile: "src/main/java/demo/Main.java",
+                  output: [`<span class="tok-com">Main.java を作成しました</span>`],
+                  mutate: (f) => { f.set("src/main/java/demo/Main.java", `package demo;\n\npublic class Main {\n    public static void main(String[] args) {\n        WebServer server = WebServer.builder()\n                .port(8080)\n                .routing(Main::routing)\n                .build()\n                .start();\n        System.out.println("WEB server is up! http://localhost:" + server.port() + "/greet");\n    }\n\n    static void routing(HttpRouting.Builder routing) {\n        routing.get("/greet", (req, res) -> res.send("Hello World!"))\n               .register("/api/users", new UserService());\n    }\n}\n`); }
+                },
+                {
+                  cmd: "gradle run",
+                  step: "STEP 3", stepLabel: "run",
+                  desc: "起動",
+                  output: [
+                    `情報: [0x22b3792b] http://0.0.0.0:8080 bound for socket '@default'`,
+                    `情報: Helidon SE 27.0.2 features: [Config, Encoding, Health, JSON, Media, Observe, Registry, WebServer]`,
+                    `情報: Started all channels in 26 milliseconds. 562 milliseconds since JVM startup. Java 27.0.1.1+4`,
+                    `<span style="color:#34d399;">WEB server is up! http://localhost:8080/greet</span>`
+                  ]
+                },
+                {
+                  cmd: "curl -i localhost:8080/greet",
+                  step: "STEP 4", stepLabel: "curl",
+                  desc: "別ターミナルから叩く",
+                  output: [`HTTP/1.1 200 OK`, `Content-Length: 12`, `Content-Type: text/plain; charset=UTF-8`, ``, `<span style="color:#34d399;">Hello World!</span>`]
+                },
+                {
+                  cmd: "curl -i localhost:8080/observe/health",
+                  desc: "ヘルスチェック（依存を入れただけで有効）",
+                  output: [`HTTP/1.1 204 No Content`, `Cache-Control: no-cache`, `<span class="tok-com">…（本文なし。チェックを登録すると JSON で詳細が返る）</span>`]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "HttpService",
+          titleHtml: "サービスクラスでルートをまとめる",
+          leadHtml: "<code>HttpService</code> の <code>routing(HttpRules)</code> に、登録時の接頭辞（<code>/api/users</code>）からの相対パスでルートを書きます。パスパラメータは <code>req.path().pathParameters().get(\"id\")</code>。<strong>応答は実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "Main.java",
+              lang: "java",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: "greet", code: `routing.get("/greet", (req, res) -> res.send("Hello World!"))\n       .register("/api/users", new UserService());\n` },
+                { id: null, code: `static class UserService implements HttpService {\n    @Override\n    public void routing(HttpRules rules) {\n        rules.get("/", this::list)\n             .get("/{id}", this::get);\n    }` },
+                { id: "list", code: `    private void list(ServerRequest req, ServerResponse res) {\n        res.send(usersAsJsonArray()); // JSON-P の JsonArray\n    }` },
+                { id: "get", code: `    private void get(ServerRequest req, ServerResponse res) {\n        int id;\n        try { id = Integer.parseInt(req.path().pathParameters().get("id")); }\n        catch (NumberFormatException e) { res.status(Status.BAD_REQUEST_400).send("id must be int"); return; }\n        String name = users.get(id);\n        if (name == null) { res.status(Status.NOT_FOUND_404).send("user not found"); return; }\n        res.send(Json.createObjectBuilder().add("id", id).add("name", name).build());\n    }\n}` },
+                { id: "nf", code: `// 該当なし → 404 "Endpoint not found"` }
+              ],
+              presets: [
+                { method: "GET", path: "/greet", label: "GET /greet" },
+                { method: "GET", path: "/api/users", label: "GET users" },
+                { method: "GET", path: "/api/users/2", label: "GET users/2" },
+                { method: "GET", path: "/api/users/abc", label: "GET users/abc" },
+                { method: "GET", path: "/api/users/9", label: "GET users/9" },
+                { method: "POST", path: "/api/users", label: "POST users（未登録）" },
+                { method: "GET", path: "/nope", label: "GET /nope" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ren" }];
+                const t = (routeId, routeLabel, status, body, ct) => ({ routeId, routeLabel, status, contentType: ct || "text/plain; charset=UTF-8", body, isJson: false });
+                const j = (routeId, routeLabel, status, obj) => ({ routeId, routeLabel, status, contentType: "application/json", body: JSON.stringify(obj), isJson: true });
+                if (method === "GET" && path === "/greet") return t("greet", 'get("/greet")', 200, "Hello World!");
+                if (method === "GET" && (path === "/api/users" || path === "/api/users/")) return j("list", "UserService.list", 200, users);
+                const m = path.match(/^\/api\/users\/([^/]+)$/);
+                if (m && method === "GET") {
+                  if (!/^-?\d+$/.test(m[1])) return t("get", "UserService.get（parseInt 失敗）", 400, "id must be int");
+                  const u = users.find(x => x.id === Number(m[1]));
+                  return u ? j("get", "UserService.get", 200, u) : t("get", "UserService.get（見つからない）", 404, "user not found");
+                }
+                return t("nf", "（該当なし）", 404, "Endpoint not found", "text/plain");
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "仮想スレッド（実行可）",
+          titleHtml: "なぜ同期コードのままでよいのか",
+          leadHtml: "従来のサーバーは「1 リクエスト = 1 OS スレッド」で、待ちの間もスレッドを占有するため、スレッド数が上限になりました。仮想スレッドは<strong>待っている間 OS スレッドを手放す</strong>ので、同期コードのままでも大量の待ちを同時にさばけます。違いを JS で模擬して<strong>実際に実行</strong>しましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "virtual-threads-demo.js",
+              lang: "js",
+              runLabel: "▶ 実行（数百 ms）",
+              autoRunInitial: false,
+              presets: [
+                {
+                  id: "pool", label: "スレッド数が上限の場合",
+                  code: `// 100 件のリクエストが、それぞれ 100ms の DB 待ちをする
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const handle = async () => { await delay(100); };
+
+// 従来型: OS スレッドが 10 本しかなく、待っている間も 1 本を占有する
+async function threadPool(n, size) {
+  const t0 = performance.now();
+  let next = 0;
+  const worker = async () => { while (next < n) { next++; await handle(); } };
+  await Promise.all(Array.from({ length: size }, worker));
+  return Math.round(performance.now() - t0);
+}
+// 仮想スレッド: 待ちの間はキャリアスレッドを手放す → 全件が同時に待てる
+async function virtualThreads(n) {
+  const t0 = performance.now();
+  await Promise.all(Array.from({ length: n }, handle));
+  return Math.round(performance.now() - t0);
+}
+
+console.log("スレッドプール 10 本:", await threadPool(100, 10), "ms（100 件 ÷ 10 本 × 100ms ≒ 1000ms）");
+console.log("仮想スレッド:      ", await virtualThreads(100), "ms（ほぼ 1 件分）");`
+                },
+                {
+                  id: "code", label: "書き方の違い",
+                  code: `// 同じ処理を 2 通りで（JS の Promise で表現）
+const delay = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+const db = { find: (id) => delay(50, { id, name: "Aiko" }) };
+const api = { orders: (id) => delay(50, [101, 102]) };
+
+// リアクティブ風: つなぎ方を覚える必要がある（Mono.flatMap / zip …）
+const reactive = () => db.find(1).then((u) => api.orders(u.id).then((o) => ({ ...u, orders: o })));
+
+// 仮想スレッド（Helidon SE）: 上から順に普通に書く。待つ所は単に待つ
+const plain = async () => {
+  const u = await db.find(1);         // Java では user = db.find(1);  （ブロックしてよい）
+  const o = await api.orders(u.id);   // orders = client.get(...);
+  return { ...u, orders: o };
+};
+console.log("reactive:", JSON.stringify(await reactive()));
+console.log("plain   :", JSON.stringify(await plain()));
+console.log("→ 結果は同じ。仮想スレッドなら Java 側は await すら書かずに同期コードになる");`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "SE と MP",
+          titleHtml: "同じ API を SE と MP で書く",
+          leadHtml: "Helidon は 2 つの書き方を選べます。SE はコードで明示的に組み立て、MP は Jakarta EE / MicroProfile のアノテーションで書きます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Helidon SE と Helidon MP",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Helidon SE",
+              rightTitle: "Helidon MP",
+              lang: "java",
+              tabs: [
+                {
+                  id: "route", label: "ルート", summary: "ラムダ → @Path / @GET",
+                  left: [
+                    { t: "routing.register(\"/api/users\", new UserService());", d: "" },
+                    { t: "", d: "" },
+                    { t: "class UserService implements HttpService {", d: "" },
+                    { t: "    public void routing(HttpRules rules) {", d: "" },
+                    { t: "        rules.get(\"/{id}\", this::get);", d: "add" },
+                    { t: "    }", d: "" },
+                    { t: "    void get(ServerRequest req, ServerResponse res) {", d: "" },
+                    { t: "        var id = req.path().pathParameters().get(\"id\");", d: "add" },
+                    { t: "        res.send(find(id));", d: "" },
+                    { t: "    }", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "@Path(\"/api/users\")", d: "add" },
+                    { t: "@ApplicationScoped", d: "add" },
+                    { t: "public class UserResource {", d: "" },
+                    { t: "    @Inject UserRepository repo;", d: "add" },
+                    { t: "", d: "" },
+                    { t: "    @GET @Path(\"/{id}\")", d: "add" },
+                    { t: "    @Produces(MediaType.APPLICATION_JSON)", d: "add" },
+                    { t: "    public User get(@PathParam(\"id\") int id) {", d: "add" },
+                    { t: "        return repo.find(id);", d: "" },
+                    { t: "    }", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "config", label: "設定", summary: "Config API → MicroProfile Config",
+                  left: [
+                    { t: "Config config = Config.create(); // application.yaml など", d: "add" },
+                    { t: "String greeting = config.get(\"app.greeting\").asString().orElse(\"Hello\");", d: "add" }
+                  ],
+                  right: [
+                    { t: "@Inject", d: "add" },
+                    { t: "@ConfigProperty(name = \"app.greeting\", defaultValue = \"Hello\")", d: "add" },
+                    { t: "String greeting;", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "どちらを選ぶか",
+              cards: [
+                {
+                  title: "SE が向く",
+                  items: [
+                    "小さく速いマイクロサービス・サイドカー",
+                    "何が起きているかをコードで全部追いたい",
+                    "GraalVM ネイティブイメージにしやすい構成"
+                  ]
+                },
+                {
+                  title: "MP が向く",
+                  items: [
+                    "Jakarta EE / MicroProfile の経験や資産がある",
+                    "JPA・CDI・MicroProfile の標準 API を使いたい",
+                    "他の MicroProfile 実装（Quarkus・Open Liberty 等）と移植性を保ちたい"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドと設定",
+          titleHtml: "パッケージと設定ファイル",
+          leadHtml: "Helidon のアプリは JAR + <code>libs/</code> フォルダの形で配布し、設定は <code>application.yaml</code> に書きます。組み立ててみましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "ビルド & 設定ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "kind", label: "成果物", options: [{ value: "jar", label: "JAR + libs/" }, { value: "jlink", label: "jlink イメージ（最小 JRE 同梱）" }] },
+                { id: "port", label: "ポート", options: [{ value: "8080", label: "8080" }, { value: "9000", label: "9000" }] }
+              ],
+              flags: [
+                { id: "health", flag: "observe-health", desc: "/observe/health を有効にする依存", checked: true },
+                { id: "metrics", flag: "observe-metrics", desc: "/observe/metrics を有効にする依存", checked: false }
+              ],
+              build: (st) => {
+                const t = st.kind === "jar" ? ["mvn", "package"] : ["mvn", "package", "-Pjlink-image"];
+                const run = { jar: "java -jar target/quickstart-se.jar", jlink: "target/quickstart-se-jri 以下の同梱 JRE で起動（中の bin/ を参照）" }[st.kind];
+                const yaml = `server:\n  port: ${st.port}\n  host: 0.0.0.0\napp:\n  greeting: "Hello"`;
+                const deps = [st.health && "helidon-webserver-observe-health", st.metrics && "helidon-webserver-observe-metrics"].filter(Boolean);
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>起動:</strong> <code>${run}</code><br><strong>application.yaml:</strong><pre style="margin:6px 0 0; font-size:0.75rem;">${yaml}</pre>${deps.length ? "<strong>依存:</strong> " + deps.map(d => "<code>" + d + "</code>").join(", ") : ""}<br><span style="color:var(--text-muted)">jlink-image プロファイルは Helidon のアプリ用親 POM に定義されている。GraalVM ネイティブ化も可能（手順は公式ドキュメント参照）</span>` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Helidon チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Helidon 理解度クイズ",
+              questions: [
+                { q: "Q1. Helidon の WebServer がリクエストを処理するのは？", options: ["イベントループ", "仮想スレッド", "固定サイズのスレッドプールのみ", "別プロセス"], ans: 1, exp: "仮想スレッドのために作られたサーバーで、同期コードのままでも待ちに強いのが特徴です。" },
+                { q: "Q2. アノテーションと CDI で書く方は？", options: ["Helidon SE", "Helidon MP", "Helidon Níma", "Helidon CLI"], ans: 1, exp: "MP は MicroProfile、SE はコードで組み立てる軽量版です。" },
+                { q: "Q3. HttpService のルートで {id} を取り出すのは？", options: ["req.param(\"id\")", "req.path().pathParameters().get(\"id\")", "@PathParam", "ctx.pathParam(\"id\")"], ans: 1, exp: "SE では <code>ServerRequest</code> から取り出します（<code>@PathParam</code> は MP）。" },
+                { q: "Q4. 依存を入れただけの /observe/health の応答は（実測）？", options: ["200 と JSON", "204 No Content", "404", "500"], ans: 1, exp: "チェックが未登録で全て正常なら 204 が返りました。" },
+                { q: "Q5. Helidon 27 を動かすのに必要な Java は？", options: ["17", "21", "25", "27 以上"], ans: 3, exp: "公式に「Java 27 is required to use Helidon 27」とあり、実際 Java 27 で動かしました。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Helidon SE チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード / コマンド（クリックでコピー）",
+              rows: [
+                ["雛形", "CLI", "helidon init --batch -Dflavor=se -Dapp-type=quickstart"],
+                ["BOM", "Gradle", "implementation(platform(\"io.helidon:helidon-dependencies:27.0.2\"))"],
+                ["サーバー", "", "WebServer.builder().port(8080).routing(Main::routing).build().start();"],
+                ["ルート", "", "routing.get(\"/greet\", (req, res) -> res.send(\"Hello World!\"))"],
+                ["サービス登録", "", "routing.register(\"/api/users\", new UserService())"],
+                ["サービス内のルート", "", "rules.get(\"/{id}\", this::get)"],
+                ["パス変数", "", "req.path().pathParameters().get(\"id\")"],
+                ["クエリ", "", "req.query().first(\"q\").orElse(\"\")"],
+                ["ステータス", "", "res.status(Status.NOT_FOUND_404).send(\"user not found\")"],
+                ["JSON（JSON-P）", "", "res.send(Json.createObjectBuilder().add(\"id\", 1).build())"],
+                ["ヘルス", "", "curl localhost:8080/observe/health"],
+                ["起動", "", "java -jar target/quickstart-se.jar"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
