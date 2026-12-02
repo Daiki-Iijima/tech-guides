@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>undici 実践ガイド — Node.js の fetch を支える HTTP クライアント</title>
+  <meta name="description" content="Node.js 標準の fetch の中身でもある undici を、request と fetch の違い・タイムアウトとエラー・MockAgent を使ったテストの実際の結果で学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "undici 実践ガイド",
+        badge: "undici 8",
+        storageKey: "tg_undici_v1",
+        defaultTheme: "dark",
+        accent: "#4ade80",
+        accentWarm: "#22d3ee",
+        sidebarNote: "結果とエラーは undici 8.14.0（Node.js 26.8 / 内蔵 undici 8.10）で実際に取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gun)"/>
+          <path d="M8 16h11M15 11l5 5-5 5" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M23 9v14" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round"/>
+          <defs><linearGradient id="gun" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#4ade80"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "undici とは",
+          titleHtml: "undici とは — Node.js の HTTP クライアント",
+          leadHtml: "バックエンドは外部の API（決済・地図・別のマイクロサービスなど）を呼ぶことがよくあります。undici は Node.js チームが開発する HTTP/1.1 クライアントで、<strong>Node.js に標準で入っている <code>fetch</code> の中身</strong> でもあります。npm から入れると、fetch より速い <code>request()</code>、接続の使い回しを細かく設定できる <code>Agent</code> / <code>Pool</code>、<strong>テスト用に外部 API を偽装する <code>MockAgent</code></strong> が使えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "外部 API の呼び方",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "標準の fetch", "undici の request()", "axios"],
+              rows: [
+                ["<strong>インストール</strong>", "不要", "<code>npm install undici</code>", "<code>npm install axios</code>"],
+                ["<strong>API の形</strong>", "Web 標準（ブラウザと同じ）", "Node 向け（<code>{ statusCode, headers, body }</code>）", "独自（<code>res.data</code>）"],
+                ["<strong>4xx / 5xx</strong>", "例外にならない（<code>res.ok</code> を見る）", "例外にならない（<code>statusCode</code> を見る）", "例外になる"],
+                ["<strong>速さ</strong>", "十分", "fetch より速い", "—"],
+                ["<strong>テスト用の偽装</strong>", "undici の MockAgent が使える", "MockAgent", "別ライブラリ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "undici の 4 つの道具",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "request", title: "request()", sub: "速い基本形",
+                  detailTitle: "ステータス・ヘッダー・本文を受け取る", badge: "body.json()",
+                  descHtml: "本文は必ず読み切る（<code>body.json()</code> / <code>text()</code> / <code>dump()</code>）こと。読まないと接続が解放されません。",
+                  lang: "js",
+                  code: `const { statusCode, headers, body } = await request("http://localhost:3700/json");\nconst data = await body.json();`
+                },
+                {
+                  id: "fetch", title: "fetch()", sub: "Web 標準",
+                  detailTitle: "ブラウザと同じ書き方", badge: "res.ok",
+                  descHtml: "Node.js 標準の <code>fetch</code> と同じものを、npm 版の新しい undici で使えます。",
+                  lang: "js",
+                  code: `const res = await fetch(url, { signal: AbortSignal.timeout(5000) });\nif (!res.ok) throw new Error(\`HTTP \${res.status}\`);`
+                },
+                {
+                  id: "agent", title: "Agent / Pool", sub: "接続の管理",
+                  detailTitle: "keep-alive の接続を使い回す", badge: "dispatcher",
+                  descHtml: "<code>dispatcher</code> オプションで、接続数やタイムアウトを決めた Agent を指定できます。",
+                  lang: "js",
+                  code: `const agent = new Agent({ connections: 10, headersTimeout: 5000 });\nawait request(url, { dispatcher: agent });`
+                },
+                {
+                  id: "mock", title: "MockAgent", sub: "テスト",
+                  detailTitle: "外部 API を偽装する", badge: "disableNetConnect",
+                  descHtml: "決まったパスへのリクエストに決まった応答を返します。本物のネットワークに出ないようにもできます。",
+                  lang: "js",
+                  code: `const mock = new MockAgent();\nmock.disableNetConnect();\nmock.get("https://api.example.com")\n  .intercept({ path: "/users/1" })\n  .reply(200, { id: 1, name: "Aiko" });`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install undici" },
+                { id: "ver", label: "内蔵版の確認", cmd: "node -p process.versions.undici" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "request と fetch",
+          titleHtml: "request と fetch を使ってみる",
+          leadHtml: "手元に小さなサーバーを立て、<code>request()</code> と <code>fetch()</code> で呼びます。<strong>404 でも例外にならず</strong> ステータスとして返ってくること、タイムアウトの書き方の違いに注目してください。出力は実際のものです。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "undici-demo",
+              runtimeLabel: "undici 8",
+              welcomeCommand: "npm install undici",
+              welcomeButtonLabel: "▶ インストール",
+              initialFiles: {
+                "package.json": JSON.stringify({ name: "undici-demo", type: "module" }, null, 2),
+                "server.js": `import http from "node:http";\n\n// 試し用のサーバー: /json は JSON、/slow は 2 秒後に応答、それ以外は 404\nhttp.createServer((req, res) => {\n  if (req.url === "/slow") return void setTimeout(() => res.end("late"), 2000);\n  if (req.url === "/json") {\n    res.setHeader("content-type", "application/json");\n    return res.end(JSON.stringify({ ok: true }));\n  }\n  res.statusCode = 404;\n  res.end("nope");\n}).listen(3700);`
+              },
+              commands: [
+                {
+                  cmd: "npm install undici", step: "STEP 1", stepLabel: "install",
+                  desc: "undici を入れる（依存なし）",
+                  openFile: "server.js",
+                  output: [``, `added 1 package in 210ms`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"undici-demo","type":"module"}');
+                    p.dependencies = { undici: "^8.14.0" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code client.js", step: "STEP 2", stepLabel: "client.js",
+                  desc: "呼び出すコード（自動で書き込まれます）",
+                  openFile: "client.js",
+                  output: [`<span class="tok-com">client.js を作成しました</span>`],
+                  mutate: (files) => files.set("client.js", `import { request, fetch } from "undici";\n\nconst { statusCode, headers, body } = await request("http://localhost:3700/json");\nconsole.log("request", statusCode, headers["content-type"], await body.json());\n\nconst r404 = await request("http://localhost:3700/x");\nconsole.log("request 404", r404.statusCode, await r404.body.text());\n\nconst res = await fetch("http://localhost:3700/json");\nconsole.log("fetch", res.status, res.ok, await res.json());\n\ntry {\n  await request("http://localhost:3700/slow", { headersTimeout: 500 });\n} catch (e) { console.log("timeout", e.name, e.code); }\n\ntry {\n  await fetch("http://localhost:3700/slow", { signal: AbortSignal.timeout(500) });\n} catch (e) { console.log("fetch abort", e.name, e.message); }\n\ntry {\n  await request("http://localhost:3799/");   // 誰も待ち受けていない\n} catch (e) { console.log("refused", e.code); }`)
+                },
+                {
+                  cmd: "node server.js & node client.js", step: "STEP 3", stepLabel: "実行",
+                  desc: "結果",
+                  openFile: "client.js",
+                  output: [
+                    `request 200 application/json { ok: true }`,
+                    `request 404 404 nope   <span class="tok-com">← 例外にならない</span>`,
+                    `fetch 200 true { ok: true }`,
+                    `<span style="color:#f87171;">timeout HeadersTimeoutError UND_ERR_HEADERS_TIMEOUT</span>`,
+                    `<span style="color:#f87171;">fetch abort TimeoutError The operation was aborted due to timeout</span>`,
+                    `<span style="color:#f87171;">refused ECONNREFUSED</span>`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "外部 API を呼ぶ",
+          titleHtml: "外部 API を呼ぶエンドポイント",
+          leadHtml: "自分の API から外部の API を呼ぶときは、<strong>相手の失敗を自分の利用者にどう返すか</strong> を決めておきます。相手が遅い・落ちているなら 504 / 502、相手の 404 は自分の 404、という具合です。右から送ってみましょう（外部 API の状態は URL の <code>#</code> 以降に書いて表しています）。エラー名と code は実際のものです。",
+          blocks: (() => {
+            const J = "application/json; charset=utf-8";
+            const r = (routeId, label, status, body) => ({ routeId, routeLabel: label, status, contentType: J, body: JSON.stringify(body, null, 2), isJson: true });
+            return [
+              {
+                type: "api-tester",
+                filename: "server.js",
+                lang: "js",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "call", code: `const api = new Agent({ headersTimeout: 3000, bodyTimeout: 3000 });\n\napp.get("/profile/:id", async (req, res) => {\n  try {\n    const { statusCode, body } = await request(\`https://api.example.com/users/\${req.params.id}\`, { dispatcher: api });\n    if (statusCode === 404) { await body.dump(); return res.status(404).json({ error: "user not found" }); }\n    if (statusCode >= 500) { await body.dump(); return res.status(502).json({ error: "upstream error" }); }\n    res.json(await body.json());\n` },
+                  { id: "err", code: `  } catch (err) {\n    if (err.code === "UND_ERR_HEADERS_TIMEOUT") return res.status(504).json({ error: "upstream timeout" });\n    if (err.code === "ECONNREFUSED") return res.status(502).json({ error: "upstream unavailable" });\n    throw err;\n  }\n});` }
+                ],
+                presets: [
+                  { method: "GET", path: "/profile/1", label: "正常" },
+                  { method: "GET", path: "/profile/99#外部 API が 404", label: "外部が 404" },
+                  { method: "GET", path: "/profile/1#外部 API が 500", label: "外部が 500" },
+                  { method: "GET", path: "/profile/1#外部 API が遅い（3 秒以上）", label: "外部が遅い" },
+                  { method: "GET", path: "/profile/1#外部 API が停止中", label: "外部が停止" }
+                ],
+                handleRequest: ({ path }) => {
+                  const h = (() => { const x = path.split("#")[1] || ""; try { return decodeURIComponent(x); } catch { return x; } })();
+                  if (/404/.test(h)) return r("call", "statusCode 404 → body.dump() → 404", 404, { error: "user not found" });
+                  if (/500/.test(h)) return r("call", "statusCode 500 → 502", 502, { error: "upstream error" });
+                  if (/遅い/.test(h)) return r("err", "HeadersTimeoutError（UND_ERR_HEADERS_TIMEOUT）→ 504", 504, { error: "upstream timeout" });
+                  if (/停止/.test(h)) return r("err", "ECONNREFUSED → 502", 502, { error: "upstream unavailable" });
+                  return r("call", "statusCode 200 → body.json()", 200, { id: 1, name: "Aiko" });
+                }
+              }
+            ];
+          })()
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "タイムアウトと接続",
+          titleHtml: "タイムアウトと接続の設定",
+          leadHtml: "タイムアウトを決めずに外部 API を呼ぶと、相手が固まったときに自分のサーバーのリクエストもたまり続けます。下で設定を選ぶと、<code>Agent</code> と呼び出しのコードが組み上がります。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "Agent / request 設定ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "style", label: "呼び方", options: [{ value: "request", label: "request()" }, { value: "fetch", label: "fetch()" }] }
+              ],
+              flags: [
+                { id: "headers", flag: "headersTimeout", desc: "ヘッダーが届くまで 3 秒", checked: true },
+                { id: "body", flag: "bodyTimeout", desc: "本文の途切れを 3 秒で諦める", checked: true },
+                { id: "conn", flag: "connections", desc: "相手ごとの同時接続を 10 まで", checked: false },
+                { id: "abort", flag: "AbortSignal.timeout", desc: "全体で 5 秒（fetch 向け）", checked: false }
+              ],
+              build: (st) => {
+                const o = [];
+                if (st.headers) o.push("headersTimeout: 3000");
+                if (st.body) o.push("bodyTimeout: 3000");
+                if (st.conn) o.push("connections: 10");
+                const agent = o.length ? `const agent = new Agent({ ${o.join(", ")} });\n\n` : "";
+                const opts = [];
+                if (o.length) opts.push("dispatcher: agent");
+                if (st.abort) opts.push("signal: AbortSignal.timeout(5000)");
+                const call = st.style === "request"
+                  ? `const { statusCode, body } = await request(url${opts.length ? `, { ${opts.join(", ")} }` : ""});`
+                  : `const res = await fetch(url${opts.length ? `, { ${opts.join(", ")} }` : ""});`;
+                const code = `import { Agent, ${st.style} } from "undici";\n\n${agent}${call}`;
+                const errs = [];
+                if (st.headers) errs.push("HeadersTimeoutError（UND_ERR_HEADERS_TIMEOUT）");
+                if (st.abort) errs.push("TimeoutError: The operation was aborted due to timeout");
+                if (st.style === "fetch" && st.headers) errs.push("fetch では TypeError: fetch failed の cause に入る");
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return { tokens: [...o, ...(st.abort ? ["AbortSignal.timeout(5000)"] : [])], plain: code, previewHtml: `<pre style="margin:0 0 6px; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code)}</pre>${errs.length ? "<strong>時間切れのとき:</strong> " + errs.map(esc).join(" / ") : `<span style="color:var(--accent-warm);">⚠ タイムアウトなし: 相手が応答しないと待ち続ける可能性</span>`}` };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "エラーの見分け方（実際に確認したもの）",
+              tag: { text: "早見表", kind: "" },
+              headers: ["状況", "request() のエラー", "fetch() のエラー"],
+              rows: [
+                ["ヘッダーが来ない", "<code>HeadersTimeoutError</code> / <code>UND_ERR_HEADERS_TIMEOUT</code>", "<code>TypeError: fetch failed</code>（<code>cause</code> に詳細）"],
+                ["AbortSignal.timeout", "—", "<code>TimeoutError</code>: The operation was aborted due to timeout"],
+                ["接続できない", "<code>ECONNREFUSED</code>", "<code>TypeError: fetch failed</code>（<code>cause.code</code> が ECONNREFUSED）"],
+                ["4xx / 5xx", "エラーにならない（<code>statusCode</code>）", "エラーにならない（<code>res.ok === false</code>）"]
+              ]
+            }
+          ]
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "MockAgent でテスト",
+          titleHtml: "MockAgent で外部 API を偽装してテストする",
+          leadHtml: "テストのたびに本物の外部 API を呼ぶと、遅い・不安定・料金がかかる、と良いことがありません。<code>MockAgent</code> は undici の <code>dispatcher</code> を差し替えて、決めた応答を返します。<strong>1 つの intercept は 1 回だけ使われ</strong>、使い切った後や登録していない宛先へのリクエストは、<code>disableNetConnect()</code> していればエラーになります。左右は実際のコードと結果です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "MockAgent の動き",
+              tag: { text: "実測", kind: "diff" },
+              leftTitle: "コード",
+              rightTitle: "結果",
+              lang: "js",
+              tabs: [
+                {
+                  id: "basic",
+                  label: "基本",
+                  summary: "決めた応答を返す",
+                  left: [
+                    { t: "const mock = new MockAgent();", d: "" },
+                    { t: "mock.disableNetConnect();", d: "" },
+                    { t: 'const pool = mock.get("https://api.example.com");', d: "" },
+                    { t: 'pool.intercept({ path: "/users/1", method: "GET" }).reply(200, { id: 1, name: "Aiko" });', d: "" },
+                    { t: 'pool.intercept({ path: "/users/2", method: "GET" }).reply(500, "boom");', d: "" },
+                    { t: 'await fetch("https://api.example.com/users/1", { dispatcher: mock });', d: "" },
+                    { t: 'await fetch("https://api.example.com/users/2", { dispatcher: mock });', d: "" }
+                  ],
+                  right: [
+                    { t: '200 {"id":1,"name":"Aiko"}', d: "add" },
+                    { t: "500 boom", d: "add" }
+                  ]
+                },
+                {
+                  id: "once",
+                  label: "2 回目",
+                  summary: "intercept は 1 回で使い切り",
+                  left: [
+                    { t: "// /users/1 をもう一度呼ぶ", d: "" },
+                    { t: 'await fetch("https://api.example.com/users/1", { dispatcher: mock });', d: "" },
+                    { t: "// 何度でも返したいときは .reply(…).persist() / .times(3)", d: "" }
+                  ],
+                  right: [
+                    { t: "TypeError: fetch failed", d: "del" },
+                    { t: "cause: UND_MOCK_ERR_MOCK_NOT_MATCHED Mock dispatch not matched for path '/users/1':", d: "del" },
+                    { t: "  subsequent request to origin https://api.example.com was not allowed (net.connect disabled),", d: "del" },
+                    { t: "  0 interceptor(s) remaining out of 2 defined", d: "del" }
+                  ]
+                },
+                {
+                  id: "global",
+                  label: "アプリ全体",
+                  summary: "setGlobalDispatcher",
+                  left: [
+                    { t: "// アプリのコードに dispatcher を渡せないときは、テストの最初に", d: "" },
+                    { t: "setGlobalDispatcher(mock);", d: "add" },
+                    { t: "// 以降 undici の fetch / request はすべて mock を通る", d: "" }
+                  ],
+                  right: [
+                    { t: "// テストの最後に、使われなかった intercept が無いか確認", d: "" },
+                    { t: "mock.assertNoPendingInterceptors();", d: "add" },
+                    { t: "// mock.pendingInterceptors().length → 0", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "外部 API を呼ぶときのチェックリスト",
+              cards: [
+                {
+                  title: "呼ぶ側",
+                  items: [
+                    "タイムアウトを必ず決める（headersTimeout / AbortSignal.timeout）",
+                    "request() では本文を必ず読み切る（不要なら <code>body.dump()</code>）",
+                    "相手の 5xx・タイムアウトを、自分の 502 / 504 に変換"
+                  ]
+                },
+                {
+                  title: "テスト",
+                  items: [
+                    "<code>disableNetConnect()</code> で本物に出ないように",
+                    "正常系だけでなく 404 / 500 / タイムアウトも偽装して確かめる",
+                    "最後に <code>assertNoPendingInterceptors()</code>"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "undici の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "undici 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. Node.js 標準の <code>fetch</code> と undici の関係は？",
+                  options: ["無関係", "標準の fetch は undici で作られている", "undici は fetch の古い名前", "ブラウザ専用"],
+                  ans: 1,
+                  exp: "<code>process.versions.undici</code> で内蔵されている版が分かります（Node.js 26.8 では 8.10.0）。"
+                },
+                {
+                  q: "Q2. <code>request()</code> で 404 が返ったときは？",
+                  options: ["例外が投げられる", "statusCode が 404 で返る", "null が返る", "自動で再試行"],
+                  ans: 1,
+                  exp: "fetch と同じく、HTTP のエラーは例外になりません。"
+                },
+                {
+                  q: "Q3. <code>request()</code> の本文を使わないときにすべきことは？",
+                  options: ["何もしない", "body.dump() などで読み捨てる", "接続を閉じる", "process.exit()"],
+                  ans: 1,
+                  exp: "読み切らないと接続が解放されず、接続が足りなくなる原因になります。"
+                },
+                {
+                  q: "Q4. <code>headersTimeout: 500</code> で時間切れになったときの <code>e.code</code> は？",
+                  options: ["ETIMEDOUT", "UND_ERR_HEADERS_TIMEOUT", "ABORT_ERR", "ECONNRESET"],
+                  ans: 1,
+                  exp: "<code>HeadersTimeoutError</code> で、code は <code>UND_ERR_HEADERS_TIMEOUT</code> でした。"
+                },
+                {
+                  q: "Q5. MockAgent で同じ intercept を 2 回呼ぶと（<code>disableNetConnect()</code> 済み）？",
+                  options: ["2 回とも同じ応答", "2 回目は MOCK_NOT_MATCHED のエラー", "本物の API に行く", "空の応答"],
+                  ans: 1,
+                  exp: "intercept は既定で 1 回だけ。何度も使うなら <code>.persist()</code> か <code>.times(n)</code>。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "undici チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["GET", "", "const { statusCode, body } = await request(url); await body.json();"],
+                ["POST", "", "await request(url, { method: \"POST\", headers: { \"content-type\": \"application/json\" }, body: JSON.stringify(data) });"],
+                ["本文を捨てる", "", "await body.dump();"],
+                ["fetch", "", "const res = await fetch(url); if (!res.ok) …"],
+                ["タイムアウト（request）", "", "request(url, { headersTimeout: 3000, bodyTimeout: 3000 })"],
+                ["タイムアウト（fetch）", "", "fetch(url, { signal: AbortSignal.timeout(5000) })"],
+                ["接続の設定", "", "const agent = new Agent({ connections: 10 }); request(url, { dispatcher: agent });"],
+                ["偽装", "", "const mock = new MockAgent(); mock.disableNetConnect();"],
+                ["応答を決める", "", "mock.get(origin).intercept({ path: \"/users/1\" }).reply(200, { id: 1 });"],
+                ["何度でも", "", ".reply(200, data).persist()"],
+                ["全体に適用", "", "setGlobalDispatcher(mock);"],
+                ["内蔵版の確認", "", "node -p process.versions.undici"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
