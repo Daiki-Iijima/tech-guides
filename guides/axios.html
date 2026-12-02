@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Axios 実践ガイド</title>
+  <meta name="description" content="定番の HTTP クライアント axios を、fetch との違い・インスタンス・インターセプターの実行順・401 での再送・エラー処理とキャンセルまで、動く模型で学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- axios の API 名を真似た小さな実装（通信の代わりに模擬サーバーを呼ぶ模型） ----
+    async function runAxios(code) {
+      const logs = [];
+      const fmt = (x) => (typeof x === "object" && x !== null ? JSON.stringify(x) : String(x));
+      const con = { log: (...a) => logs.push(a.map(fmt).join(" ")), error: (...a) => logs.push("✖ " + a.map(fmt).join(" ")) };
+      let tokenValid = false;
+      const db = { 1: { id: 1, name: "Ada" } };
+      function server(cfg) {
+        const url = new URL(cfg.url, "http://x");
+        const auth = cfg.headers.Authorization;
+        logs.push(`    🌐 ${cfg.method.toUpperCase()} ${url.pathname}${url.search}${auth ? `  (Authorization: ${auth})` : ""}${cfg.data ? `  body ${cfg.data}` : ""}`);
+        if (url.pathname === "/api/refresh") { tokenValid = true; return { status: 200, data: { token: "new-token" } }; }
+        if (url.pathname.startsWith("/api/secure")) return auth === "Bearer new-token" || (tokenValid && auth === "Bearer new-token") ? { status: 200, data: { secret: 42 } } : { status: 401, data: { message: "token expired" } };
+        if (url.pathname === "/api/slow") return { status: 200, data: "late", delay: 5000 };
+        let m;
+        if ((m = url.pathname.match(/^\/api\/users\/(\d+)$/))) return db[m[1]] ? { status: 200, data: db[m[1]] } : { status: 404, data: { message: "not found" } };
+        if (url.pathname === "/api/users" && cfg.method === "post") { const u = { id: 2, ...JSON.parse(cfg.data) }; return { status: 201, data: u }; }
+        if (url.pathname === "/api/search") return { status: 200, data: { q: url.searchParams.get("q"), page: Number(url.searchParams.get("page")) } };
+        return { status: 404, data: { message: "not found" } };
+      }
+      class AxiosError extends Error { constructor(msg, code, config, response) { super(msg); this.name = "AxiosError"; this.code = code; this.config = config; this.response = response; } }
+      function create(defaults = {}) {
+        const req = [], res = [];
+        const inst = async (cfg) => {
+          let config = { method: "get", timeout: 0, ...defaults, ...cfg, headers: { ...(defaults.headers || {}), ...(cfg.headers || {}) } };
+          // リクエストのインターセプターは「後に登録したものから」実行される
+          for (const h of [...req].reverse()) config = await h.ok(config);
+          // 送信直前に baseURL と params から完全な URL を作る（config.url 自体は書き換えない）
+          let full = config.baseURL && !/^https?:/.test(config.url) ? config.baseURL.replace(/\/$/, "") + "/" + config.url.replace(/^\//, "") : config.url;
+          if (config.params) full += (full.includes("?") ? "&" : "?") + new URLSearchParams(config.params);
+          if (config.data !== undefined && typeof config.data === "object") { config.data = JSON.stringify(config.data); config.headers["Content-Type"] = "application/json"; }
+          let p;
+          const r = server({ ...config, url: full });
+          if (config.timeout && r.delay && r.delay > config.timeout) p = Promise.reject(new AxiosError(`timeout of ${config.timeout}ms exceeded`, "ECONNABORTED", config));
+          else {
+            const response = { data: r.data, status: r.status, headers: { "content-type": "application/json" }, config };
+            const ok = (config.validateStatus || ((s) => s >= 200 && s < 300))(r.status);
+            p = ok ? Promise.resolve(response) : Promise.reject(new AxiosError(`Request failed with status code ${r.status}`, r.status >= 500 ? "ERR_BAD_RESPONSE" : "ERR_BAD_REQUEST", config, response));
+          }
+          for (const h of res) p = p.then(h.ok, h.err);
+          return p;
+        };
+        inst.defaults = defaults;
+        inst.interceptors = {
+          request: { use: (ok, err) => req.push({ ok: ok || ((c) => c), err }) },
+          response: { use: (ok, err) => res.push({ ok: ok || ((r) => r), err: err || ((e) => Promise.reject(e)) }) }
+        };
+        inst.request = inst;
+        for (const m of ["get", "delete"]) inst[m] = (url, cfg = {}) => inst({ ...cfg, url, method: m });
+        for (const m of ["post", "put", "patch"]) inst[m] = (url, data, cfg = {}) => inst({ ...cfg, url, data, method: m });
+        return inst;
+      }
+      const axios = create();
+      axios.create = create;
+      axios.isAxiosError = (e) => e instanceof AxiosError;
+      try { await new Function("axios", "console", `return (async () => {\n${code}\n})();`)(axios, con); }
+      catch (e) { logs.push(`Uncaught ${e.name}: ${e.message}`); }
+      return logs.join("\n") + "\n\n（axios の API 名を真似たページ内の模型。通信はせず模擬サーバーが応答）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Axios 実践ガイド",
+        badge: "axios 1.x",
+        storageKey: "tg_axios_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#5a29e4",
+        sidebarNote: "定番の HTTP クライアント axios を、fetch との違い・インスタンス・インターセプターの実行順・エラー処理・キャンセルまで、動く模型で学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="#5a29e4"/>
+          <path d="M9 22 15 10h2l6 12M11.5 17h9" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・fetch との違い",
+          titleHtml: "axios とは — 便利機能つきの HTTP クライアント",
+          leadHtml: "axios はブラウザと Node.js の両方で使える Promise ベースの HTTP クライアントです。標準の <code>fetch</code> と比べて、<strong>JSON の自動変換</strong>・<strong>2xx 以外をエラーとして扱う</strong>・<strong>共通設定を持ったインスタンス</strong>・<strong>インターセプター（送受信の前後に処理を挟む）</strong>・<strong>タイムアウト</strong>などが最初から入っています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "fetch と axios",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "fetch（標準）", "axios"],
+              rows: [
+                ["<strong>JSON</strong>", "<code>await res.json()</code> と <code>JSON.stringify</code> を手で", "送信も受信も自動変換"],
+                ["<strong>HTTP エラー</strong>", "404 / 500 でも resolve（<code>res.ok</code> を確認）", "2xx 以外は reject（<code>validateStatus</code> で変更可）"],
+                ["<strong>共通設定</strong>", "ラッパー関数を自作", "<code>axios.create({ baseURL, headers })</code>"],
+                ["<strong>前後の処理</strong>", "自作", "インターセプター"],
+                ["<strong>タイムアウト</strong>", "<code>AbortSignal.timeout()</code>", "<code>timeout</code> オプション"],
+                ["<strong>依存</strong>", "なし", "パッケージが必要（ある程度のサイズ）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "axios の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "methods", title: "メソッド", sub: "get / post など", detailTitle: "応答は response.data に", badge: "型引数で型付け", descHtml: "応答の本文は <code>data</code>、ほかに <code>status</code>・<code>headers</code> などが入ります。", lang: "ts", code: `const { data } = await axios.get<User>('/api/users/1');\nawait axios.post('/api/users', { name: 'Ada' });` },
+                { id: "instance", title: "インスタンス", sub: "axios.create", detailTitle: "API ごとの共通設定", badge: "baseURL・headers", descHtml: "API ごとにインスタンスを作り、ベース URL やヘッダーをまとめて持たせます。", lang: "ts", code: `export const api = axios.create({\n  baseURL: '/api',\n  timeout: 10_000,\n});` },
+                { id: "interceptors", title: "インターセプター", sub: "interceptors", detailTitle: "送信前・受信後に処理", badge: "認証・ログ・リトライ", descHtml: "トークンの付与や、401 の時の再ログインなどを 1 か所にまとめます。", lang: "ts", code: `api.interceptors.request.use((config) => {\n  config.headers.Authorization = \`Bearer \${getToken()}\`;\n  return config;\n});` },
+                { id: "errors", title: "エラー", sub: "AxiosError", detailTitle: "原因ごとに分けて扱う", badge: "isAxiosError", descHtml: "<code>error.response</code> があればサーバーの応答あり、無ければ通信エラーやタイムアウトです。", lang: "ts", code: `if (axios.isAxiosError(e) && e.response?.status === 404) {\n  // 見つからない\n}` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install axios" },
+                { id: "import", label: "import", cmd: "import axios from 'axios';" },
+                { id: "cdn", label: "CDN", cmd: "<script src=\"https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js\"><\/script>" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "基本のリクエスト",
+          titleHtml: "GET・POST・params とエラー",
+          leadHtml: "下の模型は通信の代わりに模擬サーバーが応答します。<strong>404 で例外になる</strong>こと、<code>params</code> がクエリ文字列になること、オブジェクトを渡すと JSON で送られることを確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "basic.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "get",
+                  label: "GET と 404",
+                  code: `const res = await axios.get("/api/users/1");
+    console.log(res.status, res.data);          // 本文は data（JSON は変換済み）
+
+    try {
+      await axios.get("/api/users/999");
+    } catch (e) {
+      if (axios.isAxiosError(e)) {
+        console.error(e.message);
+        console.log("status:", e.response?.status, "data:", e.response?.data);
+      }
+    }`
+                },
+                {
+                  id: "post",
+                  label: "POST と params",
+                  code: `const created = await axios.post("/api/users", { name: "Grace" });   // 自動で JSON
+    console.log(created.status, created.data);
+
+    const r = await axios.get("/api/search", { params: { q: "ねこ", page: 2 } });
+    console.log(r.data);`
+                },
+                {
+                  id: "validate",
+                  label: "validateStatus",
+                  code: `// 404 を例外にせず、自分で status を見る
+    const r = await axios.get("/api/users/999", {
+      validateStatus: (s) => s < 500,
+    });
+    console.log("例外にならない:", r.status, r.data);`
+                }
+              ],
+              run: (code) => runAxios(code)
+            }
+          ]
+        },
+
+        {
+          navTitle: "インスタンスとインターセプター",
+          titleHtml: "インスタンスとインターセプターの実行順",
+          leadHtml: "インターセプターは登録順に並びますが、<strong>リクエスト側は後から登録したものが先に</strong>、<strong>レスポンス側は登録した順に</strong>実行されます。順番が大事な処理（トークン付与とログなど）で混乱しやすい所です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "api.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "order",
+                  label: "実行順",
+                  code: `const api = axios.create({ baseURL: "/api" });
+
+    api.interceptors.request.use((c) => { console.log("request A（1 番目に登録）"); return c; });
+    api.interceptors.request.use((c) => { console.log("request B（2 番目に登録）"); return c; });
+    api.interceptors.response.use((r) => { console.log("response A（1 番目に登録）"); return r; });
+    api.interceptors.response.use((r) => { console.log("response B（2 番目に登録）"); return r; });
+
+    const r = await api.get("/users/1");
+    console.log("結果:", r.data);`
+                },
+                {
+                  id: "refresh",
+                  label: "401 で再取得",
+                  code: `const api = axios.create({ baseURL: "/api" });
+    let token = "old-token";
+
+    api.interceptors.request.use((config) => {
+      config.headers.Authorization = \`Bearer \${token}\`;
+      return config;
+    });
+
+    api.interceptors.response.use(undefined, async (error) => {
+      const original = error.config;
+      if (error.response?.status === 401 && !original._retry) {
+        original._retry = true;                        // 無限ループ防止
+        console.log("401 → トークンを更新して再送");
+        const { data } = await axios.post("/api/refresh");
+        token = data.token;
+        return api(original);                          // 同じリクエストをもう一度
+      }
+      return Promise.reject(error);
+    });
+
+    const r = await api.get("/secure/data");
+    console.log("結果:", r.data);`
+                },
+                {
+                  id: "timeout",
+                  label: "timeout",
+                  code: `const api = axios.create({ baseURL: "/api", timeout: 3000 });
+
+    try {
+      await api.get("/slow");          // 模擬サーバーは 5 秒かかる
+    } catch (e) {
+      console.error(e.code, e.message);   // 応答が無いので e.response は undefined
+      console.log("response:", e.response);
+    }`
+                }
+              ],
+              run: (code) => runAxios(code)
+            }
+          ]
+        },
+
+        {
+          navTitle: "実務のパターン",
+          titleHtml: "API クライアントの作り方・キャンセル・型",
+          leadHtml: "実務では API ごとにインスタンスを 1 つ作り、エラーの形をそろえて返すことが多いです。画面を離れた時や検索語が変わった時は、<code>AbortController</code> で前のリクエストを取り消します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使うパターン",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "client", label: "API クライアント", summary: "型付きの関数に",
+                  left: [
+                    { t: "// lib/api.ts", d: "" },
+                    { t: "export const api = axios.create({", d: "add" },
+                    { t: "  baseURL: import.meta.env.VITE_API_URL,", d: "add" },
+                    { t: "  timeout: 10_000,", d: "add" },
+                    { t: "  withCredentials: true,   // Cookie を送る（別オリジンの時）", d: "add" },
+                    { t: "});", d: "add" },
+                    { t: "", d: "" },
+                    { t: "export const getUser = (id: number) =>", d: "" },
+                    { t: "  api.get<User>(`/users/${id}`).then((r) => r.data);", d: "add" },
+                    { t: "export const createUser = (body: NewUser) =>", d: "" },
+                    { t: "  api.post<User>('/users', body).then((r) => r.data);", d: "add" }
+                  ],
+                  right: [
+                    { t: "画面側は getUser(1) のように呼ぶだけ", d: "" },
+                    { t: "型引数 <User> は「そう信じる」だけで検証はしない", d: "" },
+                    { t: "（実行時に確かめたいなら Zod などで parse）", d: "" },
+                    { t: "TanStack Query の queryFn にそのまま渡せる", d: "" }
+                  ]
+                },
+                {
+                  id: "abort", label: "キャンセル", summary: "AbortController",
+                  left: [
+                    { t: "useEffect(() => {", d: "" },
+                    { t: "  const controller = new AbortController();", d: "add" },
+                    { t: "  api.get('/search', { params: { q }, signal: controller.signal })", d: "add" },
+                    { t: "    .then((r) => setResults(r.data))", d: "" },
+                    { t: "    .catch((e) => { if (!axios.isCancel(e)) setError(e); });", d: "add" },
+                    { t: "  return () => controller.abort();   // q が変わったら前を取り消す", d: "add" },
+                    { t: "}, [q]);", d: "" }
+                  ],
+                  right: [
+                    { t: "signal に AbortSignal を渡す（CancelToken は非推奨）", d: "" },
+                    { t: "取り消しは axios.isCancel(e) で判定して無視", d: "" },
+                    { t: "古い応答で新しい結果を上書きする事故を防ぐ", d: "" }
+                  ]
+                },
+                {
+                  id: "errors", label: "エラーの分類", summary: "response / request",
+                  left: [
+                    { t: "try {", d: "" },
+                    { t: "  await api.post('/orders', order);", d: "" },
+                    { t: "} catch (e) {", d: "" },
+                    { t: "  if (!axios.isAxiosError(e)) throw e;", d: "add" },
+                    { t: "  if (e.response) {", d: "add" },
+                    { t: "    // サーバーが 2xx 以外を返した", d: "" },
+                    { t: "    showError(e.response.data.message ?? `エラー ${e.response.status}`);", d: "" },
+                    { t: "  } else if (e.code === 'ECONNABORTED') {", d: "add" },
+                    { t: "    showError('時間がかかっています。再度お試しください');", d: "" },
+                    { t: "  } else {", d: "add" },
+                    { t: "    showError('通信できませんでした');   // ネットワーク・CORS など", d: "" },
+                    { t: "  }", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "e.response あり → サーバーの応答あり（4xx / 5xx）", d: "" },
+                    { t: "e.response なし → タイムアウト・ネットワーク・CORS", d: "" },
+                    { t: "CORS エラーの詳細はブラウザがスクリプトに渡さない", d: "" }
+                  ]
+                },
+                {
+                  id: "upload", label: "アップロード", summary: "FormData と進捗",
+                  left: [
+                    { t: "const form = new FormData();", d: "" },
+                    { t: "form.append('file', file);", d: "" },
+                    { t: "", d: "" },
+                    { t: "await api.post('/upload', form, {", d: "add" },
+                    { t: "  onUploadProgress: (e) => setProgress(Math.round((e.loaded / (e.total ?? 1)) * 100)),", d: "add" },
+                    { t: "});", d: "add" }
+                  ],
+                  right: [
+                    { t: "FormData を渡すと multipart/form-data で送られる", d: "" },
+                    { t: "進捗イベントが簡単に取れるのは axios の利点（fetch は難しい）", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "注意点",
+              cards: [
+                {
+                  title: "セキュリティ・運用",
+                  items: [
+                    "トークンを付けるインターセプターは、自分の API のインスタンスにだけ（外部 URL に送らない）",
+                    "401 の再送は 1 回だけ（_retry などで無限ループを防ぐ）",
+                    "依存パッケージなので、更新とセキュリティ情報を確認する",
+                    "サーバー側の Node.js でも同じ書き方で使える"
+                  ]
+                },
+                {
+                  title: "fetch で十分な場合",
+                  items: [
+                    "リクエストが少なく、インターセプターが不要",
+                    "バンドルサイズを少しでも減らしたい",
+                    "Next.js の fetch のキャッシュ機能を使いたい（axios では効かない）",
+                    "小さな fetch のラッパー（ky など）という選択肢もある"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "設定の早見",
+          titleHtml: "よく使う設定",
+          leadHtml: "リクエストごとの設定は、インスタンスの既定値とマージされます（リクエスト側が優先）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "主な設定項目",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["設定", "意味", "例"],
+              rows: [
+                ["<code>baseURL</code>", "相対 URL の前に付ける", "<code>'/api'</code>"],
+                ["<code>headers</code>", "送るヘッダー", "<code>{ 'X-Requested-With': 'XMLHttpRequest' }</code>"],
+                ["<code>params</code>", "クエリ文字列", "<code>{ q: 'cat', page: 2 }</code>"],
+                ["<code>timeout</code>", "ミリ秒（0 は無制限・既定）", "<code>10000</code>"],
+                ["<code>withCredentials</code>", "別オリジンにも Cookie を送る", "<code>true</code>"],
+                ["<code>responseType</code>", "応答の形", "<code>'blob'</code>（ファイルのダウンロード）"],
+                ["<code>validateStatus</code>", "どの status を成功とするか", "<code>(s) =&gt; s &lt; 500</code>"],
+                ["<code>signal</code>", "取り消し用", "<code>controller.signal</code>"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "fetch で書くとどうなるか",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "fetch",
+              rightTitle: "axios",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "post", label: "JSON の POST", summary: "エラー処理込み",
+                  left: [
+                    { t: "const res = await fetch('/api/users', {", d: "del" },
+                    { t: "  method: 'POST',", d: "del" },
+                    { t: "  headers: { 'Content-Type': 'application/json' },", d: "del" },
+                    { t: "  body: JSON.stringify({ name: 'Ada' }),", d: "del" },
+                    { t: "  signal: AbortSignal.timeout(10_000),", d: "del" },
+                    { t: "});", d: "del" },
+                    { t: "if (!res.ok) throw new Error(`HTTP ${res.status}`);", d: "del" },
+                    { t: "const user = await res.json();", d: "del" }
+                  ],
+                  right: [
+                    { t: "const { data: user } = await axios.post('/api/users', { name: 'Ada' }, {", d: "add" },
+                    { t: "  timeout: 10_000,", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; axios 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "axios 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. axios.get が 404 を受け取ると（既定）？",
+                  options: ["resolve して status が 404", "reject される（AxiosError）", "null が返る", "自動で再試行"],
+                  ans: 1,
+                  exp: "既定の validateStatus は 2xx だけを成功とします。fetch とは逆なので注意。"
+                },
+                {
+                  q: "Q2. 応答の本文はどこに入る？",
+                  options: ["response.body", "response.data", "response.json()", "response.text"],
+                  ans: 1,
+                  exp: "JSON は変換済みで <code>response.data</code> に入ります。"
+                },
+                {
+                  q: "Q3. リクエストのインターセプターを A → B の順に登録した。実行順は？",
+                  options: ["A → B", "B → A", "同時", "ランダム"],
+                  ans: 1,
+                  exp: "リクエスト側は後に登録したものから実行されます（レスポンス側は登録順）。"
+                },
+                {
+                  q: "Q4. タイムアウトで失敗した時の error.response は？",
+                  options: ["status 408 の応答", "undefined", "空のオブジェクト", "null"],
+                  ans: 1,
+                  exp: "サーバーの応答が無いので response はありません。code が ECONNABORTED などになります。"
+                },
+                {
+                  q: "Q5. 進行中のリクエストを取り消す推奨の方法は？",
+                  options: ["CancelToken", "AbortController の signal", "timeout: 0", "interceptors.eject"],
+                  ans: 1,
+                  exp: "signal オプションに AbortSignal を渡します（CancelToken は非推奨）。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "axios 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install axios"],
+                ["GET", "-", "const { data } = await axios.get<User>('/api/users/1')"],
+                ["POST（JSON）", "-", "await axios.post('/api/users', { name: 'Ada' })"],
+                ["クエリ", "-", "axios.get('/api/search', { params: { q, page } })"],
+                ["インスタンス", "-", "const api = axios.create({ baseURL: '/api', timeout: 10000 })"],
+                ["送信前に処理", "-", "api.interceptors.request.use((c) => { c.headers.Authorization = `Bearer ${t}`; return c; })"],
+                ["エラー時に処理", "-", "api.interceptors.response.use(undefined, (e) => Promise.reject(e))"],
+                ["エラー判定", "-", "axios.isAxiosError(e) && e.response?.status"],
+                ["404 を例外にしない", "-", "{ validateStatus: (s) => s < 500 }"],
+                ["取り消し", "-", "axios.get(url, { signal: controller.signal })"],
+                ["取り消しの判定", "-", "axios.isCancel(e)"],
+                ["Cookie を送る", "-", "{ withCredentials: true }"],
+                ["ファイル取得", "-", "axios.get(url, { responseType: 'blob' })"],
+                ["アップロード進捗", "-", "{ onUploadProgress: (e) => e.loaded / e.total }"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
