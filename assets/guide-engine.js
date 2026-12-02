@@ -299,11 +299,38 @@
   const mainRoot = document.getElementById("mainRoot");
   const resetHooks = [];
 
+  // Chapter <-> URL hash (#ch-1 …): back/forward and shared links land on the same chapter.
+  const chapterHash = (i) => `#ch-${i + 1}`;
+  const chapterFromHash = () => {
+    const m = /^#ch-(\d+)$/.exec(location.hash);
+    const i = m ? Number(m[1]) - 1 : -1;
+    return i >= 0 && i < totalChapters ? i : -1;
+  };
+  if (chapterFromHash() >= 0) state.chapter = chapterFromHash();
+  else if (!(state.chapter >= 0 && state.chapter < totalChapters)) state.chapter = 0;
+
+  function renderToc(btn, i) {
+    const toc = document.createElement("div");
+    toc.className = "nav-toc";
+    mainRoot.querySelectorAll(".chapter")[i]?.querySelectorAll(":scope > h2").forEach(h2 => {
+      const a = document.createElement("button");
+      a.className = "nav-toc-item";
+      const clone = h2.cloneNode(true);
+      clone.querySelector(".section-tag")?.remove();
+      a.textContent = clone.textContent.trim();
+      a.addEventListener("click", () => h2.scrollIntoView({ behavior: "smooth", block: "start" }));
+      toc.appendChild(a);
+    });
+    if (toc.childElementCount) btn.after(toc);
+  }
+
   function renderNav() {
+    sidebarNav.querySelectorAll(".nav-toc").forEach(el => el.remove());
     sidebarNav.querySelectorAll(".nav-item").forEach((btn, i) => {
       btn.classList.toggle("active", i === state.chapter);
       btn.classList.toggle("done", !!state.done[i]);
       btn.querySelector(".nav-num").textContent = state.done[i] ? "✓" : String(i + 1);
+      if (i === state.chapter) renderToc(btn, i);
       if (i === state.chapter && window.innerWidth <= 1024) {
         btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
       }
@@ -312,8 +339,17 @@
     const doneCount = state.done.filter(Boolean).length;
     document.getElementById("progressText").textContent = `${doneCount} / ${totalChapters} 完了`;
     document.getElementById("progressBar").style.width = `${(doneCount / Math.max(totalChapters, 1)) * 100}%`;
+    if (location.hash !== chapterHash(state.chapter)) history.replaceState(history.state, "", chapterHash(state.chapter));
   }
-  function goToChapter(i) { state.chapter = i; saveState(); renderNav(); window.scrollTo({ top: 0, behavior: "smooth" }); }
+  function goToChapter(i) {
+    if (location.hash !== chapterHash(i)) history.pushState(null, "", chapterHash(i));
+    state.chapter = i; saveState(); renderNav(); window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  window.addEventListener("popstate", () => {
+    const i = chapterFromHash();
+    if (i < 0 || i === state.chapter) return;
+    state.chapter = i; saveState(); renderNav(); window.scrollTo({ top: 0 });
+  });
   function markDone(i) { if (!state.done[i]) { state.done[i] = true; saveState(); renderNav(); } }
 
   function makeHeading(block) {
@@ -336,8 +372,35 @@
     const frag = document.createDocumentFragment();
     const h2 = makeHeading(block);
     if (h2) frag.appendChild(h2);
+    if (block.guideSteps?.length) {
+      const gs = document.createElement("div");
+      gs.className = "guide-steps";
+      gs.innerHTML = `<div class="guide-steps-title">触ってみよう</div><ol>${block.guideSteps.map(s => `<li>${s}</li>`).join("")}</ol>`;
+      frag.appendChild(gs);
+    }
 
-    if (block.type === "comparison-table") {
+    if (block.type === "callout") {
+      const variant = ["tldr", "tip", "warn"].includes(block.variant) ? block.variant : "tip";
+      const el = document.createElement("aside");
+      el.className = `callout callout-${variant}`;
+      el.innerHTML = `<div class="callout-title">${block.title ?? { tldr: "要点", tip: "ヒント", warn: "注意" }[variant]}</div><div class="callout-body">${block.html || ""}</div>`;
+      frag.appendChild(el);
+    }
+
+    else if (block.type === "diagram") {
+      const fig = document.createElement("figure");
+      fig.className = "diagram";
+      const node = (n) => `<div class="diagram-label">${n.label}</div>${n.sub ? `<div class="diagram-sub">${n.sub}</div>` : ""}`;
+      const box = (n) => `<div class="diagram-box">${node(n)}${n.children?.length ? `<div class="diagram-children">${n.children.map(box).join("")}</div>` : ""}</div>`;
+      const flow = (block.steps || []).map((s, i) =>
+        (i ? `<div class="diagram-arrow"><span>${block.arrows?.[i - 1] ?? ""}</span></div>` : "") + `<div class="diagram-node">${node(s)}</div>`
+      ).join("");
+      fig.innerHTML = (block.nested ? `<div class="diagram-nested">${box(block.nested)}</div>` : `<div class="diagram-flow">${flow}</div>`)
+        + (block.caption ? `<figcaption>${block.caption}</figcaption>` : "");
+      frag.appendChild(fig);
+    }
+
+    else if (block.type === "comparison-table") {
       const wrap = document.createElement("div");
       wrap.className = "table-wrap";
       const hi = block.highlightCol ?? -1;
@@ -803,6 +866,7 @@
         <div class="vsc-frame">
           <div class="vsc-frame-bar">
             <div class="vsc-frame-tab">${nfIcon(m.iconKey)} ${esc(block.filename || "index.ts")}</div>
+            ${block.readOnly ? `<span class="readonly-badge" title="ブラウザでは動かない言語のため、プリセットを切り替えて結果を見比べます">プリセット比較モード（編集不可）</span>` : ""}
             <span style="font-family:var(--mono); font-size:0.7rem; color:#64748b;">${esc(m.langLabel)} · UTF-8</span>
           </div>
           <div class="code-editor-wrap">
@@ -817,7 +881,7 @@
           <span style="font-size:0.78rem; font-weight:700; color:var(--text-muted);">出力コンソール (Cmd/Ctrl + Enter)</span>
           <span data-timing style="font-family:var(--mono); font-size:0.76rem; color:var(--accent-green);"></span>
         </div>
-        <div class="console-out" data-out></div>
+        <div class="console-out${block.outputMode === "html" ? " console-html" : ""}" data-out></div>
       `;
       const ta = card.querySelector("[data-ta]");
       const hl = card.querySelector("[data-hl]");
@@ -825,6 +889,18 @@
       const pre = hl.parentElement;
       const outEl = card.querySelector("[data-out]");
       const timeEl = card.querySelector("[data-timing]");
+      if (block.readOnly) ta.readOnly = true;
+      // Code the reader sees plus the hidden parts (simulator body etc.) the guide keeps out of the editor.
+      const fullCode = () => (block.hiddenPrefix || "") + ta.value + (block.hiddenSuffix || "");
+      const showOutput = (output) => {
+        if (block.outputMode !== "html") { outEl.textContent = output; return; }
+        // Guides are our own static files: dropping <script> and on* handlers is enough here.
+        const tpl = document.createElement("template");
+        tpl.innerHTML = String(output);
+        tpl.content.querySelectorAll("script").forEach(s => s.remove());
+        tpl.content.querySelectorAll("*").forEach(el => [...el.attributes].forEach(a => { if (/^on/i.test(a.name)) el.removeAttribute(a.name); }));
+        outEl.replaceChildren(tpl.content);
+      };
 
       const sync = () => {
         hl.innerHTML = highlightCode(ta.value, lang) + "\n";
@@ -842,7 +918,7 @@
         try {
           let output = "";
           if (typeof block.run === "function") {
-            output = await block.run(ta.value);
+            output = await block.run(fullCode());
           } else {
             const logs = [];
             const mockConsole = {
@@ -850,11 +926,11 @@
               error: (...a) => logs.push("[ERROR] " + a.map(String).join(" "))
             };
             const AsyncFn = Object.getPrototypeOf(async function(){}).constructor;
-            await new AsyncFn("console", stripSimpleTS(ta.value))(mockConsole);
+            await new AsyncFn("console", stripSimpleTS(fullCode()))(mockConsole);
             output = logs.join("\n") || "(出力なし)";
           }
           outEl.style.color = "#cbd5e1";
-          outEl.textContent = output;
+          showOutput(output);
           timeEl.textContent = `完了 (${(performance.now() - t0).toFixed(2)} ms)`;
           if (!silent) markDone(chIdx);
         } catch (err) {
