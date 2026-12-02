@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web キャッシュの仕組み（Cache-Control・ETag・CDN・Redis）</title>
+  <meta name="description" content="Cache-Control と再検証・304・CDN のヒット率・LRU とキャッシュの殺到・無効化の戦略を、動くシミュレータと実際のサイトのヘッダで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const HWCACHE_DIRECTIVES = {
+  public: "共有キャッシュ（CDN・プロキシ）にも保存してよい",
+  private: "ブラウザだけが保存してよい（CDN は保存しない）。ログイン後のページ向け",
+  "no-cache": "保存はしてよいが、使う前に毎回サーバーに確認（再検証）する",
+  "no-store": "どこにも保存しない（個人情報・決済画面など）",
+  immutable: "期限内は中身が絶対に変わらない → リロードでも再検証しない",
+  "must-revalidate": "期限切れの後は、必ず再検証できるまで古い版を使わない"
+};
+
+const GUIDE_CONFIG = {
+  meta: {
+    title: "Web キャッシュの仕組み 実践ガイド",
+    badge: "Computer · Caching",
+    storageKey: "tg_hw_web_cache_v1",
+    defaultTheme: "dark",
+    accent: "#22d3ee",
+    accentWarm: "#a78bfa",
+    sidebarNote: "ブラウザキャッシュ・CDN・LRU・キャッシュの殺到はページ内のシミュレータで動きます。ヘッダの例は実際のサイトから取った値です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gwc)"/>
+      <path d="M17 6l-7 11h6l-1 9 7-11h-6l1-9z" fill="#0b0d12"/>
+      <defs><linearGradient id="gwc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "キャッシュの層",
+      titleHtml: "Web のキャッシュ — 遠くまで取りに行かないための層",
+      leadHtml: "一度取ってきた結果を近くに置いておき、次は取りに行かずに使うのがキャッシュです。Web では <strong>ブラウザ → CDN → リバースプロキシ → アプリ（Redis など）→ データベース</strong>のように何段もキャッシュがあり、手前で当たるほど速く、裏側の負荷も減ります。難しいのは「いつまで使ってよいか」「変わったらどう捨てるか」です。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "キャッシュの層",
+          tag: { text: "整理", kind: "" },
+          headers: ["層", "どこにある", "何を置く", "制御の仕方"],
+          rows: [
+            ["<strong>ブラウザキャッシュ</strong>", "利用者の端末", "HTML・CSS・JS・画像・API の応答", "HTTP ヘッダ（Cache-Control・ETag）"],
+            ["<strong>CDN</strong>", "利用者の近くのエッジサーバー（世界中）", "静的ファイル・公開ページ", "HTTP ヘッダ＋CDN の設定・パージ"],
+            ["<strong>リバースプロキシ</strong>", "自社サーバーの手前（nginx・Varnish）", "生成済みのページ", "HTTP ヘッダ＋設定"],
+            ["<strong>アプリのキャッシュ</strong>", "Redis・Memcached・プロセス内メモリ", "DB の検索結果・計算結果・セッション", "コードで明示（TTL・削除）"],
+            ["<strong>DB のバッファ</strong>", "DB サーバーのメモリ", "よく読むページ", "DB が自動で管理"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Cache-Control",
+      titleHtml: "Cache-Control — 「何秒使ってよいか」をサーバーが指示する",
+      leadHtml: "HTTP のキャッシュは、レスポンスの <code>Cache-Control</code> ヘッダで制御します。<code>max-age=秒</code> の間は <strong>新鮮（fresh）</strong>としてサーバーに聞かずに使い、過ぎたら <strong>古い（stale）</strong>扱いになって再検証します。CDN など共有キャッシュ向けの期限は <code>s-maxage</code>、期限切れでも裏で更新しながら古い版を返してよい時間は <code>stale-while-revalidate</code> で指定します。",
+      blocks: [
+        {
+          type: "flag-builder",
+          heading: "Cache-Control ヘッダを組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "kind", label: "対象", options: [
+              { value: "asset", label: "ハッシュ付きの JS / CSS（app.3f9a1c.js）" },
+              { value: "html", label: "HTML ページ" },
+              { value: "api", label: "ログイン後の API 応答" },
+              { value: "secret", label: "決済・個人情報の画面" }
+            ] },
+            { id: "maxage", label: "max-age", options: [
+              { value: "31536000", label: "1 年" }, { value: "0", label: "0" }, { value: "60", label: "60 秒" }, { value: "3600", label: "1 時間" }
+            ] }
+          ],
+          flags: [
+            { id: "public", flag: "public", desc: HWCACHE_DIRECTIVES.public, checked: true },
+            { id: "private", flag: "private", desc: HWCACHE_DIRECTIVES.private, checked: false },
+            { id: "nocache", flag: "no-cache", desc: HWCACHE_DIRECTIVES["no-cache"], checked: false },
+            { id: "nostore", flag: "no-store", desc: HWCACHE_DIRECTIVES["no-store"], checked: false },
+            { id: "immutable", flag: "immutable", desc: HWCACHE_DIRECTIVES.immutable, checked: true },
+            { id: "swr", flag: "stale-while-revalidate=60", desc: "期限切れ後 60 秒は古い版を返しつつ裏で更新する", checked: false }
+          ],
+          build: (st) => {
+            const parts = [];
+            if (st.nostore) parts.push("no-store");
+            else {
+              if (st.public) parts.push("public");
+              if (st.private) parts.push("private");
+              if (st.nocache) parts.push("no-cache");
+              parts.push(`max-age=${st.maxage}`);
+              if (st.immutable) parts.push("immutable");
+              if (st.swr) parts.push("stale-while-revalidate=60");
+            }
+            const header = "Cache-Control: " + parts.join(", ");
+            const warn = [];
+            const recommend = { asset: "public, max-age=31536000, immutable", html: "no-cache（または短い max-age）", api: "private, no-cache（または no-store）", secret: "no-store" }[st.kind];
+            if (st.public && st.private) warn.push("public と private は矛盾する");
+            if (st.nostore) warn.push("no-store があると他の指定は意味を持たない");
+            if (st.kind !== "asset" && st.immutable && !st.nostore) warn.push("<span style=\"color:#f87171;\">ファイル名が変わらない物に immutable + 長い max-age を付けると、更新しても利用者に届かない</span>");
+            if ((st.kind === "api" || st.kind === "secret") && st.public && !st.nostore) warn.push("<span style=\"color:#f87171;\">ログイン後の応答を public にすると、CDN が他人に同じ応答を返す事故になりうる</span>");
+            if (st.kind === "secret" && !st.nostore) warn.push("個人情報の画面は no-store にする（戻るボタンや共有 PC で見られないように）");
+            if (st.kind === "asset" && Number(st.maxage) < 3600 && !st.nostore) warn.push("ハッシュ付きのファイルは中身が変わればファイル名も変わるので、長くキャッシュしてよい");
+            return {
+              tokens: [header],
+              plain: header,
+              previewHtml: `<strong>この対象のおすすめ:</strong> <code>${recommend}</code><br>${warn.map((w) => "・" + w).join("<br>") || "・問題なし"}`
+            };
+          }
+        },
+        {
+          type: "comparison-table",
+          heading: "実際のサイトのヘッダ（curl -sI で取得した値・抜粋）",
+          tag: { text: "実例", kind: "" },
+          headers: ["URL", "ヘッダ", "読み方"],
+          rows: [
+            ["<code>https://www.google.com/favicon.ico</code>", "<code>cache-control: public, max-age=691200</code><br><code>age: 445106</code>", "8 日間キャッシュしてよい。age は共有キャッシュに入ってからの秒数（約 5.2 日）"],
+            ["<code>https://developer.mozilla.org/</code>", "<code>cache-control: max-age=3600,public</code><br><code>x-cache: MISS, HIT, HIT</code>", "1 時間。x-cache は CDN の各段で当たったかを示す独自ヘッダ"],
+            ["<code>https://example.com/</code>", "<code>age: 7</code><br><code>cf-cache-status: HIT</code>", "Cloudflare の CDN のキャッシュから返った"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "再検証と 304",
+      titleHtml: "再検証 — 「変わっていなければ 304」で本文を省く",
+      leadHtml: "期限が切れたキャッシュも、中身が変わっていなければまだ使えます。そこでブラウザは前回のレスポンスに付いていた <code>ETag</code>（中身の識別子）を <code>If-None-Match</code> に入れて「これから変わった？」と聞きます。変わっていなければサーバーは本文なしの <strong>304 Not Modified</strong> を返し、ブラウザは手元の版を使い続けます。往復は 1 回必要ですが、転送量はほぼゼロです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ブラウザキャッシュのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "browser-cache.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "revalidate",
+              label: "fresh → stale → 304 → 200",
+              code: `// サーバー側のファイル
+let file = { body: "v1 の内容…（100 KB）", etag: '"v1"' };
+const MAX_AGE = 60;
+
+// ブラウザ側のキャッシュ
+let cache = null;            // { body, etag, storedAt }
+function request(now) {
+  if (cache && now - cache.storedAt < MAX_AGE) {
+    return \`t=\${now}s 新鮮なキャッシュを使う（通信なし）\`;
+  }
+  if (cache) {                                    // 期限切れ → 条件付きリクエスト
+    if (cache.etag === file.etag) { cache.storedAt = now; return \`t=\${now}s If-None-Match: \${cache.etag} → 304 Not Modified（本文なし、手元の版を使う）\`; }
+    cache = { ...file, storedAt: now };
+    return \`t=\${now}s If-None-Match: 古い ETag → 200 OK（新しい本文 \${file.etag} を受信）\`;
+  }
+  cache = { ...file, storedAt: now };
+  return \`t=\${now}s 初回 → 200 OK（本文 100 KB と ETag: \${file.etag}）\`;
+}
+console.log(request(0));
+console.log(request(30));
+console.log(request(90));
+console.log(request(100));
+file = { body: "v2 の内容…", etag: '"v2"' }; console.log("        （サーバーでファイルが更新された）");
+console.log(request(120));
+console.log(request(200));
+console.log("\\nt=120 は max-age 内なので、更新に気づかず古い v1 を使っている → だから静的ファイルはファイル名にハッシュを入れる");`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "cache-lab",
+          runtimeLabel: "curl（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "curl -sI https://developer.mozilla.org/en-US/ | grep -i etag",
+          welcomeButtonLabel: "▶ ETag を取得",
+          initialFiles: { "README.md": "# cache-lab\n\nmacOS の curl 8.7.1 で実際に取得した出力です。ETag の値は時期によって変わります。" },
+          commands: [
+            { cmd: "curl -sI https://developer.mozilla.org/en-US/ | grep -i etag", step: "STEP 1", stepLabel: "ETag", desc: "レスポンスの ETag を見る", output: ["etag: \"ae484dbe9e815d17ae6bd169acdc2989\""] },
+            { cmd: "curl -sI -H 'If-None-Match: \"ae484dbe9e815d17ae6bd169acdc2989\"' https://developer.mozilla.org/en-US/ | head -1", step: "STEP 2", stepLabel: "304", desc: "同じ ETag で条件付きリクエスト → 304", output: ["HTTP/2 304 ", `<span class="tok-com"># 本文は送られてこない。ブラウザは手元のキャッシュを使い続ける</span>`] },
+            { cmd: "curl -sI https://www.google.com/favicon.ico | grep -iE '^(cache-control|age|expires)'", step: "STEP 3", stepLabel: "max-age", desc: "長期キャッシュされる静的ファイル", output: ["expires: Fri, 04 Dec 2026 23:12:47 GMT", "cache-control: public, max-age=691200", "age: 445106"] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CDN",
+      titleHtml: "CDN — 世界中のエッジにコピーを置く",
+      leadHtml: "<strong>CDN（Content Delivery Network）</strong>は、利用者の近くにある <strong>エッジサーバー</strong>でレスポンスをキャッシュします。東京の利用者は東京のエッジから受け取れるので、遠くの <strong>オリジン</strong>（自社サーバー）まで往復せずに済み、オリジンへのアクセスも激減します。どのリクエストを「同じ物」とみなすかの <strong>キャッシュキー</strong>（通常は URL、加えて Vary で指定したヘッダ）が重要です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "CDN のヒット率とオリジンの負荷",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "cdn-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cdn",
+              label: "エッジ 3 か所・TTL を変える",
+              code: `// 3 つのエッジに、人気の偏ったページへのリクエストが 1 秒に 100 件ずつ 10 分間来る
+const TTL = 60;                 // エッジのキャッシュ期限（秒）。0 にすると毎回オリジンへ
+const edges = ["Tokyo", "Frankfurt", "Virginia"];
+const PAGES = 50;
+let seed = 1;
+const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+const pickPage = () => Math.floor(PAGES * Math.pow(rand(), 3));   // 少数のページに人気が集中
+
+const caches = Object.fromEntries(edges.map((e) => [e, new Map()]));   // URL → 保存時刻
+let hits = 0, misses = 0;
+for (let t = 0; t < 600; t++) {
+  for (let i = 0; i < 100; i++) {
+    const edge = edges[Math.floor(rand() * edges.length)];
+    const url = \`/page/\${pickPage()}\`;
+    const stored = caches[edge].get(url);
+    if (stored !== undefined && t - stored < TTL) hits++;
+    else { misses++; caches[edge].set(url, t); }   // オリジンから取ってきて保存
+  }
+}
+const total = hits + misses;
+console.log(\`TTL \${TTL} 秒: ヒット率 \${(hits / total * 100).toFixed(1)}%\`);
+console.log(\`オリジンへのリクエスト: \${misses.toLocaleString()} 件 / 全体 \${total.toLocaleString()} 件（1 秒あたり \${(misses / 600).toFixed(1)} 件）\`);
+console.log("\\nTTL を 0・10・600 に変えて比べよう。エッジが増えるほど、各エッジで最初の 1 回はミスする");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "CDN で気をつけること",
+          cards: [
+            { title: "キャッシュキー", items: [
+              "クエリ文字列（<code>?utm_source=…</code>）が違うだけで別物扱いになり、ヒット率が下がる → CDN の設定で無視する",
+              "<code>Vary: Accept-Encoding</code> は圧縮形式ごとに別の版を持つ（普通に必要）",
+              "<code>Vary: Cookie</code> や <code>Vary: User-Agent</code> は版が爆発的に増え、ほぼ当たらなくなる"
+            ] },
+            { title: "更新の反映", items: [
+              "<strong>ファイル名にハッシュ</strong>（app.3f9a1c.js）: 中身が変われば URL が変わるので、パージ不要で長期キャッシュできる",
+              "<strong>パージ</strong>: CDN の API で特定の URL やタグのキャッシュを消す",
+              "HTML は短い期限か no-cache にして、新しいハッシュ付きファイルへの参照がすぐ届くようにする"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "アプリのキャッシュ",
+      titleHtml: "アプリのキャッシュ — Redis と LRU と殺到",
+      leadHtml: "DB の重い検索結果などは、アプリ側で Redis やメモリにキャッシュします。よく使われるのは <strong>キャッシュアサイド</strong>: まずキャッシュを見て、無ければ DB から取り、キャッシュに入れてから返す方式です。容量が限られるので、一杯になったら <strong>LRU</strong>（一番長く使われていないもの）から追い出します。人気のキーの期限が切れた瞬間に大量のリクエストが一斉に DB へ向かう <strong>キャッシュの殺到（スタンピード）</strong>にも注意が必要です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "LRU キャッシュとスタンピード",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "app-cache.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "lru",
+              label: "LRU（Map で実装）",
+              code: `// JavaScript の Map は挿入順を覚えているので、LRU が数行で書ける
+class LRU {
+  constructor(capacity) { this.capacity = capacity; this.map = new Map(); }
+  get(key) {
+    if (!this.map.has(key)) return undefined;
+    const v = this.map.get(key);
+    this.map.delete(key); this.map.set(key, v);        // 使ったので一番新しい位置へ
+    return v;
+  }
+  set(key, value) {
+    this.map.delete(key);
+    this.map.set(key, value);
+    if (this.map.size > this.capacity) {
+      const oldest = this.map.keys().next().value;     // 先頭 = 一番長く使われていない
+      this.map.delete(oldest);
+      console.log(\`  容量超過 → \${oldest} を追い出す\`);
+    }
+  }
+}
+const cache = new LRU(3);
+let dbCalls = 0;
+const getUser = (id) => {
+  const hit = cache.get(id);
+  if (hit) return \`\${id}: キャッシュ\`;
+  dbCalls++; cache.set(id, { id });                    // キャッシュアサイド: 無ければ DB から取って入れる
+  return \`\${id}: DB から取得\`;
+};
+for (const id of ["u1", "u2", "u3", "u1", "u4", "u2", "u1"]) console.log(getUser(id));
+console.log(\`DB 呼び出し \${dbCalls} 回 / 7 リクエスト。残っているキー: \${[...cache.map.keys()].join(", ")}\`);`
+            },
+            {
+              id: "stampede",
+              label: "キャッシュの殺到",
+              code: `// 人気のキーの期限が切れた瞬間に、1000 件のリクエストが同時に来る
+async function simulate(coalesce) {
+  let dbCalls = 0;
+  let inflight = null;                                 // 取得中の Promise（single-flight）
+  const cache = new Map();
+  const slowDbQuery = () => new Promise((r) => { dbCalls++; setTimeout(() => r("ランキング"), 20); });
+
+  async function get(key) {
+    if (cache.has(key)) return cache.get(key);
+    if (coalesce) {
+      inflight ??= slowDbQuery().then((v) => { cache.set(key, v); inflight = null; return v; });
+      return inflight;                                  // 取得中なら同じ結果を待つだけ
+    }
+    const v = await slowDbQuery();
+    cache.set(key, v);
+    return v;
+  }
+  await Promise.all(Array.from({ length: 1000 }, () => get("ranking")));
+  return dbCalls;
+}
+console.log("何もしない        : DB へのクエリ", await simulate(false), "回");
+console.log("取得を 1 本にまとめる: DB へのクエリ", await simulate(true), "回");
+console.log("\\n他の対策: 期限に揺らぎを持たせる・期限前に裏で更新する（stale-while-revalidate の考え方）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "無効化の戦略",
+      titleHtml: "キャッシュの無効化 — いつ、どう捨てるか",
+      leadHtml: "「コンピュータサイエンスで難しいのは、キャッシュの無効化と名前付けの 2 つだけ」（Phil Karlton の言葉として知られる）と言われるほど、キャッシュを正しく捨てるのは難しい問題です。古いデータを見せてよい時間を決め、それに合った戦略を選びます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "無効化・更新の戦略",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["戦略", "やり方", "長所", "短所"],
+          rows: [
+            ["<strong>TTL（期限）</strong>", "一定時間で自動的に捨てる", "単純・必ずいつかは新しくなる", "期限までは古いデータが見える"],
+            ["<strong>明示的な削除</strong>", "DB を更新したらキャッシュのキーを消す", "すぐ反映される", "消し忘れ・更新と削除の順番の競合"],
+            ["<strong>バージョン付きのキー</strong>", "<code>user:42:v7</code> や ファイル名にハッシュ", "古い版を消さなくてよい", "参照側が新しいキーを知る必要がある"],
+            ["<strong>ライトスルー</strong>", "書き込み時にキャッシュと DB を両方更新", "読み取りは常に当たる", "書き込みが遅くなる・使われないデータも載る"],
+            ["<strong>ライトビハインド</strong>", "キャッシュに書いて、DB へは後でまとめて", "書き込みが速い", "キャッシュが落ちると書き込みを失う"]
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "更新と削除の順番",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "古い値が残ることがある",
+          rightTitle: "より安全な順番",
+          lang: "js",
+          tabs: [
+            {
+              id: "order", label: "キャッシュアサイドの更新", summary: "先に DB、その後でキャッシュを消す",
+              left: [
+                { t: "await cache.del(`user:${id}`);       // 先に消す", d: "del" },
+                { t: "// ← この隙間に別のリクエストが古い DB の値を読み、キャッシュに入れ直す", d: "" },
+                { t: "await db.update(id, data);", d: "" }
+              ],
+              right: [
+                { t: "await db.update(id, data);           // 先に DB を更新", d: "" },
+                { t: "await cache.del(`user:${id}`);       // その後で消す（上書きではなく削除）", d: "add" },
+                { t: "// それでも競合はゼロにならないので、TTL も必ず付けておく", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "HTTP キャッシュ・CDN・アプリのキャッシュの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "Web キャッシュ 理解度クイズ",
+          questions: [
+            { q: "Q1. Cache-Control: no-cache の意味は？", options: ["一切保存しない", "保存してよいが、使う前に毎回サーバーに再検証する", "1 時間キャッシュする", "CDN だけ保存する"], ans: 1, exp: "保存しないのは no-store です。no-cache は「確認してから使え」です。" },
+            { q: "Q2. 304 Not Modified が返るのはどんなとき？", options: ["ページが移動した", "条件付きリクエストで、中身が変わっていなかった", "サーバーエラー", "認証が必要"], ans: 1, exp: "If-None-Match の ETag が一致したなどの場合、本文なしで 304 を返し、ブラウザは手元の版を使います。" },
+            { q: "Q3. app.3f9a1c.js のようにファイル名にハッシュを入れる理由は？", options: ["圧縮のため", "中身が変わると URL も変わるので、長期キャッシュしても更新がすぐ届く", "セキュリティのため", "SEO のため"], ans: 1, exp: "古い URL のキャッシュは放っておけばよく、新しい HTML が新しい URL を参照します。" },
+            { q: "Q4. ログイン後のユーザー固有の API 応答に public を付けると？", options: ["速くなるだけ", "CDN が他の利用者にも同じ応答を返す事故が起こりうる", "ブラウザが保存しない", "エラーになる"], ans: 1, exp: "共有キャッシュに個人の情報が載ってしまいます。private か no-store にします。" },
+            { q: "Q5. 人気キーの期限切れの瞬間に DB へ大量のクエリが殺到する現象への対策は？", options: ["キャッシュをやめる", "取得を 1 本にまとめる（single-flight）・期限に揺らぎ・期限前の裏更新", "TTL を 0 にする", "DB を再起動する"], ans: 1, exp: "同時に来た要求は 1 回の取得結果を共有させ、期限が一斉に切れないようにします。" },
+            { q: "Q6. LRU が追い出すのは？", options: ["一番古く作られたもの", "一番長く使われていないもの", "一番大きいもの", "ランダム"], ans: 1, exp: "Least Recently Used。最近使われたものは今後も使われやすい（時間的局所性）という考え方です。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "ヘッダ & 用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "ヘッダ / 用語（クリックでコピー）",
+          rows: [
+            ["ハッシュ付き静的ファイル", "1 年・再検証なし", "Cache-Control: public, max-age=31536000, immutable"],
+            ["HTML", "毎回確認", "Cache-Control: no-cache"],
+            ["個人情報", "保存しない", "Cache-Control: no-store"],
+            ["CDN だけ長く", "共有キャッシュ用の期限", "Cache-Control: max-age=60, s-maxage=3600"],
+            ["裏で更新しつつ古い版を返す", "", "Cache-Control: max-age=60, stale-while-revalidate=300"],
+            ["中身の識別子", "再検証用", "ETag: \"v1\""],
+            ["変わった？と聞く", "リクエスト", "If-None-Match: \"v1\""],
+            ["キャッシュの版を分ける条件", "", "Vary: Accept-Encoding"],
+            ["共有キャッシュでの経過秒数", "レスポンス", "Age"],
+            ["ヘッダを確認", "curl", "curl -sI https://example.com/"],
+            ["Redis に期限付きで保存", "Redis", "SET key value EX 60"],
+            ["残り期限", "Redis", "TTL key"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
