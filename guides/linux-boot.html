@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Linux の起動の流れ — GRUB・カーネル・systemd</title>
+  <meta name="description" content="UEFI → GRUB → カーネル → initramfs → systemd の流れ、GRUB の設定、起動パラメータ（ビルダー付き）、systemd のターゲット、起動しない時の対処" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const GRUB_DEFAULT = `# /etc/default/grub（抜粋）
+GRUB_DEFAULT=0
+GRUB_TIMEOUT_STYLE=hidden
+GRUB_TIMEOUT=0
+GRUB_DISTRIBUTOR=\`( . /etc/os-release; echo \${NAME:-Ubuntu} ) 2>/dev/null || echo Ubuntu\`
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
+GRUB_CMDLINE_LINUX=""`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Linux の起動の流れ — GRUB・カーネル・systemd",
+        badge: "Linux · Boot",
+        storageKey: "tg_linux_boot_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "ターミナルの出力は Ubuntu 24.04 での実行例（サンプル出力）です。時間などの数値は機械によって変わります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgb)"/>
+          <path d="M16 7v8" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+          <path d="M10.5 10.5a8 8 0 1 0 11 0" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgb" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "起動の 5 段階",
+          titleHtml: "電源 ON からログイン画面まで",
+          leadHtml: "Linux の起動は、<strong>ファームウェア → ブートローダ → カーネル → initramfs → systemd</strong> の順に、前の段階が次の段階を読み込んでバトンを渡していきます。「起動しない」時は、どの段階で止まっているかを見分けるのが第一歩です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "起動の流れ（Ubuntu の場合）",
+              tag: { text: "流れ", kind: "" },
+              highlightCol: 1,
+              headers: ["段階", "何が動く", "置き場所・設定", "ここで止まると"],
+              rows: [
+                ["<strong>1. ファームウェア</strong>", "UEFI（古い機械は BIOS）がハードウェアを確認し、EFI システムパーティションのブートローダを起動", "<code>/boot/efi/EFI/ubuntu/shimx64.efi</code>", "メーカーのロゴのまま / 「No bootable device」"],
+                ["<strong>2. ブートローダ</strong>", "GRUB がメニューを出し、カーネルと initramfs をメモリに読み込む", "<code>/boot/grub/grub.cfg</code>（<code>/etc/default/grub</code> から生成）", "<code>grub&gt;</code> や <code>grub rescue&gt;</code> のプロンプト"],
+                ["<strong>3. カーネル</strong>", "<code>vmlinuz</code> が CPU・メモリ・デバイスを初期化", "<code>/boot/vmlinuz-6.8.0-…</code> と起動パラメータ", "画面が真っ黒・kernel panic"],
+                ["<strong>4. initramfs</strong>", "一時的なルートで、本物のルート（LVM・暗号化・RAID）を見つけてマウント", "<code>/boot/initrd.img-6.8.0-…</code>", "<code>(initramfs)</code> プロンプト・「ALERT! UUID=… does not exist」"],
+                ["<strong>5. systemd</strong>", "PID 1 として fstab のマウント、サービスの起動、ログイン画面まで", "<code>/etc/systemd/</code>・<code>/etc/fstab</code>", "emergency mode・「A start job is running for…」で止まる"]
+              ]
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "boot",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: {},
+              welcomeCommand: "ls -l /boot",
+              welcomeButtonLabel: "▶ ls -l /boot",
+              commands: [
+                { cmd: "ls -l /boot", step: "STEP 1", stepLabel: "/boot", desc: "カーネルと initramfs（vmlinuz と initrd.img は最新版へのリンク。.old は 1 つ前）", output: lines("total 145072\n-rw-r--r-- 1 root root   287562 Nov  4 02:06 config-6.8.0-49-generic\ndrwx------ 3 root root     4096 Jan  1  1970 efi\ndrwxr-xr-x 5 root root     4096 Nov 20 09:12 grub\nlrwxrwxrwx 1 root root       28 Nov 20 09:10 initrd.img -> initrd.img-6.8.0-49-generic\n-rw-r--r-- 1 root root 72145431 Nov 20 09:11 initrd.img-6.8.0-49-generic\nlrwxrwxrwx 1 root root       28 Nov 20 09:10 initrd.img.old -> initrd.img-6.8.0-45-generic\n-rw------- 1 root root  9064112 Nov  4 02:06 System.map-6.8.0-49-generic\nlrwxrwxrwx 1 root root       25 Nov 20 09:10 vmlinuz -> vmlinuz-6.8.0-49-generic\n-rw------- 1 root root 14989704 Nov  4 02:06 vmlinuz-6.8.0-49-generic\nlrwxrwxrwx 1 root root       25 Nov 20 09:10 vmlinuz.old -> vmlinuz-6.8.0-45-generic") },
+                { cmd: "cat /proc/cmdline", step: "STEP 2", stepLabel: "cmdline", desc: "今回の起動で GRUB がカーネルに渡したパラメータ", output: lines("BOOT_IMAGE=/vmlinuz-6.8.0-49-generic root=/dev/mapper/ubuntu--vg-ubuntu--lv ro quiet splash") },
+                { cmd: "systemd-analyze", step: "STEP 3", stepLabel: "analyze", desc: "各段階にかかった時間", output: lines("Startup finished in 4.153s (firmware) + 2.311s (loader) + 1.845s (kernel) + 3.902s (initrd) + 6.204s (userspace) = 18.416s\ngraphical.target reached after 6.180s in userspace.") },
+                { cmd: "systemd-analyze critical-chain", step: "STEP 4", stepLabel: "critical-chain", desc: "起動を遅らせている「待ちの連鎖」", output: lines("The time when unit became active or started is printed after the \"@\" character.\nThe time the unit took to start is printed after the \"+\" character.\n\ngraphical.target @6.180s\n└─multi-user.target @6.179s\n  └─snapd.seeded.service @3.101s +3.077s\n    └─basic.target @1.302s\n      └─sockets.target @1.301s") },
+                { cmd: "systemd-analyze blame | head -n 3", desc: "時間のかかったユニット順", output: lines("3.077s snapd.seeded.service\n1.880s systemd-networkd-wait-online.service\n 912ms cloud-init.service") },
+                { cmd: "journalctl -b -1 -p err --no-pager | tail -n 2", desc: "前回の起動でのエラー（起動に失敗した後の調査に）", output: lines("Dec 01 23:58:40 devbox systemd[1]: Failed to mount data.mount - /data.\nDec 01 23:58:40 devbox systemd[1]: Dependency failed for local-fs.target - Local File Systems.") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "GRUB の設定",
+          titleHtml: "GRUB — メニューとカーネルへの引数",
+          leadHtml: "GRUB の設定は <code>/etc/default/grub</code> に書き、<code>sudo update-grub</code> で <code>/boot/grub/grub.cfg</code> を作り直します（grub.cfg を直接編集しても次の更新で消えます）。Ubuntu は既定でメニューを隠しているので、起動時に <strong>Esc（UEFI）か Shift（BIOS）</strong> を押すと出ます。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "etc",
+              runtimeLabel: "サンプル出力 · GRUB 2.12",
+              initialFiles: { "default/grub": GRUB_DEFAULT },
+              initialExpanded: ["default"],
+              commands: [
+                {
+                  cmd: "sudo sed -i 's/^GRUB_TIMEOUT_STYLE=hidden/GRUB_TIMEOUT_STYLE=menu/; s/^GRUB_TIMEOUT=0/GRUB_TIMEOUT=5/' /etc/default/grub", step: "STEP 1", stepLabel: "メニュー表示",
+                  desc: "毎回 5 秒メニューを出す（古いカーネルや recovery mode を選べるように）", openFile: "default/grub", output: [],
+                  mutate: (files) => files.set("default/grub", files.get("default/grub").replace("GRUB_TIMEOUT_STYLE=hidden", "GRUB_TIMEOUT_STYLE=menu").replace("GRUB_TIMEOUT=0", "GRUB_TIMEOUT=5"))
+                },
+                {
+                  cmd: "sudo sed -i 's/quiet splash//' /etc/default/grub", step: "STEP 2", stepLabel: "ログを表示",
+                  desc: "quiet splash を外すと、起動中のメッセージが流れて止まった場所が分かる", openFile: "default/grub", output: [],
+                  mutate: (files) => files.set("default/grub", files.get("default/grub").replace('GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"', 'GRUB_CMDLINE_LINUX_DEFAULT=""'))
+                },
+                {
+                  cmd: "sudo update-grub", step: "STEP 3", stepLabel: "update-grub", desc: "grub.cfg を作り直す（忘れると反映されない）",
+                  output: lines("Sourcing file `/etc/default/grub'\nGenerating grub configuration file ...\nFound linux image: /boot/vmlinuz-6.8.0-49-generic\nFound initrd image: /boot/initrd.img-6.8.0-49-generic\nFound linux image: /boot/vmlinuz-6.8.0-45-generic\nFound initrd image: /boot/initrd.img-6.8.0-45-generic\nWarning: os-prober will not be executed to detect other bootable partitions.\nSystems on them will not be added to the GRUB boot configuration.\nCheck GRUB_DISABLE_OS_PROBER documentation entry.\nAdding boot menu entry for UEFI Firmware Settings ...\ndone")
+                },
+                { cmd: "grep -c menuentry /boot/grub/grub.cfg", desc: "メニューの項目数（Advanced options の中も含む）", output: lines("7") },
+                { cmd: "sudo grub-reboot 'Advanced options for Ubuntu>Ubuntu, with Linux 6.8.0-45-generic'", desc: "次の 1 回だけ古いカーネルで起動（GRUB_DEFAULT=saved が必要）", output: [] }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "カーネルの起動パラメータ",
+          titleHtml: "カーネルの起動パラメータを組み立てる",
+          leadHtml: "GRUB のメニューで <strong>e</strong> を押すと、その回だけパラメータを書き換えて起動できます（Ctrl + X で起動）。トラブル時によく使うパラメータを付け外しして、何が起きるかを確かめます。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "起動パラメータ ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "target", label: "起動先", options: [{ value: "", label: "通常" }, { value: "systemd.unit=rescue.target", label: "rescue（1 人用・root）" }, { value: "systemd.unit=emergency.target", label: "emergency（最小）" }, { value: "init=/bin/bash", label: "init=/bin/bash（systemd を使わない）" }] }
+              ],
+              flags: [
+                { id: "quiet", flag: "quiet splash", desc: "メッセージを隠してロゴを出す（外すと流れが見える）", checked: true },
+                { id: "nomodeset", flag: "nomodeset", desc: "GPU ドライバの画面設定を使わない（画面が真っ黒になる時）", checked: false },
+                { id: "rw", flag: "rw", desc: "ルートを書き込みでマウント（init=/bin/bash の時に必要）", checked: false },
+                { id: "console", flag: "console=ttyS0,115200", desc: "シリアルコンソールにも出す（クラウドの VM で起動ログを見る時）", checked: false },
+                { id: "debug", flag: "systemd.log_level=debug", desc: "systemd の詳しいログ", checked: false }
+              ],
+              build: (st) => {
+                const t = ["BOOT_IMAGE=/vmlinuz-6.8.0-49-generic", "root=/dev/mapper/ubuntu--vg-ubuntu--lv", st.rw ? "rw" : "ro"];
+                if (st.quiet) t.push("quiet", "splash");
+                if (st.nomodeset) t.push("nomodeset");
+                if (st.console) t.push("console=tty0", "console=ttyS0,115200");
+                if (st.debug) t.push("systemd.log_level=debug");
+                if (st.target) t.push(st.target);
+                const notes = [];
+                if (st.target.includes("rescue")) notes.push("基本的なサービスとローカルのファイルシステムだけ起動し、root のパスワードを聞いてシェルを出す。fstab の修正などに");
+                if (st.target.includes("emergency")) notes.push("ルートを読み取り専用でマウントしただけの最小の状態。rescue でも起動しない時に");
+                if (st.target.includes("init=")) notes.push("systemd の代わりに bash を PID 1 で起動。root のパスワードを忘れた時の最終手段（" + (st.rw ? "rw なので passwd で変更できる" : "ro のままだと書き込めない → mount -o remount,rw /") + "）。終了は exec /sbin/init か強制再起動");
+                if (st.quiet && st.debug) notes.push("quiet を付けたままだと詳しいログも画面にはほとんど出ない（journal には残る）");
+                return {
+                  tokens: t,
+                  plain: t.join(" "),
+                  previewHtml: notes.length ? notes.map(n => "・" + escH(n)).join("<br>") : "通常の起動です。"
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "systemd のターゲット",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["ターゲット", "状態", "切り替え"],
+              rows: [
+                ["<code>graphical.target</code>", "デスクトップ（ログイン画面）まで", "<code>sudo systemctl set-default graphical.target</code>"],
+                ["<code>multi-user.target</code>", "サーバー向け。ネットワークとサービスまで（GUI なし）", "<code>sudo systemctl isolate multi-user.target</code>（今すぐ）"],
+                ["<code>rescue.target</code>", "1 人用。最小限のサービス + root シェル", "起動パラメータか <code>systemctl rescue</code>"],
+                ["<code>emergency.target</code>", "さらに最小。ルートは読み取り専用", "fstab の失敗などで自動的に入ることも"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "initramfs",
+          titleHtml: "initramfs — 本物のルートを見つけるための小さな Linux",
+          leadHtml: "カーネルだけでは LVM・暗号化・RAID・特殊なストレージのドライバが足りず、ルートをマウントできないことがあります。そこで <strong>必要なドライバと小さなツールを詰めた一時的なルート（initramfs）</strong> を先に起動します。Ubuntu では <code>update-initramfs</code>、Fedora / RHEL では <code>dracut</code>、Arch では <code>mkinitcpio</code> で作ります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "update", label: "作り直す", code: "# ドライバやモジュールの設定を変えた後に\nsudo update-initramfs -u" },
+                { id: "ls", label: "中身を見る", code: "lsinitramfs /boot/initrd.img-$(uname -r) | grep -E 'lvm|cryptsetup' | head -n 4" },
+                { id: "alert", label: "initramfs で止まった", code: "# 画面に出るメッセージの例\nGave up waiting for root file system device." }
+              ],
+              run: sampleRun([
+                ["update-initramfs", "update-initramfs: Generating /boot/initrd.img-6.8.0-49-generic"],
+                ["lsinitramfs", "usr/sbin/lvm\nusr/lib/x86_64-linux-gnu/libdevmapper.so.1.02.1\nscripts/local-top/lvm2\nusr/share/initramfs-tools/hooks/cryptroot"],
+                ["Gave up", "Gave up waiting for root file system device.  Common problems:\n - Boot args (cat /proc/cmdline)\n   - Check rootdelay= (did the system wait long enough?)\n - Missing modules (cat /proc/modules; ls /dev)\nALERT!  UUID=3f1c9a2e-… does not exist.  Dropping to a shell!\n\n(initramfs)\n\n→ root= の UUID が違う・ディスクのドライバが initramfs に無い、など。\n  (initramfs) で blkid を打つとディスクが見えているか確かめられる。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "comparison-table",
+              heading: "ディストリごとの initramfs ツール",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["ディストリ", "作るコマンド", "設定"],
+              rows: [
+                ["Debian / Ubuntu", "<code>sudo update-initramfs -u</code>", "<code>/etc/initramfs-tools/</code>"],
+                ["Fedora / RHEL", "<code>sudo dracut -f</code>", "<code>/etc/dracut.conf.d/</code>"],
+                ["Arch", "<code>sudo mkinitcpio -P</code>", "<code>/etc/mkinitcpio.conf</code> の HOOKS"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "起動しない時",
+          titleHtml: "起動しない時の対処",
+          leadHtml: "多いのは <strong>fstab の書き間違い</strong>（emergency mode に落ちる）と、<strong>カーネル更新後の不具合</strong>（1 つ前のカーネルで起動すれば直る）です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よくある 2 つのケース",
+              tag: { text: "対処", kind: "diff" },
+              leftTitle: "症状",
+              rightTitle: "対処",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "fstab", label: "fstab の間違い",
+                  summary: "存在しないディスクを fstab に書いたまま再起動した",
+                  left: [
+                    { t: "You are in emergency mode. After logging in, type \"journalctl -xb\" to view", d: "del" },
+                    { t: "system logs, \"systemctl reboot\" to reboot, or \"exit\"", d: "del" },
+                    { t: "to continue bootup.", d: "del" },
+                    { t: "Give root password for maintenance", d: "del" },
+                    { t: "(or press Control-D to continue):", d: "del" }
+                  ],
+                  right: [
+                    { t: "# root のパスワードを入れて", d: "" },
+                    { t: "journalctl -xb | grep -i mount       # 失敗したマウントを探す", d: "add" },
+                    { t: "mount -o remount,rw /", d: "add" },
+                    { t: "vi /etc/fstab                         # 行を直すかコメントに", d: "add" },
+                    { t: "systemctl daemon-reload && mount -a && systemctl default", d: "add" },
+                    { t: "# 予防: 外付けやデータ用ディスクには nofail を付ける", d: "" }
+                  ]
+                },
+                {
+                  id: "kernel", label: "新しいカーネルで起動しない",
+                  summary: "前のカーネルを残しておく理由",
+                  left: [
+                    { t: "# apt upgrade で 6.8.0-49 に上がった後、起動しない", d: "del" }
+                  ],
+                  right: [
+                    { t: "# GRUB メニュー → Advanced options → 6.8.0-45 を選ぶ", d: "add" },
+                    { t: "uname -r                                  # 6.8.0-45-generic", d: "add" },
+                    { t: "# 原因を調べる間、既定を古い方に（GRUB_DEFAULT）", d: "" },
+                    { t: "sudo apt remove linux-image-6.8.0-49-generic  # 直らなければ", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "どこまで進んだかで判断する",
+              cards: [
+                {
+                  title: "症状と段階",
+                  items: [
+                    "メーカーのロゴのまま → ファームウェアの起動順・EFI パーティション",
+                    "<code>grub rescue&gt;</code> → GRUB が設定や /boot を見つけられない → ライブ USB から <code>grub-install</code>",
+                    "<code>(initramfs)</code> → ルートが見つからない → <code>blkid</code> と <code>/proc/cmdline</code> の root= を比べる",
+                    "emergency mode → systemd まで来ている → <code>journalctl -xb</code>"
+                  ]
+                },
+                {
+                  title: "備え",
+                  items: [
+                    "GRUB のメニューを出す設定にしておく（<code>GRUB_TIMEOUT_STYLE=menu</code>）",
+                    "fstab を変えたら再起動の前に <code>sudo mount -a</code> と <code>findmnt --verify</code>",
+                    "ライブ USB（Ubuntu のインストーラー）を 1 本用意しておく",
+                    "クラウドなら「シリアルコンソール」機能で起動画面を見られる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 起動まわりチートシート",
+          leadHtml: "起動の段階と、それぞれの直し方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "起動の流れクイズ",
+              questions: [
+                {
+                  q: "Q1. 起動の順番として正しいのは？",
+                  options: ["systemd → GRUB → カーネル", "UEFI → GRUB → カーネル → initramfs → systemd", "カーネル → UEFI → systemd", "GRUB → UEFI → initramfs"],
+                  ans: 1,
+                  exp: "前の段階が次の段階を読み込んで渡していきます。"
+                },
+                {
+                  q: "Q2. /etc/default/grub を変えた後に必要なのは？",
+                  options: ["何もしない", "<code>sudo update-grub</code>", "<code>sudo update-initramfs -u</code>", "<code>systemctl daemon-reload</code>"],
+                  ans: 1,
+                  exp: "grub.cfg を作り直さないと反映されません。"
+                },
+                {
+                  q: "Q3. 今回の起動でカーネルに渡されたパラメータを見るには？",
+                  options: ["<code>cat /proc/cmdline</code>", "<code>uname -a</code>", "<code>cat /etc/default/grub</code>", "<code>dmesg | head</code> だけ"],
+                  ans: 0,
+                  exp: "/etc/default/grub は「次から」の設定で、今回実際に使われた値は /proc/cmdline です。"
+                },
+                {
+                  q: "Q4. fstab の書き間違いで起動途中に止まった。入る状態は？",
+                  options: ["grub rescue", "emergency mode", "BIOS 設定画面", "kernel panic"],
+                  ans: 1,
+                  exp: "systemd が local-fs.target を満たせず emergency mode になります。予防は nofail と mount -a での確認。"
+                },
+                {
+                  q: "Q5. 起動に時間がかかっている原因を調べるコマンドは？",
+                  options: ["<code>systemd-analyze blame</code> / <code>critical-chain</code>", "<code>top</code>", "<code>df -h</code>", "<code>lsblk</code>"],
+                  ans: 0,
+                  exp: "blame は時間のかかったユニット順、critical-chain は待ちの連鎖を表示します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "起動まわりチートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["起動にかかった時間", "", "systemd-analyze"],
+                ["遅いユニット", "", "systemd-analyze blame"],
+                ["待ちの連鎖", "", "systemd-analyze critical-chain"],
+                ["今回の起動パラメータ", "", "cat /proc/cmdline"],
+                ["動いているカーネル", "", "uname -r"],
+                ["GRUB の設定を反映", "", "sudo update-grub"],
+                ["initramfs を作り直す", "Ubuntu", "sudo update-initramfs -u"],
+                ["前回の起動のエラー", "", "journalctl -b -1 -p err"],
+                ["既定のターゲット", "", "systemctl get-default"],
+                ["GUI なしで起動する設定", "", "sudo systemctl set-default multi-user.target"],
+                ["fstab の確認", "再起動の前に", "sudo mount -a && findmnt --verify"],
+                ["UEFI の起動順", "", "efibootmgr"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
