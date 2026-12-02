@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GORM 実践ガイド — Go で最も使われている ORM</title>
+  <meta name="description" content="Go の ORM「GORM」を、構造体とテーブルの対応・AutoMigrate・実際に発行される SQL・ソフトデリート・Preload・エラーの扱いのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "GORM 実践ガイド",
+        badge: "Go · GORM v1.31",
+        storageKey: "tg_gorm_v1",
+        defaultTheme: "dark",
+        accent: "#00add8",
+        accentWarm: "#fb7185",
+        sidebarNote: "Go のコードはブラウザでは実行できないため、SQL や出力は「実際に実行した時のサンプル出力」です（GORM v1.31.2 + SQLite で取得）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gmg1)"/>
+          <ellipse cx="16" cy="10" rx="7" ry="3" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M9 10v12c0 1.7 3.1 3 7 3s7-1.3 7-3V10" stroke="#0b0d12" stroke-width="2.2"/>
+          <text x="16" y="21" text-anchor="middle" font-family="Arial, sans-serif" font-size="7" font-weight="800" fill="#0b0d12">G</text>
+          <defs><linearGradient id="gmg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#00add8"/><stop offset="1" stop-color="#fb7185"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "GORM の全体像",
+          titleHtml: "GORM とは — 構造体で DB を扱う Go の ORM",
+          leadHtml: "GORM は <strong>Go で最も広く使われている ORM</strong>。構造体をテーブルに対応付け、<code>db.Create</code>・<code>db.First</code>・<code>db.Where(…).Find</code> のような<strong>メソッドチェーン</strong>で SQL を組み立てます。<code>AutoMigrate</code> によるテーブル作成、関連（has many 等）、<strong>ソフトデリート</strong>、フック、トランザクションまでそろっています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Go の DB アクセス手段との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "GORM", "database/sql（標準）", "sqlx", "sqlc"],
+              rows: [
+                ["<strong>書き方</strong>", "メソッドチェーン（<code>db.Where(…).Find(&amp;users)</code>）", "SQL 文字列 + <code>Scan</code>", "SQL 文字列 + 構造体へ自動 Scan", "SQL を書くと Go のコードを生成"],
+                ["<strong>スキーマ</strong>", "<code>AutoMigrate</code>（簡易）", "自前", "自前", "SQL のスキーマから"],
+                ["<strong>関連</strong>", "<code>Preload</code> / <code>Joins</code>", "自前", "自前", "SQL で書く"],
+                ["<strong>型安全</strong>", "実行時に解釈（文字列の条件あり）", "実行時", "実行時", "コンパイル時"],
+                ["<strong>向いている所</strong>", "CRUD 中心のアプリを素早く", "最小依存", "SQL 派で手軽に", "SQL 派で型安全に"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "GORM の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "model", title: "モデル", sub: "構造体 = テーブル",
+                  detailTitle: "命名規約で対応付け", badge: "gorm.Model",
+                  descHtml: "構造体名 <code>User</code> → テーブル <code>users</code>、フィールド <code>CreatedAt</code> → 列 <code>created_at</code> のように規約で対応します。<code>gorm.Model</code> を埋め込むと ID・作成/更新日時・<code>DeletedAt</code>（ソフトデリート）が付きます。",
+                  lang: "go",
+                  code: "type User struct {\n\tgorm.Model\n\tName  string\n\tEmail string `gorm:\"uniqueIndex\"`\n\tPosts []Post\n}"
+                },
+                {
+                  id: "crud", title: "CRUD", sub: "Create / First / Find / Update / Delete",
+                  detailTitle: "ポインタを渡して結果を受け取る", badge: "db.First(&u)",
+                  descHtml: "結果は引数に渡したポインタに書き込まれます。条件は <code>?</code> のプレースホルダーで渡すので SQL インジェクションを防げます。",
+                  lang: "go",
+                  code: "db.Create(&User{Name: \"Aiko\"})\nvar u User\ndb.First(&u, \"name = ?\", \"Ren\")\ndb.Model(&u).Update(\"Name\", \"Ren2\")\ndb.Delete(&u)"
+                },
+                {
+                  id: "assoc", title: "関連", sub: "has one / has many / belongs to",
+                  detailTitle: "Preload で関連も読み込む", badge: "IN 句で 2 回目",
+                  descHtml: "<code>Posts []Post</code> と <code>Post.UserID</code> で has many の関係になります。<code>db.Preload(\"Posts\").Find(&amp;users)</code> で関連をまとめて読みます（3 章で SQL を表示）。",
+                  lang: "go",
+                  code: "var users []User\ndb.Preload(\"Posts\").Find(&users)"
+                },
+                {
+                  id: "tx", title: "エラーとトランザクション", sub: "Error / Transaction",
+                  detailTitle: "結果の Error を必ず見る", badge: "ErrRecordNotFound",
+                  descHtml: "メソッドは <code>*gorm.DB</code> を返し、エラーは <code>.Error</code> に入ります。見つからない時は <code>gorm.ErrRecordNotFound</code>。複数の操作は <code>db.Transaction(func(tx) error)</code> でまとめます。",
+                  lang: "go",
+                  code: "if err := db.First(&u, 999).Error; errors.Is(err, gorm.ErrRecordNotFound) {\n\t// 404 にする\n}\ndb.Transaction(func(tx *gorm.DB) error {\n\tif err := tx.Create(&a).Error; err != nil { return err } // ロールバック\n\treturn tx.Create(&b).Error\n})"
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（DB ごとのドライバーも入れる）",
+              tabs: [
+                { id: "sqlite", label: "SQLite", cmd: "go get gorm.io/gorm gorm.io/driver/sqlite" },
+                { id: "pg", label: "PostgreSQL", cmd: "go get gorm.io/gorm gorm.io/driver/postgres" },
+                { id: "mysql", label: "MySQL", cmd: "go get gorm.io/gorm gorm.io/driver/mysql" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "接続と AutoMigrate",
+          titleHtml: "接続して、テーブルを自動で作る",
+          leadHtml: "ロガーを Info レベルにすると、GORM が発行した SQL がすべて表示されます。<strong>以下は GORM v1.31.2 + SQLite で実際に出力されたもの</strong>です（ファイル名の行と実行時間は一部省略）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-gorm",
+              runtimeLabel: "Go + GORM",
+              initialExpanded: [],
+              welcomeCommand: "go mod init example.com/hello-gorm",
+              welcomeButtonLabel: "▶ go mod init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "go mod init example.com/hello-gorm",
+                  step: "STEP 1", stepLabel: "mod init",
+                  desc: "モジュールを作る",
+                  openFile: "go.mod",
+                  output: [`go: creating new go.mod: module example.com/hello-gorm`],
+                  mutate: (f) => { f.set("go.mod", "module example.com/hello-gorm\n\ngo 1.26.1\n"); }
+                },
+                {
+                  cmd: "go get gorm.io/gorm gorm.io/driver/sqlite",
+                  step: "STEP 2", stepLabel: "go get",
+                  desc: "GORM 本体と SQLite ドライバー（cgo を使う go-sqlite3 が入る）",
+                  openFile: "go.mod",
+                  output: [`go: added github.com/mattn/go-sqlite3 v1.14.22`, `go: added gorm.io/driver/sqlite v1.6.0`, `go: added gorm.io/gorm v1.31.2`],
+                  mutate: (f) => { f.set("go.mod", "module example.com/hello-gorm\n\ngo 1.26.1\n\nrequire (\n\tgorm.io/driver/sqlite v1.6.0\n\tgorm.io/gorm v1.31.2\n)\n"); }
+                },
+                {
+                  cmd: "code main.go",
+                  step: "STEP 3", stepLabel: "main.go",
+                  desc: "モデル定義と AutoMigrate",
+                  openFile: "main.go",
+                  output: [`<span class="tok-com">main.go を作成しました</span>`],
+                  mutate: (f) => { f.set("main.go", "package main\n\nimport (\n\t\"gorm.io/driver/sqlite\"\n\t\"gorm.io/gorm\"\n\t\"gorm.io/gorm/logger\"\n)\n\ntype User struct {\n\tgorm.Model\n\tName  string\n\tEmail string `gorm:\"uniqueIndex\"`\n\tPosts []Post\n}\n\ntype Post struct {\n\tID     uint\n\tTitle  string\n\tUserID uint\n}\n\nfunc main() {\n\tdb, err := gorm.Open(sqlite.Open(\"test.db\"), &gorm.Config{\n\t\tLogger: logger.Default.LogMode(logger.Info), // 発行した SQL を表示\n\t})\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tdb.AutoMigrate(&User{}, &Post{})\n}\n"); }
+                },
+                {
+                  cmd: "go run .",
+                  step: "STEP 4", stepLabel: "run",
+                  desc: "AutoMigrate が発行した SQL",
+                  output: [
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=\"users\"",
+                    "<span style=\"color:#34d399;\">CREATE TABLE `users` (`id` integer PRIMARY KEY AUTOINCREMENT,`created_at` datetime,`updated_at` datetime,`deleted_at` datetime,`name` text,`email` text)</span>",
+                    "<span style=\"color:#34d399;\">CREATE UNIQUE INDEX `idx_users_email` ON `users`(`email`)</span>",
+                    "<span style=\"color:#34d399;\">CREATE INDEX `idx_users_deleted_at` ON `users`(`deleted_at`)</span>",
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=\"posts\"",
+                    "<span style=\"color:#34d399;\">CREATE TABLE `posts` (`id` integer PRIMARY KEY AUTOINCREMENT,`title` text,`user_id` integer,CONSTRAINT `fk_users_posts` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`))</span>"
+                  ],
+                  mutate: (f) => { f.set("test.db", "(SQLite のデータベースファイル)"); }
+                },
+                { cmd: "cat main.go", desc: "main.go を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "出力から読み取れること",
+              cards: [
+                {
+                  title: "規約",
+                  items: [
+                    "<code>User</code> → <code>users</code>（複数形・スネークケース）",
+                    "<code>gorm.Model</code> → <code>id</code>・<code>created_at</code>・<code>updated_at</code>・<code>deleted_at</code>",
+                    "<code>gorm:\"uniqueIndex\"</code> → <code>idx_users_email</code>、<code>Post.UserID</code> → 外部キー <code>fk_users_posts</code>"
+                  ]
+                },
+                {
+                  title: "AutoMigrate の限界",
+                  items: [
+                    "テーブル・列・インデックスの<strong>追加</strong>はするが、不要な列の削除はしない",
+                    "本番のスキーマ変更は golang-migrate / Atlas などのマイグレーションツールが定番",
+                    "SQLite ドライバー（go-sqlite3）は cgo が必要。cgo なしなら純 Go のドライバーを選ぶ"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "CRUD と SQL",
+          titleHtml: "メソッドが SQL にどう変わるか",
+          leadHtml: "書いた GORM のコードを選ぶと、<strong>実際に発行された SQL</strong> が表示されます。条件に自動で付く <code>deleted_at IS NULL</code> に注目してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.go",
+              lang: "go",
+              runLabel: "▶ SQL を見る",
+              autoRunInitial: true,
+              presets: [
+                { id: "create", label: "Create（関連ごと）", code: "db.Create(&User{\n\tName:  \"Aiko\",\n\tEmail: \"aiko@example.com\",\n\tPosts: []Post{{Title: \"Hello GORM\"}, {Title: \"Go\"}},\n})" },
+                { id: "first", label: "First", code: "var u User\ndb.First(&u, \"name = ?\", \"Ren\")" },
+                { id: "where", label: "Where + Find", code: "var list []User\ndb.Where(\"name LIKE ?\", \"A%\").Find(&list)" },
+                { id: "preload", label: "Preload", code: "var users []User\ndb.Preload(\"Posts\").Find(&users)" },
+                { id: "update", label: "Update", code: "db.Model(&u).Update(\"Name\", \"Ren2\")" }
+              ],
+              run: (code) => {
+                const h = "-- 実際に発行された SQL（GORM v1.31.2 + SQLite）\n\n";
+                if (code.includes("Posts: []Post")) return h + "INSERT INTO `users` (`created_at`,`updated_at`,`deleted_at`,`name`,`email`)\n  VALUES (\"2026-12-02 12:22:05.293\",\"2026-12-02 12:22:05.293\",NULL,\"Aiko\",\"aiko@example.com\") RETURNING `id`\nINSERT INTO `posts` (`title`,`user_id`) VALUES (\"Hello GORM\",1),(\"Go\",1)\n  ON CONFLICT (`id`) DO UPDATE SET `user_id`=`excluded`.`user_id` RETURNING `id`\n\n-- 関連の Posts もまとめて保存（user_id は自動で入る）\n-- created_at / updated_at も自動";
+                if (code.includes("db.First")) return h + "SELECT * FROM `users` WHERE name = \"Ren\" AND `users`.`deleted_at` IS NULL ORDER BY `users`.`id` LIMIT 1\n\n-- First は主キー順の LIMIT 1。Take なら ORDER BY なし、Last は降順";
+                if (code.includes("Preload")) return h + "SELECT * FROM `users` WHERE `users`.`deleted_at` IS NULL\nSELECT * FROM `posts` WHERE `posts`.`user_id` IN (1,2)\n\n-- Preload は 2 回目のクエリで IN 句を使ってまとめて読む（N+1 にならない）\n-- JOIN で 1 回にしたいなら Joins(\"…\")（has one / belongs to 向け）";
+                if (code.includes("LIKE")) return h + "SELECT * FROM `users` WHERE name LIKE \"A%\" AND `users`.`deleted_at` IS NULL\n\n-- ログには値を埋め込んで表示しているが、実際は ? のプレースホルダーで渡される";
+                if (code.includes("Update(")) return h + "UPDATE `users` SET `name`=\"Ren2\",`updated_at`=\"2026-12-02 12:22:05.294\" WHERE `users`.`deleted_at` IS NULL AND `id` = 2\n\n-- updated_at も自動更新。Model(&u) の主キーが WHERE に入る";
+                return h + "（プリセットを選んでください）";
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "ソフトデリート",
+          titleHtml: "Delete しても消えない — ソフトデリート",
+          leadHtml: "<code>gorm.Model</code>（<code>DeletedAt</code>）を持つモデルの <code>Delete</code> は、行を消さずに <strong><code>deleted_at</code> に日時を入れるだけ</strong>です。以後の検索からは自動で除外されます。<strong>実際のログ</strong>で確かめましょう。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Delete と Unscoped",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "発行された SQL と結果",
+              lang: "go",
+              tabs: [
+                {
+                  id: "soft", label: "削除して数える", summary: "UPDATE deleted_at → 検索から消える",
+                  left: [
+                    { t: "db.Delete(&u) // u は Ren", d: "add" },
+                    { t: "", d: "" },
+                    { t: "var all []User", d: "" },
+                    { t: "db.Find(&all)", d: "" },
+                    { t: "fmt.Println(\"count:\", len(all))", d: "" },
+                    { t: "", d: "" },
+                    { t: "db.Unscoped().Find(&all)", d: "add" },
+                    { t: "fmt.Println(\"count:\", len(all))", d: "" }
+                  ],
+                  right: [
+                    { t: "UPDATE `users` SET `deleted_at`=\"2026-12-02 12:22:05.294\"", d: "add" },
+                    { t: "  WHERE `users`.`id` = 2 AND `users`.`deleted_at` IS NULL", d: "add" },
+                    { t: "", d: "" },
+                    { t: "SELECT * FROM `users` WHERE `users`.`deleted_at` IS NULL", d: "" },
+                    { t: "count: 1", d: "del" },
+                    { t: "", d: "" },
+                    { t: "SELECT * FROM `users`", d: "add" },
+                    { t: "count: 2", d: "add" }
+                  ]
+                },
+                {
+                  id: "hard", label: "本当に消す", summary: "Unscoped().Delete",
+                  left: [
+                    { t: "db.Unscoped().Delete(&u)", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// ソフトデリートが要らないモデルは", d: "" },
+                    { t: "// gorm.Model を埋め込まず ID などを自分で書く", d: "" }
+                  ],
+                  right: [
+                    { t: "DELETE FROM `users` WHERE `users`.`id` = 2", d: "add" },
+                    { t: "", d: "" },
+                    { t: "-- uniqueIndex の列は、ソフトデリートした行の値も", d: "" },
+                    { t: "-- 残っているので同じ値で再登録できない点に注意", d: "del" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "エラーの扱い",
+          titleHtml: "<code>.Error</code> を必ず確認する",
+          leadHtml: "GORM のメソッドはパニックせず、エラーを結果の <code>.Error</code> に入れて返します。見落とすと「何も起きていない」ように見えるので注意。操作を選んで<strong>実際の結果</strong>を見てみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "errors.go",
+              lang: "go",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [
+                { id: "notfound", label: "見つからない", code: "var none User\nr := db.First(&none, 999)\nfmt.Println(\"error:\", r.Error, \"RowsAffected:\", r.RowsAffected)" },
+                { id: "dup", label: "一意制約違反", code: "res := db.Create(&User{Name: \"Aiko2\", Email: \"aiko@example.com\"})\nfmt.Println(\"error:\", res.Error)" },
+                { id: "find", label: "Find は 0 件でもエラーなし", code: "var list []User\nr := db.Where(\"name = ?\", \"nobody\").Find(&list)\nfmt.Println(\"error:\", r.Error, \"len:\", len(list))" }
+              ],
+              run: (code) => {
+                const h = "// 実行結果（GORM v1.31.2 + SQLite）\n\n";
+                if (code.includes("First(&none, 999)")) return h + "SQL: SELECT * FROM `users` WHERE `users`.`id` = 999 AND `users`.`deleted_at` IS NULL ORDER BY `users`.`id` LIMIT 1\n\nerror: record not found RowsAffected: 0\n\n→ errors.Is(r.Error, gorm.ErrRecordNotFound) で判定して 404 にする";
+                if (code.includes("Aiko2")) return h + "error: UNIQUE constraint failed: users.email\n\n→ DB のエラーがそのまま返る（DB ごとに文言が違う）。\n  gorm.Config{TranslateError: true} にすると gorm.ErrDuplicatedKey に変換される";
+                if (code.includes("nobody")) return h + "SQL: SELECT * FROM `users` WHERE name = \"nobody\" AND `users`.`deleted_at` IS NULL\n\nerror: <nil> len: 0\n\n→ Find（スライスへの取得）は 0 件でもエラーにならない。\n  ErrRecordNotFound が返るのは First / Take / Last だけ";
+                return h + "（プリセットを選んでください）";
+              }
+            },
+            {
+              type: "checklist",
+              heading: "Web API で使う時のポイント",
+              cards: [
+                {
+                  title: "定番の書き方",
+                  items: [
+                    "<code>*gorm.DB</code> は並行利用して安全。起動時に 1 つ作って使い回す",
+                    "リクエストごとに <code>db.WithContext(ctx)</code> を付けてキャンセルを伝える",
+                    "<code>ErrRecordNotFound</code> → 404、それ以外のエラー → 500 に変換"
+                  ]
+                },
+                {
+                  title: "落とし穴",
+                  items: [
+                    "<code>db.Where(...)</code> の戻り値を変数に入れて使い回すと条件が積み重なる（毎回 <code>db</code> から始める）",
+                    "構造体で Update すると<strong>ゼロ値（0, \"\", false）は更新されない</strong>。<code>map</code> か <code>Select</code> を使う",
+                    "条件なしの <code>Delete</code> / <code>Update</code> は既定で拒否される（全件更新を防ぐ）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; GORM チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "GORM 理解度クイズ",
+              questions: [
+                { q: "Q1. gorm.Model を埋め込んだ User の Delete で発行される SQL は（実測）？", options: ["DELETE FROM users …", "UPDATE users SET deleted_at = … ", "何も発行されない", "TRUNCATE"], ans: 1, exp: "ソフトデリートなので deleted_at に日時を入れる UPDATE です。本当に消すなら Unscoped()。" },
+                { q: "Q2. Preload(\"Posts\") の読み込み方は（実測）？", options: ["ユーザーごとに 1 回ずつ（N+1）", "2 回目のクエリで IN 句にまとめる", "必ず JOIN", "読み込まない"], ans: 1, exp: "<code>SELECT * FROM posts WHERE user_id IN (1,2)</code> の 2 回で済みました。" },
+                { q: "Q3. db.First(&u, 999) で見つからない時のエラーは？", options: ["nil", "gorm.ErrRecordNotFound", "panic", "sql.ErrNoRows"], ans: 1, exp: "<code>errors.Is(err, gorm.ErrRecordNotFound)</code> で判定します。Find は 0 件でもエラーになりません。" },
+                { q: "Q4. 構造体で Update した時、0 や \"\" の項目は？", options: ["0 や空文字で更新される", "更新されない（ゼロ値は無視）", "エラー", "NULL になる"], ans: 1, exp: "構造体の Updates はゼロ値を飛ばします。0 にしたいなら map か Select を使います。" },
+                { q: "Q5. AutoMigrate がしないことは？", options: ["テーブルを作る", "列を追加する", "インデックスを作る", "使わなくなった列を削除する"], ans: 3, exp: "データを守るため、列の削除はしません。本格的な変更はマイグレーションツールで。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "GORM チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "", "go get gorm.io/gorm gorm.io/driver/sqlite"],
+                ["接続", "", "db, err := gorm.Open(sqlite.Open(\"test.db\"), &gorm.Config{})"],
+                ["SQL を表示", "", "db.Debug().Find(&users)"],
+                ["テーブル作成", "", "db.AutoMigrate(&User{}, &Post{})"],
+                ["作成", "", "db.Create(&user)"],
+                ["1 件", "", "db.First(&u, \"email = ?\", email)"],
+                ["条件付き", "", "db.Where(\"age > ?\", 20).Order(\"id desc\").Limit(10).Find(&users)"],
+                ["関連", "", "db.Preload(\"Posts\").Find(&users)"],
+                ["更新", "", "db.Model(&u).Updates(map[string]any{\"name\": \"Ren\", \"age\": 0})"],
+                ["削除", "ソフト", "db.Delete(&u)"],
+                ["本当に削除", "", "db.Unscoped().Delete(&u)"],
+                ["トランザクション", "", "db.Transaction(func(tx *gorm.DB) error { return nil })"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
