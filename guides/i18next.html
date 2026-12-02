@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>i18next 実践ガイド</title>
+  <meta name="description" content="JavaScript の定番の多言語化ライブラリ i18next を、t() の規則（補間・複数形・コンテキスト・フォールバック）の模型・react-i18next・翻訳ファイルの運用・v27 の変更点まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- i18next の t() の主な規則を真似た小さな実装（補間・複数形・コンテキスト・フォールバック） ----
+    function runI18n(code) {
+      const logs = [];
+      const fmt = (x) => (typeof x === "object" ? JSON.stringify(x) : String(x));
+      const con = { log: (...a) => logs.push(a.map(fmt).join(" ")) };
+      const i18n = {
+        opts: {},
+        language: undefined,
+        init(o) {
+          this.opts = { fallbackLng: false, defaultNS: "translation", returnEmptyString: false, ...o };   // v27 の既定: fallbackLng false・returnEmptyString false
+          this.language = o.lng;
+          return this;
+        },
+        changeLanguage(l) { this.language = l; con.log(`（言語を ${l} に変更）`); },
+        lookup(lng, ns, key) {
+          let v = (this.opts.resources?.[lng] || {})[ns];
+          for (const k of key.split(".")) { if (v == null) return undefined; v = v[k]; }
+          return v;
+        },
+        resolve(key, o) {
+          const [ns, k] = key.includes(":") ? key.split(":") : [o.ns || this.opts.defaultNS, key];
+          const fb = this.opts.fallbackLng === false ? [] : [].concat(this.opts.fallbackLng);
+          const lngs = [this.language, ...fb].filter(Boolean);
+          for (const lng of lngs) {
+            const cands = [];
+            const base = o.context ? `${k}_${o.context}` : k;
+            if (typeof o.count === "number") {
+              if (o.count === 0) cands.push(`${base}_zero`);
+              cands.push(`${base}_${new Intl.PluralRules(lng).select(o.count)}`);
+            }
+            cands.push(base, k);
+            for (const c of cands) {
+              const v = this.lookup(lng, ns, c);
+              if (v === "" && !this.opts.returnEmptyString) continue;   // 空文字は「無い」扱い（v27 の既定）
+              if (typeof v === "string") return { v, lng, key: c };
+            }
+          }
+          return null;
+        },
+        t(key, o = {}) {
+          const r = i18n.resolve(key, o);
+          if (!r) return o.defaultValue !== undefined ? o.defaultValue : key;
+          let s = r.v.replace(/\$t\(([^)]+)\)/g, (_, k) => i18n.t(k.trim(), o));
+          s = s.replace(/\{\{\s*(\w+)(?:,\s*(\w+))?\s*\}\}/g, (_, name, f) => {
+            const val = o[name];
+            if (val === undefined) return `{{${name}}}`;
+            if (f === "number") return new Intl.NumberFormat(i18n.language).format(val);
+            if (f === "datetime") return new Intl.DateTimeFormat(i18n.language).format(val);
+            return String(val).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+          });
+          return s;
+        }
+      };
+      const t = (k, o) => i18n.t(k, o);
+      try { new Function("i18n", "t", "console", code)(i18n, t, con); }
+      catch (e) { logs.push("エラー: " + e.message); }
+      return logs.join("\n") + "\n\n（i18next の t() の主な規則を真似たページ内の模型。既定値は v27 に合わせた）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "i18next 実践ガイド",
+        badge: "i18next 27",
+        storageKey: "tg_i18next_v1",
+        defaultTheme: "dark",
+        accent: "#5eead4",
+        accentWarm: "#26a69a",
+        sidebarNote: "JavaScript の定番の多言語化ライブラリ i18next を、t() の規則（補間・複数形・コンテキスト・フォールバック）・react-i18next・翻訳ファイルの運用・v27 の変更点まで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="13" fill="#134e4a" stroke="#5eead4" stroke-width="1.4"/>
+          <text x="16" y="20.5" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="800" fill="#5eead4">i18n</text>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・仕組み",
+          titleHtml: "i18next とは — 翻訳をキーで引く多言語化ライブラリ",
+          leadHtml: "i18next は、画面の文言を<strong>キー（例: <code>cart.title</code>）</strong>で書き、言語ごとの<strong>翻訳ファイル（JSON）</strong>から引いて表示する多言語化（i18n）ライブラリです。変数の埋め込み・<strong>言語ごとの複数形</strong>・翻訳が無い時の<strong>フォールバック</strong>・言語の自動判定などを備え、React（react-i18next）・Vue・Angular・Node.js など幅広い環境で使えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "多言語化の方法の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "文言を直書き + if", "i18next", "フレームワーク専用（next-intl など）"],
+              rows: [
+                ["<strong>翻訳の置き場所</strong>", "コードの中", "言語ごとの JSON（名前空間で分割）", "JSON など"],
+                ["<strong>複数形</strong>", "自前", "Intl.PluralRules に基づく接尾辞（_one / _other）", "ICU メッセージ形式など"],
+                ["<strong>読み込み</strong>", "-", "まとめて / 必要な分だけ（バックエンド プラグイン）", "フレームワークの仕組み"],
+                ["<strong>対応環境</strong>", "-", "ほぼすべての JS 環境", "そのフレームワーク"],
+                ["<strong>周辺ツール</strong>", "-", "i18next-cli（キー抽出）・Locize（翻訳管理）", "それぞれ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "i18next の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "resources", title: "翻訳リソース", sub: "言語 → 名前空間 → キー", detailTitle: "JSON で管理", badge: "名前空間で分割", descHtml: "既定の名前空間は <code>translation</code>。画面や機能ごとに分けると読み込みも管理も楽になります。", lang: "json", code: `// locales/ja/translation.json\n{\n  "greeting": "こんにちは、{{name}} さん",\n  "cart": { "title": "カート" }\n}` },
+                { id: "t", title: "t()", sub: "翻訳を引く関数", detailTitle: "キーとオプション", badge: "補間・複数形", descHtml: "キーで翻訳を引き、<code>{{変数}}</code> を埋め、<code>count</code> で複数形を選びます。", lang: "ts", code: `t('greeting', { name: 'Ada' });  // こんにちは、Ada さん\nt('items', { count: 3 });` },
+                { id: "init", title: "init と言語", sub: "i18next.init", detailTitle: "初期化と切り替え", badge: "fallbackLng", descHtml: "言語・フォールバック・リソースを指定して初期化し、<code>changeLanguage</code> で切り替えます。", lang: "ts", code: `await i18next.init({ lng: 'ja', fallbackLng: 'en', resources });\nawait i18next.changeLanguage('en');` },
+                { id: "plugins", title: "プラグイン", sub: "use()", detailTitle: "読み込み・言語判定・React", badge: "必要な分だけ", descHtml: "翻訳ファイルの読み込み（http-backend）・ブラウザの言語判定・React 連携などをプラグインで足します。", lang: "ts", code: `i18next\n  .use(HttpBackend)\n  .use(LanguageDetector)\n  .use(initReactI18next)\n  .init({ fallbackLng: 'en' });` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "core", label: "本体", cmd: "npm install i18next" },
+                { id: "react", label: "React", cmd: "npm install i18next react-i18next" },
+                { id: "plugins", label: "プラグイン", cmd: "npm install i18next-http-backend i18next-browser-languagedetector" },
+                { id: "cli", label: "キー抽出", cmd: "npm install -D i18next-cli" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "t() の規則",
+          titleHtml: "t() — 補間・複数形・コンテキスト・フォールバック",
+          leadHtml: "下の模型で <code>t()</code> の規則を試しましょう。複数形は <strong>言語の規則（Intl.PluralRules）</strong>で <code>_one</code> / <code>_other</code> などの接尾辞が選ばれます（日本語は常に <code>_other</code>、0 の時は <code>_zero</code> があればそれを優先）。翻訳が見つからない時は fallbackLng → defaultValue → キーそのもの、の順になります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "i18n.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "basic",
+                  label: "補間と複数形",
+                  code: `i18n.init({
+      lng: "en",
+      fallbackLng: "en",
+      resources: {
+        en: { translation: {
+          greeting: "Hello, {{name}}!",
+          items_zero: "Your cart is empty",
+          items_one: "{{count}} item",
+          items_other: "{{count}} items",
+        } },
+        ja: { translation: {
+          greeting: "こんにちは、{{name}} さん",
+          items_other: "{{count}} 個の商品",
+        } },
+      },
+    });
+
+    console.log(t("greeting", { name: "Ada" }));
+    for (const n of [0, 1, 5]) console.log(n, "→", t("items", { count: n }));
+
+    i18n.changeLanguage("ja");
+    console.log(t("greeting", { name: "Ada" }));
+    for (const n of [0, 1, 5]) console.log(n, "→", t("items", { count: n }));`
+                },
+                {
+                  id: "fallback",
+                  label: "フォールバック",
+                  code: `i18n.init({
+      lng: "ja",
+      fallbackLng: "en",                 // v27 では既定が false なので明示する
+      resources: {
+        en: { translation: { save: "Save", delete: "Delete", help: "Help" } },
+        ja: { translation: { save: "保存", delete: "" } },   // delete は未翻訳（空文字）
+      },
+    });
+
+    console.log(t("save"));      // ja にある
+    console.log(t("help"));      // ja に無い → en
+    console.log(t("delete"));    // 空文字は v27 から「無い」扱い → en
+    console.log(t("unknown"));   // どこにも無い → キーそのもの
+    console.log(t("unknown", { defaultValue: "（未定義）" }));`
+                },
+                {
+                  id: "context",
+                  label: "コンテキストと入れ子",
+                  code: `i18n.init({
+      lng: "ja",
+      resources: {
+        ja: { translation: {
+          invite: "{{name}} さんが招待しました",
+          invite_admin: "管理者の {{name}} さんが招待しました",
+          app: "ToDo Pro",
+          welcome: "$t(app) へようこそ",
+          price: "価格: {{value, number}} 円",
+          xss: "名前: {{name}}",
+        } },
+        common: {},
+      },
+    });
+
+    console.log(t("invite", { name: "Ada" }));
+    console.log(t("invite", { name: "Ada", context: "admin" }));
+    console.log(t("welcome"));                        // $t() で別のキーを埋め込む
+    console.log(t("price", { value: 1234567 }));      // 書式付きの補間
+    console.log(t("xss", { name: "<b>Ada</b>" }));    // 既定でエスケープされる`
+                }
+              ],
+              run: (code) => runI18n(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "主な規則",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>{{name}}</code>", "変数の埋め込み（既定で HTML エスケープ）"],
+                ["<code>key_one</code> / <code>key_other</code>", "複数形（<code>count</code> を渡す）。言語により <code>_two</code>・<code>_few</code>・<code>_many</code> も"],
+                ["<code>key_zero</code>", "count が 0 の時の特別な文言（あれば優先）"],
+                ["<code>key_male</code>", "コンテキスト（<code>context: 'male'</code>）"],
+                ["<code>$t(other.key)</code>", "別のキーを入れ子で埋め込む"],
+                ["<code>ns:key</code>", "名前空間を指定して引く"],
+                ["<code>{{value, number}}</code>", "Intl による書式（number・currency・datetime・relativetime・list）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "React で使う",
+          titleHtml: "react-i18next — useTranslation と Trans",
+          leadHtml: "React では <code>initReactI18next</code> を登録し、コンポーネントで <code>useTranslation()</code> を呼びます。言語を切り替えると、使っているコンポーネントが自動で再描画されます。文中にリンクや太字を含む文言は <code>&lt;Trans&gt;</code> で扱います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "React での書き方",
+              tag: { text: "例", kind: "" },
+              leftTitle: "設定 / 翻訳",
+              rightTitle: "コンポーネント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "setup", label: "初期化と useTranslation", summary: "基本",
+                  left: [
+                    { t: "// i18n.ts", d: "" },
+                    { t: "import i18n from 'i18next';", d: "" },
+                    { t: "import { initReactI18next } from 'react-i18next';", d: "add" },
+                    { t: "import ja from './locales/ja/translation.json';", d: "" },
+                    { t: "import en from './locales/en/translation.json';", d: "" },
+                    { t: "", d: "" },
+                    { t: "i18n.use(initReactI18next).init({", d: "add" },
+                    { t: "  lng: 'ja',", d: "" },
+                    { t: "  fallbackLng: 'en',", d: "" },
+                    { t: "  resources: { ja: { translation: ja }, en: { translation: en } },", d: "" },
+                    { t: "  interpolation: { escapeValue: false },   // React が自分でエスケープする", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "import { useTranslation } from 'react-i18next';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "function Header() {", d: "" },
+                    { t: "  const { t, i18n } = useTranslation();", d: "add" },
+                    { t: "  return (", d: "" },
+                    { t: "    <header>", d: "" },
+                    { t: "      <h1>{t('cart.title')}</h1>", d: "add" },
+                    { t: "      <button onClick={() => i18n.changeLanguage('en')}>English</button>", d: "add" },
+                    { t: "    </header>", d: "" },
+                    { t: "  );", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "trans", label: "Trans", summary: "文中に要素",
+                  left: [
+                    { t: "// ja/translation.json", d: "" },
+                    { t: "{", d: "" },
+                    { t: "  \"terms\": \"<link>利用規約</link>に同意して <bold>{{count}} 件</bold>を注文\"", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "import { Trans } from 'react-i18next';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "<Trans", d: "add" },
+                    { t: "  i18nKey=\"terms\"", d: "add" },
+                    { t: "  values={{ count }}", d: "add" },
+                    { t: "  components={{ link: <a href=\"/terms\" />, bold: <strong /> }}", d: "add" },
+                    { t: "/>", d: "add" }
+                  ]
+                },
+                {
+                  id: "ns", label: "名前空間", summary: "画面ごとに分割",
+                  left: [
+                    { t: "locales/", d: "" },
+                    { t: "  ja/common.json      # 共通（ボタンなど）", d: "add" },
+                    { t: "  ja/checkout.json    # 購入画面", d: "add" },
+                    { t: "  en/common.json", d: "" },
+                    { t: "  en/checkout.json", d: "" }
+                  ],
+                  right: [
+                    { t: "const { t } = useTranslation(['checkout', 'common']);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "t('title');            // checkout:title（最初の名前空間）", d: "" },
+                    { t: "t('common:save');      // 名前空間を指定", d: "add" },
+                    { t: "// http-backend と組み合わせると、必要な名前空間だけ読み込む", d: "" }
+                  ]
+                },
+                {
+                  id: "types", label: "型安全", summary: "CustomTypeOptions",
+                  left: [
+                    { t: "// i18next.d.ts", d: "" },
+                    { t: "import 'i18next';", d: "" },
+                    { t: "import type ja from './locales/ja/translation.json';", d: "" },
+                    { t: "", d: "" },
+                    { t: "declare module 'i18next' {", d: "add" },
+                    { t: "  interface CustomTypeOptions {", d: "add" },
+                    { t: "    resources: { translation: typeof ja };", d: "add" },
+                    { t: "  }", d: "add" },
+                    { t: "}", d: "add" }
+                  ],
+                  right: [
+                    { t: "t('cart.titel');   // 存在しないキーは型エラー", d: "add" },
+                    { t: "t('greeting');     // {{name}} が必要なのに渡していない → v27 では型エラー", d: "add" },
+                    { t: "（strictInterpolationChecks が v27 で既定 true に）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "翻訳ファイルの運用",
+          titleHtml: "読み込み・言語判定・キーの管理",
+          leadHtml: "翻訳が増えたら、<strong>必要な言語・名前空間だけをネットワークから読み込み</strong>、ブラウザの設定から<strong>言語を自動判定</strong>し、コードから<strong>キーを抽出</strong>して翻訳漏れを防ぐ、という運用が一般的です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "運用の構成",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード / 設定",
+              rightTitle: "ポイント",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "backend", label: "遅延読み込み", summary: "http-backend",
+                  left: [
+                    { t: "import HttpBackend from 'i18next-http-backend';", d: "add" },
+                    { t: "import LanguageDetector from 'i18next-browser-languagedetector';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "i18n.use(HttpBackend).use(LanguageDetector).use(initReactI18next).init({", d: "add" },
+                    { t: "  fallbackLng: 'en',", d: "" },
+                    { t: "  supportedLngs: ['ja', 'en'],", d: "add" },
+                    { t: "  ns: ['common'],", d: "" },
+                    { t: "  backend: { loadPath: '/locales/{{lng}}/{{ns}}.json' },", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "/locales/ja/common.json などを必要な時に取得", d: "" },
+                    { t: "読み込み中は useTranslation が Suspense で待つ（既定）", d: "" },
+                    { t: "言語判定はクエリ・Cookie・localStorage・ブラウザ設定などの順", d: "" },
+                    { t: "supportedLngs 以外の言語は採用しない", d: "" }
+                  ]
+                },
+                {
+                  id: "extract", label: "キーの抽出", summary: "i18next-cli",
+                  left: [
+                    { t: "// i18next.config.ts", d: "" },
+                    { t: "export default defineConfig({", d: "add" },
+                    { t: "  locales: ['ja', 'en'],", d: "" },
+                    { t: "  extract: {", d: "" },
+                    { t: "    input: ['src/**/*.{ts,tsx}'],", d: "" },
+                    { t: "    output: 'public/locales/{{language}}/{{namespace}}.json',", d: "" },
+                    { t: "  },", d: "" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "$ npx i18next-cli extract", d: "add" }
+                  ],
+                  right: [
+                    { t: "コード中の t('...') を探して翻訳ファイルにキーを追加", d: "" },
+                    { t: "未翻訳の言語には空文字が入る", d: "" },
+                    { t: "→ v27 では空文字はフォールバックされるので画面が空にならない", d: "" }
+                  ]
+                },
+                {
+                  id: "html", label: "html の lang", summary: "アクセシビリティ",
+                  left: [
+                    { t: "i18n.on('languageChanged', (lng) => {", d: "add" },
+                    { t: "  document.documentElement.lang = lng;", d: "add" },
+                    { t: "  document.documentElement.dir = i18n.dir(lng);   // アラビア語などは rtl", d: "add" },
+                    { t: "});", d: "add" }
+                  ],
+                  right: [
+                    { t: "読み上げソフトやフォント選択のために lang を正しく", d: "" },
+                    { t: "右から左に書く言語は dir=\"rtl\"", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "翻訳の設計のコツ",
+              cards: [
+                {
+                  title: "文言",
+                  items: [
+                    "文を部品に分けて連結しない（語順は言語で違う）→ 1 つのキーで変数を埋める",
+                    "複数形は count で（英語の 1 / 複数、ほかの言語の多様な規則に対応）",
+                    "数値・日付・通貨は Intl の書式に任せる（{{value, number}} など）",
+                    "キー名は意味で付ける（<code>checkout.submit</code>）、文言そのものをキーにしない"
+                  ]
+                },
+                {
+                  title: "運用",
+                  items: [
+                    "fallbackLng を必ず指定（v27 では既定が false）",
+                    "翻訳漏れは CI でキーの抽出結果と比較して検出",
+                    "翻訳者には JSON ではなく翻訳管理サービスで渡すことも",
+                    "SSR（Next.js など）では、サーバーで使う言語とリソースをリクエストごとに用意"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "v27 の変更点",
+          titleHtml: "i18next 27 の主な変更（2026 年 11 月）",
+          leadHtml: "v27 は「ほとんどのプロジェクトが上書きしていた既定値」を変えたメジャーアップデートです。26.7 のデバッグモードで多くは事前に警告されていました。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "既定値の変更",
+              tag: { text: "v26 → v27", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "v26 まで", "v27"],
+              rows: [
+                ["<code>fallbackLng</code>", "<code>['dev']</code>", "<code>false</code>（指定しないとフォールバックしない）"],
+                ["<code>returnEmptyString</code>", "<code>true</code>（空文字をそのまま表示）", "<code>false</code>（空文字は未翻訳扱いでフォールバック）"],
+                ["地域なしの言語コード", "<code>'EN'</code> のまま", "<code>'en'</code> に正規化（<code>cleanCode: false</code> で旧動作、ただし非推奨）"],
+                ["型: <code>strictInterpolationChecks</code>", "false", "true（変数の渡し忘れが型エラー）"],
+                ["既定のエスケープ", "<code>/</code> もエスケープ", "<code>/</code> はそのまま（<code>$10/month</code>）"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "移行の確認",
+              cards: [
+                {
+                  title: "設定",
+                  items: [
+                    "<code>fallbackLng</code> を主な言語（例 <code>'en'</code>）に明示する",
+                    "空の翻訳を「何も表示しない」意味で使っていたら <code>returnEmptyString: true</code>",
+                    "<code>createInstance()</code> したインスタンスには、それぞれ <code>use()</code> でプラグインを登録"
+                  ]
+                },
+                {
+                  title: "型とコード",
+                  items: [
+                    "変数のある文言は t() に必ず値を渡す（型エラーで発見できる）",
+                    "オブジェクトを返すキーは <code>returnObjects: true</code> を付けて呼ぶ",
+                    "詳細は公式の移行ガイド（v26 → v27）を確認"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; i18next 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "i18next 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 英語で <code>t('items', { count: 1 })</code> が探すキーは？",
+                  options: ["items_1", "items_one（無ければ items）", "items_single", "items_other だけ"],
+                  ans: 1,
+                  exp: "Intl.PluralRules の結果（英語の 1 は one）が接尾辞になります。"
+                },
+                {
+                  q: "Q2. 日本語で count が 5 の時に使われる接尾辞は？",
+                  options: ["_one", "_few", "_other", "_many"],
+                  ans: 2,
+                  exp: "日本語は数による変化が無いので、常に _other（0 で _zero があればそれ）です。"
+                },
+                {
+                  q: "Q3. どの言語にもキーが無く defaultValue も無い時、t() が返すのは？",
+                  options: ["空文字", "undefined", "キーそのもの", "例外"],
+                  ans: 2,
+                  exp: "画面には 'cart.title' のようなキーが表示されるので、翻訳漏れに気付けます。"
+                },
+                {
+                  q: "Q4. v27 で fallbackLng を指定しないと？",
+                  options: ["'dev' にフォールバック", "'en' にフォールバック", "フォールバックしない（既定が false）", "エラーで起動しない"],
+                  ans: 2,
+                  exp: "v27 で既定が ['dev'] から false に変わりました。主な言語を明示しましょう。"
+                },
+                {
+                  q: "Q5. 「&lt;a&gt;利用規約&lt;/a&gt;に同意」のように文中に要素を含めるには？",
+                  options: ["dangerouslySetInnerHTML", "<Trans> の components", "文を 3 つのキーに分けて連結", "CSS で装飾"],
+                  ans: 1,
+                  exp: "Trans なら語順を翻訳ファイル側で保ったまま、要素を差し込めます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "i18next 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入（React）", "-", "npm install i18next react-i18next"],
+                ["初期化", "-", "i18n.use(initReactI18next).init({ lng: 'ja', fallbackLng: 'en', resources })"],
+                ["翻訳を引く", "-", "t('cart.title')"],
+                ["変数", "翻訳: {{name}}", "t('greeting', { name })"],
+                ["複数形", "key_one / key_other", "t('items', { count })"],
+                ["コンテキスト", "key_admin", "t('invite', { context: 'admin' })"],
+                ["名前空間", "-", "t('common:save')"],
+                ["既定の文言", "-", "t('key', { defaultValue: '...' })"],
+                ["数値の書式", "翻訳", "{{value, number}}"],
+                ["言語の切り替え", "-", "i18n.changeLanguage('en')"],
+                ["React で", "-", "const { t, i18n } = useTranslation()"],
+                ["文中に要素", "-", "<Trans i18nKey=\"terms\" components={{ link: <a href=\"/terms\" /> }} />"],
+                ["遅延読み込み", "-", "backend: { loadPath: '/locales/{{lng}}/{{ns}}.json' }"],
+                ["キー抽出", "-", "npx i18next-cli extract"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
