@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Linux のデスクトップ — X11・Wayland・デスクトップ環境</title>
+  <meta name="description" content="画面が出るまでの部品、X11 と Wayland の違い、今の環境を環境変数から判定するツール、Flatpak・Snap・AppImage、サーバーに GUI は要るか" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- 環境変数から「今どんなデスクトップで動いているか」を本当に判定する ----
+    const DESK_VARS = {
+      XDG_SESSION_TYPE: (v) => v === "wayland" ? "Wayland のセッション" : v === "x11" ? "X11（Xorg）のセッション" : v === "tty" ? "画面の無いログイン（SSH・コンソール）" : `セッションの種類: ${v}`,
+      WAYLAND_DISPLAY: (v) => `Wayland のコンポジターに ${v} という名前でつながる（$XDG_RUNTIME_DIR/${v} のソケット）`,
+      DISPLAY: (v) => `X のサーバーに ${v} でつながる${v.startsWith("localhost:") ? "（SSH の X11 転送）" : ""}`,
+      XDG_CURRENT_DESKTOP: (v) => `デスクトップ環境: ${v.split(":").join(" / ")}`,
+      XDG_SESSION_DESKTOP: (v) => `ログイン画面で選んだセッション: ${v}`,
+      DESKTOP_SESSION: (v) => `セッションの定義ファイル: ${v}.desktop`,
+      XDG_RUNTIME_DIR: (v) => `ログイン中だけある自分用の一時ディレクトリ: ${v}`,
+      GDK_BACKEND: (v) => `GTK アプリに ${v} を使わせる指定`,
+      QT_QPA_PLATFORM: (v) => `Qt アプリに ${v} を使わせる指定`,
+      MOZ_ENABLE_WAYLAND: (v) => v === "1" ? "Firefox を Wayland で直接動かす指定" : "Firefox の Wayland 指定"
+    };
+    const deskRun = (code) => {
+      const env = {};
+      for (const raw of code.split("\n")) {
+        const m = raw.trim().match(/^(?:export\s+)?([A-Z_]+)=(.*)$/);
+        if (m) env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+      }
+      const out = [];
+      for (const [k, v] of Object.entries(env)) out.push(`${k}=${v}`, `  → ${DESK_VARS[k] ? DESK_VARS[k](v) : "（この解説では扱わない変数）"}`);
+      out.push("", "■ 判定");
+      const t = env.XDG_SESSION_TYPE;
+      if (t === "wayland" || (!t && env.WAYLAND_DISPLAY)) {
+        out.push("  Wayland で動いています。");
+        out.push(env.DISPLAY ? `  DISPLAY=${env.DISPLAY} もあるので XWayland が使え（GNOME では必要になった時に起動）、X11 にしか対応していないアプリも表示できます。` : "  DISPLAY が無いので、X11 だけのアプリは起動できません（XWayland が無い）。");
+      } else if (t === "x11" || (!t && env.DISPLAY && !env.DISPLAY.startsWith("localhost:"))) {
+        out.push("  X11（Xorg）で動いています。どのアプリも X のサーバーに描画します。");
+      } else if (env.DISPLAY && env.DISPLAY.startsWith("localhost:")) {
+        out.push("  SSH の X11 転送（ssh -X）で、手元の X サーバーに画面を飛ばしています。");
+      } else {
+        out.push("  画面の無いセッションです（SSH・コンソール・cron など）。GUI アプリは起動できません。");
+      }
+      if (env.XDG_CURRENT_DESKTOP) out.push(`  デスクトップ環境は ${env.XDG_CURRENT_DESKTOP.split(":").pop()} 系です。`);
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Linux のデスクトップ — X11・Wayland・デスクトップ環境",
+        badge: "Linux · Desktop",
+        storageKey: "tg_linux_desktop_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#f472b6",
+        sidebarNote: "環境変数の判定はブラウザ内で計算しています。ターミナルの出力は Ubuntu 24.04 デスクトップ（GNOME）での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgdk)"/>
+          <rect x="7" y="8" width="18" height="12" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M12 24h8M16 20v4" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgdk" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "画面が出るまで",
+          titleHtml: "Linux のデスクトップは部品の組み合わせ",
+          leadHtml: "Windows や macOS では画面の仕組みは OS と一体ですが、Linux では <strong>カーネルのグラフィックドライバ → 表示の仕組み（X11 か Wayland）→ デスクトップ環境（GNOME・KDE など）→ アプリ</strong> と、別々のプロジェクトの部品を組み合わせています。だから同じ Linux でも見た目も操作も大きく違います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "下から順に",
+              tag: { text: "層", kind: "" },
+              highlightCol: 0,
+              headers: ["層", "役割", "例"],
+              rows: [
+                ["<strong>カーネル</strong>", "GPU を動かし、画面への出力を管理（DRM / KMS）", "i915・amdgpu・nouveau（NVIDIA は独自ドライバも）"],
+                ["<strong>グラフィックライブラリ</strong>", "OpenGL・Vulkan を GPU で処理", "Mesa、NVIDIA のドライバ"],
+                ["<strong>表示の仕組み</strong>", "アプリの窓を集めて 1 枚の画面にする・入力を配る", "<strong>X11（Xorg）</strong> / <strong>Wayland</strong> のコンポジター"],
+                ["<strong>ログイン画面</strong>", "ユーザーを選んでセッションを起動（ディスプレイマネージャー）", "GDM・SDDM・LightDM"],
+                ["<strong>デスクトップ環境</strong>", "パネル・ランチャー・設定・ファイルマネージャー", "GNOME・KDE Plasma・Xfce・Cinnamon"],
+                ["<strong>ツールキット</strong>", "アプリのボタンやメニューを描く部品", "GTK・Qt"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "主なデスクトップ環境",
+              tag: { text: "DE", kind: "" },
+              items: [
+                { id: "gnome", title: "GNOME", sub: "Ubuntu・Fedora の既定", detailTitle: "シンプルで操作が少ない", badge: "GTK", descHtml: "左上の「アクティビティ」からアプリを探す独自の操作。Ubuntu は左にドック（Ubuntu Dock）を付けています。", lang: "bash", code: `echo $XDG_CURRENT_DESKTOP\n# ubuntu:GNOME` },
+                { id: "kde", title: "KDE Plasma", sub: "Kubuntu・openSUSE・Steam Deck", detailTitle: "Windows に近く、細かく設定できる", badge: "Qt", descHtml: "下にタスクバー、左下にメニュー。見た目や動きをほぼ何でも変えられます。", lang: "bash", code: `echo $XDG_CURRENT_DESKTOP\n# KDE` },
+                { id: "xfce", title: "Xfce", sub: "Xubuntu など", detailTitle: "軽くて安定", badge: "GTK", descHtml: "古いパソコンや仮想マシンでも軽快。昔ながらの操作感です。", lang: "bash", code: `echo $XDG_CURRENT_DESKTOP\n# XFCE` },
+                { id: "wm", title: "タイル型 WM", sub: "i3・sway・Hyprland", detailTitle: "窓を重ねずに敷き詰める", badge: "キーボード中心", descHtml: "デスクトップ環境ではなく、窓の配置だけを担当するウィンドウマネージャー。sway・Hyprland は Wayland、i3 は X11 用です。", lang: "bash", code: `# sway の設定\n# ~/.config/sway/config` }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "X11 と Wayland",
+          titleHtml: "X11 と Wayland — 何が違うのか",
+          leadHtml: "<strong>X11</strong> は 1980 年代からある仕組みで、X サーバーがすべての窓を管理し、アプリ同士が互いの画面やキー入力を見られるほど自由でした。<strong>Wayland</strong> はその後継で、<strong>コンポジター（GNOME なら mutter、KDE なら kwin）自身が表示サーバー</strong> を兼ね、アプリは自分の窓しか見られません。主要なディストリの多くは Wayland が既定になっています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "違い",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["項目", "X11（Xorg）", "Wayland"],
+              rows: [
+                ["<strong>構造</strong>", "X サーバー ＋ 別のウィンドウマネージャー ＋ 別のコンポジター", "コンポジター 1 つがすべて担当"],
+                ["<strong>安全性</strong>", "どのアプリも他の窓の中身やキー入力を読める", "他のアプリの画面・入力は見えない（画面共有は許可を取る）"],
+                ["<strong>画面共有・録画</strong>", "どのツールでも自由にできる", "PipeWire ＋ xdg-desktop-portal 経由で、許可を取って"],
+                ["<strong>ネットワーク越し</strong>", "<code>ssh -X</code> で窓を飛ばせる", "標準には無い（RDP・waypipe などで）"],
+                ["<strong>古いアプリ</strong>", "そのまま動く", "<strong>XWayland</strong>（Wayland の上で動く X サーバー）で動く"],
+                ["<strong>スケーリング・複数モニター</strong>", "モニターごとに違う拡大率が苦手", "モニターごとの拡大率・リフレッシュレートに強い"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "X11 の時に使った道具と、Wayland での代わり",
+              tag: { text: "移行", kind: "diff" },
+              leftTitle: "X11",
+              rightTitle: "Wayland",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "tools", label: "よくある置き換え",
+                  summary: "X11 専用の道具は Wayland では使えない（XWayland のアプリにしか効かない）",
+                  left: [
+                    { t: "xrandr                   # 解像度・モニター", d: "del" },
+                    { t: "xdotool                  # キー操作の自動化", d: "del" },
+                    { t: "xclip / xsel             # クリップボード", d: "del" },
+                    { t: "scrot / import           # スクリーンショット", d: "del" }
+                  ],
+                  right: [
+                    { t: "設定アプリ / wlr-randr（sway 系）", d: "add" },
+                    { t: "ydotool（権限が必要）", d: "add" },
+                    { t: "wl-copy / wl-paste（wl-clipboard）", d: "add" },
+                    { t: "デスクトップ標準の機能 / grim（sway 系）", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "今の環境を調べる",
+          titleHtml: "今どちらで動いているかを調べる",
+          leadHtml: "ログインしたセッションの種類やデスクトップ環境は、<strong>環境変数</strong> に入っています。下に <code>env | grep -E 'XDG|DISPLAY'</code> の出力を貼って実行すると、意味と判定を表示します（ブラウザ内で計算）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "env.txt",
+              lang: "bash",
+              runLabel: "▶ 判定する",
+              autoRunInitial: true,
+              presets: [
+                { id: "gnome", label: "Ubuntu GNOME", code: "XDG_SESSION_TYPE=wayland\nXDG_CURRENT_DESKTOP=ubuntu:GNOME\nXDG_SESSION_DESKTOP=ubuntu\nWAYLAND_DISPLAY=wayland-0\nDISPLAY=:0\nXDG_RUNTIME_DIR=/run/user/1000" },
+                { id: "x11", label: "X11 のセッション", code: "XDG_SESSION_TYPE=x11\nXDG_CURRENT_DESKTOP=XFCE\nDESKTOP_SESSION=xfce\nDISPLAY=:0.0\nXDG_RUNTIME_DIR=/run/user/1000" },
+                { id: "sway", label: "sway（XWayland 無し）", code: "XDG_SESSION_TYPE=wayland\nXDG_CURRENT_DESKTOP=sway\nWAYLAND_DISPLAY=wayland-1\nXDG_RUNTIME_DIR=/run/user/1000" },
+                { id: "ssh", label: "SSH で ssh -X", code: "XDG_SESSION_TYPE=tty\nDISPLAY=localhost:10.0\nXDG_RUNTIME_DIR=/run/user/1000" }
+              ],
+              run: deskRun
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "desktop",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04 GNOME",
+              initialFiles: {},
+              welcomeCommand: "echo $XDG_SESSION_TYPE",
+              welcomeButtonLabel: "▶ セッションの種類",
+              commands: [
+                { cmd: "echo $XDG_SESSION_TYPE", step: "STEP 1", stepLabel: "種類", desc: "wayland か x11 か", output: lines("wayland") },
+                { cmd: "loginctl", step: "STEP 2", stepLabel: "loginctl", desc: "ログイン中のセッション", output: lines("SESSION  UID USER SEAT  TTY  STATE  IDLE SINCE\n      2 1000 dev  seat0 tty2 active no\n\n1 sessions listed.") },
+                { cmd: "loginctl show-session 2 -p Type -p Desktop", step: "STEP 3", stepLabel: "show", desc: "セッションの詳細", output: lines("Type=wayland\nDesktop=ubuntu") },
+                { cmd: "ls /usr/share/wayland-sessions /usr/share/xsessions", desc: "ログイン画面で選べるセッション（.desktop ファイル）", output: lines("/usr/share/wayland-sessions:\nubuntu-wayland.desktop  ubuntu.desktop\n\n/usr/share/xsessions:\nubuntu-xorg.desktop  ubuntu.desktop") },
+                { cmd: "systemctl status display-manager --no-pager | head -3", desc: "ログイン画面のプログラム", output: lines("● gdm.service - GNOME Display Manager\n     Loaded: loaded (/usr/lib/systemd/system/gdm.service; static)\n     Active: active (running) since Wed 2026-12-02 09:01:12 JST; 3h ago") },
+                { cmd: "pgrep -a Xwayland", desc: "XWayland が動いているか（X11 だけのアプリのため）", output: lines("2841 /usr/bin/Xwayland :0 -rootless -noreset …（オプションが続く）") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "アプリの入れ方",
+          titleHtml: "デスクトップアプリの入れ方 — apt・Flatpak・Snap・AppImage",
+          leadHtml: "デスクトップのアプリは、ディストリのパッケージ以外に <strong>ディストリをまたいで動く形式</strong> でも配られています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "4 つの配り方",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["形式", "入れ方", "特徴"],
+              rows: [
+                ["<strong>ディストリのパッケージ</strong>", "<code>sudo apt install gimp</code>", "システムと一体。版はディストリが決めるので古めのことも"],
+                ["<strong>Flatpak</strong>", "<code>flatpak install flathub org.gimp.GIMP</code>", "Flathub から最新版。サンドボックスで動く。Fedora・Mint などで標準"],
+                ["<strong>Snap</strong>", "<code>sudo snap install firefox</code>", "Canonical の形式。Ubuntu の Firefox は Snap"],
+                ["<strong>AppImage</strong>", "ダウンロードして <code>chmod +x</code> して実行", "1 ファイルで完結。インストール不要だが自動更新は無いことが多い"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "困った時に",
+              cards: [
+                {
+                  title: "表示・入力",
+                  items: [
+                    "画面共有できない → Wayland ではアプリが PipeWire に対応しているか、またはログイン画面の歯車から Xorg のセッションを選ぶ",
+                    "日本語入力 → IBus（Ubuntu 標準）や Fcitx 5 ＋ Mozc",
+                    "高解像度で文字が小さい → 設定の「ディスプレイ」で拡大率",
+                    "Flatpak のアプリがファイルを開けない → 権限（Flatseal で確認）"
+                  ]
+                },
+                {
+                  title: "GPU",
+                  items: [
+                    "<code>lspci -k | grep -A3 VGA</code> で使っているドライバを確認",
+                    "NVIDIA は「追加のドライバー」（<code>ubuntu-drivers</code>）から独自ドライバを入れるのが一般的",
+                    "<code>glxinfo -B</code>（mesa-utils）で OpenGL のドライバを確認",
+                    "画面が出ない時は Ctrl + Alt + F3 でテキストの画面に切り替えて直す"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "画面の無いサーバー",
+          titleHtml: "サーバーに GUI は要るか",
+          leadHtml: "サーバーには普通 <strong>デスクトップを入れません</strong>。メモリとディスクを使い、更新するパッケージと攻撃される場所が増えるからです。GUI が必要な時の選択肢を整理します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "GUI が欲しくなった時",
+              tag: { text: "選択肢", kind: "diff" },
+              leftTitle: "やりがち",
+              rightTitle: "代わりに",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "gui", label: "サーバーを GUI で管理したい",
+                  summary: "ブラウザで使える管理画面を使う",
+                  left: [
+                    { t: "sudo apt install ubuntu-desktop   # 数 GB 増える", d: "del" }
+                  ],
+                  right: [
+                    { t: "sudo apt install cockpit          # ブラウザで https://サーバー:9090", d: "add" }
+                  ]
+                },
+                {
+                  id: "one", label: "GUI アプリを 1 つだけ",
+                  summary: "SSH の X11 転送（相手に X サーバーが必要）",
+                  left: [
+                    { t: "# デスクトップを丸ごと入れて VNC", d: "del" }
+                  ],
+                  right: [
+                    { t: "ssh -X dev@server gedit", d: "add" }
+                  ]
+                },
+                {
+                  id: "remote", label: "リモートデスクトップ",
+                  summary: "デスクトップの PC を離れて使う",
+                  left: [
+                    { t: "# VNC を暗号化なしでインターネットに公開", d: "del" }
+                  ],
+                  right: [
+                    { t: "# GNOME の「設定 → 共有 → リモートデスクトップ」（RDP）", d: "add" },
+                    { t: "# VPN や SSH トンネルの中で使う", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; デスクトップチートシート",
+          leadHtml: "Linux のデスクトップの部品を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "デスクトップクイズ",
+              questions: [
+                {
+                  q: "Q1. GNOME や KDE Plasma は何？",
+                  options: ["カーネル", "デスクトップ環境", "表示プロトコル", "ディストリ"],
+                  ans: 1,
+                  exp: "パネル・ランチャー・設定などをまとめたデスクトップ環境です。"
+                },
+                {
+                  q: "Q2. Wayland で、X11 にしか対応していないアプリを動かすのは？",
+                  options: ["Xorg を別に起動", "XWayland", "動かせない", "VNC"],
+                  ans: 1,
+                  exp: "Wayland の上で動く X サーバー XWayland が受け持ちます。"
+                },
+                {
+                  q: "Q3. 今のセッションが Wayland か X11 かを調べるには？",
+                  options: ["uname -a", "echo $XDG_SESSION_TYPE", "lsblk", "cat /etc/os-release"],
+                  ans: 1,
+                  exp: "wayland・x11・tty のどれかが入っています。"
+                },
+                {
+                  q: "Q4. Wayland が X11 より安全と言われる理由は？",
+                  options: ["暗号化しているから", "アプリが他のアプリの画面やキー入力を見られないから", "root で動くから", "新しいから"],
+                  ans: 1,
+                  exp: "X11 ではどのアプリも他の窓のキー入力を盗み見できました。"
+                },
+                {
+                  q: "Q5. サーバーをブラウザから管理したい時の軽い選択肢は？",
+                  options: ["ubuntu-desktop を入れる", "Cockpit", "Xorg を入れる", "AppImage"],
+                  ans: 1,
+                  exp: "デスクトップを入れずにブラウザで管理画面を使えます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "デスクトップチートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["セッションの種類", "", "echo $XDG_SESSION_TYPE"],
+                ["デスクトップ環境", "", "echo $XDG_CURRENT_DESKTOP"],
+                ["ログイン中のセッション", "", "loginctl"],
+                ["セッションの詳細", "", "loginctl show-session $XDG_SESSION_ID -p Type"],
+                ["ログイン画面", "", "systemctl status display-manager"],
+                ["GPU のドライバ", "", "lspci -k | grep -A3 VGA"],
+                ["OpenGL の情報", "mesa-utils", "glxinfo -B"],
+                ["NVIDIA ドライバの候補", "Ubuntu", "ubuntu-drivers devices"],
+                ["Flatpak でアプリ", "", "flatpak install flathub org.gimp.GIMP"],
+                ["クリップボード", "Wayland", "echo hello | wl-copy"],
+                ["X11 転送", "", "ssh -X dev@server gedit"],
+                ["テキストの画面へ", "", "Ctrl + Alt + F3"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
