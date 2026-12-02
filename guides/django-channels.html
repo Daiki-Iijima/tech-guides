@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Django Channels 実践ガイド</title>
+  <meta name="description" content="Django に WebSocket などの非同期通信を足す公式プロジェクト。ASGI の設定・Consumer・グループ配信・テストを触って学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = (() => {
+  const NOTE = "※ サンプル出力: ブラウザでは Python を実行できないため、実際に動かした時の結果を表示しています。\n\n";
+  const g = (s) => `<span style="color:#34d399;">${s}</span>`;
+  const y = (s) => `<span style="color:#fde047;">${s}</span>`;
+  const c = (s) => `<span class="tok-com">${s}</span>`;
+  const CONSUMER = `import json\n\nfrom channels.generic.websocket import WebsocketConsumer\n\n\nclass ChatConsumer(WebsocketConsumer):\n    def connect(self):\n        self.accept()\n\n    def disconnect(self, close_code):\n        pass\n\n    def receive(self, text_data):\n        text_data_json = json.loads(text_data)\n        message = text_data_json["message"]\n\n        self.send(text_data=json.dumps({"message": message}))\n`;
+  return {
+    meta: {
+      title: "Django Channels 実践ガイド",
+      badge: "Django WebSocket",
+      storageKey: "tg_django_channels_v1",
+      defaultTheme: "dark",
+      accent: "#44b78b",
+      accentWarm: "#38bdf8",
+      sidebarNote: "Django に WebSocket などの非同期通信を足す Django Channels を、ASGI の設定・Consumer・グループとチャネルレイヤ・テストまで触って学びます。Python のコードはサンプル出力です。",
+      logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+        <rect x="2" y="2" width="28" height="28" rx="8" fill="#0c4b33"/>
+        <path d="M8 11h16M8 16h16M8 21h16" stroke="#44b78b" stroke-width="2.4" stroke-linecap="round"/>
+        <circle cx="12" cy="11" r="2" fill="#38bdf8"/><circle cx="20" cy="16" r="2" fill="#38bdf8"/><circle cx="14" cy="21" r="2" fill="#38bdf8"/>
+      </svg>`
+    },
+    chapters: [
+      {
+        navTitle: "Channels とは",
+        titleHtml: "Django Channels とは — Django に WebSocket を足す",
+        leadHtml: "Django は本来「リクエストを受けてレスポンスを返す」HTTP 向け。Channels は Django を <strong>ASGI</strong> の上で動かし、<strong>WebSocket</strong> のような長くつながる接続や、サーバーから押し出す通知を扱えるようにする公式プロジェクトです。チャットや進捗表示、リアルタイムの通知に使われます。",
+        blocks: [
+          {
+            type: "comparison-table",
+            heading: "リアルタイム通信の方法",
+            tag: { text: "比較", kind: "diff" },
+            highlightCol: 3,
+            headers: ["項目", "ポーリング（定期的に GET）", "SSE（Server-Sent Events）", "Channels（WebSocket）"],
+            rows: [
+              ["<strong>方向</strong>", "クライアント → サーバー", "サーバー → クライアント", "双方向"],
+              ["<strong>遅延</strong>", "間隔ぶん遅れる", "すぐ届く", "すぐ届く"],
+              ["<strong>Django での実装</strong>", "普通のビュー", "StreamingHttpResponse（ASGI 推奨）", "Consumer クラス + ルーティング"],
+              ["<strong>複数人への配信</strong>", "DB を見に来てもらう", "自前の仕組み", "グループ + チャネルレイヤ（Redis など）"],
+              ["<strong>向いている物</strong>", "更新が少ない画面", "通知・ログの流し込み", "チャット・共同編集・ゲーム"]
+            ]
+          },
+          {
+            type: "pillars",
+            heading: "Channels の部品",
+            tag: { text: "構成", kind: "" },
+            items: [
+              { id: "asgi", title: "ASGI ルーター", sub: "ProtocolTypeRouter", detailTitle: "HTTP と WebSocket を振り分け", badge: "asgi.py", descHtml: "HTTP は今まで通り Django へ、WebSocket は Channels のルーティングへ渡します。", lang: "py", code: `application = ProtocolTypeRouter({\n    "http": django_asgi_app,\n    "websocket": URLRouter(websocket_urlpatterns),\n})` },
+              { id: "consumer", title: "Consumer", sub: "WebSocket のビュー", detailTitle: "接続・受信・切断のイベント", badge: "connect / receive", descHtml: "Django のビューにあたるクラス。同期版と <code>Async</code> 版があります。", lang: "py", code: `class ChatConsumer(WebsocketConsumer):\n    def receive(self, text_data):\n        self.send(text_data=text_data)` },
+              { id: "layer", title: "チャネルレイヤ", sub: "channels_redis", detailTitle: "プロセスをまたいで配信", badge: "group_send", descHtml: "複数のサーバープロセスにいる接続へ、グループ単位でメッセージを届けます。", lang: "py", code: `async_to_sync(self.channel_layer.group_send)(\n    "chat_lobby", {"type": "chat.message", "message": "hi"}\n)` },
+              { id: "auth", title: "認証", sub: "AuthMiddlewareStack", detailTitle: "Django のログイン情報を使う", badge: "scope[\"user\"]", descHtml: "セッションのログインユーザーが <code>self.scope[\"user\"]</code> に入ります。", lang: "py", code: `"websocket": AllowedHostsOriginValidator(\n    AuthMiddlewareStack(URLRouter(websocket_urlpatterns))\n)` }
+            ]
+          },
+          {
+            type: "install",
+            heading: "インストール",
+            tabs: [
+              { id: "pip", label: "pip（開発サーバー込み）", cmd: "pip install \"channels[daphne]\"" },
+              { id: "redis", label: "Redis レイヤ", cmd: "pip install channels-redis" },
+              { id: "settings", label: "settings.py", cmd: "INSTALLED_APPS = [\"daphne\", ...]; ASGI_APPLICATION = \"mysite.asgi.application\"" }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "セットアップ",
+        titleHtml: "セットアップ — asgi.py・routing.py・consumers.py",
+        leadHtml: "公式チュートリアルのチャットを例に、必要なファイルを順に足していきます。<code>daphne</code> を <code>INSTALLED_APPS</code> の先頭に入れると、<code>runserver</code> が ASGI 対応の開発サーバーに切り替わります（出力はサンプル）。",
+        blocks: [
+          {
+            type: "vsc-workbench",
+            workspaceName: "mysite",
+            runtimeLabel: "Django · Channels",
+            initialExpanded: ["mysite", "chat"],
+            initialFiles: {
+              "mysite/settings.py": `INSTALLED_APPS = [\n    "django.contrib.admin",\n    "django.contrib.auth",\n    "django.contrib.contenttypes",\n    "django.contrib.sessions",\n    "django.contrib.messages",\n    "django.contrib.staticfiles",\n    "chat",\n]\n\nWSGI_APPLICATION = "mysite.wsgi.application"\n`,
+              "mysite/asgi.py": `import os\n\nfrom django.core.asgi import get_asgi_application\n\nos.environ.setdefault("DJANGO_SETTINGS_MODULE", "mysite.settings")\n\napplication = get_asgi_application()\n`
+            },
+            commands: [
+              {
+                cmd: "# edit settings.py", step: "STEP 1", stepLabel: "settings", desc: "（エディタ操作の再現）daphne を先頭に足し、ASGI_APPLICATION を設定",
+                openFile: "mysite/settings.py",
+                output: [c("# settings.py を編集しました")],
+                mutate: (f) => f.set("mysite/settings.py", f.get("mysite/settings.py").replace("INSTALLED_APPS = [\n", 'INSTALLED_APPS = [\n    "daphne",\n').replace('WSGI_APPLICATION = "mysite.wsgi.application"\n', 'WSGI_APPLICATION = "mysite.wsgi.application"\nASGI_APPLICATION = "mysite.asgi.application"\n\nCHANNEL_LAYERS = {\n    "default": {\n        "BACKEND": "channels_redis.core.RedisChannelLayer",\n        "CONFIG": {"hosts": [("127.0.0.1", 6379)]},\n    },\n}\n'))
+              },
+              {
+                cmd: "# add consumers.py and routing.py", step: "STEP 2", stepLabel: "consumer", desc: "（エディタ操作の再現）Consumer と WebSocket の URL を書く",
+                openFile: "chat/consumers.py",
+                output: [c("# chat/consumers.py と chat/routing.py を作成しました")],
+                mutate: (f) => { f.set("chat/consumers.py", CONSUMER); f.set("chat/routing.py", `from django.urls import re_path\n\nfrom . import consumers\n\nwebsocket_urlpatterns = [\n    re_path(r"ws/chat/(?P<room_name>\\w+)/$", consumers.ChatConsumer.as_asgi()),\n]\n`); }
+              },
+              {
+                cmd: "# edit asgi.py", step: "STEP 3", stepLabel: "asgi.py", desc: "（エディタ操作の再現）HTTP と WebSocket を振り分ける",
+                openFile: "mysite/asgi.py",
+                output: [c("# asgi.py を書き換えました")],
+                mutate: (f) => f.set("mysite/asgi.py", `import os\n\nfrom channels.auth import AuthMiddlewareStack\nfrom channels.routing import ProtocolTypeRouter, URLRouter\nfrom channels.security.websocket import AllowedHostsOriginValidator\nfrom django.core.asgi import get_asgi_application\n\nos.environ.setdefault("DJANGO_SETTINGS_MODULE", "mysite.settings")\n# Django の設定を先に読み込んでからアプリのコードを import する\ndjango_asgi_app = get_asgi_application()\n\nfrom chat.routing import websocket_urlpatterns\n\napplication = ProtocolTypeRouter({\n    "http": django_asgi_app,\n    "websocket": AllowedHostsOriginValidator(\n        AuthMiddlewareStack(URLRouter(websocket_urlpatterns))\n    ),\n})\n`)
+              },
+              { cmd: "python manage.py runserver", step: "STEP 4", stepLabel: "runserver", desc: "Daphne の開発サーバーで起動", output: ["Watching for file changes with StatReloader", "Performing system checks...", "", "System check identified no issues (0 silenced).", y("Starting ASGI/Daphne version 4.x development server at http://127.0.0.1:8000/"), "Quit the server with CONTROL-C."] },
+              { cmd: "docker run --rm -p 6379:6379 redis:7", desc: "チャネルレイヤ用の Redis を起動", output: ["* Ready to accept connections tcp"] },
+              { cmd: "cat chat/routing.py", desc: "WebSocket のルーティングを表示" }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "Consumer",
+        titleHtml: "Consumer — 接続・受信・送信",
+        leadHtml: "Consumer は WebSocket の 1 接続ごとに作られ、<code>connect</code>・<code>receive</code>・<code>disconnect</code> が呼ばれます。プリセットで、ブラウザとサーバーのやり取りを追ってみましょう。",
+        blocks: [
+          {
+            type: "code-playground",
+            filename: "chat/consumers.py",
+            lang: "py",
+            runLabel: "▶ やり取り（サンプル）",
+            autoRunInitial: true,
+            presets: [
+              { id: "echo", label: "エコー（同期）", code: CONSUMER + `\n# ブラウザ:\n# ws = new WebSocket("ws://127.0.0.1:8000/ws/chat/lobby/")\n# ws.send(JSON.stringify({message: "hello"}))` },
+              { id: "async", label: "非同期版", code: `import json\nfrom channels.generic.websocket import AsyncWebsocketConsumer\n\nclass ChatConsumer(AsyncWebsocketConsumer):\n    async def connect(self):\n        self.room = self.scope["url_route"]["kwargs"]["room_name"]\n        await self.accept()\n        await self.send(text_data=json.dumps({"system": f"joined {self.room}"}))\n\n    async def receive(self, text_data):\n        data = json.loads(text_data)\n        await self.send(text_data=json.dumps({"echo": data["message"]}))\n\n# ws://…/ws/chat/lobby/ に接続して {"message": "hi"} を送る` },
+              { id: "auth", label: "ログイン必須", code: `class ChatConsumer(WebsocketConsumer):\n    def connect(self):\n        user = self.scope["user"]\n        if not user.is_authenticated:\n            self.close(code=4401)\n            return\n        self.accept()\n        self.send(text_data=json.dumps({"hello": user.username}))\n\n# 未ログインのブラウザと、ログイン済み（ada）のブラウザから接続` },
+              { id: "json", label: "JSON Consumer", code: `from channels.generic.websocket import JsonWebsocketConsumer\n\nclass CounterConsumer(JsonWebsocketConsumer):\n    def connect(self):\n        self.count = 0\n        self.accept()\n\n    def receive_json(self, content):\n        self.count += content.get("step", 1)\n        self.send_json({"count": self.count})\n\n# {"step": 1} → {"step": 5} を送る` }
+            ],
+            run: (code) => {
+              if (code.includes("JsonWebsocketConsumer")) return NOTE + "→ {\"step\": 1}\n← {\"count\": 1}\n→ {\"step\": 5}\n← {\"count\": 6}\n\n→ 状態（self.count）は接続ごとに別々";
+              if (code.includes("is_authenticated")) return NOTE + "[未ログイン] 接続直後に close(code=4401)\n[ada]        ← {\"hello\": \"ada\"}";
+              if (code.includes("AsyncWebsocketConsumer")) return NOTE + "← {\"system\": \"joined lobby\"}\n→ {\"message\": \"hi\"}\n← {\"echo\": \"hi\"}";
+              if (code.includes("class ChatConsumer(WebsocketConsumer)")) return NOTE + "[サーバー] WebSocket HANDSHAKING /ws/chat/lobby/\n[サーバー] WebSocket CONNECT /ws/chat/lobby/\n→ {\"message\": \"hello\"}\n← {\"message\": \"hello\"}\n\n→ 送った本人にだけ返る（他の人に届けるにはグループが必要）";
+              return NOTE + "（このプリセット以外の入力にはサンプル出力がありません）";
+            }
+          }
+        ]
+      },
+      {
+        navTitle: "グループと配信",
+        titleHtml: "グループとチャネルレイヤ — みんなに届ける",
+        leadHtml: "同じ部屋の全員にメッセージを届けるには、接続を<strong>グループ</strong>に入れて <code>group_send</code> します。<code>\"type\": \"chat.message\"</code> は、受け取った各 Consumer の <code>chat_message</code> メソッドを呼ぶ合図です。",
+        blocks: [
+          {
+            type: "code-compare",
+            heading: "エコー → グループ配信",
+            tag: { text: "比較", kind: "diff" },
+            leftTitle: "送った本人にだけ返す",
+            rightTitle: "同じ部屋の全員に配る",
+            lang: "py",
+            tabs: [
+              { id: "g", label: "Consumer", summary: "group_add・group_send・ハンドラ", left: [{ t: "class ChatConsumer(WebsocketConsumer):", d: "" }, { t: "    def connect(self):", d: "" }, { t: "        self.accept()", d: "" }, { t: "", d: "" }, { t: "    def receive(self, text_data):", d: "" }, { t: "        message = json.loads(text_data)[\"message\"]", d: "" }, { t: "        self.send(text_data=json.dumps({\"message\": message}))", d: "del" }], right: [{ t: "class ChatConsumer(WebsocketConsumer):", d: "" }, { t: "    def connect(self):", d: "" }, { t: '        self.room_group_name = "chat_" + self.scope["url_route"]["kwargs"]["room_name"]', d: "add" }, { t: "        async_to_sync(self.channel_layer.group_add)(self.room_group_name, self.channel_name)", d: "add" }, { t: "        self.accept()", d: "" }, { t: "", d: "" }, { t: "    def disconnect(self, close_code):", d: "add" }, { t: "        async_to_sync(self.channel_layer.group_discard)(self.room_group_name, self.channel_name)", d: "add" }, { t: "", d: "" }, { t: "    def receive(self, text_data):", d: "" }, { t: "        message = json.loads(text_data)[\"message\"]", d: "" }, { t: "        async_to_sync(self.channel_layer.group_send)(", d: "add" }, { t: '            self.room_group_name, {"type": "chat.message", "message": message}', d: "add" }, { t: "        )", d: "add" }, { t: "", d: "" }, { t: "    def chat_message(self, event):  # type の . が _ になる", d: "add" }, { t: '        self.send(text_data=json.dumps({"message": event["message"]}))', d: "add" }] },
+              { id: "view", label: "ビューから通知", summary: "HTTP の処理から WebSocket へ押し出す", left: [{ t: "def complete_order(request, pk):", d: "" }, { t: "    order = Order.objects.get(pk=pk)", d: "" }, { t: "    order.mark_done()", d: "" }, { t: "    return redirect(\"orders\")", d: "" }], right: [{ t: "from asgiref.sync import async_to_sync", d: "add" }, { t: "from channels.layers import get_channel_layer", d: "add" }, { t: "", d: "" }, { t: "def complete_order(request, pk):", d: "" }, { t: "    order = Order.objects.get(pk=pk)", d: "" }, { t: "    order.mark_done()", d: "" }, { t: "    async_to_sync(get_channel_layer().group_send)(", d: "add" }, { t: '        f"user_{order.user_id}", {"type": "notify", "text": "注文が完了しました"}', d: "add" }, { t: "    )", d: "add" }, { t: '    return redirect("orders")', d: "" }] }
+            ]
+          },
+          {
+            type: "checklist",
+            heading: "チャネルレイヤの注意",
+            cards: [
+              { title: "バックエンド", items: ["本番は <code>channels_redis</code>（Redis）", "<code>InMemoryChannelLayer</code> は 1 プロセス内だけ・テスト用", "<code>type</code> の値はメソッド名になる（<code>chat.message</code> → <code>chat_message</code>）"] },
+              { title: "同期と非同期", items: ["同期 Consumer からレイヤを呼ぶ時は <code>async_to_sync</code>", "非同期 Consumer で ORM を使う時は <code>database_sync_to_async</code>", "大量接続なら Async 版の Consumer を選ぶ"] }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "テストと本番",
+        titleHtml: "テストと本番の起動",
+        leadHtml: "<code>WebsocketCommunicator</code> を使うとブラウザ無しで Consumer をテストできます。本番は Daphne や Uvicorn などの ASGI サーバーで起動します。",
+        blocks: [
+          {
+            type: "code-compare",
+            heading: "Consumer のテスト（pytest-asyncio）",
+            tag: { text: "例", kind: "" },
+            leftTitle: "テストコード",
+            rightTitle: "ポイント",
+            lang: "py",
+            tabs: [
+              { id: "t", label: "WebsocketCommunicator", summary: "connect → send → receive → disconnect", left: [{ t: "import pytest", d: "add" }, { t: "from channels.testing import WebsocketCommunicator", d: "add" }, { t: "from chat.consumers import ChatConsumer", d: "add" }, { t: "", d: "" }, { t: "@pytest.mark.asyncio", d: "add" }, { t: "async def test_echo():", d: "add" }, { t: "    comm = WebsocketCommunicator(ChatConsumer.as_asgi(), \"/ws/chat/lobby/\")", d: "add" }, { t: "    connected, _ = await comm.connect()", d: "add" }, { t: "    assert connected", d: "add" }, { t: "    await comm.send_json_to({\"message\": \"hi\"})", d: "add" }, { t: "    assert await comm.receive_json_from() == {\"message\": \"hi\"}", d: "add" }, { t: "    await comm.disconnect()", d: "add" }], right: [{ t: "# URL の kwargs（room_name）を使う Consumer は", d: "" }, { t: "# URLRouter で包んでから渡す", d: "" }, { t: "app = URLRouter(websocket_urlpatterns)", d: "add" }, { t: "comm = WebsocketCommunicator(app, \"/ws/chat/lobby/\")", d: "add" }, { t: "", d: "" }, { t: "# グループを使うテストは", d: "" }, { t: "# CHANNEL_LAYERS を InMemoryChannelLayer に", d: "" }] }
+            ]
+          },
+          {
+            type: "flag-builder",
+            heading: "本番起動コマンドビルダー",
+            tag: { text: "ライブ", kind: "live" },
+            selects: [
+              { id: "server", label: "サーバー", options: [{ value: "daphne", label: "Daphne" }, { value: "uvicorn", label: "Uvicorn" }] },
+              { id: "bind", label: "待ち受け", options: [{ value: "127.0.0.1", label: "127.0.0.1（前段にプロキシ）" }, { value: "0.0.0.0", label: "0.0.0.0" }] }
+            ],
+            flags: [
+              { id: "port", flag: "port 8001", desc: "ポート 8001 で起動（HTTP 用の Gunicorn と分ける構成など）", checked: true },
+              { id: "proxy", flag: "proxy headers", desc: "リバースプロキシの X-Forwarded-* を信頼", checked: false }
+            ],
+            build: (st) => {
+              const port = st.port ? "8001" : "8000";
+              let t;
+              if (st.server === "daphne") { t = ["daphne", "-b", st.bind, "-p", port]; if (st.proxy) t.push("--proxy-headers"); t.push("mysite.asgi:application"); }
+              else { t = ["uvicorn", "mysite.asgi:application", "--host", st.bind, "--port", port]; if (st.proxy) t.push("--forwarded-allow-ips", "'*'"); }
+              return { tokens: t, plain: t.join(" "), previewHtml: `<strong>前段の nginx:</strong> <code>/ws/</code> へのリクエストで <code>Upgrade</code> / <code>Connection</code> ヘッダーを転送する設定が必要` };
+            }
+          }
+        ]
+      },
+      {
+        navTitle: "クイズ & チートシート",
+        titleHtml: "理解度クイズ &amp; Channels チートシート",
+        leadHtml: "振り返りと、よく使う書き方の一覧です。",
+        blocks: [
+          {
+            type: "quiz",
+            title: "Django Channels 理解度クイズ",
+            questions: [
+              { q: "Q1. Channels が Django を動かすために使う規格は？", options: ["WSGI", "ASGI", "CGI", "FastCGI"], ans: 1, exp: "ASGI です。WebSocket のような長い接続を扱えます。" },
+              { q: "Q2. WebSocket の 1 接続を処理するクラスは？", options: ["View", "Consumer", "Serializer", "Middleware"], ans: 1, exp: "<code>WebsocketConsumer</code> / <code>AsyncWebsocketConsumer</code> などを継承します。" },
+              { q: "Q3. 同じ部屋の全員にメッセージを送るには？", options: ["self.send を全員分ループ", "グループに入れて channel_layer.group_send", "DB に保存してポーリング", "Django の signal"], ans: 1, exp: "グループとチャネルレイヤで、別プロセスの接続にも届けられます。" },
+              { q: "Q4. group_send で {\"type\": \"chat.message\"} を送ると、受け手で呼ばれるメソッドは？", options: ["chat.message", "chat_message", "on_chat_message", "receive"], ans: 1, exp: "type の <code>.</code> が <code>_</code> に置き換わった名前のメソッドが呼ばれます。" },
+              { q: "Q5. 複数のサーバープロセス間でグループを共有するのに必要なのは？", options: ["InMemoryChannelLayer", "Redis などのチャネルレイヤ（channels_redis）", "SQLite", "何もいらない"], ans: 1, exp: "InMemory は 1 プロセス内だけ。本番は Redis を使います。" }
+            ]
+          },
+          {
+            type: "cheatsheet",
+            heading: "Django Channels チートシート",
+            leftHeader: "説明",
+            rightHeader: "コード / コマンド（クリックでコピー）",
+            rows: [
+              ["インストール", "", "pip install \"channels[daphne]\" channels-redis"],
+              ["ASGI アプリの指定", "settings.py", "ASGI_APPLICATION = \"mysite.asgi.application\""],
+              ["振り分け", "asgi.py", "ProtocolTypeRouter({\"http\": django_asgi_app, \"websocket\": URLRouter(patterns)})"],
+              ["WebSocket の URL", "", "re_path(r\"ws/chat/(?P<room_name>\\w+)/$\", ChatConsumer.as_asgi())"],
+              ["接続を受け入れる", "", "self.accept()"],
+              ["送る", "", "self.send(text_data=json.dumps(data))"],
+              ["グループに入る", "", "async_to_sync(self.channel_layer.group_add)(group, self.channel_name)"],
+              ["グループに送る", "", "async_to_sync(self.channel_layer.group_send)(group, {\"type\": \"chat.message\", ...})"],
+              ["ログインユーザー", "", "self.scope[\"user\"]"],
+              ["ORM（async 内）", "", "await database_sync_to_async(fn)()"],
+              ["テスト", "", "WebsocketCommunicator(app, \"/ws/chat/lobby/\")"],
+              ["本番起動", "", "daphne -b 0.0.0.0 -p 8001 mysite.asgi:application"]
+            ]
+          }
+        ]
+      }
+    ]
+  };
+})();
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
