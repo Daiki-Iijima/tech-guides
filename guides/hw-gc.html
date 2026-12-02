@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ガベージコレクション入門 — 参照カウント・マーク&amp;スイープ・世代別 GC</title>
+  <meta name="description" content="使わなくなったメモリを自動で回収する GC の仕組みを、参照カウントとマーク&amp;スイープのシミュレーター、Java / Go / Python の実際の GC ログで比べて理解する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ヒープのシミュレーター。命令:
+    //   new A      … 変数 A に新しいオブジェクトを作る（A はルートから参照される）
+    //   drop A     … 変数 A を捨てる（ルートからの参照が消える）
+    //   A -> B     … オブジェクト A のフィールドが B を指す
+    //   A -/> B    … その参照を消す
+    function parseHeap(src) {
+      const ops = [];
+      src.split("\n").forEach((raw, i) => {
+        const line = raw.replace(/#.*$/, "").trim();
+        if (!line) return;
+        let m;
+        if ((m = line.match(/^new\s+(\w+)$/))) ops.push({ k: "new", a: m[1], line });
+        else if ((m = line.match(/^drop\s+(\w+)$/))) ops.push({ k: "drop", a: m[1], line });
+        else if ((m = line.match(/^(\w+)\s*-\/>\s*(\w+)$/))) ops.push({ k: "unlink", a: m[1], b: m[2], line });
+        else if ((m = line.match(/^(\w+)\s*->\s*(\w+)$/))) ops.push({ k: "link", a: m[1], b: m[2], line });
+        else throw new Error((i + 1) + " 行目が読めません: " + raw.trim() + "\n使える命令: new A / drop A / A -> B / A -/> B");
+      });
+      return ops;
+    }
+
+    function refCounting(src) {
+      const objs = new Map(), roots = new Set(), log = [];
+      const need = (n) => { if (!objs.has(n)) throw new Error(n + " は存在しません（new していないか、もう解放されています）"); return objs.get(n); };
+      const dec = (n, indent) => {
+        const o = objs.get(n);
+        o.rc--;
+        log.push(indent + n + " の参照数 → " + o.rc);
+        if (o.rc === 0) {
+          log.push(indent + "🗑 " + n + " を解放");
+          objs.delete(n);
+          for (const t of o.out) dec(t, indent + "   ");
+        }
+      };
+      for (const op of parseHeap(src)) {
+        log.push("▶ " + op.line);
+        if (op.k === "new") {
+          if (objs.has(op.a)) throw new Error(op.a + " はもうあります");
+          objs.set(op.a, { rc: 1, out: [] }); roots.add(op.a);
+          log.push("   " + op.a + " を確保（変数からの参照で 参照数 1）");
+        } else if (op.k === "drop") {
+          if (!roots.delete(op.a)) throw new Error("変数 " + op.a + " はありません");
+          dec(op.a, "   ");
+        } else if (op.k === "link") {
+          need(op.a).out.push(op.b); need(op.b).rc++;
+          log.push("   " + op.b + " の参照数 → " + objs.get(op.b).rc);
+        } else {
+          const out = need(op.a).out, i = out.indexOf(op.b);
+          if (i < 0) throw new Error(op.a + " は " + op.b + " を指していません");
+          out.splice(i, 1); dec(op.b, "   ");
+        }
+      }
+      const reach = new Set(), stack = [...roots];
+      while (stack.length) { const n = stack.pop(); if (reach.has(n) || !objs.has(n)) continue; reach.add(n); stack.push(...objs.get(n).out); }
+      const left = [...objs.entries()].map(([n, o]) => n + "(参照数 " + o.rc + (reach.has(n) ? "" : "・到達不能") + ")");
+      const leaked = [...objs.keys()].filter((n) => !reach.has(n));
+      return log.join("\n") + "\n\n■ 最後に残ったオブジェクト: " + (left.join(", ") || "なし")
+        + (leaked.length ? "\n⚠ " + leaked.join(", ") + " はどの変数からも届かないのに、互いに参照し合って参照数が 0 にならない → メモリリーク" : "\n✓ リークなし");
+    }
+
+    function markSweep(src) {
+      const objs = new Map(), roots = new Set();
+      const need = (n) => { if (!objs.has(n)) throw new Error(n + " は存在しません"); return objs.get(n); };
+      for (const op of parseHeap(src)) {
+        if (op.k === "new") { objs.set(op.a, { out: [] }); roots.add(op.a); }
+        else if (op.k === "drop") { if (!roots.delete(op.a)) throw new Error("変数 " + op.a + " はありません"); }
+        else if (op.k === "link") { need(op.b); need(op.a).out.push(op.b); }
+        else { const out = need(op.a).out, i = out.indexOf(op.b); if (i >= 0) out.splice(i, 1); }
+      }
+      const log = ["■ GC 開始（プログラムを止めて調べる）", "ルート（生きている変数）: " + ([...roots].join(", ") || "なし"), "", "── マーク: ルートからたどれるものに印を付ける"];
+      const marked = new Set();
+      const visit = (n, from, indent) => {
+        if (marked.has(n)) { log.push(indent + n + " は印付け済み（" + from + " から）→ 戻る"); return; }
+        marked.add(n);
+        log.push(indent + "✔ " + n + "（" + from + " から）");
+        for (const t of objs.get(n).out) visit(t, n, indent + "   ");
+      };
+      for (const r of roots) visit(r, "ルート", "");
+      log.push("", "── スイープ: 印の無いものを回収");
+      const swept = [...objs.keys()].filter((n) => !marked.has(n));
+      for (const n of swept) log.push("🗑 " + n);
+      if (!swept.length) log.push("（回収するものなし）");
+      log.push("", "■ 生き残り: " + ([...marked].join(", ") || "なし") + " / 回収: " + swept.length + " 個");
+      return log.join("\n");
+    }
+
+    const HEAP_PRESETS = [
+      { id: "simple", label: "連鎖して解放", code: "# 1 行ずつ命令を書く（new / drop / -> / -/>）\nnew A\nnew B\nA -> B\ndrop B   # B は A から指されているのでまだ生きている\ndrop A   # A が消えると、A から指されていた B も消える" },
+      { id: "cycle", label: "循環参照", code: "new Parent\nnew Child\nParent -> Child\nChild -> Parent   # 子から親への参照（よくある形）\ndrop Child\ndrop Parent       # どちらの変数も無くなった" },
+      { id: "shared", label: "共有されたオブジェクト", code: "new Config\nnew ServiceA\nnew ServiceB\nServiceA -> Config\nServiceB -> Config\ndrop Config\ndrop ServiceA     # ServiceB がまだ Config を使っている" },
+      { id: "island", label: "孤立した島", code: "new App\nnew Cache\nnew Item1\nnew Item2\nApp -> Cache\nCache -> Item1\nCache -> Item2\nItem1 -> Item2\nItem2 -> Item1\ndrop Item1\ndrop Item2\ndrop Cache\nApp -/> Cache     # キャッシュごと手放す" }
+    ];
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ガベージコレクション — メモリを自動で片付ける仕組み",
+        badge: "Computer",
+        storageKey: "tg_hw_gc_v1",
+        defaultTheme: "dark",
+        accent: "#fb923c",
+        accentWarm: "#f59e0b",
+        sidebarNote: "シミュレーターはこのページに入っている小さなプログラムで本当に参照数を数え、マークとスイープをしています。第 6 章のターミナルは実機で取ったサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gc1)"/>
+          <path d="M10 12h12M13 12V9.5h6V12M11.5 12l1 11h7l1-11" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gc1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "メモリ管理の 4 方式",
+          titleHtml: "メモリ管理 — 誰が「もう要らない」を判断するか",
+          leadHtml: "プログラムは実行中にメモリ（ヒープ）を確保してオブジェクトを作ります。使い終わったメモリを返さないと<strong>メモリリーク</strong>、まだ使っているのに返すと<strong>解放後使用（use-after-free）</strong>というバグになります。「要らなくなった」を判断する方法は大きく 4 つ。そのうち、実行時に自動で判断して回収するのが <strong>ガベージコレクション（GC）</strong> です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "メモリ管理の方式",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 0,
+              headers: ["方式", "誰が判断するか", "代表的な言語", "得意 / 苦手"],
+              rows: [
+                ["<strong>手動管理</strong>", "プログラマ（<code>malloc</code> / <code>free</code>）", "C、C++（<code>new</code> / <code>delete</code>）", "無駄がない / 解放忘れ・二重解放・解放後使用のバグ"],
+                ["<strong>参照カウント</strong>", "実行時: 各オブジェクトの「指されている数」", "Swift / Objective-C（ARC）、CPython、PHP、Rust の <code>Rc</code>", "すぐ解放される / 循環参照を回収できない"],
+                ["<strong>トレーシング GC</strong>", "実行時: ルートからたどれるかどうか", "Java、Go、JavaScript、C#、Ruby", "循環も回収・書くのが楽 / 回収のタイミングが読めない、停止時間"],
+                ["<strong>所有権</strong>", "コンパイル時: 変数のスコープと所有者", "Rust（C++ の RAII も近い）", "実行時コストなし / 書き方の制約が増える"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "GC が出てくる場面",
+              tag: { text: "用語", kind: "" },
+              items: [
+                {
+                  id: "heap", title: "ヒープ", sub: "あとから確保する領域",
+                  detailTitle: "スタックとヒープ", badge: "GC の対象はヒープ",
+                  descHtml: "関数のローカル変数（スタック）は関数を抜けると自動で消えます。<code>new</code> やリテラルで作るオブジェクトの多くはヒープに置かれ、いつ不要になるかは実行してみないと分かりません。GC が面倒を見るのはこちらです。",
+                  lang: "js",
+                  code: `function f() {\n  const n = 1;            // 値はスタック（関数を抜けると消える）\n  const user = { n };     // オブジェクトはヒープ\n  return user;            // 関数の外でまだ使われる\n}`
+                },
+                {
+                  id: "root", title: "ルート", sub: "確実に生きている参照",
+                  detailTitle: "GC が探索を始める場所", badge: "変数・グローバル",
+                  descHtml: "実行中の関数のローカル変数、グローバル変数、CPU のレジスタなど「今まさに使える参照」がルートです。ルートからポインタをたどって届くものは生きている、届かないものはゴミ、と判断します。",
+                  lang: "bash",
+                  code: `ルート → A → B        # A と B は生きている\n         C ⇄ D        # どこからも届かない → ゴミ（互いに指していても）`
+                },
+                {
+                  id: "stw", title: "停止時間", sub: "Stop-the-World",
+                  detailTitle: "GC 中はプログラムが止まることがある", badge: "レイテンシに影響",
+                  descHtml: "調べている途中で参照が書き換わると困るので、GC はプログラムを一時停止させることがあります。最近の GC は大部分をプログラムと並行して行い、停止をミリ秒以下に抑える工夫をしています。",
+                  lang: "bash",
+                  code: `[gc] GC(3) Pause Young (Normal) ... 0.297ms   # Java の GC ログ\n# この 0.297ms の間、アプリのスレッドは止まっている`
+                },
+                {
+                  id: "leak", title: "GC があってもリーク", sub: "届く限り回収されない",
+                  detailTitle: "「要らないのに届く」はゴミではない", badge: "論理的リーク",
+                  descHtml: "GC が回収するのは「どこからも届かない」オブジェクトだけです。使わないのにグローバルな Map やイベントリスナーに残っているものは、GC から見ると生きているので、いつまでも消えません。",
+                  lang: "js",
+                  code: `const cache = new Map();          // グローバル\nfunction handle(req) {\n  cache.set(req.id, req);         // 消さない限り永遠に残る\n}`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "参照カウント",
+          titleHtml: "参照カウント — 指されている数が 0 になったら解放",
+          leadHtml: "参照カウントは、各オブジェクトに「自分を指している参照の数」を持たせ、参照が増えるたびに +1、消えるたびに −1 して、<strong>0 になった瞬間に解放</strong>する方式です。不要になったらすぐ解放されるので、ファイルを閉じるなどの後始末のタイミングが読みやすいのが長所です。弱点は、互いに指し合う<strong>循環参照</strong>を回収できないこと。下のシミュレーターで「循環参照」を選んで確かめてください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "heap.txt",
+              lang: "txt",
+              runLabel: "▶ 参照カウントで実行",
+              autoRunInitial: true,
+              run: (code) => refCounting(code),
+              presets: HEAP_PRESETS
+            },
+            {
+              type: "code-compare",
+              heading: "循環参照の断ち切り方: 弱い参照",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "強い参照どうし（リーク）",
+              rightTitle: "片方を弱い参照に（解放される）",
+              lang: "swift",
+              tabs: [
+                {
+                  id: "swift",
+                  label: "Swift（ARC）",
+                  summary: "weak は参照数に数えない",
+                  left: [
+                    { t: "class Child {", d: "" },
+                    { t: "  var parent: Parent?        // 強い参照", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "class Child {", d: "" },
+                    { t: "  weak var parent: Parent?   // 弱い参照（親が消えると nil になる）", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "rust",
+                  label: "Rust（Rc）",
+                  summary: "Rc と Weak",
+                  left: [
+                    { t: "struct Node {", d: "" },
+                    { t: "    parent: RefCell<Option<Rc<Node>>>,   // 強い参照", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "struct Node {", d: "" },
+                    { t: "    parent: RefCell<Weak<Node>>,         // upgrade() で一時的に使う", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "python",
+                  label: "Python",
+                  summary: "循環は別の GC が回収",
+                  left: [
+                    { t: "a = []; b = [a]; a.append(b)   # 循環", d: "" },
+                    { t: "del a, b                        # 参照数は 0 にならない", d: "del" }
+                  ],
+                  right: [
+                    { t: "import gc", d: "" },
+                    { t: "gc.collect()   # 循環検出用の GC が定期的に（または手動で）回収する", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "マーク & スイープ",
+          titleHtml: "マーク &amp; スイープ — ルートからたどれないものを回収",
+          leadHtml: "トレーシング GC の基本形がマーク &amp; スイープです。①<strong>マーク</strong>: ルートから参照をたどり、届いたオブジェクトに印を付ける。②<strong>スイープ</strong>: ヒープ全体を見て、印の無いオブジェクトを回収する。「届くかどうか」だけで判断するので、循環参照もまとめて回収できます。前の章と同じ命令をこちらのシミュレーターで実行して、結果を比べてみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "heap.txt",
+              lang: "txt",
+              runLabel: "▶ マーク & スイープ",
+              autoRunInitial: true,
+              run: (code) => markSweep(code),
+              presets: [HEAP_PRESETS[1], HEAP_PRESETS[3], { id: "livecycle", label: "生きている循環", code: "new Doc\nnew Page\nDoc -> Page\nPage -> Doc   # 循環しているが、Doc は変数から届く\ndrop Page" }, HEAP_PRESETS[0], HEAP_PRESETS[2]]
+            },
+            {
+              type: "comparison-table",
+              heading: "トレーシング GC の工夫",
+              tag: { text: "発展", kind: "" },
+              highlightCol: 0,
+              headers: ["工夫", "何をするか", "効果"],
+              rows: [
+                ["<strong>コンパクション</strong>（圧縮）", "生き残ったオブジェクトを詰めて並べ直す", "断片化を防ぎ、新しい確保がポインタを進めるだけで済む"],
+                ["<strong>コピー GC</strong>", "生き残りだけを別の領域にコピーし、元の領域を丸ごと空にする", "ゴミの量に関係なく、生き残りの量だけの手間で済む"],
+                ["<strong>並行・インクリメンタル</strong>", "マークの大部分をプログラムと同時に、または少しずつ進める", "停止時間が短くなる（そのぶん CPU は使う）"],
+                ["<strong>世代別</strong>", "新しいオブジェクトだけを頻繁に調べる", "調べる量が大幅に減る（次の章）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "世代別 GC",
+          titleHtml: "世代別 GC — 「ほとんどのオブジェクトは若くして死ぬ」",
+          leadHtml: "実際のプログラムを観察すると、作られたオブジェクトの大半は一時的な値（ループ内の文字列、関数の戻り値など）で、すぐに不要になります。これを<strong>弱い世代別仮説</strong>と呼びます。そこでヒープを<strong>若い世代</strong>と<strong>古い世代</strong>に分け、若い世代だけを頻繁に小さく GC し（マイナー GC）、何度か生き残ったものを古い世代へ<strong>昇格</strong>させます。ヒープ全体を調べる重い GC（メジャー GC）はたまにしか起きません。下のラボはこの考え方の簡単なモデルです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "generations.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "model",
+                  label: "調べる量を比べる",
+                  code: `// 簡単なモデル: 毎サイクル 1000 個作り、90% は 1〜2 サイクルで不要に、10% は長生きする
+let seed = 42;
+const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+const CYCLES = 50;
+
+let heap = [];                 // { dieAt, age }
+let fullWork = 0, genWork = 0;
+let old = [];                  // 世代別 GC 用の古い世代
+let young = [];
+for (let t = 0; t < CYCLES; t++) {
+  const born = Array.from({ length: 1000 }, () => ({ dieAt: t + (rand() < 0.9 ? 1 + Math.floor(rand() * 2) : 1000), age: 0 }));
+
+  // A: 毎回ヒープ全体をマークする GC
+  heap.push(...born);
+  heap = heap.filter((o) => o.dieAt > t);
+  fullWork += heap.length;                 // 生きているものを全部たどる
+
+  // B: 若い世代だけ毎回、2 回生き残ったら昇格。10 サイクルに 1 回だけ全体 GC
+  young.push(...born);
+  young = young.filter((o) => o.dieAt > t);
+  genWork += young.length;
+  for (const o of young) o.age++;
+  old.push(...young.filter((o) => o.age >= 2));
+  young = young.filter((o) => o.age < 2);
+  if (t % 10 === 9) { old = old.filter((o) => o.dieAt > t); genWork += old.length; }
+}
+console.log("毎回ヒープ全体を調べる :", fullWork.toLocaleString(), "個をたどった");
+console.log("世代別（若い世代中心） :", genWork.toLocaleString(), "個をたどった");
+console.log("→ 約", (fullWork / genWork).toFixed(1), "倍の差。長生きするものを何度も調べ直さずに済む");`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "世代別 GC の代償",
+              cards: [
+                {
+                  title: "古い世代から若い世代への参照",
+                  items: [
+                    "マイナー GC は古い世代を調べないので、「古いオブジェクトが若いオブジェクトを指している」場合を見落とすと誤って回収してしまう",
+                    "そこで参照を書き込むたびに記録する<strong>ライトバリア</strong>と、記録表（remembered set / card table）を使う",
+                    "このため、参照の書き込みがわずかに遅くなる"
+                  ]
+                },
+                {
+                  title: "仮説が外れるとき",
+                  items: [
+                    "長生きするキャッシュを大量に作っては捨てると、昇格したゴミで古い世代がすぐ埋まり、メジャー GC が頻発する",
+                    "Go の GC はあえて世代別にしていない（エスケープ解析で短命なものをスタックに置く方針。第 6 章で確認）",
+                    "どの GC が向くかはアプリ次第なので、GC ログを見てから調整する"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "GC があっても起きるリーク",
+          titleHtml: "GC があっても起きるメモリリーク（JavaScript 編）",
+          leadHtml: "GC 言語のメモリリークの正体は、ほとんどが「もう使わないのに、まだどこかから届く」オブジェクトです。グローバルな配列や Map、登録したまま外さないイベントリスナー、タイマーに渡したクロージャなどが典型です。<code>WeakMap</code> や <code>WeakRef</code> は「GC の判断を妨げない参照」で、キャッシュや付加情報の保存に使えます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "leak.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "map",
+                  label: "Map と WeakMap",
+                  code: `// リクエストごとに付加情報を保存する
+const meta = new Map();
+const weakMeta = new WeakMap();
+for (let i = 0; i < 10000; i++) {
+  const req = { id: i };          // リクエストのオブジェクト（処理が終われば不要）
+  meta.set(req, { startedAt: i });
+  weakMeta.set(req, { startedAt: i });
+}
+console.log("Map のエントリ数:", meta.size, "← キーが Map から強く参照され、1 万件とも回収されない");
+console.log("WeakMap は size を持たない（GC が自由にエントリを消せるので、数が決まらない）");
+console.log("WeakMap のキーにできるのはオブジェクトなど:", (() => { try { weakMeta.set("id", 1); } catch (e) { return e.constructor.name; } })());`
+                },
+                {
+                  id: "closure",
+                  label: "クロージャが抱え込む",
+                  code: `// 小さな関数が、大きなデータを抱えたままになる例
+function makeHandler() {
+  const huge = new Array(1_000_000).fill("x");   // 大きなデータ
+  const size = huge.length;
+  return () => size;                             // huge を使わなければ参照は残らない…はずだが
+}
+const handlers = [];
+for (let i = 0; i < 3; i++) handlers.push(makeHandler());
+console.log("ハンドラ:", handlers.length, "個。呼ぶと", handlers[0]());
+// 同じスコープの別のクロージャが huge を使っていると、エンジンによっては
+// スコープごと残ることがある。大きなデータは必要な値だけ取り出して手放す`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "よくあるリークと直し方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "リークする",
+              rightTitle: "直した",
+              lang: "js",
+              tabs: [
+                {
+                  id: "listener",
+                  label: "イベントリスナー",
+                  summary: "外すまで要素とクロージャが残る",
+                  left: [
+                    { t: "function mount(el) {", d: "" },
+                    { t: "  window.addEventListener(\"resize\", () => layout(el));", d: "del" },
+                    { t: "}  // el を画面から消しても window が抱え続ける", d: "" }
+                  ],
+                  right: [
+                    { t: "function mount(el) {", d: "" },
+                    { t: "  const ac = new AbortController();", d: "add" },
+                    { t: "  window.addEventListener(\"resize\", () => layout(el), { signal: ac.signal });", d: "add" },
+                    { t: "  return () => ac.abort();   // アンマウント時に呼ぶ", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "timer",
+                  label: "タイマー",
+                  summary: "clearInterval を忘れない",
+                  left: [
+                    { t: "setInterval(() => poll(state), 1000);", d: "del" },
+                    { t: "// 止めない限り state はずっと生きている", d: "" }
+                  ],
+                  right: [
+                    { t: "const id = setInterval(() => poll(state), 1000);", d: "add" },
+                    { t: "// 不要になったら", d: "" },
+                    { t: "clearInterval(id);", d: "add" }
+                  ]
+                },
+                {
+                  id: "cache",
+                  label: "無制限キャッシュ",
+                  summary: "上限か WeakMap",
+                  left: [
+                    { t: "const cache = {};", d: "" },
+                    { t: "function get(key) { return cache[key] ??= load(key); }   // 増える一方", d: "del" }
+                  ],
+                  right: [
+                    { t: "const cache = new Map();", d: "" },
+                    { t: "function get(key) {", d: "" },
+                    { t: "  if (cache.size > 1000) cache.delete(cache.keys().next().value);  // 古いものから捨てる", d: "add" },
+                    { t: "  if (!cache.has(key)) cache.set(key, load(key));", d: "" },
+                    { t: "  return cache.get(key);", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "GC ログを読む",
+          titleHtml: "本物の GC を覗く — Java・Go・Python",
+          leadHtml: "同じ処理（1 KB の配列を 20 万回作ってすぐ捨て、1000 回に 1 回だけ 64 KB を残す）を Java と Go で書き、GC のログを出してみます。<strong>ターミナルの出力はサンプル出力</strong>で、Apple Silicon の macOS 上の OpenJDK 17、Go 1.26、Python 3.11 で実際に実行した結果を写したものです。時間や回数は環境によって変わります。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "gc-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: ["gogc"],
+              welcomeCommand: "java -Xmx64m -Xlog:gc Alloc",
+              welcomeButtonLabel: "▶ java -Xmx64m -Xlog:gc Alloc を実行",
+              initialFiles: {
+                "Alloc.java": "import java.util.ArrayList;\nimport java.util.List;\n\npublic class Alloc {\n  public static void main(String[] args) {\n    List<byte[]> keep = new ArrayList<>();\n    long sum = 0;\n    for (int i = 0; i < 200_000; i++) {\n      byte[] tmp = new byte[1024];        // すぐ捨てる短命オブジェクト\n      sum += tmp.length;\n      if (i % 1000 == 0) keep.add(new byte[64 * 1024]); // 一部だけ長生き\n    }\n    System.out.println(\"allocated \" + sum / 1024 / 1024 + \" MB, kept \" + keep.size());\n  }\n}\n",
+                "gogc/main.go": "package main\n\nimport \"fmt\"\n\nvar keep [][]byte\n\nfunc main() {\n\ttotal := 0\n\tfor i := 0; i < 200000; i++ {\n\t\ttmp := make([]byte, 1024) // すぐ捨てる短命オブジェクト\n\t\ttotal += len(tmp)\n\t\tif i%1000 == 0 {\n\t\t\tkeep = append(keep, make([]byte, 64*1024)) // 一部だけ長生き\n\t\t}\n\t}\n\tfmt.Println(\"allocated\", total/1024/1024, \"MB, kept\", len(keep))\n}\n"
+              },
+              commands: [
+                {
+                  cmd: "java -Xmx64m -Xlog:gc Alloc",
+                  step: "STEP 1",
+                  stepLabel: "Java（G1）",
+                  desc: "ヒープ 64 MB で実行し GC ログを出す。若い世代の GC（Pause Young）が短い停止で繰り返される",
+                  openFile: "Alloc.java",
+                  output: [
+                    "[0.003s][info][gc] Using G1",
+                    "[0.016s][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) <span style=\"color:#fde047;\">23M-&gt;2M</span>(64M) <span style=\"color:#34d399;\">0.322ms</span>",
+                    "[0.020s][info][gc] GC(1) Pause Young (Normal) (G1 Evacuation Pause) 38M-&gt;4M(64M) 0.416ms",
+                    "[0.022s][info][gc] GC(2) Pause Young (Normal) (G1 Evacuation Pause) 38M-&gt;6M(64M) 0.368ms",
+                    "[0.024s][info][gc] GC(3) Pause Young (Normal) (G1 Evacuation Pause) 39M-&gt;8M(64M) 0.297ms",
+                    "allocated 195 MB, kept 200",
+                    "<span class=\"tok-com\"># 23M→2M: GC 前後の使用量。ほとんどがゴミだったので一瞬で片付いた（世代別仮説どおり）</span>"
+                  ]
+                },
+                {
+                  cmd: "cd gogc && go build -o demo . && GODEBUG=gctrace=1 ./demo",
+                  step: "STEP 2",
+                  stepLabel: "Go の GC",
+                  desc: "Go は GODEBUG=gctrace=1 で GC ごとに 1 行出す。同じ処理なのに GC は 2 回だけ",
+                  openFile: "gogc/main.go",
+                  output: [
+                    "gc 1 @0.000s 7%: 0.016+0.13+0.008 ms clock, 0.16+0.063/0.21/0.001+0.082 ms cpu, 3-&gt;4-&gt;3 MB, 4 MB goal, 0 MB stacks, 0 MB globals, 10 P",
+                    "gc 2 @0.000s 6%: 0.005+0.15+0.002 ms clock, 0.057+0.019/0.077/0+0.020 ms cpu, 7-&gt;8-&gt;8 MB, 7 MB goal, 0 MB stacks, 0 MB globals, 10 P",
+                    "allocated 195 MB, kept 200"
+                  ]
+                },
+                {
+                  cmd: "cd gogc && go build -gcflags=-m . 2>&1 | head -3",
+                  step: "STEP 3",
+                  stepLabel: "エスケープ解析",
+                  desc: "GC が少なかった理由: コンパイラが「tmp は関数の外に出ない」と判断してスタックに置いたから",
+                  output: [
+                    "# gcdemo",
+                    "./main.go:16:13: inlining call to fmt.Println",
+                    "./main.go:10:14: make([]byte, 1024) <span style=\"color:#34d399;\">does not escape</span>"
+                  ]
+                },
+                {
+                  cmd: "python3 -c \"import gc; print(gc.get_threshold())\"",
+                  step: "STEP 4",
+                  stepLabel: "Python の世代",
+                  desc: "CPython の循環参照用 GC は 3 世代。第 0 世代は確保と解放の差が 700 を超えると走る",
+                  output: ["(700, 10, 10)"]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "言語ごとの GC",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["言語", "方式", "調整のつまみ"],
+              rows: [
+                ["<strong>Java（HotSpot）</strong>", "世代別。既定は G1（JDK 9〜）。停止時間を極小にする ZGC・Shenandoah も選べる", "<code>-Xmx</code>、<code>-XX:MaxGCPauseMillis</code>（G1 の既定 200ms）、<code>-XX:+UseZGC</code>"],
+                ["<strong>Go</strong>", "並行マーク &amp; スイープ（世代別でも移動式でもない）。エスケープ解析で多くをスタックに置く", "<code>GOGC</code>（既定 100）、<code>GOMEMLIMIT</code>（1.19〜）"],
+                ["<strong>JavaScript（V8）</strong>", "世代別。若い世代はコピー GC（Scavenger）、古い世代はマーク &amp; コンパクト。並行マーク", "Node.js の <code>--max-old-space-size</code>"],
+                ["<strong>C#（.NET）</strong>", "世代別（第 0・1・2 世代 + 大きなオブジェクト用ヒープ）", "Server GC / Workstation GC の切り替え"],
+                ["<strong>Python（CPython）</strong>", "参照カウント + 循環参照用の世代別 GC", "<code>gc.set_threshold()</code>、<code>gc.disable()</code>"],
+                ["<strong>Swift / Rust</strong>", "GC なし（ARC / 所有権）。循環は weak / Weak で避ける", "—"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "チューニングの考え方",
+          titleHtml: "GC チューニング — スループット・停止時間・メモリの三つ巴",
+          leadHtml: "GC の調整は、①<strong>スループット</strong>（GC に使う CPU を減らす）、②<strong>停止時間</strong>（1 回の停止を短くする）、③<strong>メモリ使用量</strong>の 3 つの取り合いです。ヒープを大きくすれば GC の回数は減りますがメモリを食い、停止時間を短くする GC は CPU を余分に使います。まずログで現状を測り、目的を 1 つ決めてから調整します。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "JVM の GC オプションビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "gc",
+                  label: "GC の種類",
+                  options: [
+                    { value: "G1", label: "G1（既定・バランス型）" },
+                    { value: "Z", label: "ZGC（停止時間を最小に）" },
+                    { value: "Parallel", label: "Parallel（スループット重視）" }
+                  ]
+                },
+                {
+                  id: "heap",
+                  label: "最大ヒープ",
+                  options: [
+                    { value: "512m", label: "512 MB" },
+                    { value: "2g", label: "2 GB" },
+                    { value: "8g", label: "8 GB" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "same", flag: "-Xms=-Xmx", desc: "初期ヒープを最大と同じにして、拡張・縮小のコストをなくす", checked: false },
+                { id: "pause", flag: "-XX:MaxGCPauseMillis=50", desc: "停止時間の目標を 50ms に（G1 のみ。目標であって保証ではない）", checked: false },
+                { id: "log", flag: "-Xlog:gc*:file=gc.log", desc: "詳しい GC ログをファイルに出す（まずこれ）", checked: true }
+              ],
+              build: (st) => {
+                const tokens = ["java", "-Xmx" + st.heap];
+                if (st.same) tokens.push("-Xms" + st.heap);
+                tokens.push(st.gc === "G1" ? "-XX:+UseG1GC" : st.gc === "Z" ? "-XX:+UseZGC" : "-XX:+UseParallelGC");
+                if (st.pause && st.gc === "G1") tokens.push("-XX:MaxGCPauseMillis=50");
+                if (st.log) tokens.push("-Xlog:gc*:file=gc.log");
+                tokens.push("-jar", "app.jar");
+                const note = st.gc === "Z" ? "停止は短いが、並行処理のぶん CPU とメモリに余裕が要る"
+                  : st.gc === "Parallel" ? "停止は長めでもよいバッチ処理向け。総処理時間を短くしやすい"
+                  : st.pause ? "目標を短くするほど GC の回数が増え、スループットが落ちやすい"
+                  : "多くのサーバーアプリはまずこの既定値で測ってから考える";
+                return { tokens, plain: tokens.join(" "), previewHtml: "<strong>ポイント:</strong> " + note + (st.pause && st.gc !== "G1" ? "（MaxGCPauseMillis は G1 向けなので省略）" : "") };
+              }
+            },
+            {
+              type: "checklist",
+              heading: "調整の前に確認すること",
+              cards: [
+                {
+                  title: "測る",
+                  items: [
+                    "GC ログ（Java: <code>-Xlog:gc*</code>、Go: <code>GODEBUG=gctrace=1</code>、Node: <code>--trace-gc</code>）で回数・停止時間・回収量を見る",
+                    "ヒープダンプやプロファイラで「何が残っているか」を見る（リークなら調整では直らない）",
+                    "コンテナではメモリ上限を JVM / Go ランタイムに認識させる（Go は <code>GOMEMLIMIT</code>）"
+                  ]
+                },
+                {
+                  title: "減らす",
+                  items: [
+                    "一番効くのは<strong>ゴミを作らない</strong>こと: ループ内の不要な文字列連結や一時オブジェクトを減らす",
+                    "大きなバッファは使い回す（オブジェクトプール）。ただし長生きさせると古い世代を圧迫する",
+                    "<code>System.gc()</code> や <code>gc.collect()</code> の手動呼び出しは、測ってから最後の手段として"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; GC チートシート",
+          leadHtml: "ここまでの振り返りと、GC を観察・調整するためのコマンド集です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ガベージコレクション 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 参照カウント方式だけでは回収できないのはどれ？",
+                  options: ["変数から外れたオブジェクト", "互いに参照し合っていて、どこからも届かないオブジェクト", "大きな配列", "文字列"],
+                  ans: 1,
+                  exp: "循環参照では参照数が 0 にならないため、参照カウントだけでは回収できません。弱い参照で断ち切るか、トレーシング GC を併用します。"
+                },
+                {
+                  q: "Q2. マーク &amp; スイープで「生きている」と判断されるのは？",
+                  options: ["最近作られたオブジェクト", "参照数が 1 以上のオブジェクト", "ルート（変数など）から参照をたどって届くオブジェクト", "サイズの小さいオブジェクト"],
+                  ans: 2,
+                  exp: "ルートから届くかどうかだけで判断します。だから届かない循環参照も回収できます。"
+                },
+                {
+                  q: "Q3. 世代別 GC が効率的な理由は？",
+                  options: ["古いオブジェクトほど早く死ぬから", "ほとんどのオブジェクトはすぐ不要になるので、若い世代だけを頻繁に調べれば済むから", "メモリを使わないから", "停止時間がゼロになるから"],
+                  ans: 1,
+                  exp: "弱い世代別仮説に基づき、生き残ったものを何度も調べ直す手間を省きます。"
+                },
+                {
+                  q: "Q4. JavaScript でメモリリークになりやすいのは？",
+                  options: ["関数のローカル変数", "使い終わったのに外していないイベントリスナーや、上限のないグローバルな Map", "const で宣言した数値", "WeakMap に入れたオブジェクト"],
+                  ans: 1,
+                  exp: "GC は届くものを回収しません。不要なのに届く状態を作らないことが大切です。"
+                },
+                {
+                  q: "Q5. 同じ処理なのに Go の GC 回数が Java よりずっと少なかった主な理由は？",
+                  options: ["Go には GC が無いから", "エスケープ解析で、関数の外に出ない短命な配列がスタックに置かれたから", "Go のヒープが無限だから", "Java のバグ"],
+                  ans: 1,
+                  exp: "<code>go build -gcflags=-m</code> の「does not escape」がその証拠です。ヒープに置かなければ GC の仕事になりません。"
+                },
+                {
+                  q: "Q6. GC の停止時間を短くする設定を強めたとき、一般に起きやすいことは？",
+                  options: ["CPU 使用量や GC の回数が増え、スループットが下がりやすい", "メモリ使用量が必ず減る", "リークが直る", "何も変わらない"],
+                  ans: 0,
+                  exp: "停止時間・スループット・メモリはトレードオフです。目的を決めて測りながら調整します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "GC 観察・調整チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "コマンド / コード（クリックでコピー）",
+              rows: [
+                ["GC ログを出す（Java）", "統合ログ", "java -Xlog:gc -jar app.jar"],
+                ["詳しい GC ログをファイルに（Java）", "統合ログ", "java -Xlog:gc*:file=gc.log -jar app.jar"],
+                ["ヒープダンプを取る（Java）", "jcmd", "jcmd <pid> GC.heap_dump heap.hprof"],
+                ["GC のたびに 1 行出す（Go）", "環境変数", "GODEBUG=gctrace=1 ./app"],
+                ["メモリ上限を伝える（Go）", "1.19〜", "GOMEMLIMIT=512MiB ./app"],
+                ["ヒープに逃げる変数を見る（Go）", "エスケープ解析", "go build -gcflags=-m ."],
+                ["GC をトレース（Node.js）", "V8 フラグ", "node --trace-gc app.js"],
+                ["古い世代の上限（Node.js）", "MB 単位", "node --max-old-space-size=4096 app.js"],
+                ["ヒープの使用量（Node.js）", "コード", "process.memoryUsage().heapUsed"],
+                ["循環参照を回収（Python）", "コード", "gc.collect()"],
+                ["参照数を見る（Python）", "コード", "sys.getrefcount(obj)"],
+                ["どこでメモリを確保したか（Python）", "標準ライブラリ", "python3 -X tracemalloc=5 app.py"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
