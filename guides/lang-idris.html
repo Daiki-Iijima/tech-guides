@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Idris 2 入門 — 依存型と線形型で「型が仕様になる」プログラミング</title>
+  <meta name="description" content="依存型を中心に設計された関数型言語 Idris 2 を、Chez Scheme バックエンドでのビルド、長さ付きベクトル Vect、全域性検査、数量（線形型）による資源管理、スレッドのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Idris を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Idris を実行できません。Idris 2 0.8.0 でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"Vec": "module Main\n\nimport Data.Vect\n\n-- 長さを型に持つリスト Vect n a\n-- 型が「同じ長さの 2 つのベクトルを足すと、同じ長さになる」ことを保証する\naddV : Num a => Vect n a -> Vect n a -> Vect n a\naddV [] [] = []\naddV (x :: xs) (y :: ys) = x + y :: addV xs ys\n\n-- 空でないことを型で要求するので、head が失敗しえない\nsafeHead : Vect (S n) a -> a\nsafeHead (x :: _) = x\n\nmain : IO ()\nmain = do\n  let v1 = the (Vect 3 Int) [1, 2, 3]\n  let v2 = the (Vect 3 Int) [10, 20, 30]\n  printLn (addV v1 v2)\n  printLn (safeHead v1)\n  printLn (length (v1 ++ v2))     -- 3 + 3 = 6 の長さを型も知っている", "Bad": "module Main\n\nimport Data.Vect\n\naddV : Num a => Vect n a -> Vect n a -> Vect n a\naddV [] [] = []\naddV (x :: xs) (y :: ys) = x + y :: addV xs ys\n\nmain : IO ()\nmain = printLn (addV (the (Vect 3 Int) [1, 2, 3]) (the (Vect 2 Int) [10, 20]))", "Head": "module Main\n\nimport Data.Vect\n\nsafeHead : Vect (S n) a -> a\nsafeHead (x :: _) = x\n\nmain : IO ()\nmain = printLn (safeHead (the (Vect 0 Int) []))", "Total": "module Main\n\n%default total              -- すべての関数が「必ず終わり、全ケースを扱う」ことを検査\n\ndata Shape = Circle Double | Rect Double Double\n\narea : Shape -> Double\narea (Circle r) = 3.14159 * r * r\n\nmain : IO ()\nmain = printLn (area (Circle 1))", "Linear": "module Main\n\n-- 数量（quantity）: 1 を付けた引数は「ちょうど 1 回」使わなければならない\ndata Handle = MkHandle String\n\nclose : (1 h : Handle) -> IO ()\nclose (MkHandle name) = putStrLn (\"close \" ++ name)\n\nuseTwice : (1 h : Handle) -> IO ()\nuseTwice h = do\n  close h\n  close h            -- 2 回使おうとするとエラー\n\nmain : IO ()\nmain = useTwice (MkHandle \"file\")", "Conc": "module Main\n\nimport System\nimport System.Concurrency\nimport Data.IORef\n\nworker : Mutex -> IORef Int -> Int -> IO ()\nworker m ref 0 = pure ()\nworker m ref n = do\n  mutexAcquire m\n  modifyIORef ref (+1)\n  mutexRelease m\n  worker m ref (n - 1)\n\nmain : IO ()\nmain = do\n  m <- makeMutex\n  ref <- newIORef 0\n  ts <- traverse (\\_ => fork (worker m ref 10000)) [1, 2, 3, 4]\n  traverse_ (\\t => threadWait t) ts\n  v <- readIORef ref\n  putStrLn (\"counter = \" ++ show v)"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Idris 2 入門ガイド",
+        badge: "Idris 2 0.8",
+        storageKey: "tg_lang_idris_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#c084fc",
+        sidebarNote: "Idris の実行結果はすべて Idris 2 0.8.0（Chez Scheme バックエンド）で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gidris)"/>
+          <path d="M11 8h10M16 8v16M11 24h10" stroke="#0b0d12" stroke-width="3" stroke-linecap="round"/>
+          <defs><linearGradient id="gidris" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#c084fc"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Idris とは・位置づけ",
+          titleHtml: "Idris とは — 型にもっと多くを語らせる関数型言語",
+          leadHtml: "Idris は Edwin Brady が開発した、<strong>依存型を中心に据えた汎用の関数型プログラミング言語</strong>です。Haskell に似た文法ですが、<strong>型の中に値を書ける</strong>ので「長さ 3 のリスト」「空でないリスト」のような性質を型で表し、コンパイル時に検査できます。現在の <strong>Idris 2</strong> は、数量型（Quantitative Type Theory）に基づく<strong>線形型</strong>も持ち、「この資源はちょうど 1 回だけ使う」ことも型で保証できます。既定では Chez Scheme 経由でネイティブコードを生成します。研究・教育色の強い言語です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Haskell・Lean・Rust との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Idris 2", "Haskell", "Lean 4", "Rust"],
+              rows: [
+                ["<strong>依存型</strong>", "言語の中心", "拡張で一部", "あり", "なし（const generics は一部）"],
+                ["<strong>線形型</strong>", "数量 0 / 1 / 無制限", "拡張（LinearTypes）", "なし", "所有権（affine）"],
+                ["<strong>評価</strong>", "正格", "遅延", "正格", "正格"],
+                ["<strong>主な目的</strong>", "型駆動のプログラミング", "汎用の関数型", "定理証明 + プログラミング", "システム"],
+                ["<strong>実行</strong>", "Chez Scheme 経由（他に Racket・JS・RefC）", "ネイティブ", "C 経由", "ネイティブ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Idris の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "vect", title: "依存型", sub: "Vect n a", detailTitle: "長さを型で追跡", badge: "第 3 章", descHtml: "<code>Vect 3 Int</code> は「Int が 3 個のリスト」。長さの違うベクトルを足そうとするとコンパイルエラー。", lang: "idris", code: `addV : Num a => Vect n a -> Vect n a -> Vect n a` },
+                { id: "total", title: "全域性", sub: "%default total", detailTitle: "必ず終わり、全ケースを扱う", badge: "第 3 章", descHtml: "<code>total</code> な関数は、全入力に対して有限時間で値を返すことが検査されます。", lang: "idris", code: `%default total` },
+                { id: "linear", title: "数量（線形型）", sub: "(1 x : T)", detailTitle: "ちょうど 1 回だけ使う", badge: "第 4 章", descHtml: "引数に 1 を付けると「必ず 1 回使う」。ファイルを 2 回閉じる・閉じ忘れるといった誤りを型で防げます。", lang: "idris", code: `close : (1 h : Handle) -> IO ()` },
+                { id: "tdd", title: "型駆動開発", sub: "穴（?hole）を埋めていく", detailTitle: "型から実装を導く", badge: "第 2 章", descHtml: "先に型を書き、<code>?hole</code> を置いて、エディタ連携で「この穴に必要な型」を見ながら実装を進めます。", lang: "idris", code: `safeHead : Vect (S n) a -> a\nsafeHead xs = ?todo` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install idris2   # Chez Scheme も一緒に入る" },
+                { id: "pack", label: "pack（推奨）", cmd: "# https://github.com/stefan-hoeck/idris2-pack のインストールスクリプトで Idris 2 とパッケージを管理" },
+                { id: "ver", label: "確認", cmd: "idris2 --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドの流れ",
+          titleHtml: "ビルドの流れ — 型検査して Chez Scheme 経由でネイティブへ",
+          leadHtml: "<code>idris2 ファイル -o 名前</code> は、型検査したモジュールを <code>build/ttc</code> にキャッシュし、<strong>Chez Scheme のコード（.ss）を生成して Chez がネイティブコードにコンパイル</strong>します。実行ファイルは <code>build/exec/</code> にできる起動スクリプトです。<code>--cg</code> でバックエンド（javascript・refc など）を切り替えられます（出力は Idris 2 0.8.0 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "idris-demo",
+              runtimeLabel: "Idris 2 0.8.0 · Chez · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "idris2 Vec.idr -o vec",
+              welcomeButtonLabel: "▶ idris2 -o vec",
+              initialFiles: { "Vec.idr": SRC.Vec },
+              commands: [
+                {
+                  cmd: "idris2 Vec.idr -o vec", step: "STEP 1", stepLabel: "build",
+                  desc: "型検査 → Scheme を生成 → Chez でコンパイル",
+                  output: [`<span class="tok-com"># 出力なし（エラーが無ければ何も出ない）。build/ に成果物ができた</span>`],
+                  mutate: (f) => { f.set("build/ttc/2025081600/Vec.ttc", "(型検査済みモジュールのキャッシュ)"); f.set("build/exec/vec", `#!/bin/sh\n# @generated by Idris 0.8.0, Chez backend\n\nset -e # exit on any error\n...（vec_app/vec.so を Chez で起動するスクリプト）`); f.set("build/exec/vec_app/vec.ss", "; Idris が生成した Chez Scheme のコード"); f.set("build/exec/vec_app/vec.so", "(Chez がコンパイルした機械語)"); }
+                },
+                { cmd: "./build/exec/vec", step: "STEP 2", stepLabel: "run", desc: "実行", output: [`[11, 22, 33]`, `1`, `6`] },
+                { cmd: "idris2 Vec.idr  # REPL で :t addV", step: "STEP 3", stepLabel: "REPL", desc: "対話環境で型を調べる", output: [`Welcome to Idris 2.  Enjoy yourself!`, `Main&gt; :t addV`, `Main.addV : Num a =&gt; Vect n a -&gt; Vect n a -&gt; Vect n a`] },
+                { cmd: "idris2 --cg javascript Vec.idr -o vec.js", desc: "JavaScript バックエンドで出力（Node で実行できる）", output: [`<span class="tok-com"># build/exec/vec.js ができる</span>`] },
+                { cmd: "idris2 --version", desc: "バージョン確認", output: [`Idris 2, version 0.8.0`] },
+                { cmd: "cat Vec.idr", desc: "ソースを表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "依存型と全域性",
+          titleHtml: "依存型 — 長さ・空でないことを型で保証する",
+          leadHtml: "<code>Vect n a</code> は長さ <code>n</code> が型に入ったリストです。「同じ長さのベクトルしか足せない」「空でないベクトルにしか <code>head</code> できない」を型で表すと、<strong>違反はコンパイル時に見つかります</strong>。<code>%default total</code> を付けると、パターンの取りこぼしや終わらない再帰もエラーになります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Vec.idr",
+              lang: "idris",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "vec", label: "Vect と safeHead", code: SRC.Vec },
+                { id: "bad", label: "長さの違うベクトル", code: SRC.Bad },
+                { id: "head", label: "空のベクトルに head", code: SRC.Head },
+                { id: "total", label: "全域性検査", code: SRC.Total }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("%default total") && !/area \(Rect/.test(c), "Error: area is not covering.\n\nTotal:7:1--7:23\n 7 | area : Shape -> Double\n     ^^^^^^^^^^^^^^^^^^^^^^\n\nMissing cases:\n    area (Rect _ _)\n\n※ 足りないケースを具体的に示してくれる"],
+                [(c) => /safeHead \(the \(Vect 0 Int\) \[\]\)/.test(c), "Error: While processing right hand side of main. When unifying:\n    Vect 0 Int\nand:\n    Vect (S ?n) Int\nMismatch between: 0 and S ?n.\n\nHead:9:27--9:46\n 9 | main = printLn (safeHead (the (Vect 0 Int) []))\n                               ^^^^^^^^^^^^^^^^^^^\n\n※ 長さ 0 は「何かの次の数（S n）」ではないので、safeHead に渡せない"],
+                [(c) => /the \(Vect 2 Int\)/.test(c), "Error: While processing right hand side of main. When unifying:\n    Vect 2 Int\nand:\n    Vect 3 Int\nMismatch between: 0 and 1.\n\nBad:10:52--10:77\n 10 | main = printLn (addV (the (Vect 3 Int) [1, 2, 3]) (the (Vect 2 Int) [10, 20]))\n                                                          ^^^^^^^^^^^^^^^^^^^^^^^^^\n\n※ 長さの違いをコンパイル時に検出（他の言語なら実行時の例外や範囲外アクセス）"],
+                ["addV", "[11, 22, 33]\n1\n6\n\n※ v1 ++ v2 の型は Vect (3 + 3) Int。長さ 6 を型も知っている"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Haskell と Idris",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Haskell",
+              rightTitle: "Idris 2",
+              lang: "idris",
+              tabs: [
+                {
+                  id: "head", label: "head", summary: "実行時の失敗 → 型で排除",
+                  left: [
+                    { t: "head :: [a] -> a", d: "" },
+                    { t: "head []     -- 実行時に例外（Prelude.head: empty list）", d: "del" }
+                  ],
+                  right: [
+                    { t: "safeHead : Vect (S n) a -> a", d: "add" },
+                    { t: "safeHead []   -- コンパイルエラー（長さ 0 は S n にならない）", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "数量と線形型",
+          titleHtml: "メモリと資源 — 数量（線形型）で「1 回だけ使う」を保証",
+          leadHtml: "Idris 2 のメモリは<strong>バックエンドの GC（既定は Chez Scheme の世代別 GC）</strong>が管理します。そのうえで、<strong>ファイルハンドルやロックなどの資源</strong>を正しく扱うために<strong>数量</strong>が使えます。引数に <code>1</code> を付けると「ちょうど 1 回使わなければならない」線形な引数になり、2 回使ったり使い忘れたりするとコンパイルエラーです。<code>0</code> は「型の中だけで使い、実行時には消える」引数です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Linear.idr",
+              lang: "idris",
+              runLabel: "▶ コンパイル（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "linear", label: "線形な引数を 2 回使う", code: SRC.Linear }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => (c.match(/close h/g) || []).length >= 2, "Error: While processing right hand side of useTwice. Trying to use linear name h in non-linear context.\n\nLinear:11:9--11:10\n 11 |   close h\n              ^\n\n※ 1 回目の close h で h を使い切ったので、2 回目は使えない。close を 1 回にするとコンパイルが通り「close file」と表示される"],
+                ["close h", "close file"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "3 つの数量",
+              tag: { text: "型", kind: "" },
+              headers: ["数量", "書き方", "意味"],
+              rows: [
+                ["0", "<code>{0 n : Nat}</code>", "型検査のためだけに使い、実行時には消える（長さ n など）"],
+                ["1", "<code>(1 h : Handle)</code>", "ちょうど 1 回使う（線形）。資源の二重解放・解放忘れを防ぐ"],
+                ["無制限", "<code>(x : Int)</code>", "普通の引数。何回使ってもよい"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "並行処理",
+          titleHtml: "並行処理 — fork と Mutex",
+          leadHtml: "Chez バックエンドでは OS スレッドを使った並行処理ができます。<code>fork</code> で IO アクションを別スレッドで実行し、<code>threadWait</code> で終了を待ちます。共有する <code>IORef</code> は <code>Mutex</code> で守ります。副作用は <code>IO</code> 型の中に閉じ込められるので、純粋な関数はスレッドから安全に呼べます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Conc.idr",
+              lang: "idris",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "conc", label: "fork と Mutex", code: SRC.Conc }
+              ],
+              run: (code) => sampleRun(code, [
+                ["mutexAcquire", "counter = 40000\n\n※ 4 スレッド × 10000 回。mutexAcquire / mutexRelease を外すと競合しうる"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "並行処理", items: ["<code>System.Concurrency</code>: <code>fork</code>・<code>Mutex</code>・<code>Condition</code>・チャネル", "バックエンドによって使える機能が違う（JS バックエンドにスレッドは無い）", "線形型と組み合わせて、プロトコル（状態遷移）を型で表す研究もある", "データ競合の検査はコンパイラには無い"] },
+                { title: "エコシステム", items: ["<strong>pack</strong>: パッケージとバージョンの管理", "<code>.ipkg</code> ファイルでパッケージを定義", "教科書: Edwin Brady『Type-Driven Development with Idris』（Idris 1 向けだが考え方は同じ）", "研究・教育での利用が中心"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Idris を学ぶ意味",
+          leadHtml: "Idris を本番システムに使う例は多くありませんが、<strong>「型で仕様を書き、コンパイラに守らせる」</strong>考え方を最も素直に体験できる言語の 1 つです。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Idris の評価"],
+              rows: [
+                ["依存型・線形型を学ぶ", "<strong>非常に向く</strong>: プログラミング言語として素直に使える"],
+                ["型駆動開発の体験", "<strong>向く</strong>: 型を先に書いて穴を埋める開発"],
+                ["数学の証明", "<strong>可</strong>: ただし Lean / Rocq の方がライブラリが豊富"],
+                ["本番のアプリ開発", "<strong>不向き</strong>: ライブラリ・ツールが少ない"],
+                ["性能が重要な処理", "<strong>要検討</strong>: Chez バックエンドは速いが、Rust / C++ には及ばないことが多い"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Rust の所有権と Idris の線形型",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Rust（ムーブ後は使えない）",
+              rightTitle: "Idris 2（1 回だけ使う）",
+              lang: "idris",
+              tabs: [
+                {
+                  id: "use", label: "二重の使用", summary: "似た考え方",
+                  left: [
+                    { t: "fn close(h: Handle) { ... }", d: "" },
+                    { t: "close(h);", d: "" },
+                    { t: "close(h);   // error[E0382]: use of moved value", d: "del" }
+                  ],
+                  right: [
+                    { t: "close : (1 h : Handle) -> IO ()", d: "" },
+                    { t: "close h", d: "" },
+                    { t: "close h   -- Trying to use linear name h in non-linear context", d: "del" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Idris チートシート",
+          leadHtml: "依存型・全域性・数量の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Idris 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>Vect 3 Int</code> の意味は？", options: ["Int の 3 次元ベクトル（数学）", "Int がちょうど 3 個入ったリスト", "3 以下の Int", "Int の配列（長さ不明）"], ans: 1, exp: "長さが型に含まれています。" },
+                { q: "Q2. 長さ 3 と長さ 2 の Vect を addV に渡すと？", options: ["短い方に合わせる", "実行時エラー", "コンパイルエラー", "0 で埋める"], ans: 2, exp: "型の n が一致しないので型検査で弾かれます。" },
+                { q: "Q3. <code>(1 h : Handle)</code> の 1 の意味は？", options: ["初期値 1", "h をちょうど 1 回使う必要がある", "h は 1 バイト", "1 番目の引数"], ans: 1, exp: "線形な引数です。0 は実行時に消える、無印は無制限。" },
+                { q: "Q4. <code>%default total</code> で検査されるのは？", options: ["メモリ使用量", "全ケースを扱い、必ず終わること", "実行速度", "スレッドの数"], ans: 1, exp: "パターンの取りこぼしや終わらない再帰がエラーになります。" },
+                { q: "Q5. Idris 2 の既定のバックエンドは？", options: ["LLVM", "Chez Scheme", "JVM", "WebAssembly"], ans: 1, exp: "--cg で JavaScript や C（refc）なども選べます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Idris チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Idris の書き方（クリックでコピー）",
+              rows: [
+                ["ビルド", "実行ファイル", "idris2 Main.idr -o app"],
+                ["実行", "build/exec", "./build/exec/app"],
+                ["REPL", "型を調べる", "idris2 Main.idr  →  :t addV"],
+                ["バックエンド変更", "--cg", "idris2 --cg javascript Main.idr -o app.js"],
+                ["型注釈", "Haskell 風", "square : Int -> Int"],
+                ["長さ付きリスト", "Vect", "v : Vect 3 Int"],
+                ["型を明示", "the", "the (Vect 3 Int) [1, 2, 3]"],
+                ["全域性を必須に", "%default", "%default total"],
+                ["線形な引数", "数量 1", "close : (1 h : Handle) -> IO ()"],
+                ["穴", "?名前", "f x = ?todo"],
+                ["データ型", "data", "data Shape = Circle Double | Rect Double Double"],
+                ["スレッド", "fork", "t <- fork (putStrLn \"hi\")"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
