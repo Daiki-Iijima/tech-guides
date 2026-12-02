@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HTTPS の証明書 — Let's Encrypt・certbot・openssl</title>
+  <meta name="description" content="証明書と秘密鍵の役割、openssl で中身を見る、期限と名前の検査ツール、certbot での発行と自動更新、nginx の HTTPS 設定" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- 証明書の検査を本当に計算する: 有効期限の残り日数・名前（SAN）の一致・更新のタイミング ----
+    const sanMatch = (pat, host) => {
+      pat = pat.toLowerCase(); host = host.toLowerCase();
+      if (!pat.startsWith("*.")) return pat === host;
+      const rest = pat.slice(2), dot = host.indexOf(".");
+      return dot > 0 && host.slice(dot + 1) === rest;   // * はちょうど 1 ラベル分
+    };
+    const certRun = (code) => {
+      const f = {};
+      for (const raw of code.split("\n")) {
+        const m = raw.trim().match(/^([A-Za-z]+)\s*=\s*(.*)$/);
+        if (m) f[m[1]] = m[2].trim();
+      }
+      // openssl の「Dec  2 03:41:48 2026 GMT」形式（ブラウザ依存の Date.parse を避けて自分で読む）
+      const MON = "JanFebMarAprMayJunJulAugSepOctNovDec";
+      const pd = (t) => { const m = (t || "").match(/^(\w{3})\s+(\d+)\s+(\d+):(\d+):(\d+)\s+(\d{4})/); return m && MON.includes(m[1]) ? Date.UTC(+m[6], MON.indexOf(m[1]) / 3, +m[2], +m[3], +m[4], +m[5]) : NaN; };
+      const nb = pd(f.notBefore), na = pd(f.notAfter), now = pd(f.now);
+      const out = [];
+      if ([nb, na, now].some(Number.isNaN)) return "notBefore / notAfter / now の日付を読めませんでした（例: Dec  2 03:41:48 2026 GMT）";
+      const day = 86400000, total = Math.round((na - nb) / day), left = Math.floor((na - now) / day);
+      out.push(`有効期間: ${total} 日`);
+      if (now < nb) out.push("✗ まだ有効になっていない（サーバーやクライアントの時計がずれていないか）");
+      else if (now > na) out.push(`✗ 期限切れ（${-left} 日前）→ ブラウザは「この接続ではプライバシーが保護されません」`);
+      else out.push(`✓ 有効。残り ${left} 日`);
+      if (now <= na) out.push(left <= 30 ? "→ certbot renew は残り 30 日以下で更新する: 次の renew で更新される" : `→ certbot renew が更新するのは残り 30 日を切ってから（あと ${left - 30} 日ほど後）`);
+      const sans = (f.SAN || "").split(/[,\s]+/).map(s => s.replace(/^DNS:/, "")).filter(Boolean);
+      out.push("", `証明書の名前（SAN）: ${sans.join(", ") || "（なし）"}`);
+      for (const h of (f.host || "").split(/[,\s]+/).filter(Boolean)) {
+        const hit = sans.find(p => sanMatch(p, h));
+        out.push(hit ? `  ✓ ${h} → ${hit} に一致` : `  ✗ ${h} → どれにも一致しない（ERR_CERT_COMMON_NAME_INVALID）${sans.some(p => p.startsWith("*.") && h.endsWith(p.slice(1))) ? "。* が表すのは 1 段だけ" : sans.some(p => p === "*." + h) ? "。*.example.com は example.com 自身を含まない" : ""}`);
+      }
+      if (f.issuer) out.push("", f.issuer === f.subject ? "⚠ 発行者 = 自分（自己署名）。ブラウザは信頼しない。開発用だけに" : `発行者: ${f.issuer}`);
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "HTTPS の証明書 — Let's Encrypt・certbot・openssl",
+        badge: "Linux · TLS",
+        storageKey: "tg_linux_tls_v1",
+        defaultTheme: "dark",
+        accent: "#22c55e",
+        accentWarm: "#38bdf8",
+        sidebarNote: "openssl の出力は OpenSSL 3.0.13（Ubuntu 24.04）で実際に実行した結果を元にしています。証明書の検査ツールはブラウザ内で計算しています。certbot の出力は実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgtl)"/>
+          <rect x="9" y="14" width="14" height="11" rx="2" fill="#0b0d12"/>
+          <path d="M12 14v-3a4 4 0 0 1 8 0v3" stroke="#0b0d12" stroke-width="2.4"/>
+          <defs><linearGradient id="lxgtl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#22c55e"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "証明書とは",
+          titleHtml: "証明書 — 「このサーバーは本物」の身分証",
+          leadHtml: "HTTPS では、サーバーが <strong>証明書</strong> を見せ、ブラウザは <strong>信頼している認証局（CA）が署名したか</strong>、<strong>名前が合っているか</strong>、<strong>期限内か</strong> を確かめます。サーバーには <strong>証明書（公開してよい）</strong> と <strong>秘密鍵（絶対に漏らさない）</strong> の 2 つを置きます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "サーバーに置くファイル（certbot の場合）",
+              tag: { text: "ファイル", kind: "" },
+              highlightCol: 0,
+              headers: ["ファイル", "中身", "扱い"],
+              rows: [
+                ["<code>/etc/letsencrypt/live/ドメイン/fullchain.pem</code>", "自分の証明書 ＋ 中間 CA の証明書", "nginx の <code>ssl_certificate</code> に指定"],
+                ["<code>/etc/letsencrypt/live/ドメイン/privkey.pem</code>", "秘密鍵", "nginx の <code>ssl_certificate_key</code>。root だけが読める"],
+                ["<code>cert.pem</code> / <code>chain.pem</code>", "自分の証明書だけ / 中間 CA だけ", "普通は fullchain を使う"],
+                ["<code>/etc/ssl/certs/</code>", "OS が信頼する CA の一覧", "<code>ca-certificates</code> パッケージが管理"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ブラウザが確かめること",
+              cards: [
+                {
+                  title: "3 つの確認",
+                  items: [
+                    "信頼の鎖: 自分の証明書 → 中間 CA → OS・ブラウザが信頼するルート CA",
+                    "名前: アクセスした名前が証明書の SAN（サブジェクト代替名）に入っている",
+                    "期限: notBefore 〜 notAfter の間",
+                    "どれかが駄目だと警告画面になる"
+                  ]
+                },
+                {
+                  title: "よくある失敗",
+                  items: [
+                    "fullchain ではなく cert.pem だけを置いた → 一部の端末で「信頼されない」",
+                    "www 付きの名前を証明書に入れ忘れた",
+                    "更新が止まっていて期限切れ",
+                    "秘密鍵を Git にコミットした → 失効させて作り直す"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "openssl で見る",
+          titleHtml: "openssl で証明書を見る",
+          leadHtml: "<code>openssl s_client</code> でサーバーにつないで証明書を取り出し、<code>openssl x509</code> で中身を読みます。※ 出力は OpenSSL 3.0.13 で実際に実行した結果です（日付は実行日の時点）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "tls-lab",
+              runtimeLabel: "実行結果 · OpenSSL 3.0.13",
+              initialFiles: {},
+              welcomeCommand: "openssl version",
+              welcomeButtonLabel: "▶ バージョン",
+              commands: [
+                { cmd: "openssl version", step: "STEP 1", stepLabel: "version", desc: "Ubuntu 24.04 の OpenSSL", output: lines("OpenSSL 3.0.13 30 Jan 2024 (Library: OpenSSL 3.0.13 30 Jan 2024)") },
+                { cmd: "echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null | openssl x509 -noout -subject -issuer -dates", step: "STEP 2", stepLabel: "サーバーの証明書", desc: "公開サーバーの証明書の名前・発行者・期限", output: lines("subject=CN = example.com\nissuer=C = US, O = SSL Corporation, CN = Cloudflare TLS Issuing ECC CA 3\nnotBefore=Nov 24 23:48:34 2026 GMT\nnotAfter=Feb 22 23:53:08 2027 GMT") },
+                { cmd: "echo | openssl s_client -connect example.com:443 -servername example.com 2>&1 | grep -E 'Cipher is|Verify return'", step: "STEP 3", stepLabel: "検証", desc: "TLS の版と、信頼の鎖の検証結果（0 (ok) なら正常）", output: lines("New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\nVerify return code: 0 (ok)") },
+                { cmd: "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout key.pem -out cert.pem -days 90 -subj '/CN=dev.example.com' -addext 'subjectAltName=DNS:dev.example.com,DNS:www.dev.example.com'", step: "STEP 4", stepLabel: "自己署名", desc: "開発用の自己署名証明書を作る", output: lines("-----"), mutate: (files) => { files.set("cert.pem", "-----BEGIN CERTIFICATE-----\n（省略）\n-----END CERTIFICATE-----\n"); files.set("key.pem", "-----BEGIN PRIVATE KEY-----\n（秘密鍵。共有しない）\n-----END PRIVATE KEY-----\n"); } },
+                { cmd: "openssl x509 -in cert.pem -noout -subject -issuer -dates -ext subjectAltName", step: "STEP 5", stepLabel: "x509", desc: "作った証明書（issuer = subject なので自己署名）", output: lines("subject=CN = dev.example.com\nissuer=CN = dev.example.com\nnotBefore=Dec  2 03:41:48 2026 GMT\nnotAfter=Mar  2 03:41:48 2027 GMT\nX509v3 Subject Alternative Name: \n    DNS:dev.example.com, DNS:www.dev.example.com") },
+                { cmd: "openssl x509 -in cert.pem -noout -checkend 86400; echo $?", desc: "24 時間以内に切れるか（0 = 切れない。監視スクリプト向き）", output: lines("Certificate will not expire\n0") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "証明書を検査",
+          titleHtml: "期限と名前を検査する",
+          leadHtml: "<code>openssl x509 -dates</code> の結果と SAN、今の日時、アクセスする名前を書いて実行すると、<strong>残り日数・certbot が更新するか・名前が一致するか</strong> を計算します（ブラウザ内で計算）。ワイルドカード <code>*.example.com</code> は <strong>ちょうど 1 段</strong> だけを表します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cert-check.txt",
+              lang: "bash",
+              runLabel: "▶ 検査する",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "正常", code: "notBefore = Nov 24 23:48:34 2026 GMT\nnotAfter  = Feb 22 23:53:08 2027 GMT\nnow       = Dec  2 03:41:48 2026 GMT\nSAN       = DNS:example.com, DNS:www.example.com\nhost      = example.com, www.example.com\nissuer    = Let's Encrypt E6\nsubject   = example.com" },
+                { id: "renew", label: "更新が近い", code: "notBefore = Sep 10 00:00:00 2026 GMT\nnotAfter  = Dec  9 00:00:00 2026 GMT\nnow       = Dec  2 03:41:48 2026 GMT\nSAN       = DNS:example.com\nhost      = example.com" },
+                { id: "wild", label: "ワイルドカード", code: "notBefore = Nov 24 23:48:34 2026 GMT\nnotAfter  = Feb 22 23:53:08 2027 GMT\nnow       = Dec  2 03:41:48 2026 GMT\nSAN       = DNS:*.example.com\nhost      = api.example.com, example.com, v2.api.example.com" },
+                { id: "expired", label: "期限切れ・自己署名", code: "notBefore = Dec  2 03:41:48 2025 GMT\nnotAfter  = Mar  2 03:41:48 2026 GMT\nnow       = Dec  2 03:41:48 2026 GMT\nSAN       = DNS:dev.example.com\nhost      = dev.example.com\nissuer    = dev.example.com\nsubject   = dev.example.com" }
+              ],
+              run: certRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "certbot",
+          titleHtml: "certbot で Let's Encrypt の証明書を取る",
+          leadHtml: "Let's Encrypt は無料で証明書を発行する認証局です。有効期間は 90 日と短く、<strong>自動更新が前提</strong> です。certbot は「このドメインを本当に持っているか」を確かめる手続き（HTTP-01 なら 80 番ポートで決まったファイルを見せる）を自動で行い、nginx の設定まで書き換えてくれます。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "web-server",
+              runtimeLabel: "サンプル出力 · certbot",
+              initialFiles: {},
+              welcomeCommand: "sudo apt install certbot python3-certbot-nginx",
+              welcomeButtonLabel: "▶ インストール",
+              commands: [
+                { cmd: "sudo apt install certbot python3-certbot-nginx", step: "STEP 1", stepLabel: "install", desc: "certbot と nginx 用のプラグイン", output: lines("…\nCreated symlink /etc/systemd/system/timers.target.wants/certbot.timer → /usr/lib/systemd/system/certbot.timer.") },
+                { cmd: "sudo certbot --nginx -d example.com -d www.example.com", step: "STEP 2", stepLabel: "発行", desc: "DNS がこのサーバーを向き、80 番が開いている必要がある", output: lines("Requesting a certificate for example.com and www.example.com\n\nSuccessfully received certificate.\nCertificate is saved at: /etc/letsencrypt/live/example.com/fullchain.pem\nKey is saved at:         /etc/letsencrypt/live/example.com/privkey.pem\nThis certificate expires on 2027-03-02.\nThese files will be updated when the certificate renews.\nCertbot has set up a scheduled task to automatically renew this certificate in the background.\n\nDeploying certificate\nSuccessfully deployed certificate for example.com to /etc/nginx/sites-enabled/default\nSuccessfully deployed certificate for www.example.com to /etc/nginx/sites-enabled/default\nCongratulations! You have successfully enabled HTTPS on https://example.com and https://www.example.com") },
+                { cmd: "sudo certbot certificates", step: "STEP 3", stepLabel: "一覧", desc: "持っている証明書と残り日数", output: lines("Found the following certs:\n  Certificate Name: example.com\n    Domains: example.com www.example.com\n    Expiry Date: 2027-03-02 02:41:12+00:00 (VALID: 89 days)\n    Certificate Path: /etc/letsencrypt/live/example.com/fullchain.pem\n    Private Key Path: /etc/letsencrypt/live/example.com/privkey.pem") },
+                { cmd: "systemctl list-timers certbot.timer", step: "STEP 4", stepLabel: "timer", desc: "1 日 2 回 renew が動く（更新するのは残り 30 日以下の物だけ）", output: lines("NEXT                        LEFT LAST                        PASSED UNIT          ACTIVATES\nWed 2026-12-02 21:17:00 JST   8h Wed 2026-12-02 09:02:11 JST    3h ago certbot.timer certbot.service") },
+                { cmd: "sudo certbot renew --dry-run", desc: "更新の練習（本番の証明書は変えない）。これが通れば自動更新も通る", output: lines("Processing /etc/letsencrypt/renewal/example.com.conf\nSimulating renewal of an existing certificate for example.com and www.example.com\n\nCongratulations, all simulated renewals succeeded:\n  /etc/letsencrypt/live/example.com/fullchain.pem (success)") }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "所有の確かめ方（チャレンジ）",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["方法", "仕組み", "向いている場合"],
+              rows: [
+                ["<strong>HTTP-01</strong>", "<code>http://ドメイン/.well-known/acme-challenge/…</code> に決まった値を置く", "普通の Web サーバー（80 番を開ける）"],
+                ["<strong>DNS-01</strong>", "<code>_acme-challenge.ドメイン</code> の TXT レコードに値を置く", "ワイルドカード証明書・外から見えない社内サーバー"],
+                ["<strong>TLS-ALPN-01</strong>", "443 番で特別な TLS の応答をする", "443 しか使えない環境（対応ツールは限られる）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "nginx の設定",
+          titleHtml: "nginx の HTTPS 設定",
+          leadHtml: "certbot が書き換えた後の nginx の設定は、おおむね次の形になります。HTTP（80）に来たアクセスは HTTPS（443）に転送します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "/etc/nginx/sites-available/default",
+              tag: { text: "設定", kind: "diff" },
+              leftTitle: "HTTP だけ",
+              rightTitle: "HTTPS（certbot の後）",
+              lang: "nginx",
+              tabs: [
+                {
+                  id: "https", label: "server ブロック",
+                  summary: "書き換えた後は sudo nginx -t → sudo systemctl reload nginx",
+                  left: [
+                    { t: "server {", d: "" },
+                    { t: "    listen 80;", d: "" },
+                    { t: "    server_name example.com www.example.com;", d: "" },
+                    { t: "    root /var/www/html;", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "server {", d: "" },
+                    { t: "    listen 443 ssl;", d: "add" },
+                    { t: "    server_name example.com www.example.com;", d: "" },
+                    { t: "    root /var/www/html;", d: "" },
+                    { t: "    ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;", d: "add" },
+                    { t: "    ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;", d: "add" },
+                    { t: "    include /etc/letsencrypt/options-ssl-nginx.conf;", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "server {", d: "add" },
+                    { t: "    listen 80;", d: "add" },
+                    { t: "    server_name example.com www.example.com;", d: "add" },
+                    { t: "    return 301 https://$host$request_uri;", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "運用のポイント",
+              cards: [
+                {
+                  title: "やること",
+                  items: [
+                    "<code>sudo certbot renew --dry-run</code> を一度通しておく",
+                    "期限の監視（<code>openssl x509 -checkend</code> や外部の監視サービス）",
+                    "ファイアウォールで 80 と 443 を開ける（HTTP-01 には 80 も必要）",
+                    "Let's Encrypt の有効期間は今後さらに短くなる予定が発表されている → 手動更新に頼らない"
+                  ]
+                },
+                {
+                  title: "やらないこと",
+                  items: [
+                    "privkey.pem の権限を緩める・コピーして配る",
+                    "テストで何度も本番の発行を試す（回数制限がある）→ <code>--dry-run</code> や <code>--staging</code>",
+                    "自己署名の証明書を公開サイトで使う"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 証明書チートシート",
+          leadHtml: "証明書の仕組みと運用を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "証明書クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>*.example.com</code> の証明書で警告が出るのは？",
+                  options: ["api.example.com", "www.example.com", "v2.api.example.com", "mail.example.com"],
+                  ans: 2,
+                  exp: "* は 1 段だけ。v2.api.example.com は 2 段なので一致しません（example.com 自身も含まない）。"
+                },
+                {
+                  q: "Q2. nginx の ssl_certificate に指定するのは？",
+                  options: ["privkey.pem", "fullchain.pem", "chain.pem だけ", "csr"],
+                  ans: 1,
+                  exp: "中間 CA まで含む fullchain.pem です。"
+                },
+                {
+                  q: "Q3. certbot の自動更新が証明書を新しくするのは？",
+                  options: ["毎日必ず", "残り 30 日以下になった時", "期限が切れた後", "手動の時だけ"],
+                  ans: 1,
+                  exp: "タイマーは 1 日 2 回動きますが、更新するのは期限が近い物だけです。"
+                },
+                {
+                  q: "Q4. ワイルドカード証明書を Let's Encrypt で取るのに必要なチャレンジは？",
+                  options: ["HTTP-01", "DNS-01", "TLS-ALPN-01", "不要"],
+                  ans: 1,
+                  exp: "ワイルドカードは DNS の TXT レコードで所有を示します。"
+                },
+                {
+                  q: "Q5. 自動更新が本当に動くかを、本番を変えずに確かめるには？",
+                  options: ["証明書を消す", "sudo certbot renew --dry-run", "nginx を止める", "時計を進める"],
+                  ans: 1,
+                  exp: "--dry-run はテスト用の環境で更新の手続きを試します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "証明書チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["certbot を入れる", "nginx", "sudo apt install certbot python3-certbot-nginx"],
+                ["発行して nginx に設定", "", "sudo certbot --nginx -d example.com -d www.example.com"],
+                ["証明書の一覧", "", "sudo certbot certificates"],
+                ["更新の練習", "", "sudo certbot renew --dry-run"],
+                ["更新タイマー", "", "systemctl list-timers certbot.timer"],
+                ["サーバーの証明書", "", "echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null | openssl x509 -noout -subject -issuer -dates"],
+                ["ファイルの中身", "", "openssl x509 -in cert.pem -noout -text"],
+                ["名前（SAN）", "", "openssl x509 -in cert.pem -noout -ext subjectAltName"],
+                ["期限が近いか", "1 日", "openssl x509 -in cert.pem -noout -checkend 86400"],
+                ["自己署名（開発用）", "", "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout key.pem -out cert.pem -days 90 -subj '/CN=dev.local'"],
+                ["nginx の文法チェック", "", "sudo nginx -t"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
