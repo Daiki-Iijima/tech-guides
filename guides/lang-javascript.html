@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JavaScript 入門 — 型・イベントループ・落とし穴</title>
+  <meta name="description" content="暗黙の型変換・イベントループ・スコープと this・ESM と npm・有名な落とし穴を、ブラウザで実際に動くデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "JavaScript 入門 — 型・イベントループ・落とし穴",
+        badge: "Language",
+        storageKey: "tg_lang_javascript_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "このページのコードはブラウザの JavaScript エンジンで本当に実行されます（console.log の出力をコンソールに表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="url(#gjs)"/>
+          <text x="22" y="26" text-anchor="end" font-family="monospace" font-weight="700" font-size="12" fill="#0b0d12">JS</text>
+          <defs><linearGradient id="gjs" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "JavaScript とは",
+          titleHtml: "JavaScript とは — ブラウザから生まれ、どこでも動く言語",
+          leadHtml: "ブラウザで動く唯一の汎用言語として生まれ、今は <strong>Node.js・Deno・Bun</strong> でサーバーや CLI も書けます。言語仕様は <strong>ECMAScript</strong> として TC39 が毎年改訂しています。名前は似ていますが Java とは別物です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他の言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "JavaScript", "TypeScript", "Python", "Java"],
+              rows: [
+                ["<strong>型付け</strong>", "動的・弱い型付け（暗黙変換が多い）", "JS + 静的型（型は実行前に消える）", "動的・強い型付け", "静的型付け"],
+                ["<strong>実行</strong>", "エンジンが JIT コンパイル（V8 / SpiderMonkey / JavaScriptCore）", "tsc 等で JS に変換して実行", "CPython のバイトコード VM", "JVM 上で JIT"],
+                ["<strong>並行処理</strong>", "シングルスレッド + イベントループ（Worker で並列）", "JS と同じ", "asyncio / スレッド / プロセス", "スレッド"],
+                ["<strong>動く場所</strong>", "ブラウザ・Node.js・Deno・Bun・エッジ", "JS と同じ", "サーバー・PC", "サーバー・Android"],
+                ["<strong>パッケージ</strong>", "npm（pnpm / yarn / bun）", "npm", "PyPI", "Maven Central"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "JavaScript が動く場所",
+              tag: { text: "実行環境", kind: "" },
+              items: [
+                { id: "browser", title: "ブラウザ", sub: "DOM・fetch・イベント",
+                  detailTitle: "画面を動かす本来の居場所", badge: "インストール不要",
+                  descHtml: "どのブラウザにもエンジンが入っています。開発者ツールの Console でそのまま試せます。",
+                  lang: "js", code: `document.querySelector("button")\n  .addEventListener("click", () => alert("clicked"));` },
+                { id: "node", title: "Node.js", sub: "V8 + libuv",
+                  detailTitle: "サーバー・CLI・ビルドツール", badge: "npm の本家",
+                  descHtml: "ブラウザの外で JS を動かすランタイム。ファイル・ネットワーク・プロセスの API を持ちます。",
+                  lang: "js", code: `import { readFile } from "node:fs/promises";\nconsole.log(await readFile("package.json", "utf8"));` },
+                { id: "deno", title: "Deno / Bun", sub: "新しめのランタイム",
+                  detailTitle: "TypeScript をそのまま実行", badge: "ツール一体型",
+                  descHtml: "Deno は権限モデルと Web 標準 API、Bun は速度と Node 互換が売りです。どちらも TS を直接実行できます。",
+                  lang: "bash", code: `deno run --allow-net server.ts\nbun run index.ts` },
+                { id: "spec", title: "ECMAScript", sub: "毎年 6 月ごろ改訂",
+                  detailTitle: "言語仕様と実装は別", badge: "ES2015 が大改訂",
+                  descHtml: "<code>let</code>/<code>const</code>・クラス・アロー関数・モジュール・Promise が入った ES2015 以降を「モダン JS」と呼ぶことが多いです。以後 async/await（ES2017）、<code>?.</code> と <code>??</code>（ES2020）などが毎年追加されています。",
+                  lang: "js", code: `const name = user?.profile?.name ?? "guest";   // ES2020\nconst sorted = items.toSorted((a, b) => a - b);  // ES2023` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "Node.js のインストール",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install node" },
+                { id: "fnm", label: "fnm（バージョン管理）", cmd: "curl -fsSL https://fnm.vercel.app/install | bash && fnm install --lts" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it node:lts node" },
+                { id: "browser", label: "ブラウザだけ", cmd: "# Chrome / Firefox / Safari の開発者ツール → Console タブで今すぐ試せる" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型: 動的・弱い型付け",
+          titleHtml: "型 — 暗黙の型変換と truthy / falsy",
+          leadHtml: "JavaScript の値の型は <strong>7 つのプリミティブ</strong>（string / number / bigint / boolean / undefined / null / symbol）と <strong>オブジェクト</strong>だけ。演算子は必要に応じて<strong>勝手に型を変換</strong>します。このページのコードは<strong>ブラウザで本当に実行</strong>されるので、書き換えて試してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "types.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "coerce", label: "暗黙の型変換",
+                  code: `console.log(typeof 42, typeof "a", typeof 1n, typeof undefined);
+console.log(typeof null, typeof [], typeof {}, typeof (() => 1));
+
+console.log("1" + 1, "3" - 1, "3" * "4", true + 1);
+console.log(1 == "1", 1 === "1", null == undefined, null === undefined);
+console.log(NaN === NaN, Number.isNaN(NaN));
+console.log([] + [], [] + {}, [1, 2] + [3]);`
+                },
+                {
+                  id: "truthy", label: "truthy / falsy",
+                  code: `const samples = [
+  ["0", 0], ['""', ""], ["null", null], ["undefined", undefined],
+  ["NaN", NaN], ["[]", []], ["{}", {}], ['"0"', "0"], ['"false"', "false"],
+];
+for (const [label, v] of samples) {
+  console.log(label.padEnd(10), v ? "truthy" : "falsy");
+}
+
+// || は falsy なら右、?? は null / undefined のときだけ右
+const count = 0;
+console.log("||:", count || 10, " ??:", count ?? 10);`
+                },
+                {
+                  id: "ref", label: "値と参照",
+                  code: `// プリミティブはコピー、オブジェクトは参照を共有
+let a = 1;
+let b = a;
+b++;
+console.log(a, b);
+
+const user = { name: "Ann", tags: ["admin"] };
+const alias = user;
+alias.name = "Bob";
+console.log(user.name);
+
+// const は「再代入禁止」で、中身の変更は防がない
+const shallow = { ...user };
+shallow.tags.push("dev");
+console.log(user.tags.join(","));
+
+const deep = structuredClone(user);
+deep.tags.push("ops");
+console.log(user.tags.join(","), "/", deep.tags.join(","));`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "比較演算子の使い分け",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["書き方", "意味", "例"],
+              rows: [
+                ["<code>===</code>", "型も値も同じ（基本はこれ）", "<code>1 === \"1\"</code> → false"],
+                ["<code>==</code>", "型を変換してから比較", "<code>1 == \"1\"</code> → true、<code>null == undefined</code> → true"],
+                ["<code>Object.is</code>", "<code>===</code> とほぼ同じだが NaN 同士を等しいとみなす", "<code>Object.is(NaN, NaN)</code> → true"],
+                ["<code>??</code>", "null / undefined のときだけ右辺", "<code>0 ?? 10</code> → 0"],
+                ["<code>||</code>", "falsy（0・\"\"・NaN も含む）なら右辺", "<code>0 || 10</code> → 10"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "イベントループと非同期",
+          titleHtml: "実行モデル — シングルスレッドとイベントループ",
+          leadHtml: "JavaScript のコードは<strong>1 本のスレッド</strong>で動きます。時間のかかる処理（タイマー・通信・ファイル）は待たずに予約だけして先へ進み、終わったらコールバックが<strong>キュー</strong>に積まれます。今の処理が終わるとまず<strong>マイクロタスク</strong>（Promise の続き）、次に<strong>タスク</strong>（setTimeout など）が実行されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "loop.js",
+              lang: "js",
+              presets: [
+                {
+                  id: "order", label: "実行順クイズ",
+                  code: `console.log("1: 同期");
+setTimeout(() => console.log("5: setTimeout（タスク）"), 0);
+Promise.resolve().then(() => console.log("3: Promise.then（マイクロタスク）"));
+queueMicrotask(() => console.log("4: queueMicrotask（マイクロタスク）"));
+console.log("2: 同期");
+
+// デモ用: タイマーが終わるまで待ってから出力を表示する
+await new Promise((r) => setTimeout(r, 20));`
+                },
+                {
+                  id: "parallel", label: "await の直列と並列",
+                  code: `const sleep = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+const ms = (t) => Math.round((performance.now() - t) / 100) * 100;
+
+let t = performance.now();
+const a = await sleep(300, "A");
+const b = await sleep(300, "B");
+console.log("直列:", a, b, ms(t), "ms くらい");
+
+t = performance.now();
+const [c, d] = await Promise.all([sleep(300, "C"), sleep(300, "D")]);
+console.log("並列:", c, d, ms(t), "ms くらい");`
+                },
+                {
+                  id: "block", label: "重い処理はすべてを止める",
+                  code: `const start = performance.now();
+const timer = new Promise((r) =>
+  setTimeout(() => r(Math.round(performance.now() - start)), 0)
+);
+
+// 300ms CPU を占有する同期ループ
+while (performance.now() - start < 300) {}
+
+console.log("setTimeout(0) が実際に動いたのは", await timer, "ms 後");
+console.log("→ ループ中はタイマーもクリックも描画も待たされる。重い計算は Web Worker へ");`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "非同期のコツ",
+              cards: [
+                { title: "書き方", items: [
+                  "コールバックより <code>async</code> / <code>await</code>",
+                  "互いに関係ない待ちは <code>Promise.all</code> でまとめて待つ",
+                  "1 つ失敗しても全部の結果が欲しいときは <code>Promise.allSettled</code>",
+                  "<code>await</code> し忘れた Promise のエラーは握りつぶされやすい（unhandled rejection）"
+                ] },
+                { title: "重い処理", items: [
+                  "ブラウザでは数十 ms 以上の計算は画面が固まる → Web Worker",
+                  "Node.js では <code>worker_threads</code>",
+                  "大量データは少しずつ処理して間に <code>await</code> を挟む",
+                  "I/O 待ちはいくら並べてもスレッドを塞がない（それがイベントループの強み）"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "スコープ・クロージャ・this",
+          titleHtml: "スコープ・クロージャ・this",
+          leadHtml: "<code>var</code> は関数単位、<code>let</code> / <code>const</code> はブロック単位のスコープです。関数は<strong>作られた場所の変数を覚えている</strong>（クロージャ）。<code>this</code> は<strong>呼び出し方で決まる</strong>ので、メソッドを取り出して渡すと失われます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "scope.js",
+              lang: "js",
+              presets: [
+                {
+                  id: "varlet", label: "var と let",
+                  code: `const out1 = [];
+for (var i = 0; i < 3; i++) setTimeout(() => out1.push(i), 0);
+
+const out2 = [];
+for (let j = 0; j < 3; j++) setTimeout(() => out2.push(j), 0);
+
+await new Promise((r) => setTimeout(r, 10));
+console.log("var:", JSON.stringify(out1));
+console.log("let:", JSON.stringify(out2));
+
+try {
+  console.log(later);
+  let later = 1;
+} catch (e) {
+  console.log(e.name + ":", e.message);
+}`
+                },
+                {
+                  id: "closure", label: "クロージャ",
+                  code: `function makeCounter() {
+  let count = 0;            // 外からは触れない
+  return {
+    inc: () => ++count,
+    get: () => count,
+  };
+}
+
+const c1 = makeCounter();
+const c2 = makeCounter();
+c1.inc(); c1.inc(); c2.inc();
+console.log(c1.get(), c2.get());
+console.log(c1.count);`
+                },
+                {
+                  id: "this", label: "this が消える",
+                  code: `class Counter {
+  count = 0;
+  inc() { this.count++; return this.count; }
+  incArrow = () => { this.count++; return this.count; };
+}
+
+const c = new Counter();
+console.log(c.inc());
+
+const inc = c.inc;          // メソッドだけ取り出す
+try {
+  inc();
+} catch (e) {
+  console.log(e.name + ":", e.message);
+}
+
+console.log(c.inc.bind(c)());   // bind で this を固定
+const arrow = c.incArrow;       // アロー関数は定義時の this を使う
+console.log(arrow());`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "古い書き方と今の書き方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "ES5 時代",
+              rightTitle: "ES2015 以降",
+              lang: "js",
+              tabs: [
+                {
+                  id: "var", label: "変数と関数", summary: "var → const / let、function → アロー関数",
+                  left: [
+                    { t: "var self = this;", d: "del" },
+                    { t: "var names = users.map(function (u) {", d: "del" },
+                    { t: "  return u.name + \" (\" + self.prefix + \")\";", d: "del" },
+                    { t: "});", d: "del" }
+                  ],
+                  right: [
+                    { t: "const names = users.map((u) => `${u.name} (${this.prefix})`);", d: "add" }
+                  ]
+                },
+                {
+                  id: "async", label: "非同期", summary: "コールバック地獄 → async/await",
+                  left: [
+                    { t: "getUser(id, function (err, user) {", d: "del" },
+                    { t: "  if (err) return done(err);", d: "del" },
+                    { t: "  getPosts(user, function (err, posts) {", d: "del" },
+                    { t: "    if (err) return done(err);", d: "del" },
+                    { t: "    done(null, posts);", d: "del" },
+                    { t: "  });", d: "del" },
+                    { t: "});", d: "del" }
+                  ],
+                  right: [
+                    { t: "const user = await getUser(id);", d: "add" },
+                    { t: "const posts = await getPosts(user);   // 失敗は try/catch で", d: "add" }
+                  ]
+                },
+                {
+                  id: "class", label: "クラス", summary: "prototype → class 構文",
+                  left: [
+                    { t: "function Point(x, y) { this.x = x; this.y = y; }", d: "del" },
+                    { t: "Point.prototype.len = function () {", d: "del" },
+                    { t: "  return Math.hypot(this.x, this.y);", d: "del" },
+                    { t: "};", d: "del" }
+                  ],
+                  right: [
+                    { t: "class Point {", d: "add" },
+                    { t: "  constructor(x, y) { this.x = x; this.y = y; }", d: "add" },
+                    { t: "  len() { return Math.hypot(this.x, this.y); }", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "// 中身は今も prototype（構文が変わっただけ）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "モジュールと npm",
+          titleHtml: "モジュール（ESM / CommonJS）と npm",
+          leadHtml: "JavaScript には<strong>2 種類のモジュール方式</strong>があります。標準の <strong>ES Modules</strong>（<code>import</code>/<code>export</code>）と、Node.js が昔から使う <strong>CommonJS</strong>（<code>require</code>）。Node.js でどちらとして読むかは <code>package.json</code> の <code>\"type\"</code> で決まります。下のターミナルで、よくあるエラーを再現してから直してみましょう（出力はサンプル）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "app",
+              runtimeLabel: "Node.js 26 / npm 11",
+              initialExpanded: [],
+              welcomeCommand: "npm init -y",
+              welcomeButtonLabel: "▶ npm init -y を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "npm init -y", step: "STEP 1", stepLabel: "npm init",
+                  desc: "package.json を作る（今の npm は \"type\": \"commonjs\" を書く）", openFile: "package.json",
+                  output: [`Wrote to /Users/you/app/package.json:`],
+                  mutate: (files) => {
+                    files.set("package.json", JSON.stringify({ name: "app", version: "1.0.0", description: "", main: "index.js", scripts: { test: "echo \"Error: no test specified\" && exit 1" }, keywords: [], author: "", license: "ISC", type: "commonjs" }, null, 2));
+                    files.set("index.js", `import dayjs from "dayjs";\n\nconst d = dayjs("2026-12-02");\nconsole.log(d.add(1, "month").format("YYYY/MM/DD"));`);
+                  }
+                },
+                {
+                  cmd: "npm install dayjs", step: "STEP 2", stepLabel: "npm install",
+                  desc: "依存を追加（node_modules と package-lock.json を作る）", openFile: "package.json",
+                  output: [``, `<span style="color:#34d399;">added 1 package</span> in 332ms`],
+                  mutate: (files) => {
+                    const pkg = JSON.parse(files.get("package.json") || `{"name":"app","version":"1.0.0","type":"commonjs"}`);
+                    pkg.dependencies = { dayjs: "^1.11.23" };
+                    files.set("package.json", JSON.stringify(pkg, null, 2));
+                    files.set("package-lock.json", JSON.stringify({ name: "app", version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": { name: "app", version: "1.0.0", dependencies: { dayjs: "^1.11.23" } }, "node_modules/dayjs": { version: "1.11.23", resolved: "https://registry.npmjs.org/dayjs/-/dayjs-1.11.23.tgz" } } }, null, 2));
+                    files.set("node_modules/dayjs/package.json", `{\n  "name": "dayjs",\n  "version": "1.11.23",\n  "main": "dayjs.min.js"\n}`);
+                  }
+                },
+                {
+                  cmd: "node index.js", step: "STEP 3", stepLabel: "node（失敗）",
+                  desc: "CommonJS 扱いのファイルで import を使うとエラー", openFile: "index.js",
+                  output: (files) => (files.get("package.json") || "").includes(`"type": "module"`)
+                    ? [`<span style="color:#fde047;">2027/01/02</span>`]
+                    : [
+                      `<span style="color:#f87171;">import dayjs from "dayjs";</span>`,
+                      `<span style="color:#f87171;">^^^^^^</span>`,
+                      ``,
+                      `<span style="color:#f87171;">SyntaxError: Cannot use import statement outside a module</span>`,
+                      `<span class="tok-com">→ npm pkg set type=module で ESM として読ませる</span>`
+                    ]
+                },
+                {
+                  cmd: "npm pkg set type=module", step: "STEP 4", stepLabel: "type=module",
+                  desc: "package.json の type を module に変える", openFile: "package.json",
+                  output: [],
+                  mutate: (files) => {
+                    const pkg = JSON.parse(files.get("package.json") || `{"name":"app"}`);
+                    pkg.type = "module";
+                    files.set("package.json", JSON.stringify(pkg, null, 2));
+                  }
+                },
+                { cmd: "node index.js", desc: "（もう一度）ESM として実行", output: (files) => (files.get("package.json") || "").includes(`"type": "module"`) ? [`<span style="color:#fde047;">2027/01/02</span>`] : [`<span style="color:#f87171;">SyntaxError: Cannot use import statement outside a module</span>`] },
+                { cmd: "cat package.json", desc: "package.json を表示" }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "ES Modules と CommonJS",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "ES Modules（標準）", "CommonJS（Node 独自）"],
+              rows: [
+                ["<strong>書き方</strong>", "<code>import x from \"y\"</code> / <code>export</code>", "<code>const x = require(\"y\")</code> / <code>module.exports</code>"],
+                ["<strong>Node での判定</strong>", "<code>.mjs</code>、または <code>\"type\": \"module\"</code> の <code>.js</code>", "<code>.cjs</code>、または type が無いか <code>\"commonjs\"</code> の <code>.js</code>"],
+                ["<strong>読み込み</strong>", "静的に解析（ツリーシェイキングしやすい）・非同期", "実行時に同期で読み込み"],
+                ["<strong>トップレベル await</strong>", "使える", "使えない"],
+                ["<strong>ブラウザ</strong>", "<code>&lt;script type=\"module\"&gt;</code> で対応", "そのままでは動かない（バンドラーが必要）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "JavaScript の有名な落とし穴",
+          leadHtml: "どれもブラウザで本当に実行されます。書き換えて直し方も試してみてください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "gotchas.js",
+              lang: "js",
+              presets: [
+                {
+                  id: "sort", label: "① sort は文字列順",
+                  code: `const nums = [10, 9, 1, 2, 100];
+console.log(JSON.stringify([...nums].sort()));
+console.log(JSON.stringify([...nums].sort((a, b) => a - b)));
+
+// sort は元の配列を書き換える。ES2023 の toSorted は新しい配列を返す
+const sorted = nums.toSorted((a, b) => b - a);
+console.log(JSON.stringify(nums), JSON.stringify(sorted));`
+                },
+                {
+                  id: "parseint", label: "② map(parseInt)",
+                  code: `console.log(["1", "7", "11"].map(parseInt).join(", "));
+// map はコールバックに (値, 添字, 配列) を渡す → parseInt("7", 1) は NaN、parseInt("11", 2) は 3
+
+console.log(["1", "7", "11"].map(Number).join(", "));
+console.log(["1", "7", "11"].map((s) => parseInt(s, 10)).join(", "));`
+                },
+                {
+                  id: "num", label: "③ 数値の精度",
+                  code: `console.log(0.1 + 0.2, 0.1 + 0.2 === 0.3);
+console.log(Math.abs(0.1 + 0.2 - 0.3) < Number.EPSILON);
+
+console.log(Number.MAX_SAFE_INTEGER);
+console.log(Number.MAX_SAFE_INTEGER + 2);   // 正確に表せない
+console.log(String(2n ** 64n));             // BigInt なら正確
+
+console.log((1.005).toFixed(2));            // 1.01 ではない`
+                },
+                {
+                  id: "asi", label: "④ return の改行",
+                  code: `function make() {
+  return
+  { ok: true };
+}
+console.log(make());
+// return の直後に改行があるとセミコロンが自動挿入され、undefined を返す
+
+function make2() {
+  return { ok: true };
+}
+console.log(JSON.stringify(make2()));`
+                },
+                {
+                  id: "date", label: "⑤ Date の月は 0 始まり",
+                  code: `const d = new Date(2026, 1, 31);   // 「2 月 31 日」のつもり
+console.log(d.getFullYear(), d.getMonth() + 1, d.getDate());
+// 月は 0 = 1 月。存在しない日付は黙って繰り越される
+
+console.log(new Date("2026-12-02").toISOString());        // 日付だけ → UTC として解釈
+console.log(new Date("2026-12-02T00:00").toISOString());  // 時刻付き → ローカル時刻として解釈`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "落とし穴を避ける習慣",
+              cards: [
+                { title: "書き方", items: [
+                  "比較は <code>===</code>、既定値は <code>??</code>",
+                  "<code>var</code> は使わず <code>const</code>（必要なら <code>let</code>）",
+                  "数値の並べ替えは必ず比較関数 <code>(a, b) =&gt; a - b</code>",
+                  "お金は整数（円・セント）か専用ライブラリで"
+                ] },
+                { title: "道具", items: [
+                  "TypeScript で型を付けると多くの事故を実行前に防げる",
+                  "ESLint（<code>eqeqeq</code>・<code>no-var</code> など）",
+                  "Prettier で書式を統一（セミコロン問題も消える）",
+                  "日付は <code>Intl.DateTimeFormat</code>・date-fns など、将来は Temporal API"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; JavaScript チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方・コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "JavaScript 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>\"3\" - 1</code> と <code>\"3\" + 1</code> の結果は？", options: ["2 と 4", "2 と \"31\"", "\"2\" と \"31\"", "どちらもエラー"], ans: 1,
+                  exp: "<code>-</code> は数値に変換して引き算、<code>+</code> は片方が文字列なら文字列連結です。" },
+                { q: "Q2. 次の出力順は？ <code>setTimeout(A,0); Promise.resolve().then(B); C();</code>", options: ["A → B → C", "C → A → B", "C → B → A", "B → C → A"], ans: 2,
+                  exp: "同期の C が先、次にマイクロタスク（Promise の then）の B、最後にタスク（setTimeout）の A です。" },
+                { q: "Q3. <code>[10, 9, 1].sort()</code> の結果は？", options: ["[1, 9, 10]", "[10, 9, 1]", "[1, 10, 9]", "エラー"], ans: 2,
+                  exp: "比較関数を渡さないと文字列として並べるので \"1\" &lt; \"10\" &lt; \"9\" の順になります。" },
+                { q: "Q4. <code>const count = 0; count ?? 5</code> は？", options: ["0", "5", "null", "undefined"], ans: 0,
+                  exp: "<code>??</code> は null / undefined のときだけ右辺を使います。<code>count || 5</code> なら 5 です。" },
+                { q: "Q5. package.json に <code>\"type\": \"commonjs\"</code> があるとき、<code>.js</code> で <code>import</code> を書くと？", options: ["そのまま動く", "SyntaxError: Cannot use import statement outside a module", "自動で require に変換される", "警告だけ出て動く"], ans: 1,
+                  exp: "<code>\"type\": \"module\"</code> にするか、拡張子を <code>.mjs</code> にします。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "JavaScript チートシート",
+              leftHeader: "Python / 説明",
+              rightHeader: "JavaScript（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "uv init", "npm init -y"],
+                ["依存を追加", "uv add requests", "npm install dayjs"],
+                ["ロックどおりに入れる", "uv sync --locked", "npm ci"],
+                ["スクリプト実行", "uv run main.py", "node index.js"],
+                ["ESM にする", "-", "npm pkg set type=module"],
+                ["ツールを一時実行", "uvx ruff", "npx prettier --write ."],
+                ["配列の加工", "[x * 2 for x in xs if x > 0]", "xs.filter((x) => x > 0).map((x) => x * 2)"],
+                ["文字列埋め込み", "f\"Hi {name}\"", "`Hi ${name}`"],
+                ["None / null チェック", "x is None", "x == null  // null と undefined の両方"],
+                ["並行に待つ", "await asyncio.gather(a, b)", "await Promise.all([a, b])"],
+                ["深いコピー", "copy.deepcopy(x)", "structuredClone(x)"],
+                ["数値の並べ替え", "sorted(xs)", "xs.toSorted((a, b) => a - b)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
