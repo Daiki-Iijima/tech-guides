@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>C++ 入門 — RAII・スマートポインタ・ムーブ・テンプレートを触って理解</title>
+  <meta name="description" content="C の速さに抽象化を足した C++ を、RAII とスマートポインタ、ムーブ、テンプレートと concepts、std::thread、CMake のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは C++ を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは C++ を実行できません。clang++ -std=c++20 でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "C++ 入門ガイド",
+        badge: "C++20 / 23",
+        storageKey: "tg_lang_cpp_v1",
+        defaultTheme: "dark",
+        accent: "#818cf8",
+        accentWarm: "#38bdf8",
+        sidebarNote: "C++ の実行結果はすべて実機（clang++ -std=c++20）で実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 2 28.5 9v14L16 30 3.5 23V9L16 2z" fill="url(#gcpp)"/>
+          <path d="M15 12.4A4.6 4.6 0 1 0 15 19.6" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+          <path d="M18 16h4M20 14v4M23 16h4M25 14v4" stroke="#0b0d12" stroke-width="1.6" stroke-linecap="round"/>
+          <defs><linearGradient id="gcpp" x1="3" y1="2" x2="29" y2="30"><stop stop-color="#818cf8"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "C++ とは・位置づけ",
+          titleHtml: "C++ とは — 「ゼロオーバーヘッド」の抽象化",
+          leadHtml: "C++ は Bjarne Stroustrup が C にクラスを足した言語から始まり、<strong>C の速さを保ったまま高水準の道具（クラス・テンプレート・RAII）を使える</strong>ことを目指して育ってきました。ゲームエンジン、ブラウザ、データベース、金融の低遅延システムなど「速さが要件」の場所で使われます。規格は C++11 以降ほぼ 3 年ごと（11 / 14 / 17 / 20 / 23）に改訂されています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C・Rust・Java との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "C", "C++", "Rust", "Java"],
+              rows: [
+                ["<strong>メモリ管理</strong>", "手動 malloc/free", "RAII + スマートポインタ（手動も可）", "所有権（コンパイラが強制）", "GC"],
+                ["<strong>抽象化</strong>", "構造体と関数", "クラス・テンプレート・ラムダ", "トレイト・ジェネリクス", "クラス・インターフェース"],
+                ["<strong>ジェネリクスの実装</strong>", "マクロ / void*", "テンプレート（型ごとにコード生成）", "単相化（型ごとにコード生成）", "型消去（実行時は 1 つ）"],
+                ["<strong>安全性</strong>", "低", "書き方次第（古い書き方も全部使える）", "safe なら未定義動作なし", "高（実行時検査）"],
+                ["<strong>C との互換</strong>", "—", "C のコードをほぼそのまま呼べる", "FFI 経由", "JNI 経由"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "モダン C++ の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "raii", title: "RAII", sub: "後片付けをデストラクタに", detailTitle: "スコープを抜けたら自動で解放", badge: "第 4 章", descHtml: "ファイル・メモリ・ロックなどの資源を「オブジェクトの寿命」に結びつけ、<code>delete</code> や <code>close</code> の書き忘れを無くします。", lang: "cpp", code: `{\n    std::lock_guard lk(mtx);   // ここでロック\n    shared++;\n}                              // ここで自動アンロック` },
+                { id: "smart", title: "スマートポインタ", sub: "unique_ptr / shared_ptr", detailTitle: "所有者をはっきりさせる", badge: "new/delete を書かない", descHtml: "<code>unique_ptr</code> は所有者 1 人、<code>shared_ptr</code> は参照カウントで共有。生の <code>new</code> / <code>delete</code> はほぼ不要になります。", lang: "cpp", code: `auto p = std::make_unique<Widget>();\nauto s = std::make_shared<Config>();` },
+                { id: "move", title: "ムーブ", sub: "コピーせず中身を渡す", detailTitle: "C++11 の大きな転換点", badge: "第 5 章", descHtml: "大きなバッファを持つオブジェクトを、コピーせず「中身ごと引き渡す」ことで速くします。", lang: "cpp", code: `std::vector<std::string> v;\nv.push_back(std::move(s));  // s の中身を移す` },
+                { id: "tmpl", title: "テンプレート", sub: "型をパラメータに", detailTitle: "コンパイル時に型ごとのコードを生成", badge: "concepts (C++20)", descHtml: "STL（<code>vector</code>・<code>map</code>・<code>sort</code>）の土台。C++20 の concepts で型の条件を書けるようになりました。", lang: "cpp", code: `template <std::integral T>\nT twice(T x) { return x * 2; }` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "コンパイラを用意する",
+              tabs: [
+                { id: "mac", label: "macOS", cmd: "xcode-select --install   # clang++（c++ / g++ コマンド）が入る" },
+                { id: "deb", label: "Ubuntu / Debian", cmd: "sudo apt install build-essential cmake   # g++ と CMake" },
+                { id: "win", label: "Windows", cmd: "winget install Microsoft.VisualStudio.2022.Community   # 「C++ によるデスクトップ開発」を選ぶ（MSVC）" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドと CMake",
+          titleHtml: "ビルドの流れ — 分割コンパイルと CMake",
+          leadHtml: "C++ のビルドは C と同じく <strong>.cpp ごとにコンパイル → リンク</strong>。ファイルが増えると手でコマンドを打つのは大変なので、多くのプロジェクトは <strong>CMake</strong> でビルド手順を書き、Ninja や make に実行させます。下のターミナルで実際の流れを追えます（出力は macOS で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-cpp",
+              runtimeLabel: "CMake + Ninja · サンプル出力",
+              initialExpanded: ["src"],
+              welcomeCommand: "cmake -S . -B build -G Ninja",
+              welcomeButtonLabel: "▶ cmake で構成",
+              initialFiles: {
+                "CMakeLists.txt": `cmake_minimum_required(VERSION 3.20)\nproject(hello LANGUAGES CXX)\n\nset(CMAKE_CXX_STANDARD 20)\nset(CMAKE_CXX_STANDARD_REQUIRED ON)\n\nadd_executable(app src/main.cpp src/greet.cpp)`,
+                "src/main.cpp": `#include <iostream>\n#include "greet.h"\n\nint main() {\n    std::cout << greet("C++") << "\\n";\n}`,
+                "src/greet.h": `#pragma once\n#include <string>\n\nstd::string greet(const std::string& name);`,
+                "src/greet.cpp": `#include "greet.h"\n\nstd::string greet(const std::string& name) {\n    return "Hello, " + name + "!";\n}`
+              },
+              commands: [
+                {
+                  cmd: "cmake -S . -B build -G Ninja", step: "STEP 1", stepLabel: "構成",
+                  desc: "コンパイラを調べ、build/ に Ninja 用のビルドファイルを生成",
+                  output: [
+                    "-- The CXX compiler identification is AppleClang 21.0.0.21000401",
+                    "-- Detecting CXX compiler ABI info - done",
+                    "-- Detecting CXX compile features - done",
+                    "-- Configuring done (1.0s)",
+                    "-- Generating done (0.0s)",
+                    `<span style="color:#34d399;">-- Build files have been written to: ~/hello-cpp/build</span>`
+                  ],
+                  openFile: "build/build.ninja",
+                  mutate: (f) => f.set("build/build.ninja", "# CMake が生成したビルド手順（抜粋・本物はもっと長い）\nbuild CMakeFiles/app.dir/src/main.cpp.o: CXX_COMPILER__app ../src/main.cpp\nbuild CMakeFiles/app.dir/src/greet.cpp.o: CXX_COMPILER__app ../src/greet.cpp\nbuild app: CXX_EXECUTABLE_LINKER__app CMakeFiles/app.dir/src/main.cpp.o CMakeFiles/app.dir/src/greet.cpp.o")
+                },
+                {
+                  cmd: "cmake --build build", step: "STEP 2", stepLabel: "ビルド",
+                  desc: ".cpp を 1 つずつ .o にコンパイルし、最後にリンク",
+                  output: [
+                    "[1/3] Building CXX object CMakeFiles/app.dir/src/greet.cpp.o",
+                    "[2/3] Building CXX object CMakeFiles/app.dir/src/main.cpp.o",
+                    `[3/3] <span style="color:#34d399;">Linking CXX executable app</span>`
+                  ],
+                  mutate: (f) => f.set("build/app", "(バイナリ: 実行ファイル)")
+                },
+                { cmd: "./build/app", step: "STEP 3", stepLabel: "実行", desc: "できた実行ファイルを動かす", output: [`<span style="color:#fde047;">Hello, C++!</span>`] },
+                {
+                  cmd: "cmake --build build --verbose",
+                  desc: "実際に走ったコンパイラのコマンドを表示（変更が無ければ何もしない）",
+                  output: [`Run Build Command(s): /opt/homebrew/bin/ninja -v`, `ninja: no work to do.`, `<span class="tok-com"># 変更したファイルだけ再コンパイルされる。greet.cpp を直せば [1/2] greet → [2/2] link だけ</span>`]
+                },
+                { cmd: "c++ -std=c++20 src/main.cpp src/greet.cpp -o app", desc: "CMake を使わず手で同じことをする場合", output: [`<span class="tok-com"># 出力なし。ファイル 2 つならこれで十分</span>`] },
+                { cmd: "cat CMakeLists.txt", desc: "ビルド設定を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "C++ のビルドで知っておくこと",
+              cards: [
+                { title: "ヘッダとコンパイル時間", items: ["<code>#include</code> はファイルの中身をそのまま貼り付ける（テンプレートはヘッダに書くことが多い）", "ヘッダを変えると、それを含む .cpp が全部再コンパイル", "C++20 の <strong>モジュール</strong>（<code>import</code>）はこの問題を解く仕組み。コンパイラ・CMake の対応は進行中", "<code>#pragma once</code> で同じヘッダの二重読み込みを防ぐ"] },
+                { title: "依存ライブラリ", items: ["言語公式のパッケージマネージャは無い", "<strong>vcpkg</strong>（Microsoft）や <strong>Conan</strong> がよく使われる", "CMake の <code>find_package</code> / <code>FetchContent</code> で取り込む", "Rust の cargo・Go の go mod に比べると手間が多い"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型・テンプレート",
+          titleHtml: "型とテンプレート — STL と concepts",
+          leadHtml: "C++ の標準ライブラリ（STL）は <code>vector</code>・<code>map</code>・<code>sort</code> などをテンプレートで提供します。<code>auto</code> で型推論、ラムダ式、C++20 の <strong>concepts</strong> で「この型は + できること」などの条件をつけられます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.cpp",
+              lang: "cpp",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "stl", label: "STL とラムダ", code: `#include <algorithm>\n#include <iostream>\n#include <map>\n#include <string>\n#include <vector>\n\nint main() {\n    std::vector<int> v{5, 3, 8, 1, 9, 2};\n    std::sort(v.begin(), v.end());\n    for (int x : v) std::cout << x << " ";\n    std::cout << "\\n";\n\n    auto it = std::find_if(v.begin(), v.end(), [](int x) { return x > 4; });\n    std::cout << "first > 4: " << *it << "\\n";\n\n    std::map<std::string, int> age{{"alice", 30}, {"bob", 25}};\n    age["carol"] = 41;\n    for (const auto& [name, a] : age) std::cout << name << "=" << a << "\\n";\n}` },
+                { id: "concept", label: "テンプレート + concepts", code: `#include <concepts>\n#include <iostream>\n#include <string>\n#include <vector>\n\ntemplate <typename T>\nconcept Addable = requires(T a, T b) { a + b; };\n\ntemplate <Addable T>\nT sum(const std::vector<T>& xs) {\n    T total{};\n    for (const auto& x : xs) total = total + x;\n    return total;\n}\n\nint main() {\n    std::cout << sum(std::vector<int>{1, 2, 3}) << "\\n";\n    std::cout << sum(std::vector<double>{1.5, 2.25}) << "\\n";\n    std::cout << sum(std::vector<std::string>{"C", "+", "+"}) << "\\n";\n}` },
+                { id: "err", label: "条件を満たさない型", code: `#include <concepts>\n#include <vector>\n\ntemplate <typename T>\nconcept Addable = requires(T a, T b) { a + b; };\n\ntemplate <Addable T>\nT sum(const std::vector<T>& xs) {\n    T total{};\n    for (const auto& x : xs) total = total + x;\n    return total;\n}\n\nint main() {\n    // vector 同士は + できない\n    sum(std::vector<std::vector<int>>{{1}});\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["std::vector<std::vector<int>>", "$ clang++ -std=c++20 main.cpp\nmain.cpp: error: no matching function for call to 'sum'\nnote: candidate template ignored: constraints not satisfied [with T = std::vector<int>]\nnote: because 'std::vector<int>' does not satisfy 'Addable'\nnote: because 'a + b' would be invalid: invalid operands to binary expression ('std::vector<int>' and 'std::vector<int>')\n\n※ concepts 以前は、テンプレートの奥深くで起きたエラーが何十行も出ていた"],
+                ["concept Addable", "6\n3.75\nC++"],
+                ["std::sort", "1 2 3 5 8 9 \nfirst > 4: 5\nalice=30\nbob=25\ncarol=41\n\n※ std::map はキーの順に並ぶ（二分木）。順不同で速いのは std::unordered_map"]
+              ])
+            }
+          ]
+        },
+
+        {
+          navTitle: "RAII・スマートポインタ",
+          titleHtml: "メモリ管理 — RAII とスマートポインタ",
+          leadHtml: "C++ に GC はありません。代わりに <strong>「オブジェクトがスコープを抜けると必ずデストラクタが呼ばれる」</strong> という規則を使い、資源の解放をデストラクタに任せます（RAII: Resource Acquisition Is Initialization）。例外で途中脱出しても確実に動くのが強みです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "raii.cpp",
+              lang: "cpp",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "raii", label: "デストラクタが呼ばれる順", code: `#include <iostream>\n#include <memory>\n#include <string>\n\nstruct File {\n    std::string name;\n    explicit File(std::string n) : name(std::move(n)) {\n        std::cout << "open  " << name << "\\n";\n    }\n    ~File() { std::cout << "close " << name << "\\n"; }  // デストラクタ\n};\n\nint main() {\n    File a("a.txt");\n    {\n        File b("b.txt");\n        std::cout << "-- inner scope --\\n";\n    }   // ここで b が自動で close\n    auto c = std::make_unique<File>("c.txt");  // ヒープでも所有者は 1 人\n    std::cout << "-- end of main --\\n";\n}   // c → a の順（宣言の逆順）で close` },
+                { id: "smart", label: "unique_ptr / shared_ptr", code: `#include <iostream>\n#include <memory>\n\nint main() {\n    auto p = std::make_shared<int>(42);\n    std::cout << "count = " << p.use_count() << "\\n";\n    {\n        auto q = p;   // コピーで共有。参照カウント +1\n        std::cout << "count = " << p.use_count() << ", *q = " << *q << "\\n";\n    }\n    std::cout << "count = " << p.use_count() << "\\n";\n\n    auto u = std::make_unique<int>(7);\n    // auto u2 = u;          // コンパイルエラー: unique_ptr はコピー不可\n    auto u2 = std::move(u);  // 所有権の移動\n    std::cout << "u is " << (u ? "valid" : "null") << ", *u2 = " << *u2 << "\\n";\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["struct File", "open  a.txt\nopen  b.txt\n-- inner scope --\nclose b.txt\nopen  c.txt\n-- end of main --\nclose c.txt\nclose a.txt"],
+                ["make_shared", (c) => /^\s*auto u2 = u;/m.test(c)
+                  ? "$ clang++ -std=c++20 main.cpp\nerror: call to implicitly-deleted copy constructor of 'unique_ptr<int>'\n\n※ unique_ptr のコピーはコンパイル時に禁止される。渡したいなら std::move"
+                  : "count = 1\ncount = 2, *q = 42\ncount = 1\nu is null, *u2 = 7"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "古い C++ とモダン C++",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C++98 風（手動 new / delete）",
+              rightTitle: "C++11 以降（RAII）",
+              lang: "cpp",
+              tabs: [
+                {
+                  id: "ptr", label: "ヒープの確保", summary: "delete を書かない",
+                  left: [
+                    { t: "Widget* w = new Widget();", d: "del" },
+                    { t: "if (!w->init()) {", d: "" },
+                    { t: "    delete w;            // 全ての出口で必要", d: "del" },
+                    { t: "    return false;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "w->run();               // 例外が出たらリーク", d: "" },
+                    { t: "delete w;", d: "del" }
+                  ],
+                  right: [
+                    { t: "auto w = std::make_unique<Widget>();", d: "add" },
+                    { t: "if (!w->init()) {", d: "" },
+                    { t: "    return false;        // 自動で解放", d: "" },
+                    { t: "}", d: "" },
+                    { t: "w->run();               // 例外でも解放される", d: "" }
+                  ]
+                },
+                {
+                  id: "arr", label: "配列", summary: "new[] → vector",
+                  left: [
+                    { t: "int* a = new int[n];", d: "del" },
+                    { t: "for (int i = 0; i < n; i++) a[i] = i;", d: "" },
+                    { t: "delete[] a;            // delete と間違えると未定義動作", d: "del" }
+                  ],
+                  right: [
+                    { t: "std::vector<int> a(n);", d: "add" },
+                    { t: "for (int i = 0; i < n; i++) a[i] = i;", d: "" },
+                    { t: "// a.at(i) なら範囲外で例外", d: "add" }
+                  ]
+                },
+                {
+                  id: "lock", label: "ロック", summary: "lock_guard",
+                  left: [
+                    { t: "mtx.lock();", d: "del" },
+                    { t: "counter++;", d: "" },
+                    { t: "mtx.unlock();          // 途中で return するとロックしっぱなし", d: "del" }
+                  ],
+                  right: [
+                    { t: "std::lock_guard lk(mtx);", d: "add" },
+                    { t: "counter++;", d: "" },
+                    { t: "// スコープを抜けると自動で unlock", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "どのポインタを使うか",
+              tag: { text: "判断", kind: "" },
+              headers: ["種類", "所有", "使いどころ"],
+              rows: [
+                ["<code>std::unique_ptr&lt;T&gt;</code>", "1 人だけ（ムーブで移せる）", "<strong>第一候補</strong>。ほぼ生ポインタと同じコスト"],
+                ["<code>std::shared_ptr&lt;T&gt;</code>", "複数（参照カウント）", "本当に共有が必要なとき。カウント操作のコストあり"],
+                ["<code>std::weak_ptr&lt;T&gt;</code>", "持たない（監視だけ）", "shared_ptr の循環参照を断ち切る"],
+                ["<code>T&amp;</code> / <code>T*</code>（生）", "持たない", "借りるだけの引数。所有者より長く使わないこと"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ムーブセマンティクス",
+          titleHtml: "コピーとムーブ — 値の受け渡しを速くする",
+          leadHtml: "C++ の変数は基本的に<strong>値</strong>です。代入や引数渡しはコピーになり、<code>std::string</code> や <code>vector</code> ならヒープの中身まで複製されます。C++11 の<strong>ムーブ</strong>は「もう使わない値」から中身のポインタだけを引き抜くことで、この複製を避けます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "move.cpp",
+              lang: "cpp",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "move", label: "コピー vs ムーブ", code: `#include <iostream>\n#include <string>\n#include <vector>\n\nint main() {\n    std::vector<std::string> names;\n    std::string s = "a very long string that lives on the heap";\n\n    names.push_back(s);             // コピー: s はそのまま\n    std::cout << "after copy: s.size() = " << s.size() << "\\n";\n\n    names.push_back(std::move(s));  // ムーブ: 中身のバッファを引き渡す\n    std::cout << "after move: s.size() = " << s.size() << "\\n";\n    std::cout << "names.size() = " << names.size() << "\\n";\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["std::move(s)", "after copy: s.size() = 41\nafter move: s.size() = 0\nnames.size() = 2\n\n※ ムーブ後の s は「有効だが中身は未規定」。0 になるのは実装の都合で、規格上は保証されない。再代入してから使うこと"],
+                ["push_back", "after copy: s.size() = 41\nafter move: s.size() = 41\nnames.size() = 2\n\n※ std::move を外すと 2 回ともコピーになる"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Rust の所有権との比較",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C++（ムーブ後も変数は使えてしまう）",
+              rightTitle: "Rust（ムーブ後の使用はコンパイルエラー）",
+              lang: "cpp",
+              tabs: [
+                {
+                  id: "use", label: "ムーブ後の使用", summary: "検査の有無",
+                  left: [
+                    { t: "std::string s = \"hi\";", d: "" },
+                    { t: "auto t = std::move(s);", d: "" },
+                    { t: "std::cout << s;   // コンパイルは通る（中身は未規定）", d: "del" }
+                  ],
+                  right: [
+                    { t: "let s = String::from(\"hi\");", d: "" },
+                    { t: "let t = s;        // 代入がそのままムーブ", d: "" },
+                    { t: "println!(\"{s}\");  // error[E0382]: borrow of moved value", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "並行処理",
+          titleHtml: "並行処理 — std::thread・atomic・async",
+          leadHtml: "C++11 から言語標準でスレッドを扱えます。<code>std::thread</code> でスレッドを起こし、共有データは <code>std::mutex</code> か <code>std::atomic</code> で守ります。結果を返す計算なら <code>std::async</code> と <code>std::future</code> が手軽です。C と同じく、データ競合をコンパイラは検出しません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "threads.cpp",
+              lang: "cpp",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "atomic", label: "std::thread + atomic", code: `#include <atomic>\n#include <iostream>\n#include <thread>\n#include <vector>\n\nint main() {\n    std::atomic<long> counter{0};\n    std::vector<std::thread> workers;\n    for (int t = 0; t < 4; t++) {\n        workers.emplace_back([&counter] {\n            for (int i = 0; i < 100000; i++) counter++;\n        });\n    }\n    for (auto& w : workers) w.join();\n    std::cout << "counter = " << counter << "\\n";\n}` },
+                { id: "async", label: "std::async で分割計算", code: `#include <future>\n#include <iostream>\n#include <numeric>\n#include <vector>\n\nlong long partial(const std::vector<int>& v, size_t b, size_t e) {\n    return std::accumulate(v.begin() + b, v.begin() + e, 0LL);\n}\n\nint main() {\n    std::vector<int> v(1'000'000, 1);\n    auto half = v.size() / 2;\n    auto f = std::async(std::launch::async, partial, std::cref(v), 0, half);\n    long long right = partial(v, half, v.size());\n    std::cout << "sum = " << f.get() + right << "\\n";\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["std::async", "sum = 1000000\n\n※ 前半を別スレッド、後半をメインスレッドで足して f.get() で合流"],
+                ["std::atomic", "counter = 400000\n\n※ atomic を外して long にすると、実行ごとに 400000 未満の値になる（データ競合）"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "C++ の並行処理の道具",
+              cards: [
+                { title: "標準ライブラリ", items: ["<code>std::thread</code> / <code>std::jthread</code>（C++20、破棄時に自動 join）", "<code>std::mutex</code> + <code>std::lock_guard</code> / <code>std::scoped_lock</code>", "<code>std::atomic&lt;T&gt;</code>: ロック無しの原子的操作", "<code>std::async</code> / <code>std::future</code>: 結果を返す非同期処理", "C++17 の並列アルゴリズム: <code>std::sort(std::execution::par, ...)</code>"] },
+                { title: "注意点", items: ["join も detach もしない <code>std::thread</code> を破棄すると <code>std::terminate</code>", "データ競合は未定義動作。<code>-fsanitize=thread</code> で検出", "C++20 の coroutine（<code>co_await</code>）は言語機能のみで、使いやすいライブラリは別途必要", "Go の goroutine のような軽量スレッドは標準に無い"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "C++ を選ぶ場面・選ばない場面",
+          leadHtml: "C++ は「何でもできる」代わりに、古い書き方と新しい書き方が全部残っている大きな言語です。チームで使う範囲（モダン C++ のサブセット）を決めて書くのが現実的です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["分野", "C++ の立ち位置", "主な代替"],
+              rows: [
+                ["ゲームエンジン", "Unreal Engine など中心的", "C#（Unity のスクリプト側）"],
+                ["ブラウザ・DB・コンパイラ", "Chromium・LLVM・MySQL など大規模な実績", "Rust（新規部分で採用が増加）"],
+                ["低遅延の金融・HPC", "最適化の自由度が高く定番", "C・Rust"],
+                ["組み込み", "使われるが例外・RTTI を切ることも多い", "C・Rust"],
+                ["Web バックエンド", "まれ", "Go・Java・C#・Node.js"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "C と C++ の同じ処理",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C",
+              rightTitle: "C++",
+              lang: "cpp",
+              tabs: [
+                {
+                  id: "str", label: "文字列の連結", summary: "長さ管理が不要に",
+                  left: [
+                    { t: "char buf[64];", d: "del" },
+                    { t: "snprintf(buf, sizeof buf, \"%s, %s!\", hello, name);", d: "del" }
+                  ],
+                  right: [
+                    { t: "std::string s = hello + \", \" + name + \"!\";", d: "add" },
+                    { t: "// C++20: std::format(\"{}, {}!\", hello, name)", d: "add" }
+                  ]
+                },
+                {
+                  id: "sort", label: "並べ替え", summary: "qsort → std::sort",
+                  left: [
+                    { t: "int cmp(const void *a, const void *b) {", d: "del" },
+                    { t: "    return *(const int*)a - *(const int*)b;", d: "del" },
+                    { t: "}", d: "del" },
+                    { t: "qsort(a, n, sizeof a[0], cmp);", d: "del" }
+                  ],
+                  right: [
+                    { t: "std::sort(v.begin(), v.end());", d: "add" },
+                    { t: "// C++20: std::ranges::sort(v);", d: "add" },
+                    { t: "// 型が分かるのでインライン化されやすい", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; C++ チートシート",
+          leadHtml: "RAII・スマートポインタ・ムーブの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "C++ 理解度クイズ",
+              questions: [
+                { q: "Q1. RAII の考え方として正しいのは？", options: ["GC が資源を回収する", "資源の解放をデストラクタに任せ、スコープ終了で自動解放する", "全てを shared_ptr にする", "例外を使わない"], ans: 1, exp: "オブジェクトの寿命と資源を結びつけるのが RAII。例外で抜けてもデストラクタは呼ばれます。" },
+                { q: "Q2. <code>auto u2 = u;</code>（u は <code>unique_ptr</code>）はどうなる？", options: ["参照カウントが 2 になる", "中身がコピーされる", "コンパイルエラー", "実行時エラー"], ans: 2, exp: "unique_ptr はコピー禁止。所有権を移すなら <code>std::move(u)</code> です。" },
+                { q: "Q3. <code>std::move(s)</code> の後の <code>s</code> は？", options: ["必ず空文字列", "使うとコンパイルエラー", "有効だが中身は未規定", "解放済みでアクセスすると落ちる"], ans: 2, exp: "C++ では「有効だが未規定の状態」。代入し直せば普通に使えます。Rust と違いコンパイラは止めません。" },
+                { q: "Q4. CMake の役割は？", options: ["C++ のコンパイラ", "ビルド手順を書き、Ninja / make 用のファイルを生成する", "パッケージの公式レジストリ", "デバッガ"], ans: 1, exp: "CMake はビルドシステム生成ツール。実際のコンパイルは Ninja や make がコンパイラを呼んで行います。" },
+                { q: "Q5. 複数スレッドから足し算するカウンタに最も手軽なのは？", options: ["普通の int", "std::atomic&lt;int&gt;", "static 変数", "volatile int"], ans: 1, exp: "<code>std::atomic</code> は原子的に更新されます。<code>volatile</code> はスレッド同期の道具ではありません。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "C++ チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "C++ の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル", "C++20・警告全部", "c++ -std=c++20 -Wall -Wextra -O2 main.cpp -o app"],
+                ["CMake 構成", "build/ に生成", "cmake -S . -B build -G Ninja"],
+                ["CMake ビルド", "差分だけビルド", "cmake --build build"],
+                ["所有者 1 人のヒープ", "unique_ptr", "auto p = std::make_unique<T>(args);"],
+                ["共有するヒープ", "shared_ptr", "auto p = std::make_shared<T>(args);"],
+                ["所有権を移す", "ムーブ", "auto b = std::move(a);"],
+                ["可変長配列", "vector", "std::vector<int> v{1, 2, 3};"],
+                ["辞書", "順序付き / ハッシュ", "std::map<K, V> / std::unordered_map<K, V>"],
+                ["並べ替え", "C++20 ranges", "std::ranges::sort(v);"],
+                ["ラムダ", "参照キャプチャ", "[&](int x) { return x + base; }"],
+                ["スコープ付きロック", "lock_guard", "std::lock_guard lk(mtx);"],
+                ["非同期で計算", "future", "auto f = std::async(std::launch::async, fn);"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
