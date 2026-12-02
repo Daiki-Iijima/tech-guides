@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Leaflet 実践ガイド</title>
+  <meta name="description" content="軽量な地図ライブラリ Leaflet を、最初の地図・タイル座標の計算・マーカーと GeoJSON・react-leaflet と Leaflet 2.0 の方向性まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- 緯度経度 → Web メルカトルのタイル座標（Leaflet / OSM のタイルと同じ計算） ----
+    function tileInfo(code) {
+      let spec;
+      try { spec = new Function(`return (${code});`)(); } catch (e) { return "読み込みエラー: " + e.message; }
+      const out = [];
+      for (const p of [].concat(spec)) {
+        const { name = "", lat, lng, zoom } = p;
+        if (Math.abs(lat) > 85.0511) { out.push(`${name}: 緯度 ${lat} は Web メルカトルの範囲（±85.0511°）外`, ""); continue; }
+        const n = 2 ** zoom;
+        const x = ((lng + 180) / 360) * n;
+        const r = (lat * Math.PI) / 180;
+        const y = ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n;
+        const tx = Math.floor(x), ty = Math.floor(y);
+        const px = Math.floor((x - tx) * 256), py = Math.floor((y - ty) * 256);
+        const mpp = (156543.03392 * Math.cos(r)) / n;   // 赤道で約 156 km / px（zoom 0）
+        out.push(
+          `■ ${name}（緯度 ${lat}, 経度 ${lng}, zoom ${zoom}）`,
+          `  世界全体のタイル数: ${n} × ${n} = ${(n * n).toLocaleString()} 枚`,
+          `  タイル: x = ${tx}, y = ${ty}（タイル内の位置 ${px}px, ${py}px）`,
+          `  URL: https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`,
+          `  1 ピクセル ≒ ${mpp >= 1000 ? (mpp / 1000).toFixed(1) + " km" : mpp.toFixed(2) + " m"}（256px タイルの場合）`,
+          ""
+        );
+      }
+      return out.join("\n") + "（Web メルカトルの計算式による。実際の地図表示はしていない）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Leaflet 実践ガイド",
+        badge: "Leaflet 1.9",
+        storageKey: "tg_leaflet_v1",
+        defaultTheme: "dark",
+        accent: "#86efac",
+        accentWarm: "#199900",
+        sidebarNote: "軽量な地図ライブラリ Leaflet を、最初の地図・タイルの仕組み・マーカーと GeoJSON・React での使い方まで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M7 25C7 13 15 5 27 5c0 12-8 20-20 20z" fill="#199900"/>
+          <path d="M7 25 21 11" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・選び方",
+          titleHtml: "Leaflet とは — 軽くてシンプルな地図ライブラリ",
+          leadHtml: "Leaflet は、Web ページにスクロール・ズームできる地図を載せるためのオープンソースの JavaScript ライブラリです。<strong>地図画像（タイル）を並べて表示</strong>し、その上に<strong>マーカー・ポップアップ・線・多角形・GeoJSON</strong> を重ねます。地図データそのものは持たないので、OpenStreetMap などの<strong>タイル配信元を選んで</strong>使います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "地図ライブラリの比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Leaflet", "MapLibre GL JS", "Google Maps JS API"],
+              rows: [
+                ["<strong>描画</strong>", "画像タイル（DOM / SVG / Canvas）", "ベクタータイル（WebGL）", "ベクター（WebGL）"],
+                ["<strong>ライセンス・費用</strong>", "BSD・無料（タイルは別）", "BSD・無料（タイルは別）", "API キー・従量課金"],
+                ["<strong>回転・3D</strong>", "なし", "あり", "あり"],
+                ["<strong>大きさ・学びやすさ</strong>", "小さく、API が単純", "スタイル定義の学習が必要", "ドキュメントが豊富"],
+                ["<strong>向いている</strong>", "店舗地図・ピンを並べる程度の地図", "大量データ・地図の見た目を作り込む", "Google の地点情報・経路を使う"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Leaflet の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "map", title: "Map", sub: "L.map", detailTitle: "地図の本体", badge: "中心とズーム", descHtml: "HTML 要素に地図を作り、中心の緯度経度とズームを決めます。", lang: "js", code: `const map = L.map('map').setView([35.681, 139.767], 13);` },
+                { id: "tile", title: "TileLayer", sub: "L.tileLayer", detailTitle: "背景の地図画像", badge: "出典表示が必須", descHtml: "<code>{z}/{x}/{y}</code> を含む URL のテンプレートで、配信元からタイルを読み込みます。", lang: "js", code: `L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {\n  maxZoom: 19,\n  attribution: '&copy; OpenStreetMap contributors',\n}).addTo(map);` },
+                { id: "marker", title: "マーカーと図形", sub: "L.marker / L.polygon", detailTitle: "地図に重ねるもの", badge: "ポップアップ", descHtml: "マーカー・円・線・多角形を置き、クリックでポップアップを出せます。", lang: "js", code: `L.marker([35.681, 139.767]).addTo(map).bindPopup('東京駅');` },
+                { id: "geojson", title: "GeoJSON", sub: "L.geoJSON", detailTitle: "地理データの標準形式", badge: "まとめて描く", descHtml: "点・線・面の集まりを 1 回で描き、属性に応じて色やポップアップを変えられます。", lang: "js", code: `L.geoJSON(data, { style: (f) => ({ color: f.properties.color }) }).addTo(map);` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install leaflet" },
+                { id: "import", label: "import", cmd: "import L from 'leaflet'; import 'leaflet/dist/leaflet.css';" },
+                { id: "react", label: "React", cmd: "npm install leaflet react-leaflet" },
+                { id: "types", label: "TypeScript", cmd: "npm install -D @types/leaflet" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最初の地図",
+          titleHtml: "最初の地図を表示する",
+          leadHtml: "必要なのは、<strong>高さのある要素</strong>・<strong>Leaflet の CSS</strong>・<strong>タイルレイヤー</strong>の 3 つです。地図が表示されない原因の多くは、要素の高さが 0 か CSS の読み込み忘れです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "最小構成",
+              tag: { text: "例", kind: "" },
+              leftTitle: "HTML / CSS",
+              rightTitle: "JavaScript",
+              lang: "js",
+              tabs: [
+                {
+                  id: "min", label: "最小の地図", summary: "3 つの必須要素",
+                  left: [
+                    { t: "<!-- index.html -->", d: "" },
+                    { t: "<div id=\"map\"></div>", d: "add" },
+                    { t: "", d: "" },
+                    { t: "/* style.css */", d: "" },
+                    { t: "#map { height: 400px; }   /* 高さが無いと何も見えない */", d: "add" }
+                  ],
+                  right: [
+                    { t: "import L from 'leaflet';", d: "" },
+                    { t: "import 'leaflet/dist/leaflet.css';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const map = L.map('map').setView([35.681, 139.767], 15);", d: "add" },
+                    { t: "L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {", d: "add" },
+                    { t: "  maxZoom: 19,", d: "" },
+                    { t: "  attribution: '&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> contributors',", d: "add" },
+                    { t: "}).addTo(map);", d: "" }
+                  ]
+                },
+                {
+                  id: "events", label: "イベント", summary: "クリック位置を取る",
+                  left: [
+                    { t: "<p id=\"pos\">地図をクリック</p>", d: "" }
+                  ],
+                  right: [
+                    { t: "map.on('click', (e) => {", d: "add" },
+                    { t: "  const { lat, lng } = e.latlng;", d: "add" },
+                    { t: "  document.getElementById('pos').textContent = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;", d: "" },
+                    { t: "});", d: "" },
+                    { t: "map.on('moveend', () => console.log(map.getBounds()));", d: "add" }
+                  ]
+                },
+                {
+                  id: "icon", label: "マーカー画像の不具合", summary: "バンドラーで画像が出ない",
+                  left: [
+                    { t: "// Vite / webpack でマーカーのアイコンが表示されない（404）", d: "del" },
+                    { t: "L.marker([35.681, 139.767]).addTo(map);", d: "" }
+                  ],
+                  right: [
+                    { t: "import iconUrl from 'leaflet/dist/images/marker-icon.png';", d: "add" },
+                    { t: "import iconRetinaUrl from 'leaflet/dist/images/marker-icon-2x.png';", d: "add" },
+                    { t: "import shadowUrl from 'leaflet/dist/images/marker-shadow.png';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "delete (L.Icon.Default.prototype as any)._getIconUrl;", d: "add" },
+                    { t: "L.Icon.Default.mergeOptions({ iconUrl, iconRetinaUrl, shadowUrl });", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "表示されない時の確認",
+              cards: [
+                {
+                  title: "よくある原因",
+                  items: [
+                    "地図の要素に高さがない（<code>height</code> を指定）",
+                    "<code>leaflet.css</code> を読み込んでいない（タイルがばらばらに並ぶ）",
+                    "座標が <code>[経度, 緯度]</code> の順になっている（Leaflet は <code>[緯度, 経度]</code>）",
+                    "非表示のタブやモーダルの中で作った → 表示後に <code>map.invalidateSize()</code>"
+                  ]
+                },
+                {
+                  title: "タイルの利用ルール",
+                  items: [
+                    "出典（attribution）の表示は必須",
+                    "OpenStreetMap 公式のタイルサーバーは利用規約あり（大量アクセス・商用の高負荷は不可）",
+                    "本格的に使うなら商用のタイル配信サービスか自前のタイルサーバー",
+                    "国土地理院の地図タイルなども出典を明記して利用できる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "タイルの仕組み",
+          titleHtml: "タイルの仕組み — {z}/{x}/{y} とは",
+          leadHtml: "Web 地図は世界を <strong>Web メルカトル図法</strong>の正方形にし、ズーム z では縦横 2<sup>z</sup> 枚の 256px 画像（タイル）に分けます。URL の <code>{z}/{x}/{y}</code> はその番号です。緯度経度とズームを変えて、どのタイルが読み込まれるか計算してみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "tiles.js",
+              lang: "js",
+              runLabel: "▶ タイルを計算",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "tokyo",
+                  label: "東京駅",
+                  code: `[
+      { name: "東京駅", lat: 35.6812, lng: 139.7671, zoom: 0 },
+      { name: "東京駅", lat: 35.6812, lng: 139.7671, zoom: 10 },
+      { name: "東京駅", lat: 35.6812, lng: 139.7671, zoom: 18 },
+    ]`
+                },
+                {
+                  id: "world",
+                  label: "緯度による違い",
+                  code: `// 同じズームでも、高緯度ほど 1px が表す距離は短い（メルカトルの拡大）
+    [
+      { name: "赤道（シンガポール付近）", lat: 1.29, lng: 103.85, zoom: 12 },
+      { name: "札幌", lat: 43.06, lng: 141.35, zoom: 12 },
+      { name: "オスロ", lat: 59.91, lng: 10.75, zoom: 12 },
+      { name: "北極点", lat: 90, lng: 0, zoom: 12 },
+    ]`
+                }
+              ],
+              run: (code) => tileInfo(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "ズームの目安（256px タイル・赤道付近）",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["zoom", "タイル数（縦×横）", "見える範囲の目安"],
+              rows: [
+                ["0", "1 × 1", "世界全体"],
+                ["5", "32 × 32", "大陸・国"],
+                ["10", "1,024 × 1,024", "都市"],
+                ["15", "32,768 × 32,768", "街区"],
+                ["18〜19", "26 万〜52 万 四方", "建物（OSM の標準タイルは 19 まで）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "マーカー・図形・GeoJSON",
+          titleHtml: "地図に情報を重ねる",
+          leadHtml: "マーカーや図形は <code>addTo(map)</code> で表示し、<code>bindPopup</code> / <code>bindTooltip</code> で情報を付けます。データが多い時は GeoJSON でまとめて渡し、表示範囲は <code>fitBounds</code> で自動調整します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "重ねるもの",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "markers", label: "マーカー一覧", summary: "fitBounds",
+                  left: [
+                    { t: "const shops = [", d: "" },
+                    { t: "  { name: '本店', pos: [35.681, 139.767] },", d: "" },
+                    { t: "  { name: '新宿店', pos: [35.690, 139.700] },", d: "" },
+                    { t: "];", d: "" },
+                    { t: "const group = L.featureGroup(", d: "add" },
+                    { t: "  shops.map((s) => L.marker(s.pos).bindPopup(`<b>${s.name}</b>`)),", d: "add" },
+                    { t: ").addTo(map);", d: "add" },
+                    { t: "map.fitBounds(group.getBounds(), { padding: [20, 20] });", d: "add" }
+                  ],
+                  right: [
+                    { t: "featureGroup でまとめると一括で追加・削除できる", d: "" },
+                    { t: "fitBounds で全マーカーが入るように表示", d: "" },
+                    { t: "ユーザー入力をポップアップに入れる時は HTML のエスケープに注意", d: "" }
+                  ]
+                },
+                {
+                  id: "shapes", label: "図形", summary: "circle / polyline / polygon",
+                  left: [
+                    { t: "L.circle([35.681, 139.767], { radius: 500, color: 'red' }).addTo(map);", d: "add" },
+                    { t: "L.polyline([[35.681, 139.767], [35.690, 139.700]], { weight: 4 }).addTo(map);", d: "add" },
+                    { t: "L.polygon([[35.68, 139.76], [35.69, 139.77], [35.68, 139.78]]).addTo(map);", d: "add" }
+                  ],
+                  right: [
+                    { t: "circle の radius はメートル（circleMarker はピクセル）", d: "" },
+                    { t: "多数の図形は preferCanvas: true で Canvas 描画にすると軽い", d: "" }
+                  ]
+                },
+                {
+                  id: "geojson", label: "GeoJSON", summary: "属性で色分け",
+                  left: [
+                    { t: "const res = await fetch('/data/parks.geojson');", d: "" },
+                    { t: "const layer = L.geoJSON(await res.json(), {", d: "add" },
+                    { t: "  style: (f) => ({ color: f.properties.big ? '#16a34a' : '#86efac' }),", d: "add" },
+                    { t: "  onEachFeature: (f, l) => l.bindPopup(f.properties.name),", d: "add" },
+                    { t: "}).addTo(map);", d: "" },
+                    { t: "map.fitBounds(layer.getBounds());", d: "" }
+                  ],
+                  right: [
+                    { t: "GeoJSON の座標は [経度, 緯度] の順（Leaflet が変換する）", d: "" },
+                    { t: "点は pointToLayer でマーカーの形を変えられる", d: "" },
+                    { t: "数千の点はクラスタリング（Leaflet.markercluster）を検討", d: "" }
+                  ]
+                },
+                {
+                  id: "layers", label: "レイヤー切り替え", summary: "L.control.layers",
+                  left: [
+                    { t: "const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '...' });", d: "" },
+                    { t: "const gsi = L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', { attribution: '国土地理院' });", d: "" },
+                    { t: "", d: "" },
+                    { t: "L.control.layers({ OSM: osm, 地理院地図: gsi }, { 店舗: group }).addTo(map);", d: "add" }
+                  ],
+                  right: [
+                    { t: "第 1 引数: 背景（どれか 1 つ）", d: "" },
+                    { t: "第 2 引数: 重ねる情報（オン / オフ）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "React とこれから",
+          titleHtml: "React での使い方と Leaflet 2.0",
+          leadHtml: "React では <strong>react-leaflet</strong> を使うと、地図やマーカーをコンポーネントとして書けます。SSR のあるフレームワーク（Next.js など）では、Leaflet が <code>window</code> を使うため<strong>クライアントでだけ読み込む</strong>必要があります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "React と次の版",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "react", label: "react-leaflet", summary: "コンポーネントで",
+                  left: [
+                    { t: "import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';", d: "add" },
+                    { t: "import 'leaflet/dist/leaflet.css';", d: "" },
+                    { t: "", d: "" },
+                    { t: "<MapContainer center={[35.681, 139.767]} zoom={13} style={{ height: 400 }}>", d: "add" },
+                    { t: "  <TileLayer url=\"https://tile.openstreetmap.org/{z}/{x}/{y}.png\" attribution=\"&copy; OpenStreetMap contributors\" />", d: "add" },
+                    { t: "  {shops.map((s) => (", d: "" },
+                    { t: "    <Marker key={s.id} position={s.pos}><Popup>{s.name}</Popup></Marker>", d: "add" },
+                    { t: "  ))}", d: "" },
+                    { t: "</MapContainer>", d: "add" }
+                  ],
+                  right: [
+                    { t: "MapContainer の center / zoom は初期値（後から変えても動かない）", d: "" },
+                    { t: "動かすには useMap() で map を取り出して setView", d: "" },
+                    { t: "クリックなどは useMapEvents", d: "" }
+                  ]
+                },
+                {
+                  id: "next", label: "Next.js", summary: "クライアントだけで",
+                  left: [
+                    { t: "// app/shops/page.tsx", d: "" },
+                    { t: "import dynamic from 'next/dynamic';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const ShopMap = dynamic(() => import('./ShopMap'), { ssr: false });", d: "add" }
+                  ],
+                  right: [
+                    { t: "ssr: false の dynamic はクライアントコンポーネント内で使う", d: "" },
+                    { t: "ShopMap 側は 'use client' で react-leaflet を使う", d: "" }
+                  ]
+                },
+                {
+                  id: "v2", label: "Leaflet 2.0", summary: "ベータ版",
+                  left: [
+                    { t: "// 1.9（現行の安定版）", d: "" },
+                    { t: "const map = L.map('map');", d: "del" },
+                    { t: "L.marker([35.68, 139.76]).addTo(map);", d: "del" }
+                  ],
+                  right: [
+                    { t: "// 2.0（2026 年 11 月時点でベータ）", d: "" },
+                    { t: "import { Map, Marker } from 'leaflet';", d: "add" },
+                    { t: "const map = new Map('map');", d: "add" },
+                    { t: "new Marker([35.68, 139.76]).addTo(map);", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Leaflet 2.0 の方向性（ベータ版）",
+              cards: [
+                {
+                  title: "変わる所",
+                  items: [
+                    "ES モジュールを中心にした配布",
+                    "<code>L.map()</code> のような工場関数より、<code>new Map()</code> などのクラスで書く形へ",
+                    "古いブラウザ（Internet Explorer など）向けのコードを削除"
+                  ]
+                },
+                {
+                  title: "今の判断",
+                  items: [
+                    "本番は安定版の 1.9 系（npm の latest）",
+                    "2.0 は beta タグで試せる（プラグインの対応状況を確認）",
+                    "移行時は公式の変更履歴を確認する"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Leaflet 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Leaflet 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 地図が真っ白で何も表示されない。まず確認するのは？",
+                  options: ["API キー", "地図の要素の高さと leaflet.css の読み込み", "ブラウザのバージョン", "GeoJSON の形式"],
+                  ans: 1,
+                  exp: "高さ 0 の要素や CSS の読み込み忘れが最も多い原因です（Leaflet 自体に API キーは不要）。"
+                },
+                {
+                  q: "Q2. Leaflet の座標の順番は？",
+                  options: ["[経度, 緯度]", "[緯度, 経度]", "{ x, y }", "どちらでもよい"],
+                  ans: 1,
+                  exp: "Leaflet は [緯度, 経度]。GeoJSON は [経度, 緯度] なので混同に注意。"
+                },
+                {
+                  q: "Q3. ズーム 10 のとき、世界は縦横何枚のタイルに分かれる？",
+                  options: ["10 × 10", "100 × 100", "1,024 × 1,024", "256 × 256"],
+                  ans: 2,
+                  exp: "2 の 10 乗 = 1,024 枚四方です。"
+                },
+                {
+                  q: "Q4. タイルレイヤーで必ず表示すべきものは？",
+                  options: ["ズームボタン", "出典（attribution）", "縮尺", "現在地ボタン"],
+                  ans: 1,
+                  exp: "地図データの出典表示は利用条件として求められます。"
+                },
+                {
+                  q: "Q5. Next.js で Leaflet を使う時に必要な対応は？",
+                  options: ["何もしなくてよい", "クライアント側だけで読み込む（ssr: false の dynamic など）", "サーバーで地図画像を作る", "jQuery を入れる"],
+                  ans: 1,
+                  exp: "Leaflet は読み込み時に window を使うため、サーバー側では実行できません。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Leaflet 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install leaflet"],
+                ["CSS", "必須", "import 'leaflet/dist/leaflet.css'"],
+                ["地図を作る", "-", "const map = L.map('map').setView([35.681, 139.767], 13)"],
+                ["背景タイル", "-", "L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution }).addTo(map)"],
+                ["マーカー", "-", "L.marker([lat, lng]).addTo(map).bindPopup('説明')"],
+                ["円（メートル）", "-", "L.circle([lat, lng], { radius: 500 }).addTo(map)"],
+                ["線", "-", "L.polyline(latlngs, { weight: 4 }).addTo(map)"],
+                ["GeoJSON", "-", "L.geoJSON(data, { onEachFeature }).addTo(map)"],
+                ["全体が入るように", "-", "map.fitBounds(layer.getBounds())"],
+                ["移動", "-", "map.flyTo([lat, lng], 15)"],
+                ["クリック位置", "-", "map.on('click', (e) => e.latlng)"],
+                ["サイズ再計算", "-", "map.invalidateSize()"],
+                ["レイヤー切り替え", "-", "L.control.layers(baseLayers, overlays).addTo(map)"],
+                ["React", "react-leaflet", "<MapContainer center={pos} zoom={13}>"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
