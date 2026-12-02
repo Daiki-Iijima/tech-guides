@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Motion（Framer Motion）実践ガイド</title>
+  <meta name="description" content="React で宣言的にアニメーションを書ける Motion（旧 Framer Motion）を、ばねとイージングのシミュレーター・ジェスチャー・AnimatePresence・layout アニメーションまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- 0 → 1 へのアニメーションの値の変化を計算する（ばねは単純な数値積分） ----
+    function motionCurve(st) {
+      const pts = [];
+      const T = 1.5, N = 150;
+      if (st.type === "spring") {
+        const k = Number(st.stiffness), c = Number(st.damping), m = 1;
+        let x = 0, v = 0;
+        const dt = T / N;
+        for (let i = 0; i <= N; i++) {
+          pts.push([i * dt, x]);
+          for (let j = 0; j < 20; j++) { const a = (-k * (x - 1) - c * v) / m; v += a * dt / 20; x += v * dt / 20; }
+        }
+      } else {
+        const dur = 0.6;
+        const ease = { linear: (t) => t, easeOut: (t) => 1 - Math.pow(1 - t, 3), easeInOut: (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2) }[st.type];
+        for (let i = 0; i <= N; i++) { const t = (i / N) * T; pts.push([t, t >= dur ? 1 : ease(t / dur)]); }
+      }
+      return pts;
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Motion（Framer Motion）実践ガイド",
+        badge: "Motion 14",
+        storageKey: "tg_motion_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fff312",
+        sidebarNote: "React で宣言的にアニメーションを書ける Motion（旧 Framer Motion）を、ばねの動き・ジェスチャー・出入りのアニメーション・レイアウトの変化まで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="#111"/>
+          <path d="M7 22 13 10h4l-6 12zM14 22l6-12h4l-6 12zM23 22a2.5 2.5 0 1 0 0-.01z" fill="#fff312"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・何が楽になるか",
+          titleHtml: "Motion とは — アニメーションを宣言的に書く",
+          leadHtml: "Motion は、以前 <strong>Framer Motion</strong> と呼ばれていた React（と素の JS・Vue）向けのアニメーションライブラリです。<code>&lt;motion.div animate={{ x: 100 }} /&gt;</code> のように<strong>「どうなってほしいか」を props で書く</strong>だけで、ばねの動き・ホバーやドラッグ・<strong>要素が消える時のアニメーション</strong>・<strong>レイアウトの変化</strong>まで扱えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "アニメーションの手段の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 3,
+              headers: ["項目", "CSS transition", "Web Animations API", "Motion"],
+              rows: [
+                ["<strong>書き方</strong>", "CSS のクラスを切り替え", "<code>el.animate(keyframes, options)</code>", "React の props"],
+                ["<strong>ばね（spring）</strong>", "なし（linear() で近似は可）", "なし", "あり（速度を引き継ぐ）"],
+                ["<strong>消える時</strong>", "DOM から消えると見えない", "自前で待つ", "<code>AnimatePresence</code> + <code>exit</code>"],
+                ["<strong>レイアウトの変化</strong>", "width などを直接動かす（重い）", "自前", "<code>layout</code> で transform に変換"],
+                ["<strong>ジェスチャー</strong>", ":hover だけ", "なし", "hover・tap・drag・inView"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Motion の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "motion", title: "motion コンポーネント", sub: "motion.div など", detailTitle: "HTML / SVG 要素のアニメーション版", badge: "animate・initial", descHtml: "<code>initial</code> から <code>animate</code> の値へ動きます。値が変わるたびに、そこへ向かってアニメーションします。", lang: "tsx", code: `import { motion } from 'motion/react';\n\n<motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} />` },
+                { id: "transition", title: "transition", sub: "動き方", detailTitle: "ばね・イージング・時間", badge: "spring が基本", descHtml: "<code>type: 'spring'</code> の硬さ・減衰、または <code>duration</code> と <code>ease</code> で動き方を決めます。", lang: "tsx", code: `transition={{ type: 'spring', stiffness: 300, damping: 20 }}` },
+                { id: "gestures", title: "ジェスチャー", sub: "whileHover など", detailTitle: "操作中だけの状態", badge: "drag も", descHtml: "<code>whileHover</code>・<code>whileTap</code>・<code>whileInView</code>・<code>drag</code> を props で指定します。", lang: "tsx", code: `<motion.button whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }} />` },
+                { id: "presence", title: "出入りとレイアウト", sub: "AnimatePresence / layout", detailTitle: "消える・並び替わる", badge: "React では難しい所", descHtml: "<code>exit</code> で消える時の動き、<code>layout</code> で位置や大きさの変化を滑らかにします。", lang: "tsx", code: `<AnimatePresence>\n  {open && <motion.div key="modal" exit={{ opacity: 0 }} />}\n</AnimatePresence>` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install motion" },
+                { id: "react", label: "React", cmd: "import { motion, AnimatePresence } from 'motion/react';" },
+                { id: "js", label: "素の JS", cmd: "import { animate, scroll } from 'motion';" },
+                { id: "migrate", label: "framer-motion から", cmd: "npm uninstall framer-motion && npm install motion" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "基本の書き方",
+          titleHtml: "initial・animate・variants",
+          leadHtml: "<code>animate</code> に渡す値を state で変えると、そのたびに新しい値へアニメーションします。複数の要素の状態を名前でまとめるのが <strong>variants</strong> で、親の状態が子へ伝わり、<code>staggerChildren</code> で順番にずらして動かせます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "書き方の比較",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "CSS / 手書き",
+              rightTitle: "Motion",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "fade", label: "表示時にふわっと", summary: "initial → animate",
+                  left: [
+                    { t: ".card { animation: fadeUp .4s ease-out both; }", d: "del" },
+                    { t: "@keyframes fadeUp {", d: "del" },
+                    { t: "  from { opacity: 0; transform: translateY(20px); }", d: "del" },
+                    { t: "  to   { opacity: 1; transform: none; }", d: "del" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "<motion.div", d: "add" },
+                    { t: "  className=\"card\"", d: "" },
+                    { t: "  initial={{ opacity: 0, y: 20 }}", d: "add" },
+                    { t: "  animate={{ opacity: 1, y: 0 }}", d: "add" },
+                    { t: "  transition={{ duration: 0.4, ease: 'easeOut' }}", d: "add" },
+                    { t: "/>", d: "" }
+                  ]
+                },
+                {
+                  id: "state", label: "state に追従", summary: "animate を変える",
+                  left: [
+                    { t: "<div className={open ? 'panel open' : 'panel'} />", d: "del" },
+                    { t: ".panel { transform: translateX(-100%); transition: transform .3s; }", d: "del" },
+                    { t: ".panel.open { transform: none; }", d: "del" }
+                  ],
+                  right: [
+                    { t: "<motion.div", d: "add" },
+                    { t: "  animate={{ x: open ? 0 : '-100%' }}", d: "add" },
+                    { t: "  transition={{ type: 'spring', stiffness: 300, damping: 30 }}", d: "add" },
+                    { t: "/>", d: "" },
+                    { t: "// 途中で open が変わっても、今の位置と速度から自然に向きを変える", d: "" }
+                  ]
+                },
+                {
+                  id: "variants", label: "variants と stagger", summary: "順番に表示",
+                  left: [
+                    { t: "// 各項目に animation-delay を 0.05s ずつ手で設定…", d: "del" },
+                    { t: "{items.map((it, i) => <li style={{ animationDelay: `${i * 0.05}s` }} />)}", d: "del" }
+                  ],
+                  right: [
+                    { t: "const list = { show: { transition: { staggerChildren: 0.05 } } };", d: "add" },
+                    { t: "const item = { hidden: { opacity: 0, y: 10 }, show: { opacity: 1, y: 0 } };", d: "add" },
+                    { t: "", d: "" },
+                    { t: "<motion.ul variants={list} initial=\"hidden\" animate=\"show\">", d: "add" },
+                    { t: "  {items.map((it) => <motion.li key={it.id} variants={item} />)}", d: "add" },
+                    { t: "</motion.ul>", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "動かせる主な値",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["値", "意味", "メモ"],
+              rows: [
+                ["<code>x</code> / <code>y</code>", "移動（transform）", "数値は px、'50%' のような文字列も可"],
+                ["<code>scale</code> / <code>rotate</code>", "拡大縮小 / 回転", "transform の個別指定"],
+                ["<code>opacity</code>", "透明度", "transform と並んで軽い"],
+                ["<code>backgroundColor</code> など", "色", "色同士も補間される"],
+                ["<code>[0, 1, 0.5]</code>", "キーフレーム", "配列で途中の値を指定"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ばねとイージング",
+          titleHtml: "transition — ばね（spring）とイージングを見比べる",
+          leadHtml: "<strong>ばね</strong>は時間ではなく<strong>硬さ（stiffness）と減衰（damping）</strong>で動きが決まり、途中で目標が変わっても速度を引き継ぐので自然です。<strong>イージング</strong>は「何秒で」を決めて、その間の速さの変化を曲線で決めます。下のグラフは 0 → 1 への値の変化です（ばねは計算で近似した模型）。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "transition シミュレーター",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "type",
+                  label: "種類",
+                  options: [
+                    { value: "spring", label: "spring（ばね）" },
+                    { value: "easeOut", label: "tween: easeOut" },
+                    { value: "easeInOut", label: "tween: easeInOut" },
+                    { value: "linear", label: "tween: linear" }
+                  ]
+                },
+                {
+                  id: "stiffness",
+                  label: "stiffness",
+                  options: [
+                    { value: "100", label: "100（柔らかい）" },
+                    { value: "300", label: "300" },
+                    { value: "700", label: "700（硬い）" }
+                  ]
+                },
+                {
+                  id: "damping",
+                  label: "damping",
+                  options: [
+                    { value: "5", label: "5（よく弾む）" },
+                    { value: "10", label: "10" },
+                    { value: "20", label: "20" },
+                    { value: "40", label: "40（弾まない）" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "dots", flag: "目標値の線を表示", desc: "1.0 の位置に補助線", checked: true }
+              ],
+              build: (st) => {
+                const pts = motionCurve(st);
+                const W = 300, H = 140, pad = 10;
+                const X = (t) => pad + (t / 1.5) * (W - pad * 2);
+                const Y = (v) => H - pad - (v / 1.6) * (H - pad * 2);
+                const d = pts.map(([t, v], i) => `${i ? "L" : "M"}${X(t).toFixed(1)},${Y(v).toFixed(1)}`).join(" ");
+                const peak = Math.max(...pts.map((p) => p[1]));
+                const settle = (() => { for (let i = pts.length - 1; i >= 0; i--) if (Math.abs(pts[i][1] - 1) > 0.01) return pts[Math.min(i + 1, pts.length - 1)][0]; return 0; })();
+                const code = st.type === "spring" ? `transition={{ type: 'spring', stiffness: ${st.stiffness}, damping: ${st.damping} }}` : `transition={{ duration: 0.6, ease: '${st.type}' }}`;
+                const note = st.type === "spring"
+                  ? `最大 ${peak.toFixed(2)}（${peak > 1.01 ? `${((peak - 1) * 100).toFixed(0)}% 行き過ぎて戻る` : "行き過ぎない"}）・ほぼ止まるまで 約 ${settle >= 1.49 || (Math.pow(Number(st.damping), 2) < 4 * Number(st.stiffness) && Math.exp(-Number(st.damping) / 2 * 1.5) > 0.01) ? "1.5 秒以上" : settle.toFixed(2) + " 秒"}`
+                  : "0.6 秒でぴったり 1 に到達（行き過ぎない）";
+                return {
+                  tokens: [code],
+                  plain: `<motion.div animate={{ x: 100 }} ${code} />`,
+                  previewHtml: `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="background:rgba(0,0,0,.15); border-radius:8px;">${st.dots ? `<line x1="${pad}" x2="${W - pad}" y1="${Y(1)}" y2="${Y(1)}" stroke="#888" stroke-dasharray="4 4"/>` : ""}<line x1="${pad}" x2="${W - pad}" y1="${Y(0)}" y2="${Y(0)}" stroke="#555"/><path d="${d}" fill="none" stroke="#facc15" stroke-width="2.5"/><text x="${W - pad}" y="${H - 2}" fill="#888" font-size="10" text-anchor="end">1.5s</text></svg><div style="margin-top:6px;">${note}</div>${st.type !== "spring" ? '<div style="color:var(--text-muted); font-size:0.8rem;">（tween では stiffness / damping は使われない）</div>' : ""}`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "transition の主な指定",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["指定", "意味"],
+              rows: [
+                ["<code>type: 'spring'</code>", "ばね。<code>stiffness</code>・<code>damping</code>・<code>mass</code>、または <code>bounce</code> と <code>visualDuration</code> で指定"],
+                ["<code>duration</code> + <code>ease</code>", "時間とイージング（tween）"],
+                ["<code>delay</code> / <code>repeat</code>", "開始の遅れ / 繰り返し（<code>Infinity</code> も可）"],
+                ["値ごとの指定", "<code>transition={{ x: { type: 'spring' }, opacity: { duration: 0.2 } }}</code>"],
+                ["<code>MotionConfig</code>", "配下すべての既定の transition をまとめて指定"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ジェスチャーとスクロール",
+          titleHtml: "hover・tap・drag・スクロール連動",
+          leadHtml: "操作している間だけの状態は <code>while〜</code> の props で書きます。スクロール位置に連動させたい時は <code>useScroll</code> で値を取り、<code>useTransform</code> で別の値に変換します。これらは <strong>React の再描画なしに</strong>動く「モーション値」で処理されます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "インタラクション",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "hover", label: "hover / tap", summary: "whileHover / whileTap",
+                  left: [
+                    { t: "<motion.button", d: "" },
+                    { t: "  whileHover={{ scale: 1.05 }}", d: "add" },
+                    { t: "  whileTap={{ scale: 0.95 }}", d: "add" },
+                    { t: "  transition={{ type: 'spring', stiffness: 400, damping: 17 }}", d: "" },
+                    { t: ">", d: "" },
+                    { t: "  保存", d: "" },
+                    { t: "</motion.button>", d: "" }
+                  ],
+                  right: [
+                    { t: "離すと animate の値（なければ元の値）に戻る", d: "" },
+                    { t: "タッチ端末で hover が残る問題も考慮されている", d: "" }
+                  ]
+                },
+                {
+                  id: "drag", label: "drag", summary: "ドラッグ",
+                  left: [
+                    { t: "const area = useRef(null);", d: "" },
+                    { t: "", d: "" },
+                    { t: "<div ref={area} className=\"area\">", d: "" },
+                    { t: "  <motion.div", d: "" },
+                    { t: "    drag", d: "add" },
+                    { t: "    dragConstraints={area}", d: "add" },
+                    { t: "    dragElastic={0.2}", d: "add" },
+                    { t: "    whileDrag={{ scale: 1.1 }}", d: "add" },
+                    { t: "  />", d: "" },
+                    { t: "</div>", d: "" }
+                  ],
+                  right: [
+                    { t: "drag=\"x\" で横だけ", d: "" },
+                    { t: "dragConstraints に ref を渡すとその範囲内に", d: "" },
+                    { t: "離すと慣性で滑ってから止まる", d: "" }
+                  ]
+                },
+                {
+                  id: "inview", label: "画面に入ったら", summary: "whileInView",
+                  left: [
+                    { t: "<motion.section", d: "" },
+                    { t: "  initial={{ opacity: 0, y: 40 }}", d: "" },
+                    { t: "  whileInView={{ opacity: 1, y: 0 }}", d: "add" },
+                    { t: "  viewport={{ once: true, amount: 0.3 }}", d: "add" },
+                    { t: "/>", d: "" }
+                  ],
+                  right: [
+                    { t: "内部で IntersectionObserver を使う", d: "" },
+                    { t: "once: true で一度だけ", d: "" },
+                    { t: "amount は何割見えたら発火するか", d: "" }
+                  ]
+                },
+                {
+                  id: "scroll", label: "スクロール連動", summary: "useScroll / useTransform",
+                  left: [
+                    { t: "const { scrollYProgress } = useScroll();", d: "add" },
+                    { t: "const opacity = useTransform(scrollYProgress, [0, 0.2], [1, 0]);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "<motion.div className=\"progress-bar\" style={{ scaleX: scrollYProgress }} />", d: "add" },
+                    { t: "<motion.h1 style={{ opacity }}>タイトル</motion.h1>", d: "add" }
+                  ],
+                  right: [
+                    { t: "scrollYProgress は 0〜1 のモーション値", d: "" },
+                    { t: "style に渡すと再描画なしで更新される", d: "" },
+                    { t: "useSpring で包むと滑らかに追従", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "出入りとレイアウト",
+          titleHtml: "AnimatePresence と layout アニメーション",
+          leadHtml: "React では要素が条件で消えると即座に DOM から外れるため、消えるアニメーションが見えません。<code>AnimatePresence</code> で包むと <code>exit</code> のアニメーションが終わるまで残します。<code>layout</code> を付けると、位置や大きさの変化を <strong>transform で滑らかに</strong>補間します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "出入りとレイアウト",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "presence", label: "モーダル", summary: "AnimatePresence + exit",
+                  left: [
+                    { t: "<AnimatePresence>", d: "add" },
+                    { t: "  {open && (", d: "" },
+                    { t: "    <motion.div", d: "" },
+                    { t: "      key=\"modal\"", d: "add" },
+                    { t: "      initial={{ opacity: 0, scale: 0.95 }}", d: "" },
+                    { t: "      animate={{ opacity: 1, scale: 1 }}", d: "" },
+                    { t: "      exit={{ opacity: 0, scale: 0.95 }}", d: "add" },
+                    { t: "    />", d: "" },
+                    { t: "  )}", d: "" },
+                    { t: "</AnimatePresence>", d: "add" }
+                  ],
+                  right: [
+                    { t: "AnimatePresence 自体は常に描画しておく（条件の外側）", d: "" },
+                    { t: "直下の子には一意の key", d: "" },
+                    { t: "mode=\"wait\" で前の要素が消えてから次を表示", d: "" }
+                  ]
+                },
+                {
+                  id: "layout", label: "並び替え", summary: "layout",
+                  left: [
+                    { t: "{items.map((it) => (", d: "" },
+                    { t: "  <motion.li key={it.id} layout>", d: "add" },
+                    { t: "    {it.label}", d: "" },
+                    { t: "  </motion.li>", d: "" },
+                    { t: "))}", d: "" }
+                  ],
+                  right: [
+                    { t: "並び順や大きさが変わると、前の位置から滑らかに移動", d: "" },
+                    { t: "実際には transform で動かすので軽い", d: "" },
+                    { t: "親の大きさが変わる時は親にも layout", d: "" }
+                  ]
+                },
+                {
+                  id: "shared", label: "共有レイアウト", summary: "layoutId",
+                  left: [
+                    { t: "{tabs.map((t) => (", d: "" },
+                    { t: "  <button key={t} onClick={() => setActive(t)}>", d: "" },
+                    { t: "    {t}", d: "" },
+                    { t: "    {active === t && <motion.div layoutId=\"underline\" className=\"underline\" />}", d: "add" },
+                    { t: "  </button>", d: "" },
+                    { t: "))}", d: "" }
+                  ],
+                  right: [
+                    { t: "同じ layoutId の要素が別の場所に現れると、", d: "" },
+                    { t: "前の位置から新しい位置へ移動して見える", d: "" },
+                    { t: "タブの下線・一覧から詳細への拡大などに", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "性能とアクセシビリティ",
+              cards: [
+                {
+                  title: "軽く動かす",
+                  items: [
+                    "動かすのはなるべく transform（x・y・scale・rotate）と opacity",
+                    "width・height・top などを直接動かすより <code>layout</code> を使う",
+                    "頻繁に変わる値は state ではなくモーション値（useMotionValue / useTransform）で",
+                    "バンドルを小さくしたい時は <code>m</code> コンポーネント + <code>LazyMotion</code>"
+                  ]
+                },
+                {
+                  title: "動きを減らす設定に配慮",
+                  items: [
+                    "OS の「視差効果を減らす」を尊重: <code>&lt;MotionConfig reducedMotion=\"user\"&gt;</code>",
+                    "個別に判定するなら <code>useReducedMotion()</code>",
+                    "点滅や大きな移動を繰り返さない",
+                    "アニメーション中も操作を妨げない（ボタンを押せなくしない）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Motion 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Motion 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. Motion for React の import 元は？",
+                  options: ["'framer-motion' しか使えない", "'motion/react'", "'react-motion'", "'motion/dom'"],
+                  ans: 1,
+                  exp: "<code>npm install motion</code> して <code>motion/react</code> から import します（旧 framer-motion からの移行も import の書き換えが中心）。"
+                },
+                {
+                  q: "Q2. 条件で消える要素に exit のアニメーションを見せるには？",
+                  options: ["setTimeout で消すのを遅らせる", "AnimatePresence で包み、子に key を付ける", "CSS の transition", "layout を付ける"],
+                  ans: 1,
+                  exp: "AnimatePresence が exit の完了まで要素を残します。"
+                },
+                {
+                  q: "Q3. spring の動きを決める主なパラメーターは？",
+                  options: ["duration と ease", "stiffness と damping（と mass）", "delay と repeat", "x と y"],
+                  ans: 1,
+                  exp: "時間ではなく、ばねの硬さと減衰で動きが決まります（bounce と visualDuration による指定もある）。"
+                },
+                {
+                  q: "Q4. タブの下線がタブ間を移動して見えるようにするには？",
+                  options: ["layoutId を同じにする", "AnimatePresence", "whileHover", "useScroll"],
+                  ans: 0,
+                  exp: "同じ layoutId の要素は、前の位置から新しい位置へアニメーションします。"
+                },
+                {
+                  q: "Q5. OS の「動きを減らす」設定を尊重する簡単な方法は？",
+                  options: ["何もしない", "<MotionConfig reducedMotion=\"user\">", "transition を消す", "opacity を使わない"],
+                  ans: 1,
+                  exp: "<code>reducedMotion=\"user\"</code> で、設定が有効な時は transform などの動きを抑えます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Motion 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install motion"],
+                ["import", "React", "import { motion, AnimatePresence } from 'motion/react'"],
+                ["表示時に", "-", "<motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} />"],
+                ["ばね", "-", "transition={{ type: 'spring', stiffness: 300, damping: 20 }}"],
+                ["時間で", "-", "transition={{ duration: 0.3, ease: 'easeOut' }}"],
+                ["ホバー", "-", "whileHover={{ scale: 1.05 }}"],
+                ["押下", "-", "whileTap={{ scale: 0.95 }}"],
+                ["ドラッグ", "-", "<motion.div drag dragConstraints={ref} />"],
+                ["画面に入ったら", "-", "whileInView={{ opacity: 1 }} viewport={{ once: true }}"],
+                ["消える時", "-", "<AnimatePresence>{show && <motion.div key=\"a\" exit={{ opacity: 0 }} />}</AnimatePresence>"],
+                ["位置の変化", "-", "<motion.li layout />"],
+                ["共有要素", "-", "<motion.div layoutId=\"underline\" />"],
+                ["スクロール量", "-", "const { scrollYProgress } = useScroll()"],
+                ["値の変換", "-", "useTransform(scrollYProgress, [0, 1], [0, 360])"],
+                ["動きを減らす", "-", "<MotionConfig reducedMotion=\"user\">"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
