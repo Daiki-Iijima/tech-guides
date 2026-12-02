@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESLint 実践ガイド</title>
+  <meta name="description" content="JavaScript / TypeScript の問題を見つけるリンター ESLint を、ルールと自動修正の模型・flat config の組み立て・v10 の変更点まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- ページ内の簡易リンター（行単位の正規表現。本物の ESLint は AST を解析する） ----
+    function miniLint(code) {
+      // prefer-const 用: 宣言以外で再代入されている変数名
+      const reassigned = (name, declLine) => code.split("\n").some((l, i) => i !== declLine && new RegExp(`(^|[^.\\w])${name}\\s*(=(?!=)|\\+\\+|--|[+\\-*/]=)`).test(l));
+      const rules = [
+        { id: "no-var", re: /\bvar\s+/, msg: "Unexpected var, use let or const instead.", fix: (l) => l.replace(/\bvar\s+/, "let ") },
+        { id: "prefer-const", re: /^\s*let\s+(\w+)\s*=/, msg: "'NAME' is never reassigned. Use 'const' instead.", fix: (l) => l.replace(/\blet\b/, "const"), when: (l, i) => !reassigned(l.match(/^\s*let\s+(\w+)/)[1], i) },
+        { id: "eqeqeq", re: /[^=!]==[^=]|!=[^=]/, msg: "Expected '===' and instead saw '=='.", fix: null },
+        { id: "no-console", re: /\bconsole\.log\(/, msg: "Unexpected console statement.", fix: null },
+        { id: "no-debugger", re: /^\s*debugger;?\s*$/, msg: "Unexpected 'debugger' statement.", fix: null }
+      ];
+      const lines = code.split("\n");
+      const problems = [];
+      const fixed = [];
+      lines.forEach((line, i) => {
+        let out = line;
+        for (const r of rules) {
+          if (!r.re.test(line)) continue;
+          if (r.when && !r.when(line, i)) continue;
+          const col = (line.search(r.re) + 1) || 1;
+          const name = (line.match(/\b(?:let|var)\s+(\w+)/) || [])[1] || "";
+          problems.push({ line: i + 1, col, sev: r.id === "no-console" ? "warning" : "error", msg: r.msg.replace("NAME", name), id: r.id, fixable: !!r.fix });
+          if (r.fix) out = r.fix(out);
+        }
+        fixed.push(out);
+      });
+      // no-var で let になった行に prefer-const を再適用（本物の --fix も修正を複数回繰り返す）
+      const fixedCode = fixed.map((l, i) => (/^\s*let\s+(\w+)\s*=/.test(l) && !reassigned(l.match(/^\s*let\s+(\w+)/)[1], i) ? l.replace(/\blet\b/, "const") : l)).join("\n");
+      const errs = problems.filter((p) => p.sev === "error").length, warns = problems.length - errs;
+      const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+      const report = problems.map((p) => `  ${String(p.line).padStart(2)}:${String(p.col).padEnd(3)} ${p.sev.padEnd(7)} ${p.msg.padEnd(48)} ${p.id}`).join("\n");
+      const fe = problems.filter((p) => p.fixable && p.sev === "error").length, fw = problems.filter((p) => p.fixable && p.sev === "warning").length;
+      const lintOut = problems.length ? `app.js\n${report}\n\n✖ ${plural(problems.length, "problem")} (${plural(errs, "error")}, ${plural(warns, "warning")})\n  ${plural(fe, "error")} and ${plural(fw, "warning")} potentially fixable with the \`--fix\` option.` : "（何も表示されない = 問題なし）";
+      return `$ npx eslint app.js\n\n${lintOut}\n\n$ npx eslint app.js --fix  を実行した後の内容:\n${fixedCode}\n\n（ページ内の簡易模型。本物は構文木を解析し、もっと正確に判定します）`;
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ESLint 実践ガイド",
+        badge: "ESLint 10",
+        storageKey: "tg_eslint_v1",
+        defaultTheme: "dark",
+        accent: "#8080f2",
+        accentWarm: "#4b32c3",
+        sidebarNote: "JavaScript / TypeScript のコードの問題を見つけるリンター ESLint を、ルール・flat config・自動修正の模型で学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 2 28 9v14l-12 7-12-7V9z" fill="#4b32c3"/>
+          <path d="M16 8l7 4v8l-7 4-7-4v-8z" fill="#8080f2"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・他との違い",
+          titleHtml: "ESLint とは — コードの「怪しい所」を機械的に見つける",
+          leadHtml: "ESLint は JavaScript / TypeScript のコードを構文木（AST）として解析し、<strong>ルール</strong>に反する書き方（未使用の変数、<code>==</code> の比較、Hooks の誤用など）を報告する<strong>リンター</strong>です。多くの問題は <code>--fix</code> で自動修正できます。v9 で設定が <code>eslint.config.js</code>（flat config）に一本化され、<strong>v10 では旧来の <code>.eslintrc</code> 形式が完全に削除</strong>されました。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "コード品質ツールの比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "ESLint", "Prettier", "Biome", "Oxlint"],
+              rows: [
+                ["<strong>役割</strong>", "リンター（問題の検出）", "フォーマッター（見た目の整形）", "リンター + フォーマッター", "リンター"],
+                ["<strong>実装</strong>", "JavaScript", "JavaScript", "Rust", "Rust"],
+                ["<strong>ルール・プラグイン</strong>", "最大級（React・TS・a11y など）", "-（整形の選択肢は最小限）", "主要ルールを内蔵", "ESLint の主要ルールを移植"],
+                ["<strong>速さ</strong>", "普通", "普通", "速い", "速い"],
+                ["<strong>使い分け</strong>", "標準。独自ルールも書ける", "ESLint と併用が定番", "1 つで済ませたい時", "ESLint の前段の高速チェック"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "ESLint の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "rules", title: "ルール", sub: "1 つずつ ON/OFF", detailTitle: "off / warn / error", badge: "数百種類", descHtml: "各ルールは <code>\"off\"</code>・<code>\"warn\"</code>・<code>\"error\"</code> で重さを決め、オプションを渡せるものもあります。", lang: "js", code: `rules: {\n  'no-unused-vars': 'error',\n  eqeqeq: ['error', 'always'],\n  'no-console': 'warn',\n}` },
+                { id: "flat", title: "flat config", sub: "eslint.config.js", detailTitle: "設定オブジェクトの配列", badge: "v10 で唯一の形式", descHtml: "配列の上から順に設定が重なります。<code>files</code> で対象を絞った設定も並べられます。", lang: "js", code: `import js from '@eslint/js';\nimport { defineConfig } from 'eslint/config';\n\nexport default defineConfig([\n  js.configs.recommended,\n  { rules: { 'no-console': 'warn' } },\n]);` },
+                { id: "plugins", title: "プラグイン", sub: "TS・React など", detailTitle: "対象ごとのルール集", badge: "エコシステム", descHtml: "typescript-eslint・eslint-plugin-react-hooks・eslint-plugin-jsx-a11y などで、フレームワーク固有の誤りも検出できます。", lang: "bash", code: `npm i -D typescript-eslint eslint-plugin-react-hooks` },
+                { id: "fix", title: "自動修正", sub: "--fix", detailTitle: "直せるものは直す", badge: "エディタでも", descHtml: "修正方法が決まっているルールは <code>--fix</code> で自動修正。エディタ拡張なら保存時に修正できます。", lang: "bash", code: `npx eslint .            # 検査\nnpx eslint . --fix      # 自動修正` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "init", label: "対話で設定", cmd: "npm init @eslint/config@latest" },
+                { id: "manual", label: "手動", cmd: "npm install -D eslint @eslint/js" },
+                { id: "ts", label: "TypeScript", cmd: "npm install -D eslint @eslint/js typescript typescript-eslint" },
+                { id: "run", label: "実行", cmd: "npx eslint ." }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "プロジェクトに導入",
+          titleHtml: "設定ファイルを作って実行する",
+          leadHtml: "<code>npm init @eslint/config@latest</code> は質問に答えると必要なパッケージと <code>eslint.config.js</code> を用意します。（出力はサンプルです）",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "app",
+              runtimeLabel: "ESLint",
+              initialExpanded: ["src"],
+              welcomeCommand: "npm init @eslint/config@latest",
+              welcomeButtonLabel: "▶ npm init @eslint/config@latest",
+              initialFiles: {
+                "package.json": JSON.stringify({ name: "app", type: "module", scripts: {} }, null, 2),
+                "src/app.js": "var count = 0\nfunction inc(n) {\n  if (n == null) return count\n  const unused = 1;\n  count += n;\n  return count;\n}\nconsole.log(inc(1));"
+              },
+              commands: [
+                {
+                  cmd: "npm init @eslint/config@latest",
+                  step: "STEP 1", stepLabel: "init",
+                  desc: "質問に答えて設定ファイルを作る（JavaScript・ブラウザを選んだ想定）",
+                  openFile: "eslint.config.js",
+                  output: [
+                    `<span style="color:#34d399;">✔</span> What do you want to lint? · javascript`,
+                    `<span style="color:#34d399;">✔</span> How would you like to use ESLint? · problems`,
+                    `<span style="color:#34d399;">✔</span> What type of modules does your project use? · esm`,
+                    `<span style="color:#34d399;">✔</span> Where does your code run? · browser`,
+                    `Successfully created /Users/you/app/eslint.config.js file.`
+                  ],
+                  mutate: (files) => {
+                    files.set("eslint.config.js", `import js from "@eslint/js";\nimport globals from "globals";\nimport { defineConfig } from "eslint/config";\n\nexport default defineConfig([\n  {\n    files: ["**/*.{js,mjs,cjs}"],\n    plugins: { js },\n    extends: ["js/recommended"],\n    languageOptions: { globals: globals.browser },\n  },\n]);`);
+                    const pkg = JSON.parse(files.get("package.json"));
+                    pkg.devDependencies = { "@eslint/js": "^x.y.z", eslint: "^10.x", globals: "^x.y.z" };
+                    pkg.scripts = { lint: "eslint .", "lint:fix": "eslint . --fix" };
+                    files.set("package.json", JSON.stringify(pkg, null, 2));
+                  }
+                },
+                {
+                  cmd: "npx eslint .",
+                  step: "STEP 2", stepLabel: "lint",
+                  desc: "検査（recommended ルール）",
+                  openFile: "src/app.js",
+                  output: [
+                    ``,
+                    `/Users/you/app/src/app.js`,
+                    `  4:9  <span style="color:#f87171;">error</span>  'unused' is assigned a value but never used  no-unused-vars`,
+                    ``,
+                    `<span style="color:#f87171;">✖ 1 problem (1 error, 0 warnings)</span>`
+                  ]
+                },
+                {
+                  cmd: "npx eslint . --fix",
+                  step: "STEP 3", stepLabel: "fix",
+                  desc: "自動修正できるものを直す（no-unused-vars は自動では消さない）",
+                  output: [`  4:9  <span style="color:#f87171;">error</span>  'unused' is assigned a value but never used  no-unused-vars`, ``, `<span style="color:#f87171;">✖ 1 problem (1 error, 0 warnings)</span>`]
+                },
+                { cmd: "npx eslint --inspect-config", desc: "どのファイルにどの設定が効くかをブラウザで確認（Config Inspector）", output: [`<span class="tok-com"># 設定の重なりを可視化するツールが起動します</span>`] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ルールと自動修正",
+          titleHtml: "ルールを当てて、--fix で直す",
+          leadHtml: "下のエディタのコードを、<code>no-var</code>・<code>eqeqeq</code>・<code>no-console</code>・<code>no-debugger</code>・<code>prefer-const</code> の 5 ルールで検査し、<code>--fix</code> 後の姿を表示します（行単位の簡易模型です）。eqeqeq・no-console・no-debugger は自動では直らない点にも注目。コードを書き換えて試しましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "app.js",
+              lang: "js",
+              runLabel: "▶ eslint --fix",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "messy",
+                  label: "問題だらけ",
+                  code: `var total = 0
+    function add(price) {
+      if (price == null) return total
+      debugger;
+      let tax = 0.1
+      total = total + price
+      console.log("total:", total);
+      return total;
+    }`
+                },
+                {
+                  id: "clean",
+                  label: "きれいなコード",
+                  code: `let total = 0;
+    function add(price) {
+      if (price === null) return total;
+      total = total + price;
+      return total;
+    }`
+                }
+              ],
+              run: (code) => miniLint(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使うルール",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["ルール", "検出するもの", "自動修正"],
+              rows: [
+                ["<code>no-unused-vars</code>", "使われていない変数・引数", "×"],
+                ["<code>no-undef</code>", "宣言されていない変数（タイプミス）", "×"],
+                ["<code>eqeqeq</code>", "<code>==</code> / <code>!=</code>（型変換が起きる比較）", "△（安全な場合のみ）"],
+                ["<code>prefer-const</code>", "再代入しない <code>let</code>", "○"],
+                ["<code>no-var</code>", "<code>var</code> の使用", "○"],
+                ["<code>react-hooks/rules-of-hooks</code>", "条件分岐の中の Hooks 呼び出し", "×"],
+                ["<code>react-hooks/exhaustive-deps</code>", "useEffect の依存配列の漏れ", "提案のみ"],
+                ["<code>@typescript-eslint/no-floating-promises</code>", "await し忘れた Promise（型情報が必要）", "×"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "flat config を組む",
+          titleHtml: "eslint.config.js — 配列で重ねる設定",
+          leadHtml: "flat config は「設定オブジェクトの配列」で、後ろの設定ほど優先されます。<code>files</code> / <code>ignores</code> で対象を絞れます。使う技術を選んで、設定ファイルを組み立ててみましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "eslint.config.js ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "env", label: "実行環境", options: [{ value: "browser", label: "ブラウザ" }, { value: "node", label: "Node.js" }] }
+              ],
+              flags: [
+                { id: "ts", flag: "TypeScript", desc: "typescript-eslint の推奨設定", checked: true },
+                { id: "react", flag: "React Hooks", desc: "eslint-plugin-react-hooks の推奨設定", checked: false },
+                { id: "prettier", flag: "Prettier と併用", desc: "eslint-config-prettier で整形系ルールを無効化（最後に置く）", checked: false },
+                { id: "ignore", flag: "dist を除外", desc: "グローバルな ignores", checked: true }
+              ],
+              build: (st) => {
+                const imports = ['import js from "@eslint/js";', 'import globals from "globals";', 'import { defineConfig, globalIgnores } from "eslint/config";'];
+                const deps = ["eslint", "@eslint/js", "globals"];
+                const items = [];
+                if (st.ignore) items.push('  globalIgnores(["dist/"]),');
+                items.push('  js.configs.recommended,');
+                if (st.ts) { imports.push('import tseslint from "typescript-eslint";'); deps.push("typescript-eslint"); items.push("  tseslint.configs.recommended,"); }
+                if (st.react) { imports.push('import reactHooks from "eslint-plugin-react-hooks";'); deps.push("eslint-plugin-react-hooks"); items.push('  { plugins: { "react-hooks": reactHooks }, rules: { "react-hooks/rules-of-hooks": "error", "react-hooks/exhaustive-deps": "warn" } },'); }
+                items.push(`  {\n    languageOptions: { globals: globals.${st.env} },\n    rules: { "no-console": "warn" },\n  },`);
+                if (st.prettier) { imports.push('import prettier from "eslint-config-prettier";'); deps.push("eslint-config-prettier"); items.push("  prettier,   // 整形系ルールを無効化（必ず最後）"); }
+                const code = `${imports.join("\n")}\n\nexport default defineConfig([\n${items.join("\n")}\n]);`;
+                const e = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+                return {
+                  tokens: ["npm", "i", "-D", ...deps],
+                  plain: `npm i -D ${deps.join(" ")}`,
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.76rem; white-space:pre-wrap;">${e(code)}</pre><div style="color:var(--text-muted); font-size:0.76rem; margin-top:6px;">※ プラグインの設定名はバージョンによって変わることがあります。各プラグインの README を確認してください。</div>`
+                };
+              }
+            },
+            {
+              type: "code-compare",
+              heading: ".eslintrc から flat config へ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: ".eslintrc.json（v10 で削除）",
+              rightTitle: "eslint.config.js",
+              lang: "js",
+              tabs: [
+                {
+                  id: "migrate", label: "移行", summary: "文字列参照 → import",
+                  left: [
+                    { t: "{", d: "del" },
+                    { t: "  \"root\": true,", d: "del" },
+                    { t: "  \"env\": { \"browser\": true },", d: "del" },
+                    { t: "  \"extends\": [\"eslint:recommended\", \"plugin:@typescript-eslint/recommended\"],", d: "del" },
+                    { t: "  \"ignorePatterns\": [\"dist\"],", d: "del" },
+                    { t: "  \"rules\": { \"no-console\": \"warn\" }", d: "del" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "import js from '@eslint/js';", d: "add" },
+                    { t: "import globals from 'globals';", d: "add" },
+                    { t: "import tseslint from 'typescript-eslint';", d: "add" },
+                    { t: "import { defineConfig, globalIgnores } from 'eslint/config';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "export default defineConfig([", d: "add" },
+                    { t: "  globalIgnores(['dist/']),", d: "add" },
+                    { t: "  js.configs.recommended,", d: "add" },
+                    { t: "  tseslint.configs.recommended,", d: "add" },
+                    { t: "  { languageOptions: { globals: globals.browser }, rules: { 'no-console': 'warn' } },", d: "add" },
+                    { t: "]);", d: "add" }
+                  ]
+                },
+                {
+                  id: "files", label: "ファイルごとの設定", summary: "overrides → files",
+                  left: [
+                    { t: "\"overrides\": [{", d: "del" },
+                    { t: "  \"files\": [\"**/*.test.js\"],", d: "del" },
+                    { t: "  \"env\": { \"jest\": true }", d: "del" },
+                    { t: "}]", d: "del" }
+                  ],
+                  right: [
+                    { t: "{", d: "add" },
+                    { t: "  files: ['**/*.test.js'],", d: "add" },
+                    { t: "  languageOptions: { globals: globals.jest },", d: "add" },
+                    { t: "},", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "運用のコツと v10",
+          titleHtml: "チームで使う — Prettier との分担・CI・v10 の変更",
+          leadHtml: "見た目（インデント・改行・引用符）は Prettier などのフォーマッターに任せ、ESLint はバグにつながる書き方の検出に集中させるのが今の定番です。",
+          blocks: [
+            {
+              type: "checklist",
+              heading: "運用のコツ",
+              cards: [
+                {
+                  title: "導入と CI",
+                  items: [
+                    "まず <code>recommended</code> だけで始め、必要なルールを足していく",
+                    "既存コードの大量エラーは <code>warn</code> から始めて段階的に <code>error</code> へ",
+                    "CI では <code>npx eslint . --max-warnings 0</code> で警告も失敗扱いにできる",
+                    "一時的な無効化は <code>// eslint-disable-next-line ルール名 -- 理由</code> のように理由を残す"
+                  ]
+                },
+                {
+                  title: "v10 で変わったこと",
+                  items: [
+                    "旧 eslintrc 形式（<code>.eslintrc.*</code>）と関連の CLI オプション・環境変数が完全に削除",
+                    "設定ファイルは「検査するファイルのディレクトリ」から上へ探すように（モノレポで便利）",
+                    "Node.js v20.19.0 未満などのサポートを終了",
+                    "移行は公式の移行ガイドと <code>npx @eslint/migrate-config .eslintrc.json</code> が便利"
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "エディタと Git フック",
+              tag: { text: "例", kind: "" },
+              leftTitle: "設定",
+              rightTitle: "効果",
+              lang: "json",
+              tabs: [
+                {
+                  id: "vscode", label: "VS Code", summary: "保存時に修正",
+                  left: [
+                    { t: "// .vscode/settings.json", d: "" },
+                    { t: "{", d: "" },
+                    { t: "  \"editor.codeActionsOnSave\": {", d: "add" },
+                    { t: "    \"source.fixAll.eslint\": \"explicit\"", d: "add" },
+                    { t: "  }", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "ESLint 拡張を入れておくと、保存のたびに自動修正", d: "" },
+                    { t: "問題箇所に波線が出て、その場で直せる", d: "" }
+                  ]
+                },
+                {
+                  id: "lintstaged", label: "コミット前", summary: "変更ファイルだけ検査",
+                  left: [
+                    { t: "// package.json", d: "" },
+                    { t: "\"lint-staged\": {", d: "add" },
+                    { t: "  \"*.{js,ts,tsx}\": \"eslint --fix\"", d: "add" },
+                    { t: "}", d: "add" }
+                  ],
+                  right: [
+                    { t: "husky などの Git フックから lint-staged を呼ぶ", d: "" },
+                    { t: "コミットするファイルだけを検査・修正するので速い", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ESLint 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ESLint 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. ESLint v10 で使える設定ファイルは？",
+                  options: [".eslintrc.json", "eslint.config.js（flat config）", "package.json の eslintConfig だけ", ".eslintignore"],
+                  ans: 1,
+                  exp: "v10 で eslintrc 形式は完全に削除され、flat config だけになりました。"
+                },
+                {
+                  q: "Q2. ルールの重さとして使えない値は？",
+                  options: ["\"off\"", "\"warn\"", "\"error\"", "\"fatal\""],
+                  ans: 3,
+                  exp: "off / warn / error（または 0 / 1 / 2）の 3 段階です。"
+                },
+                {
+                  q: "Q3. Prettier と ESLint を併用する時に eslint-config-prettier を置く位置は？",
+                  options: ["配列の先頭", "配列の最後", "どこでもよい", "別ファイル"],
+                  ans: 1,
+                  exp: "後ろの設定ほど優先されるので、整形系ルールを確実に無効化するため最後に置きます。"
+                },
+                {
+                  q: "Q4. <code>npx eslint . --fix</code> で自動修正されないのは？",
+                  options: ["var → let", "== → ===（安全な場合）", "使われていない変数の削除", "セミコロンの追加"],
+                  ans: 2,
+                  exp: "未使用変数は意図が分からないため、自動では消しません。"
+                },
+                {
+                  q: "Q5. 特定の 1 行だけルールを無効にする書き方は？",
+                  options: ["// eslint-disable-next-line no-console -- 理由", "/* ignore */", "// @ts-ignore", "// lint:off"],
+                  ans: 0,
+                  exp: "<code>-- 理由</code> を書いておくと、後で見た人に意図が伝わります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ESLint 早見表",
+              leftHeader: "eslintrc 時代",
+              rightHeader: "ESLint 10（クリックでコピー）",
+              rows: [
+                ["設定を作る", "eslint --init", "npm init @eslint/config@latest"],
+                ["検査", "eslint src --ext .js,.ts", "npx eslint ."],
+                ["自動修正", "eslint --fix", "npx eslint . --fix"],
+                ["警告も失敗に", "-", "npx eslint . --max-warnings 0"],
+                ["設定の確認", "--print-config", "npx eslint --inspect-config"],
+                ["推奨ルール", "extends: eslint:recommended", "js.configs.recommended"],
+                ["除外", ".eslintignore", "globalIgnores(['dist/'])"],
+                ["グローバル変数", "env: { browser: true }", "languageOptions: { globals: globals.browser }"],
+                ["ファイル別設定", "overrides", "{ files: ['**/*.test.ts'], rules: { ... } }"],
+                ["TypeScript", "@typescript-eslint/parser", "tseslint.configs.recommended"],
+                ["設定の移行", "-", "npx @eslint/migrate-config .eslintrc.json"],
+                ["1 行だけ無効", "-", "// eslint-disable-next-line no-console -- 理由"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
