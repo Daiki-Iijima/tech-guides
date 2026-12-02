@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>乱数の仕組み（擬似乱数・暗号論的乱数・UUID・モンテカルロ法）</title>
+  <meta name="description" content="線形合同法と xorshift・偏りの検定・予測される危険・シャッフルとモジュロバイアス・UUID と誕生日のパラドックス・モンテカルロ法を、ブラウザで実際に計算して体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "乱数の仕組み 実践ガイド",
+    badge: "Computer · Randomness",
+    storageKey: "tg_hw_random_v1",
+    defaultTheme: "dark",
+    accent: "#c084fc",
+    accentWarm: "#22d3ee",
+    sidebarNote: "線形合同法・xorshift・偏りの検定・UUID・シャッフル・モンテカルロ法は、このブラウザで実際に計算しています。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#grn)"/>
+      <rect x="8" y="8" width="16" height="16" rx="3" stroke="#0b0d12" stroke-width="2.2"/>
+      <circle cx="12.5" cy="12.5" r="1.6" fill="#0b0d12"/><circle cx="19.5" cy="19.5" r="1.6" fill="#0b0d12"/><circle cx="16" cy="16" r="1.6" fill="#0b0d12"/>
+      <defs><linearGradient id="grn" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#c084fc"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "決まった手順で乱数？",
+      titleHtml: "コンピュータは決まった手順で「でたらめ」を作る",
+      leadHtml: "コンピュータは同じ入力には同じ答えを返す機械なので、本当のでたらめは作れません。そこで、<strong>種（シード）</strong>から決まった計算を繰り返して、でたらめに <strong>見える</strong>数列を作ります。これが <strong>擬似乱数生成器（PRNG）</strong>です。同じシードからは必ず同じ数列が出るので、ゲームのリプレイやテストの再現に便利ですが、<strong>次の値を予測できてしまう</strong>ため、パスワードやトークンには使えません。秘密に使う乱数は、OS が集めた予測できない情報をもとにした <strong>暗号論的擬似乱数（CSPRNG）</strong>を使います。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "乱数の種類",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["種類", "例", "予測できるか", "使いどころ"],
+          rows: [
+            ["<strong>擬似乱数（PRNG）</strong>", "線形合同法・xorshift・メルセンヌ・ツイスタ・Math.random()", "内部状態が分かれば予測できる", "シミュレーション・ゲーム・テスト"],
+            ["<strong>暗号論的擬似乱数（CSPRNG）</strong>", "crypto.getRandomValues・/dev/urandom・getrandom()", "現実的に予測できない", "トークン・鍵・パスワード・セッション ID"],
+            ["<strong>ハードウェア乱数（TRNG）</strong>", "CPU の RDRAND・熱雑音など", "物理現象に基づく", "OS の CSPRNG の種として混ぜる"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "線形合同法 — 一番単純な擬似乱数",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "lcg.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "lcg",
+              label: "同じシードなら同じ列",
+              code: `// 線形合同法: x(n+1) = (a × x(n) + c) mod m
+// a × x は 2^53 を超えて Number では誤差が出るので BigInt で計算する
+function lcg(seed, a, c, m) {
+  let x = BigInt(seed);
+  const [A, C, M] = [a, c, m].map(BigInt);
+  return () => Number((x = (A * x + C) % M));
+}
+const r1 = lcg(42, 1103515245, 12345, 2 ** 31);   // C の rand() の例として有名な定数
+const r2 = lcg(42, 1103515245, 12345, 2 ** 31);
+console.log("シード 42 の列 1:", Array.from({ length: 5 }, r1).join(", "));
+console.log("シード 42 の列 2:", Array.from({ length: 5 }, r2).join(", "), "← 全く同じ");
+
+// 周期: 値は m 通りしか無いので、いつか必ず同じ列の繰り返しになる
+const small = lcg(1, 5, 3, 16);
+console.log("\\nm=16 (a=5, c=3):", Array.from({ length: 20 }, small).join(" "), "← 16 個で一周（これでも最長）");
+const bad = lcg(1, 4, 2, 16);
+console.log("定数が悪い (a=4, c=2):", Array.from({ length: 10 }, bad).join(" "), "← すぐ同じ値に固定");
+
+// 下位ビットに規則性が出るのも線形合同法の弱点
+const r3 = lcg(7, 1103515245, 12345, 2 ** 31);
+console.log("\\n値の最下位ビット:", Array.from({ length: 16 }, () => r3() & 1).join(""), "← 0 と 1 が交互");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "良い PRNG と偏りの検定",
+      titleHtml: "良い擬似乱数とは — 偏りを測る",
+      leadHtml: "良い PRNG は、周期が非常に長く、値の出方に偏りや規則性が見えないものです。<strong>xorshift</strong> は数回のビット演算だけでできた、速くて質の良い PRNG で、V8 の <code>Math.random()</code> も xorshift128+ を使っています（2015 年の変更以降）。偏りは、値をいくつかの箱に分けて数え、期待値からのずれを <strong>カイ二乗検定</strong>で測るのが基本です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "xorshift とカイ二乗検定",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "xorshift.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "chi",
+              label: "サイコロを 6 万回",
+              code: `// xorshift32（Marsaglia, 2003）: シフトと XOR を 3 回するだけ
+function xorshift32(seed) {
+  let x = seed >>> 0;
+  return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 2 ** 32; };
+}
+function chiSquare(rand, N = 60000) {
+  const counts = new Array(6).fill(0);
+  for (let i = 0; i < N; i++) counts[Math.floor(rand() * 6)]++;
+  const expected = N / 6;
+  const chi2 = counts.reduce((s, c) => s + (c - expected) ** 2 / expected, 0);
+  return { counts, chi2 };
+}
+const generators = {
+  "xorshift32       ": xorshift32(2463534242),
+  "Math.random      ": Math.random,
+  "crypto (CSPRNG)  ": () => crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32,
+  "偏ったサイコロ   ": (() => { const r = xorshift32(1); return () => (r() < 0.2 ? 0.99 : r()); })(),   // 6 が出やすい
+};
+for (const [name, g] of Object.entries(generators)) {
+  const { counts, chi2 } = chiSquare(g);
+  console.log(\`\${name} [\${counts.join(", ")}]  χ² = \${chi2.toFixed(1).padStart(7)} \${chi2 < 11.07 ? "偏りがあるとは言えない" : "← 偏っている"}\`);
+}
+console.log("\\n自由度 5・有意水準 5% の境目は 11.07。公平なサイコロでも 20 回に 1 回くらいは超える");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "予測できる危険",
+      titleHtml: "Math.random() をトークンに使ってはいけない理由",
+      leadHtml: "PRNG は、いくつかの出力から <strong>内部状態を逆算</strong>されると、それ以降の値がすべて分かってしまいます。Math.random() で作ったパスワードリセット用のトークンや招待コードは、攻撃者が自分で何個か発行させて観察すれば、他人のトークンを当てられるかもしれません。下のデモでは、単純な線形合同法の出力 1 つから次の値を当ててみます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "出力から次の値を予測する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "predict.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "predict",
+              label: "LCG を破る",
+              code: `// サーバーは線形合同法で「6 桁の招待コード」を発行している（定数は公開のライブラリと同じとする）
+const A = 1103515245n, C = 12345n, M = 2n ** 31n;          // BigInt で正確に計算
+let serverState = BigInt(Date.now()) % M;                  // 種は時刻（攻撃者は知らない）
+const issueCode = () => (serverState = (A * serverState + C) % M);
+
+// 攻撃者は自分用にコードを 1 つ発行してもらう。このサーバーは内部の値をそのまま返している
+const observed = issueCode();
+console.log("攻撃者が受け取ったコード:", observed);
+
+// 内部状態 = 出力なので、次の値は同じ式で計算できる
+const predictNext = (x) => (A * x + C) % M;
+const guess1 = predictNext(observed), guess2 = predictNext(guess1);
+const victim1 = issueCode(), victim2 = issueCode();        // 次に他の人が受け取るコード
+console.log(\`予測: \${guess1}, \${guess2}\`);
+console.log(\`実際: \${victim1}, \${victim2}  → \${guess1 === victim1 && guess2 === victim2 ? "全部当たった" : "外れ"}\`);
+console.log("\\nxorshift128+ のような質の良い PRNG でも、出力をいくつか集めれば内部状態を逆算する手法が知られている");`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "秘密に使う乱数の作り方",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "危ない",
+          rightTitle: "暗号論的乱数",
+          lang: "js",
+          tabs: [
+            {
+              id: "token", label: "トークン", summary: "OS の CSPRNG を使う",
+              left: [
+                { t: "const token = Math.random().toString(36).slice(2);", d: "del" },
+                { t: "const otp = Math.floor(Math.random() * 1e6);", d: "del" }
+              ],
+              right: [
+                { t: "// ブラウザ・Deno・Node.js 共通", d: "" },
+                { t: "const bytes = crypto.getRandomValues(new Uint8Array(32));", d: "add" },
+                { t: "const id = crypto.randomUUID();", d: "add" },
+                { t: "// Node.js: crypto.randomBytes(32).toString(\"base64url\")、crypto.randomInt(0, 1e6)", d: "add" },
+                { t: "// Python: secrets.token_urlsafe(32)、secrets.randbelow(10**6)", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "範囲とシャッフルの落とし穴",
+      titleHtml: "範囲の取り方とシャッフル — よくある偏り",
+      leadHtml: "乱数そのものが良くても、使い方で偏ることがあります。代表例は 2 つ。<strong>剰余（%）で範囲を絞る</strong>と、元の範囲が割り切れない分だけ小さい数が出やすくなる（モジュロバイアス）。<strong>sort に乱数の比較関数を渡すシャッフル</strong>は、並べ替えのアルゴリズムが前提とする条件を満たさないので、並び順が均等になりません。正しくは <strong>Fisher–Yates のシャッフル</strong>を使います。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "偏りを数えて確かめる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "bias.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "shuffle",
+              label: "シャッフルの偏り",
+              code: `// [A, B, C] を 6 万回シャッフルし、6 通りの並びが何回ずつ出たかを数える（理想は各 1 万回）
+const N = 60000;
+function count(shuffle) {
+  const c = {};
+  for (let i = 0; i < N; i++) { const k = shuffle(["A", "B", "C"]).join(""); c[k] = (c[k] || 0) + 1; }
+  return ["ABC", "ACB", "BAC", "BCA", "CAB", "CBA"].map((k) => \`\${k}:\${c[k] || 0}\`).join(" ");
+}
+// よくある間違い: ランダムな比較関数で sort
+const badSort = (a) => a.sort(() => Math.random() - 0.5);
+// よくある間違い 2: 毎回、全体から交換相手を選ぶ
+const naiveSwap = (a) => { for (let i = 0; i < a.length; i++) { const j = Math.floor(Math.random() * a.length); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+// Fisher–Yates: 後ろから順に、まだ決まっていない範囲から 1 つ選んで交換
+const fisherYates = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+console.log("sort(乱数)    ", count(badSort));
+console.log("全体から交換  ", count(naiveSwap));
+console.log("Fisher–Yates  ", count(fisherYates));
+console.log("\\n「全体から交換」は 3³ = 27 通りの手順を 6 通りの並びに割り振るので、割り切れずに偏る");`
+            },
+            {
+              id: "modulo",
+              label: "モジュロバイアス",
+              code: `// 0〜255 の乱数（1 バイト）を % 100 で 0〜99 にすると…
+const counts = new Array(100).fill(0);
+for (let b = 0; b < 256; b++) counts[b % 100]++;             // 256 通りを全部数える（理論上の出やすさ）
+console.log(\`0〜55 は \${counts[0]} 通り、56〜99 は \${counts[99]} 通り → 0〜55 が 1.5 倍出やすい\`);
+
+// 直し方 1: 割り切れない端の分は捨てて引き直す（棄却法）
+function uniformBelow(n) {
+  const limit = 256 - (256 % n);                              // 200: これ以上は捨てる
+  while (true) {
+    const b = crypto.getRandomValues(new Uint8Array(1))[0];
+    if (b < limit) return b % n;
+  }
+}
+const c2 = new Array(100).fill(0);
+for (let i = 0; i < 100000; i++) c2[uniformBelow(100)]++;
+const lowAvg = c2.slice(0, 56).reduce((a, b) => a + b) / 56, highAvg = c2.slice(56).reduce((a, b) => a + b) / 44;
+console.log(\`棄却法で 10 万回: 0〜55 の平均 \${lowAvg.toFixed(0)} 回、56〜99 の平均 \${highAvg.toFixed(0)} 回（ほぼ同じ）\`);
+console.log("Node.js の crypto.randomInt や Python の secrets.randbelow は、この処理を内部でやってくれる");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "UUID と衝突",
+      titleHtml: "UUID — ランダムな ID はぶつからないのか",
+      leadHtml: "<strong>UUID</strong> は 128 ビットの ID で、バージョン 4 は 122 ビットがランダムです。中央で番号を配らなくても、各サーバーが勝手に作って <strong>まずぶつからない</strong>のが利点です。どれくらい安全かは <strong>誕生日のパラドックス</strong>で見積もれます: n 個作ったときに 1 組でも同じになる確率はおよそ n² / 2<sup>bits+1</sup>。最近は、先頭に時刻を入れて <strong>作った順に並ぶ</strong> UUID バージョン 7（RFC 9562）も使われ、DB の主キーにしたときに B 木のインデックスに優しくなっています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "UUID の中身と衝突の確率",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "uuid.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "uuid",
+              label: "v4 と v7",
+              code: `const v4 = crypto.randomUUID();
+console.log("UUID v4:", v4);
+console.log("  13 文字目の 4 がバージョン、17 文字目は 8〜b（バリアント）。残りの 122 ビットがランダム");
+
+// UUID v7: 先頭 48 ビットがミリ秒の UNIX 時刻 → 作った順に並ぶ（RFC 9562）
+function uuidv7() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  let ms = Date.now();
+  for (let i = 5; i >= 0; i--) { b[i] = ms % 256; ms = Math.floor(ms / 256); }
+  b[6] = (b[6] & 0x0f) | 0x70;      // バージョン 7
+  b[8] = (b[8] & 0x3f) | 0x80;      // バリアント
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return \`\${h.slice(0, 8)}-\${h.slice(8, 12)}-\${h.slice(12, 16)}-\${h.slice(16, 20)}-\${h.slice(20)}\`;
+}
+const a = uuidv7();
+await new Promise((r) => setTimeout(r, 5));
+const b = uuidv7();
+console.log(\`\\nUUID v7: \${a}\\n         \${b}  ← 先頭が時刻なので文字列の順 = 作った順: \${a < b}\`);
+
+// 誕生日のパラドックス: n 個のうち 1 組でも重なる確率 ≒ 1 − exp(−n² / 2^(bits+1))
+const p = (n, bits) => -Math.expm1(-(n * n) / 2 ** (bits + 1));
+console.log("\\n1 組でも重なる確率:");
+console.log(\`  人の誕生日（365 通り）で 23 人: \${(-Math.expm1(-(23 * 22) / (2 * 365)) * 100).toFixed(0)}%\`);
+for (const [n, label] of [[1e6, "100 万個"], [1e9, "10 億個"], [1e12, "1 兆個"]]) {
+  console.log(\`  UUID v4（122 ビット）を \${label}: \${p(n, 122).toExponential(1)}\`);
+}
+console.log(\`  32 ビットの ID を 10 万個: \${(p(1e5, 32) * 100).toFixed(1)}% ← 短い ID はすぐぶつかる\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "乱数で計算する",
+      titleHtml: "乱数で計算する — モンテカルロ法",
+      leadHtml: "乱数は、答えを直接計算しにくい問題の <strong>近似</strong>にも使えます。たくさんのランダムな試行の結果を数えて答えを推定する方法を <strong>モンテカルロ法</strong>と呼び、物理シミュレーション・金融のリスク計算・ゲームの AI（モンテカルロ木探索）などで使われます。精度は試行回数の平方根に比例してしか良くならない（誤差を 1/10 にするには 100 倍の試行が要る）のが特徴です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "円周率を乱数で求める",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "monte-carlo.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "pi",
+              label: "点を打って π を推定",
+              code: `// 1×1 の正方形にランダムに点を打ち、半径 1 の四分円の中に入った割合 × 4 ≒ π
+function estimatePi(n) {
+  let inside = 0;
+  for (let i = 0; i < n; i++) {
+    const x = Math.random(), y = Math.random();
+    if (x * x + y * y <= 1) inside++;
+  }
+  return (4 * inside) / n;
+}
+for (const n of [100, 10_000, 1_000_000, 10_000_000]) {
+  const est = estimatePi(n);
+  console.log(\`\${n.toLocaleString().padStart(11)} 点: π ≒ \${est.toFixed(5)}  誤差 \${Math.abs(est - Math.PI).toFixed(5)}\`);
+}
+console.log("\\n結果は毎回変わる（何度か ▶ を押してみよう）。点を 100 倍にしても、誤差はおよそ 1/10 にしかならない（1/√n）");`
+            },
+            {
+              id: "birthday",
+              label: "誕生日を実際に試す",
+              code: `// 23 人のクラスで同じ誕生日の 2 人がいる確率を、10 万クラス分シミュレーションする
+const TRIALS = 100000, PEOPLE = 23;
+let hit = 0;
+for (let t = 0; t < TRIALS; t++) {
+  const seen = new Set();
+  for (let i = 0; i < PEOPLE; i++) {
+    const d = Math.floor(Math.random() * 365);
+    if (seen.has(d)) { hit++; break; }
+    seen.add(d);
+  }
+}
+let exact = 1;
+for (let i = 0; i < PEOPLE; i++) exact *= (365 - i) / 365;
+console.log(\`シミュレーション: \${(hit / TRIALS * 100).toFixed(1)}%\`);
+console.log(\`厳密な計算    : \${((1 - exact) * 100).toFixed(1)}%\`);
+console.log("直感（23/365 ≒ 6%）よりずっと高い。組み合わせは 23×22/2 = 253 組もあるため");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "PRNG・CSPRNG・偏り・UUID・モンテカルロ法の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "乱数 理解度クイズ",
+          questions: [
+            { q: "Q1. パスワードリセットのトークンを作るのに適しているのは？", options: ["Math.random()", "crypto.getRandomValues / secrets モジュール", "現在時刻", "連番"], ans: 1, exp: "OS の暗号論的乱数を使います。Math.random() は予測される可能性があります。" },
+            { q: "Q2. 同じシードの擬似乱数について正しいのは？", options: ["毎回違う列になる", "毎回同じ列になる", "エラーになる", "暗号に使える"], ans: 1, exp: "決まった計算なので同じ列になります。テストやリプレイの再現には便利な性質です。" },
+            { q: "Q3. arr.sort(() => Math.random() - 0.5) でシャッフルすると？", options: ["完全に均等", "並び順に偏りが出る", "エラーになる", "元の順のまま"], ans: 1, exp: "比較の結果が一貫しないため、並べ替えのアルゴリズムの前提が崩れて偏ります。Fisher–Yates を使います。" },
+            { q: "Q4. 0〜255 の乱数を % 100 で 0〜99 にすると？", options: ["均等", "0〜55 が出やすい", "56〜99 が出やすい", "0 しか出ない"], ans: 1, exp: "256 は 100 で割り切れず、0〜55 には 3 通り、56〜99 には 2 通りが対応します（モジュロバイアス）。" },
+            { q: "Q5. UUID v7 が v4 より DB の主キーに向いている理由は？", options: ["短いから", "先頭が時刻なので作った順に並び、インデックスの末尾に追加されやすいから", "暗号化されているから", "重複しないことが保証されているから"], ans: 1, exp: "v4 は完全にランダムなので、B 木のあちこちに挿入されてページの分割が増えます。" },
+            { q: "Q6. モンテカルロ法で誤差を 1/10 にするには、試行回数をおよそ何倍にする？", options: ["10 倍", "100 倍", "2 倍", "1000 倍"], ans: 1, exp: "誤差は 1/√n に比例するので、1/10 にするには 100 倍の試行が必要です。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "言語ごとの乱数 チートシート",
+          leftHeader: "意味",
+          rightHeader: "API（クリックでコピー）",
+          rows: [
+            ["暗号用のバイト列", "ブラウザ / Node.js", "crypto.getRandomValues(new Uint8Array(32))"],
+            ["UUID v4", "ブラウザ / Node.js", "crypto.randomUUID()"],
+            ["範囲内の整数（偏りなし）", "Node.js", "crypto.randomInt(0, 100)"],
+            ["URL に使えるトークン", "Python", "secrets.token_urlsafe(32)"],
+            ["範囲内の整数", "Python", "secrets.randbelow(100)"],
+            ["シード付き（再現したいとき）", "Python", "random.Random(42).random()"],
+            ["暗号用の乱数", "Go", "crypto/rand.Read(buf)"],
+            ["暗号用の乱数", "シェル", "openssl rand -hex 32"],
+            ["OS の乱数源", "Linux", "head -c 32 /dev/urandom | xxd"],
+            ["正しいシャッフル", "", "Fisher–Yates"],
+            ["重なる確率の見積もり", "", "誕生日のパラドックス"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
