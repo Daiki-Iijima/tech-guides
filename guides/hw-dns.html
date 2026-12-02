@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DNS の仕組み（名前解決・TTL とキャッシュ・レコード・DNSSEC）</title>
+  <meta name="description" content="名前の木と委任・フルリゾルバの反復問い合わせ・TTL と浸透の正体・CNAME と MX・キャッシュポイズニングと DNSSEC / DoH を、シミュレータと dig の実出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "DNS の仕組み 実践ガイド",
+    badge: "Computer · DNS",
+    storageKey: "tg_hw_dns_v1",
+    defaultTheme: "dark",
+    accent: "#60a5fa",
+    accentWarm: "#c084fc",
+    sidebarNote: "名前解決・キャッシュと TTL・キャッシュポイズニングの確率はページ内のシミュレータで動きます。dig の出力は macOS で実際に実行したものです（値は日々変わります）。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gdn)"/>
+      <circle cx="16" cy="8.5" r="2.6" fill="#0b0d12"/><circle cx="9" cy="17" r="2.4" fill="#0b0d12"/><circle cx="23" cy="17" r="2.4" fill="#0b0d12"/><circle cx="23" cy="24.5" r="2.2" fill="#0b0d12"/>
+      <path d="M16 8.5L9 17M16 8.5L23 17M23 17v7.5" stroke="#0b0d12" stroke-width="1.8"/>
+      <defs><linearGradient id="gdn" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#c084fc"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "名前の木",
+      titleHtml: "DNS — 世界中に分散した、名前の木",
+      leadHtml: "DNS は <code>example.com</code> のような名前を IP アドレスなどの情報に変換する仕組みです。名前は右から読む <strong>木構造</strong>になっていて、一番上が <strong>ルート</strong>（.）、その下が <code>com</code> や <code>jp</code> などの <strong>TLD</strong>、さらにその下が各組織のドメインです。それぞれの部分（<strong>ゾーン</strong>）は別々の組織の <strong>権威サーバー</strong>が管理し、上のゾーンは「この下はあのサーバーに聞いて」と <strong>委任</strong>するだけです。1 台の巨大なサーバーは存在しません。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "名前を木としてたどる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "labels.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "split",
+              label: "ラベルに分ける",
+              code: `// 名前は「ラベル」を . でつないだもの。末尾の . がルートを表す（普段は省略される）
+for (const name of ["www.example.com.", "mail.google.com.", "www.city.shibuya.tokyo.jp."]) {
+  const labels = name.split(".").filter(Boolean);
+  const path = ["(ルート)"];
+  for (let i = labels.length - 1; i >= 0; i--) path.push(labels.slice(i).join("."));
+  console.log(\`\${name}\\n  たどる順: \${path.join(" → ")}\`);
+}
+console.log("\\n1 つのラベルは最大 63 バイト、名前全体は最大 253 文字（末尾の . を除く）");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "よく使うレコードの種類",
+          tag: { text: "整理", kind: "" },
+          headers: ["タイプ", "中身", "例"],
+          rows: [
+            ["<strong>A</strong>", "IPv4 アドレス", "example.com. 300 IN A 104.20.23.154"],
+            ["<strong>AAAA</strong>", "IPv6 アドレス", "example.com. IN AAAA 2606:4700:…"],
+            ["<strong>CNAME</strong>", "別名（本当の名前はこちら）", "www.github.com. IN CNAME github.com."],
+            ["<strong>MX</strong>", "メールの受け取り先（数字が小さいほど優先）", "gmail.com. IN MX 10 alt1.gmail-smtp-in.l.google.com."],
+            ["<strong>NS</strong>", "このゾーンの権威サーバー", "example.com. IN NS hera.ns.cloudflare.com."],
+            ["<strong>TXT</strong>", "任意の文字列（SPF・ドメインの所有確認など）", "example.com. IN TXT \"v=spf1 -all\""],
+            ["<strong>SOA</strong>", "ゾーンの管理情報（シリアル番号・否定応答のキャッシュ時間など）", "ゾーンの先頭に 1 つ"],
+            ["<strong>HTTPS / SVCB</strong>", "接続のヒント（HTTP/3 対応など）", "example.com. IN HTTPS 1 . alpn=h3,h2"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "名前解決の流れ",
+      titleHtml: "名前解決の流れ — フルリゾルバが木を上からたどる",
+      leadHtml: "PC やスマホは自分で木をたどらず、プロバイダや 1.1.1.1・8.8.8.8 などの <strong>フルリゾルバ（キャッシュ DNS サーバー）</strong>に「example.com の A を教えて」と頼みます（<strong>再帰問い合わせ</strong>）。頼まれたフルリゾルバは、ルートサーバー → com のサーバー → example.com の権威サーバー、と順に聞いていきます（<strong>反復問い合わせ</strong>）。下は、その 3 段を <code>dig</code> で 1 段ずつ手で再現した <strong>実出力</strong>です。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "dns-lab",
+          runtimeLabel: "dig 9.10.6（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "dig @a.root-servers.net example.com A +norecurse",
+          welcomeButtonLabel: "▶ ルートサーバーに聞く",
+          initialFiles: { "README.md": "# dns-lab\n\n+norecurse は「自分で調べなくていい、知っていることだけ答えて」という指定です。\nフルリゾルバが実際にやっている反復問い合わせを手で再現します。" },
+          commands: [
+            {
+              cmd: "dig @a.root-servers.net example.com A +norecurse", step: "STEP 1", stepLabel: "ルート", desc: "ルートサーバーは答えを知らないが、com の担当を教えてくれる（委任）",
+              output: [";; flags: qr; QUERY: 1, ANSWER: 0, AUTHORITY: 13, ADDITIONAL: 27", ";; AUTHORITY SECTION:", "com.\t\t\t172800\tIN\tNS\tl.gtld-servers.net.", "com.\t\t\t172800\tIN\tNS\tj.gtld-servers.net.", "com.\t\t\t172800\tIN\tNS\th.gtld-servers.net.", "…（13 台分）", `<span class="tok-com"># ANSWER は 0。代わりに「com は *.gtld-servers.net に聞いて」。172800 秒 = 2 日キャッシュしてよい</span>`]
+            },
+            {
+              cmd: "dig @a.gtld-servers.net example.com A +norecurse", step: "STEP 2", stepLabel: "com", desc: "com のサーバーは example.com の担当を教える",
+              output: ["example.com.\t\t172800\tIN\tNS\thera.ns.cloudflare.com.", "example.com.\t\t172800\tIN\tNS\telliott.ns.cloudflare.com."]
+            },
+            {
+              cmd: "dig @hera.ns.cloudflare.com example.com A +norecurse", step: "STEP 3", stepLabel: "権威", desc: "権威サーバーが答える。flags の aa（Authoritative Answer）が「本物の担当者の答え」の印",
+              output: [";; flags: qr aa; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 1", "example.com.\t\t300\tIN\tA\t172.66.147.243", "example.com.\t\t300\tIN\tA\t104.20.23.154"]
+            },
+            {
+              cmd: "dig example.com +noall +answer", step: "STEP 4", stepLabel: "いつもの", desc: "普段はフルリゾルバに丸投げ。TTL が 300 より小さいのは、キャッシュされてから時間が経った残り時間だから",
+              output: ["example.com.\t\t13\tIN\tA\t104.20.23.154", "example.com.\t\t13\tIN\tA\t172.66.147.243"]
+            }
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "フルリゾルバのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "resolver.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "resolve",
+              label: "キャッシュがあると速い",
+              code: `// 権威サーバーの世界を単純化（名前 → そのサーバーが知っていること）
+const servers = {
+  root: { "com.": { ns: "gtld" }, "jp.": { ns: "jprs" } },
+  gtld: { "example.com.": { ns: "cloudflare" }, "github.com.": { ns: "github-ns" } },
+  cloudflare: { "example.com.": { a: "104.20.23.154" } },
+  "github-ns": { "github.com.": { a: "20.27.163.208" } },
+};
+const cache = new Map();   // 委任先（NS）や答えを覚えておく
+let queries = 0;
+
+function resolve(name) {
+  if (cache.has(name)) return { a: cache.get(name), log: "キャッシュから即答" };
+  const labels = name.split(".").filter(Boolean);
+  let server = "root", log = [];
+  // キャッシュにある一番近い委任から始める（例: com の担当を覚えていればルートを飛ばす）
+  for (let i = 1; i < labels.length; i++) {
+    const zone = labels.slice(i).join(".") + ".";
+    if (cache.has("NS " + zone)) { server = cache.get("NS " + zone); log.push(\`(\${zone} の担当はキャッシュ済み)\`); break; }
+  }
+  while (true) {
+    queries++;
+    const known = servers[server];
+    const hit = Object.keys(known).find((z) => name === z || name.endsWith("." + z));
+    const rec = known[hit];
+    if (rec.a) { log.push(\`\${server}: A = \${rec.a}\`); cache.set(name, rec.a); return { a: rec.a, log: log.join(" → ") }; }
+    log.push(\`\${server}: 「\${hit} は \${rec.ns} に聞いて」\`);
+    cache.set("NS " + hit, rec.ns);
+    server = rec.ns;
+  }
+}
+for (const name of ["example.com.", "example.com.", "github.com."]) {
+  const before = queries;
+  const r = resolve(name);
+  console.log(\`\${name} → \${r.a}（問い合わせ \${queries - before} 回）\\n   \${r.log}\`);
+}
+console.log("\\n2 回目は 0 回。github.com はルートを飛ばして com の担当から聞けた。だからルートサーバーへの問い合わせはごく一部で済む");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "TTL とキャッシュ",
+      titleHtml: "TTL とキャッシュ — 「DNS の浸透」の正体",
+      leadHtml: "DNS の答えには <strong>TTL（キャッシュしてよい秒数）</strong>が付いていて、フルリゾルバやブラウザ・OS はその間、答えを使い回します。レコードを変更しても、古い答えをキャッシュしている所はその TTL が切れるまで古い IP に接続し続けます。これがよく「浸透待ち」と呼ばれるものの正体で、実際には何かが広がっているわけではなく、<strong>古いキャッシュが期限切れになるのを待っている</strong>だけです。移転の前には TTL を短くしておくのが定石です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "IP の変更が行き渡るまで",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "ttl.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "ttl",
+              label: "TTL 3600 秒と 300 秒",
+              code: `// 1000 個のフルリゾルバが、ランダムな時刻に最後に問い合わせてキャッシュしている状態で、時刻 0 に IP を変える
+function migrate(ttl) {
+  let seed = 7;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const cachedAt = Array.from({ length: 1000 }, () => -rand() * ttl);   // 時刻 0 より前にキャッシュした
+  const out = [];
+  for (const t of [0, 60, 300, 900, 1800, 3600]) {
+    const stale = cachedAt.filter((c) => c + ttl > t).length;          // まだ期限が切れていない = 古い IP
+    out.push(\`\${String(t).padStart(4)} 秒後: 古い IP \${String((stale / 10).toFixed(0)).padStart(3)}%\`);
+  }
+  return out;
+}
+console.log("TTL 3600 秒（1 時間）"); migrate(3600).forEach((l) => console.log("  " + l));
+console.log("TTL 300 秒（5 分）");    migrate(300).forEach((l) => console.log("  " + l));
+console.log("\\n移転の手順: 数日前に TTL を短くする → 古い TTL が切れるのを待つ → IP を変える → 落ち着いたら TTL を戻す");
+console.log("※ TTL を守らず長めに覚えるリゾルバやアプリ（長時間動くプロセスの独自キャッシュなど）もあるので、旧サーバーはしばらく残す");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "キャッシュはあちこちにある",
+          cards: [
+            { title: "キャッシュする場所", items: [
+              "ブラウザ（Chrome は chrome://net-internals/#dns で消せる）",
+              "OS（macOS の mDNSResponder、Linux の systemd-resolved、Windows の DNS Client）",
+              "家のルーター",
+              "フルリゾルバ（プロバイダ・1.1.1.1・8.8.8.8 など）",
+              "アプリやランタイムの独自キャッシュ（Java の networkaddress.cache.ttl など）"
+            ] },
+            { title: "否定応答もキャッシュされる", items: [
+              "存在しない名前には NXDOMAIN が返り、これもキャッシュされる（ネガティブキャッシュ）",
+              "その時間は、ゾーンの SOA レコードの値（MINIMUM と SOA 自体の TTL の小さい方）で決まる",
+              "レコードを作る前に一度引いてしまうと、作った後もしばらく「無い」と言われる",
+              "macOS で OS のキャッシュを消す: <code>sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder</code>"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "レコードの使い分け",
+      titleHtml: "レコードの使い分け — CNAME・MX・TXT",
+      leadHtml: "<strong>CNAME</strong> は「この名前の本当の名前は別にある」という別名で、CDN や SaaS のサービスに独自ドメインを向けるときによく使います。ただし CNAME を置いた名前には <strong>他のレコードを一緒に置けない</strong>ので、NS や SOA があるゾーンの頂点（<code>example.com</code> そのもの）には置けません。このため多くの DNS 事業者は、頂点で使える独自の ALIAS / ANAME / CNAME フラットニングを用意しています。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "dns-lab",
+          runtimeLabel: "dig 9.10.6（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "dig www.github.com +noall +answer",
+          welcomeButtonLabel: "▶ CNAME を引く",
+          initialFiles: { "README.md": "# レコードの種類ごとに引く\n\ndig -t <タイプ> <名前> +short で、答えだけを表示できます。" },
+          commands: [
+            {
+              cmd: "dig www.github.com +noall +answer", step: "STEP 1", stepLabel: "CNAME", desc: "www.github.com は github.com の別名。リゾルバは CNAME の先まで引いて A も返してくれる",
+              output: ["www.github.com.\t\t3600\tIN\tCNAME\tgithub.com.", "github.com.\t\t40\tIN\tA\t20.27.163.208"]
+            },
+            {
+              cmd: "dig -t MX gmail.com +short", step: "STEP 2", stepLabel: "MX", desc: "メールの受け取り先。数字（優先度）が小さい所から試す",
+              output: ["30 alt3.gmail-smtp-in.l.google.com.", "20 alt2.gmail-smtp-in.l.google.com.", "10 alt1.gmail-smtp-in.l.google.com.", "…"]
+            },
+            {
+              cmd: "dig -t TXT example.com +short", step: "STEP 3", stepLabel: "TXT", desc: "「このドメインからはメールを送らない」という SPF（-all）と、所有確認用の文字列",
+              output: ["\"_k2n1y4vw3qtb4skdx9e7dxt97qrmmq9\"", "\"v=spf1 -all\""]
+            },
+            {
+              cmd: "dig -t NS example.com +short", step: "STEP 4", stepLabel: "NS", desc: "このゾーンの権威サーバー",
+              output: ["elliott.ns.cloudflare.com.", "hera.ns.cloudflare.com."]
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "ゾーンファイルの書き方",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "間違い",
+          rightTitle: "正しい",
+          lang: "bash",
+          tabs: [
+            {
+              id: "apex", label: "頂点の CNAME", summary: "頂点には CNAME を置けない",
+              left: [
+                { t: "$ORIGIN example.com.", d: "" },
+                { t: "@     IN SOA ns1.example.net. admin.example.com. ( … )", d: "" },
+                { t: "@     IN NS  ns1.example.net.", d: "" },
+                { t: "@     IN CNAME myapp.cdn.example.net.   ; SOA・NS と同じ名前に CNAME は置けない", d: "del" }
+              ],
+              right: [
+                { t: "$ORIGIN example.com.", d: "" },
+                { t: "@     IN SOA ns1.example.net. admin.example.com. ( … )", d: "" },
+                { t: "@     IN NS  ns1.example.net.", d: "" },
+                { t: "@     IN A   203.0.113.10                ; 頂点は A（または事業者の ALIAS 機能）", d: "add" },
+                { t: "www   IN CNAME myapp.cdn.example.net.   ; サブドメインなら CNAME で OK", d: "add" }
+              ]
+            },
+            {
+              id: "dot", label: "末尾のドット", summary: "末尾の . が無いとゾーン名が付く",
+              left: [
+                { t: "$ORIGIN example.com.", d: "" },
+                { t: "www   IN CNAME myapp.cdn.example.net    ; . が無い", d: "del" },
+                { t: "; → myapp.cdn.example.net.example.com. という名前になってしまう", d: "del" }
+              ],
+              right: [
+                { t: "$ORIGIN example.com.", d: "" },
+                { t: "www   IN CNAME myapp.cdn.example.net.   ; 末尾の . で「ここで終わり」", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "セキュリティ",
+      titleHtml: "DNS のセキュリティ — 偽の答えと盗み見",
+      leadHtml: "昔からの DNS は暗号化も署名もない UDP のやり取りなので、2 つの問題があります。① <strong>キャッシュポイズニング</strong>: 攻撃者が本物より先に偽の答えを送り込み、フルリゾルバに偽の IP を覚えさせる。② <strong>盗み見</strong>: 経路上の誰でも、どのサイトを引いたか見られる。①には問い合わせ ID と送信元ポートのランダム化、そして答えに署名を付ける <strong>DNSSEC</strong> で対策します。②には DNS を暗号化する <strong>DoT（DNS over TLS、ポート 853）</strong>や <strong>DoH（DNS over HTTPS）</strong>を使います。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "偽の答えが当たる確率",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "poisoning.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "guess",
+              label: "ID だけ / ID + ポート",
+              code: `// 偽の答えは、問い合わせの ID（16 ビット）と送信元ポートが一致しないと受け取られない
+// 本物の答えが届くまでに攻撃者が N 個の偽の答えを送れるとする
+const tries = 100;
+const idOnly = 2 ** 16;                    // 65,536 通り
+const idAndPort = 2 ** 16 * 28000;         // 送信元ポートもランダム（約 2.8 万通りとする）
+const pWin = (space, attempts) => 1 - (1 - 1 / space) ** attempts;
+
+for (const rounds of [1, 100, 10000]) {
+  console.log(\`\${String(rounds).padStart(5)} 回挑戦: ID だけ \${(pWin(idOnly, tries * rounds) * 100).toFixed(2).padStart(6)}%   ID + ポート \${(pWin(idAndPort, tries * rounds) * 100).toFixed(4)}%\`);
+}
+console.log("\\n2008 年に、存在しないサブドメインを次々に問い合わせさせて何度でも挑戦できる攻撃（Kaminsky 攻撃）が公表され、");
+console.log("送信元ポートのランダム化が一斉に導入された。根本的には DNSSEC の署名で「偽物は検証で弾く」ことができる");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "守るものと方式",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["方式", "守るもの", "仕組み"],
+          rows: [
+            ["<strong>DNSSEC</strong>", "答えが本物であること（改ざん検知）", "ゾーンの鍵で署名（RRSIG）。親ゾーンが子の鍵のハッシュ（DS）を持ち、ルートまで信頼の鎖をつなぐ。暗号化はしない"],
+            ["<strong>DoT</strong>", "盗み見・改ざん（端末 ↔ リゾルバ間）", "TLS で暗号化。ポート 853"],
+            ["<strong>DoH</strong>", "盗み見・改ざん（端末 ↔ リゾルバ間）", "HTTPS（443）で送る。普通の Web 通信と見分けにくい"],
+            ["<strong>ランダム化</strong>", "キャッシュポイズニングを当たりにくく", "問い合わせ ID と送信元ポートをランダムに"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "名前の木・名前解決・TTL・レコード・セキュリティの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "DNS 理解度クイズ",
+          questions: [
+            { q: "Q1. ルートサーバーに example.com の A を聞くと何が返る？", options: ["example.com の IP アドレス", "com を担当するサーバーの一覧（委任）", "エラー", "全世界のドメイン一覧"], ans: 1, exp: "ルートは TLD への委任だけを知っています。そこから順にたどります。" },
+            { q: "Q2. dig の flags に aa が付いている意味は？", options: ["暗号化されている", "そのゾーンの権威サーバーが答えた", "キャッシュの答え", "エラー"], ans: 1, exp: "aa = Authoritative Answer。フルリゾルバのキャッシュからの答えには付きません。" },
+            { q: "Q3. いわゆる「DNS の浸透待ち」の正体は？", options: ["変更が世界中に順番に配られている", "各所にある古いキャッシュの TTL が切れるのを待っている", "ルートサーバーの更新待ち", "IP アドレスの割り当て待ち"], ans: 1, exp: "移転前に TTL を短くしておくと、待ち時間を短くできます。" },
+            { q: "Q4. ゾーンの頂点（example.com そのもの）に CNAME を置けない理由は？", options: ["長すぎるから", "CNAME は同じ名前に他のレコードと共存できず、頂点には SOA や NS が必要だから", "暗号化できないから", "TTL が無いから"], ans: 1, exp: "事業者の ALIAS / CNAME フラットニングなどで代用します。" },
+            { q: "Q5. DNSSEC が守るものは？", options: ["通信内容の秘密", "答えが改ざんされていないこと（本物であること）", "サーバーの速さ", "IP アドレスの割り当て"], ans: 1, exp: "署名で真正性を守りますが、暗号化はしません。盗み見対策は DoT / DoH です。" },
+            { q: "Q6. 存在しない名前を一度引いた後にレコードを作ったのに、まだ引けない。考えられる原因は？", options: ["DNS が壊れた", "NXDOMAIN（否定応答）がキャッシュされている", "IPv6 だから", "TXT レコードが無いから"], ans: 1, exp: "ネガティブキャッシュの時間は SOA の値で決まります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["A レコードを引く", "", "dig example.com +short"],
+            ["答えの部分だけ表示", "", "dig example.com +noall +answer"],
+            ["タイプを指定", "MX / TXT / NS / AAAA", "dig -t MX gmail.com +short"],
+            ["特定のサーバーに聞く", "", "dig @1.1.1.1 example.com"],
+            ["権威サーバーに直接聞く", "キャッシュを通さない", "dig @hera.ns.cloudflare.com example.com +norecurse"],
+            ["ルートからたどる", "", "dig +trace example.com"],
+            ["逆引き", "IP → 名前", "dig -x 8.8.8.8 +short"],
+            ["DNSSEC の署名も表示", "", "dig +dnssec example.com"],
+            ["Windows / どこでも", "", "nslookup example.com"],
+            ["macOS の DNS キャッシュを消す", "macOS", "sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"],
+            ["Linux のキャッシュ統計", "systemd-resolved", "resolvectl statistics"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
