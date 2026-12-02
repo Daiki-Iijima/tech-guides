@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>リソース監視 — load average・free・vmstat・iostat</title>
+  <meta name="description" content="サーバーが重い時の調べ方。USE メソッド、load average（カーネルと同じ式のシミュレーター付き）、CPU・メモリ・ディスク I/O の見方" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- load average の計算（カーネルと同じ: 5 秒ごとに指数移動平均。係数も同じ固定小数点値） ----
+    const EXP = { 1: 1884 / 2048, 5: 2014 / 2048, 15: 2037 / 2048 };
+    const simulateLoad = (phases) => {
+      // phases: [{ n: 実行待ち+実行中のタスク数, sec: 続く秒数 }]
+      const avg = { 1: 0, 5: 0, 15: 0 };
+      const samples = [];
+      let t = 0;
+      for (const ph of phases) {
+        for (let s = 0; s < ph.sec; s += 5) {
+          for (const m of [1, 5, 15]) avg[m] = avg[m] * EXP[m] + ph.n * (1 - EXP[m]);
+          t += 5;
+          if (t % 60 === 0) samples.push({ min: t / 60, ...avg });
+        }
+      }
+      return samples;
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "リソース監視 — load average・free・vmstat・iostat",
+        badge: "Linux · Perf",
+        storageKey: "tg_linux_monitoring_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "load average のシミュレーターはカーネルと同じ計算式でブラウザ内で計算しています。ターミナルの出力は Ubuntu 24.04 での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgm)"/>
+          <path d="M6 20h5l3-8 4 12 3-7h5" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxgm" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "何を見るか",
+          titleHtml: "「サーバーが重い」の調べ方 — 資源ごとに 3 つを見る",
+          leadHtml: "闇雲にコマンドを打つより、<strong>CPU・メモリ・ディスク・ネットワーク</strong> のそれぞれについて <strong>使用率（どれだけ使っているか）・飽和（待ちが出ているか）・エラー</strong> を順に確かめるのが近道です（Brendan Gregg が提唱した USE メソッド）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "資源 × 見るもの",
+              tag: { text: "全体像", kind: "" },
+              headers: ["資源", "使用率", "飽和（待ち）", "エラー"],
+              rows: [
+                ["<strong>CPU</strong>", "<code>mpstat -P ALL 1</code> / <code>top</code> の us+sy", "load average がコア数を超える / <code>vmstat</code> の r", "—"],
+                ["<strong>メモリ</strong>", "<code>free -h</code> の available", "スワップの出入り <code>vmstat</code> の si/so", "OOM killer（<code>journalctl -k | grep -i oom</code>）"],
+                ["<strong>ディスク</strong>", "<code>iostat -xz 1</code> の %util", "<code>aqu-sz</code>・<code>r_await</code>/<code>w_await</code> / <code>vmstat</code> の wa", "<code>dmesg</code> の I/O error"],
+                ["<strong>ネットワーク</strong>", "<code>sar -n DEV 1</code> の rxkB/s・txkB/s", "<code>ss -s</code> / 再送 <code>sar -n ETCP 1</code>", "<code>ip -s link</code> の errors/dropped"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "最初の 60 秒で打つコマンド",
+              cards: [
+                {
+                  title: "全体（Netflix の「60 秒分析」より）",
+                  items: [
+                    "<code>uptime</code> … load average の傾向",
+                    "<code>dmesg -T | tail</code> … OOM やディスクのエラー",
+                    "<code>vmstat 1</code> … r・free・si/so・wa をまとめて",
+                    "<code>mpstat -P ALL 1</code> … 1 つのコアだけ 100% になっていないか",
+                    "<code>pidstat 1</code> … どのプロセスが CPU を使っているか"
+                  ]
+                },
+                {
+                  title: "続き",
+                  items: [
+                    "<code>iostat -xz 1</code> … ディスクの使用率と待ち時間",
+                    "<code>free -m</code> … 使えるメモリ",
+                    "<code>sar -n DEV 1</code> … ネットワークの流量",
+                    "<code>sar -n TCP,ETCP 1</code> … TCP の接続数と再送",
+                    "<code>top</code> … 最後に全体をもう一度。mpstat・iostat・sar は <code>sysstat</code> パッケージ"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "load average",
+          titleHtml: "load average — 3 つの数字の正体",
+          leadHtml: "<code>uptime</code> の <code>load average: 0.77, 0.44, 0.32</code> は、<strong>実行中または実行を待っているタスク数</strong>（Linux では I/O 待ちで割り込めない D 状態も含む）の 1 分・5 分・15 分の指数移動平均です。<strong>コア数</strong> と比べて読みます。下のシミュレーターはカーネルと同じ式で計算します。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "load average シミュレーター",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "cores", label: "CPU コア数", options: [{ value: "4", label: "4" }, { value: "2", label: "2" }, { value: "8", label: "8" }] },
+                { id: "n", label: "忙しいタスク数", options: [{ value: "4", label: "4" }, { value: "1", label: "1" }, { value: "8", label: "8" }, { value: "16", label: "16" }] },
+                { id: "dur", label: "続く時間", options: [{ value: "5", label: "5 分" }, { value: "1", label: "1 分" }, { value: "15", label: "15 分" }] }
+              ],
+              flags: [
+                { id: "stop", flag: "その後 5 分止める", desc: "負荷が消えた後の下がり方を見る", checked: false }
+              ],
+              build: (st) => {
+                const cores = Number(st.cores), n = Number(st.n), dur = Number(st.dur);
+                const phases = [{ n, sec: dur * 60 }];
+                if (st.stop) phases.push({ n: 0, sec: 300 });
+                const s = simulateLoad(phases);
+                const last = s[s.length - 1];
+                const f = (x) => x.toFixed(2);
+                const verdict = last[1] > cores ? `1 分平均 ${f(last[1])} がコア数 ${cores} を超えている → CPU を待っているタスクがある（飽和）` : last[1] > cores * 0.7 ? `コア数 ${cores} に近い → 余裕は少ない` : `コア数 ${cores} より十分小さい → 余裕あり`;
+                const trend = last[1] > last[15] + 0.05 ? "1 分 > 15 分 → 負荷は上がってきている" : last[1] < last[15] - 0.05 ? "1 分 < 15 分 → 負荷は下がってきている" : "ほぼ横ばい";
+                const rows = s.filter((x, i) => i === s.length - 1 || [1, 2, 3, 5, 10, 15].includes(x.min));
+                const bar = (x) => "█".repeat(Math.round(Math.min(x, 16) * 2));
+                return {
+                  tokens: ["uptime"],
+                  plain: `load average: ${f(last[1])}, ${f(last[5])}, ${f(last[15])}`,
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.78rem;">経過   1分    5分    15分\n${rows.map(x => `${String(x.min).padStart(2)}分  ${f(x[1]).padStart(5)}  ${f(x[5]).padStart(5)}  ${f(x[15]).padStart(5)}  ${bar(x[1])}`).join("\n")}</pre><div style="font-size:0.82rem; margin-top:6px;"><strong>${escH(verdict)}</strong><br>${escH(trend)}<br><span style="color:var(--text-muted);">最初は 0 から始めています。15 分平均は動きが遅いので、急な負荷はまず 1 分平均に出ます。</span></div>`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "load average の読み方",
+              tag: { text: "読み方", kind: "" },
+              headers: ["状況（4 コアの場合）", "意味"],
+              rows: [
+                ["<code>0.50, 0.40, 0.30</code>", "暇。コアの多くが空いている"],
+                ["<code>4.00, 4.00, 4.00</code>", "ちょうど全コアが埋まっている"],
+                ["<code>12.0, 6.00, 2.00</code>", "急に負荷が来た（1 分が大きい）。待ちが出ている"],
+                ["load は高いが CPU 使用率は低い", "D 状態（ディスクや NFS の I/O 待ち）が多い可能性 → <code>vmstat</code> の b と wa、<code>iostat</code> を見る"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "CPU",
+          titleHtml: "CPU — 誰がどれだけ使っているか",
+          leadHtml: "<code>top</code> の <code>%Cpu(s)</code> 行は全体の内訳（us: アプリ、sy: カーネル、wa: I/O 待ち、st: 仮想化で奪われた時間）です。1 つのコアだけ 100% のような偏りは <code>mpstat -P ALL</code> で見ます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "top", label: "top", code: "top -b -n 1 -o %CPU | head -n 10" },
+                { id: "mpstat", label: "mpstat", code: "# コアごと。1 つだけ張り付いているのはシングルスレッドの処理\nmpstat -P ALL 1 1 | tail -n 5" },
+                { id: "pidstat", label: "pidstat", code: "# プロセスごとの CPU（1 秒ごと 1 回）\npidstat 1 1 | tail -n 3" },
+                { id: "nproc", label: "コア数", code: "nproc\nlscpu | grep -E '^(Model name|CPU\\(s\\)|Thread)'" }
+              ],
+              run: sampleRun([
+                ["top -b", "top - 14:02:11 up 3 days,  2:41,  1 user,  load average: 3.92, 2.10, 1.05\nTasks: 151 total,   3 running, 148 sleeping,   0 stopped,   0 zombie\n%Cpu(s): 92.4 us,  5.1 sy,  0.0 ni,  2.3 id,  0.0 wa,  0.0 hi,  0.2 si,  0.0 st\nMiB Mem :   7940.0 total,    812.4 free,   5210.3 used,   2217.5 buff/cache\nMiB Swap:   4096.0 total,   4090.1 free,      5.9 used.   2729.7 avail Mem\n\n    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n   3120 app       20   0 3021440 1.2g  41216 R 289.5  15.5  41:12.07 java\n   2245 postgres  20   0  402116 98304  85120 S  12.4   1.2   3:01.55 postgres\n\n→ %CPU はコア 1 つ分が 100%。289.5% は約 3 コア分を使っている。"],
+                ["mpstat", "14:02:20     CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle\n14:02:21       0    1.02    0.00    1.02    0.00    0.00    0.00    0.00    0.00    0.00   97.96\n14:02:21       1  100.00    0.00    0.00    0.00    0.00    0.00    0.00    0.00    0.00    0.00\n14:02:21       2    2.00    0.00    1.00    0.00    0.00    0.00    0.00    0.00    0.00   97.00\n14:02:21       3    0.99    0.00    0.00    0.00    0.00    0.00    0.00    0.00    0.00   99.01"],
+                ["pidstat", "Average:      UID       PID    %usr %system  %guest   %wait    %CPU   CPU  Command\nAverage:     1001      3120   96.04    2.97    0.00    0.00   99.01     -  node\nAverage:      113      2245    1.98    0.99    0.00    0.00    2.97     -  postgres"],
+                ["nproc", "4\nCPU(s):                               4\nModel name:                           Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\nThread(s) per core:                   2"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "メモリ",
+          titleHtml: "メモリ — 「free が少ない」は問題ではない",
+          leadHtml: "Linux は空いているメモリをファイルのキャッシュ（<strong>buff/cache</strong>）に積極的に使い、必要になったら手放します。だから見るべきは <strong>free ではなく available</strong> です。本当に足りなくなると、スワップの出入りが増え、最後は <strong>OOM killer</strong> がプロセスを強制終了します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "free", label: "free -h", code: "free -h" },
+                { id: "rss", label: "使っているプロセス", code: "ps -eo pid,user,rss,comm --sort=-rss | head -n 4" },
+                { id: "oom", label: "OOM の跡", code: "journalctl -k --no-pager | grep -i 'out of memory'" },
+                { id: "swap", label: "スワップの出入り", code: "# si / so が 0 でなく続くならメモリ不足\nvmstat 1 3" }
+              ],
+              run: sampleRun([
+                ["free -h", "               total        used        free      shared  buff/cache   available\nMem:           7.8Gi       2.1Gi       312Mi        45Mi       5.6Gi       5.4Gi\nSwap:          4.0Gi          0B       4.0Gi\n\n→ free は 312Mi しかないが、キャッシュを手放せば使える available は 5.4Gi。問題なし。"],
+                ["ps -eo", "    PID USER       RSS COMMAND\n   3120 app      1258912 java\n   2245 postgres   98304 postgres\n    812 root       21504 sshd\n\n→ RSS は実際に物理メモリに載っている量（KiB）。"],
+                ["out of memory", "Dec 02 13:58:41 devbox kernel: Out of memory: Killed process 3120 (java) total-vm:6021440kB, anon-rss:7102112kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:14540kB oom_score_adj:0"],
+                ["vmstat", "procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------\n r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu\n 2  3 812344  61220   1024 180224 4820 9314  6012  9500 2210 3105 12 18 21 49  0  0\n 1  4 820112  58904   1024 176640 5102 7788  5890  8120 2088 2950 10 16 22 52  0  0\n 3  2 826480  60112   1024 175104 4410 6702  5401  7410 1990 2876 11 15 24 50  0  0\n\n→ si/so（スワップの出入り）が大きく、wa も高い。メモリ不足でディスクに逃がしている状態。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "comparison-table",
+              heading: "free の列",
+              tag: { text: "読み方", kind: "" },
+              highlightCol: 0,
+              headers: ["列", "意味"],
+              rows: [
+                ["<code>used</code>", "アプリなどが使っている量"],
+                ["<code>free</code>", "何にも使われていない量（少なくて普通）"],
+                ["<code>buff/cache</code>", "ファイルのキャッシュなど。必要なら手放せる"],
+                ["<code>available</code>", "新しく使える見込みの量 ← これを見る"],
+                ["<code>Swap used</code>", "ディスクに逃がしている量。増え続けるなら不足"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ディスク I/O",
+          titleHtml: "ディスク I/O — <code>iostat</code> で混み具合を見る",
+          leadHtml: "容量（<code>df</code>）とは別に、ディスクの <strong>忙しさ</strong> も問題になります。<code>iostat -xz 1</code>（sysstat パッケージ）で、デバイスごとの読み書きの量・待ち時間・使用率を見ます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "iostat", label: "iostat -xz", code: "# -x 詳細 / -z 動きの無いデバイスを省く / 1 秒間隔\niostat -xz 1 2 | tail -n 4" },
+                { id: "iotop", label: "誰が書いている", code: "sudo iotop -o -b -n 1 | head -n 4" },
+                { id: "psi", label: "PSI", code: "# 資源の取り合いで待った時間の割合（カーネル 4.20 以降）\ncat /proc/pressure/io" }
+              ],
+              run: sampleRun([
+                ["iostat", "Device            r/s     rkB/s   r_await     w/s     wkB/s   w_await  aqu-sz  %util\nnvme0n1         12.00    480.00      0.41  1840.00  92160.00     18.62   34.27  98.80\n\n（列は一部を抜粋）\n→ %util 98.8% でほぼ休みなく動いていて、書き込みの待ち時間 w_await が 18ms、キュー aqu-sz が 34。\n  書き込みが詰まっている。"],
+                ["iotop", "Total DISK READ:         0.00 B/s | Total DISK WRITE:        89.12 M/s\nCurrent DISK READ:       0.00 B/s | Current DISK WRITE:      91.40 M/s\n    TID  PRIO  USER     DISK READ  DISK WRITE  SWAPIN     IO>    COMMAND\n   4410 be/4 postgres    0.00 B/s   85.33 M/s  ?unavailable?  postgres: checkpointer"],
+                ["pressure", "some avg10=42.18 avg60=35.02 avg300=12.77 total=98102341\nfull avg10=38.90 avg60=31.44 avg300=10.21 total=87310482\n\n→ some: 少なくとも 1 つのタスクが I/O を待っていた時間の割合（%）\n  full: すべてのタスクが待っていた割合。直近 10 秒の 4 割近くが I/O 待ち。"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "vmstat で一望",
+          titleHtml: "<code>vmstat 1</code> — 1 画面で全体を見る",
+          leadHtml: "迷ったら <code>vmstat 1</code> です。1 秒ごとに 1 行、CPU・メモリ・スワップ・I/O がまとめて出ます（最初の行は起動からの平均なので 2 行目以降を見る）。統合ターミナルで動かしておき、別のペインで負荷をかけて変化を観察するのが練習になります。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "devbox",
+              runtimeLabel: "サンプル出力 · procps 4",
+              initialFiles: {},
+              welcomeCommand: "vmstat 1 3",
+              welcomeButtonLabel: "▶ vmstat 1 3",
+              commands: [
+                { cmd: "vmstat 1 3", step: "STEP 1", stepLabel: "平常時", desc: "暇な時", output: lines("procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------\n r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu\n 0  0      0 512340  48212 3120440    0    0     3    12   95  160  1  0 99  0  0  0\n 0  0      0 512212  48212 3120448    0    0     0     0   88  143  0  0 100  0  0  0\n 1  0      0 512212  48212 3120448    0    0     0    16  102  171  1  1 98  0  0  0") },
+                { cmd: "stress-ng --cpu 8 --timeout 60s &", step: "STEP 2", stepLabel: "CPU 負荷", desc: "CPU を 8 本分忙しくする（stress-ng パッケージ）", output: lines("[1] 5120\nstress-ng: info:  [5120] dispatching hogs: 8 cpu") },
+                { cmd: "vmstat 1 3", step: "STEP 3", stepLabel: "観察", desc: "r（実行待ち）が 4 コアを超え、us が 100 近く", output: lines("procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------\n r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu\n 9  0      0 498120  48220 3120612    0    0     3    12  110  171 12  0 88  0  0  0\n 8  0      0 497996  48220 3120612    0    0     0     0 4120  512 99  1  0  0  0  0\n 8  0      0 497996  48220 3120612    0    0     0     8 4098  498 100  0  0  0  0  0") },
+                { cmd: "uptime", desc: "1 分平均が上がり始める", output: lines(" 14:10:42 up 3 days,  2:49,  1 user,  load average: 5.21, 1.84, 0.81") }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "vmstat の見どころ",
+              tag: { text: "読み方", kind: "" },
+              highlightCol: 0,
+              headers: ["列", "意味", "怪しい時"],
+              rows: [
+                ["<code>r</code>", "実行中 + CPU 待ちのタスク数", "コア数を超え続ける"],
+                ["<code>b</code>", "割り込めない待ち（主に I/O）のタスク数", "0 でない状態が続く"],
+                ["<code>si</code> / <code>so</code>", "スワップから読む / へ書く量", "0 でない状態が続く"],
+                ["<code>bi</code> / <code>bo</code>", "ディスクからの読み込み / 書き込み（ブロック/秒）", "急に増えた"],
+                ["<code>us</code> <code>sy</code> <code>id</code> <code>wa</code> <code>st</code>", "CPU の内訳（%）", "wa が高い → I/O 待ち / st が高い → 仮想マシンの割り当て不足"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 監視コマンド チートシート",
+          leadHtml: "数字の読み方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "リソース監視クイズ",
+              questions: [
+                {
+                  q: "Q1. 4 コアのサーバーで load average が <code>8.10, 7.95, 7.80</code>。読み取れることは？",
+                  options: ["暇", "ちょうど良い", "コア数の約 2 倍のタスクが実行・待ちの状態が続いている", "メモリ不足"],
+                  ans: 2,
+                  exp: "コア数を大きく超えて 15 分平均まで高いので、しばらく前から飽和しています。"
+                },
+                {
+                  q: "Q2. <code>free -h</code> で free が 300Mi、available が 5Gi。判断は？",
+                  options: ["すぐメモリを増やす", "キャッシュが使っているだけで問題ない", "スワップを消す", "再起動する"],
+                  ans: 1,
+                  exp: "buff/cache は必要に応じて手放されます。available を見ます。"
+                },
+                {
+                  q: "Q3. top の <code>%CPU 290</code> の意味は？",
+                  options: ["CPU 全体の 290%", "約 2.9 コア分を使っている", "異常値", "メモリ使用率"],
+                  ans: 1,
+                  exp: "top の %CPU はコア 1 つ分を 100% とします（Irix モード）。"
+                },
+                {
+                  q: "Q4. load average は高いのに CPU の us+sy は低い。まず疑うのは？",
+                  options: ["ネットワーク", "I/O 待ち（D 状態）のタスク", "CPU の故障", "タイムゾーン"],
+                  ans: 1,
+                  exp: "Linux の load には割り込めない I/O 待ちも入ります。vmstat の b・wa、iostat を見ます。"
+                },
+                {
+                  q: "Q5. プロセスが突然消えた。メモリ不足が原因か確かめるには？",
+                  options: ["<code>free -h</code>", "<code>journalctl -k | grep -i 'out of memory'</code>", "<code>uptime</code>", "<code>df -h</code>"],
+                  ans: 1,
+                  exp: "OOM killer が動くとカーネルのログに Killed process と残ります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "監視コマンド チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["負荷の傾向", "1/5/15 分", "uptime"],
+                ["全体を一望", "1 秒ごと", "vmstat 1"],
+                ["プロセス一覧", "CPU 順", "top -o %CPU"],
+                ["コアごと", "sysstat", "mpstat -P ALL 1"],
+                ["プロセスごとの CPU", "sysstat", "pidstat 1"],
+                ["メモリ", "available を見る", "free -h"],
+                ["メモリを食うプロセス", "", "ps -eo pid,user,rss,comm --sort=-rss | head"],
+                ["OOM の跡", "", "journalctl -k | grep -i 'out of memory'"],
+                ["ディスクの混み具合", "sysstat", "iostat -xz 1"],
+                ["誰が I/O", "", "sudo iotop -o"],
+                ["待ちの割合", "PSI", "cat /proc/pressure/{cpu,memory,io}"],
+                ["ネットワーク流量", "sysstat", "sar -n DEV 1"],
+                ["コア数", "", "nproc"],
+                ["カーネルのエラー", "", "sudo dmesg -T | tail"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
