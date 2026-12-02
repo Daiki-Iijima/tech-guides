@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>P2P の仕組み（ピースの交換・DHT と Kademlia・NAT 越え）</title>
+  <meta name="description" content="サーバー配信と P2P の配布時間・BitTorrent のピース交換と rarest first・Kademlia の XOR 距離による探索・UDP ホールパンチングと STUN / TURN・ハッシュ検証を、シミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "P2P の仕組み 実践ガイド",
+    badge: "Computer · Peer-to-Peer",
+    storageKey: "tg_hw_p2p_v1",
+    defaultTheme: "dark",
+    accent: "#84cc16",
+    accentWarm: "#6366f1",
+    sidebarNote: "配布にかかる時間・ピースの交換・Kademlia の探索・NAT 越えは、ページ内のシミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gp2p)"/>
+      <circle cx="9" cy="10" r="2.6" fill="#0b0d12"/><circle cx="23" cy="10" r="2.6" fill="#0b0d12"/><circle cx="9" cy="22" r="2.6" fill="#0b0d12"/><circle cx="23" cy="22" r="2.6" fill="#0b0d12"/>
+      <path d="M9 10h14M9 22h14M9 10v12M23 10v12M9 10l14 12M23 10L9 22" stroke="#0b0d12" stroke-width="1.6"/>
+      <defs><linearGradient id="gp2p" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#84cc16"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "P2P とは",
+      titleHtml: "P2P — 利用者どうしが直接やり取りする",
+      leadHtml: "普通の Web は、利用者（クライアント）がサーバーにデータをもらう <strong>クライアント・サーバー型</strong>です。利用者が増えるほどサーバーの回線と費用が必要になります。<strong>P2P（ピアツーピア）</strong>では、参加者（<strong>ピア</strong>）どうしが直接データを交換し、受け取った人がそのまま配る側にもなります。参加者が増えるほど配る力も増えるのが最大の特徴で、BitTorrent・ビデオ通話（WebRTC）・ブロックチェーン・一部のゲームやソフトの更新配信などで使われています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "配り終わるまでの時間",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "distribution.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "scale",
+              label: "サーバー配信と P2P",
+              code: `// 1 GB のファイルを N 人に配る。サーバーの上り 1 Gbps、各利用者の上り 20 Mbps・下り 100 Mbps とする
+const F = 8e9;                       // ビット
+const us = 1e9, up = 20e6, down = 100e6;
+// 理論上の最短時間（Kurose & Ross の教科書の式）
+const clientServer = (n) => Math.max((n * F) / us, F / down);
+const p2p = (n) => Math.max(F / us, F / down, (n * F) / (us + n * up));
+const fmt = (s) => (s < 120 ? s.toFixed(0) + " 秒" : (s / 60).toFixed(1) + " 分");
+console.log("人数        サーバー配信   P2P");
+for (const n of [10, 100, 1000, 10000, 100000]) {
+  console.log(\`\${String(n).padStart(6)} 人  \${fmt(clientServer(n)).padStart(10)}  \${fmt(p2p(n)).padStart(8)}\`);
+}
+console.log("\\nサーバー配信は人数に比例して長くなる。P2P は人数が増えると配る力（全員の上り回線）も増えるので、ある所で頭打ちになる");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "クライアント・サーバーと P2P",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "クライアント・サーバー", "P2P"],
+          rows: [
+            ["<strong>配る力</strong>", "サーバーの回線で決まる", "参加者が増えるほど増える"],
+            ["<strong>費用</strong>", "提供者がサーバーと回線の費用を払う", "参加者の回線を使う"],
+            ["<strong>障害</strong>", "サーバーが止まると全員止まる", "一部が抜けても続く"],
+            ["<strong>管理</strong>", "しやすい（削除・認証・課金）", "難しい（誰が何を持っているか把握しにくい）"],
+            ["<strong>接続</strong>", "サーバーに公開の IP があれば簡単", "家庭の NAT の内側どうしをつなぐ工夫が必要"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ピースの交換",
+      titleHtml: "ピースの交換 — 小さく分けて、みんなで配る",
+      leadHtml: "BitTorrent は、ファイルを数百 KB 程度の <strong>ピース</strong>に分け、各ピースの <strong>ハッシュ値</strong>を .torrent ファイル（またはマグネットリンクで取得するメタ情報）に載せておきます。ピアは、持っていないピースを持っている相手から受け取り、届いたピースは <strong>ハッシュで検証</strong>してから他の人に配ります。どのピースから集めるかは、<strong>みんなが持っていない珍しいピースから先に（rarest first）</strong>が基本で、こうすると特定のピースだけが手に入らなくなる事態を防げます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "群れ（スウォーム）のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "swarm.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "swarm",
+              label: "ランダムと rarest first",
+              code: `// 1 人の配布元（全ピースを持つ）と 30 人のピア。1 ラウンドに、各人が 1 人に 1 ピースだけ送れる
+function simulate(strategy, seedLeavesAt) {
+  let s = 42;
+  const rand = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  const PIECES = 20, PEERS = 30;
+  const have = Array.from({ length: PEERS + 1 }, (_, i) => new Set(i === 0 ? [...Array(PIECES).keys()] : []));
+  for (let round = 1; round <= 200; round++) {
+    if (round === seedLeavesAt) have[0].clear();                       // 配布元が途中で抜ける
+    const count = Array(PIECES).fill(0);
+    have.forEach((h) => h.forEach((p) => count[p]++));
+    const gifts = [];
+    for (let from = 0; from <= PEERS; from++) {
+      const to = 1 + Math.floor(rand() * PEERS);
+      const wanted = [...have[from]].filter((p) => !have[to].has(p));
+      if (!wanted.length || to === from) continue;
+      const piece = strategy === "rarest" ? wanted.sort((a, b) => count[a] - count[b])[0] : wanted[Math.floor(rand() * wanted.length)];
+      gifts.push([to, piece]);
+    }
+    gifts.forEach(([to, p]) => have[to].add(p));
+    const done = have.slice(1).filter((h) => h.size === PIECES).length;
+    const alive = new Set(have.flatMap((h) => [...h])).size;
+    if (done === PEERS) return \`\${round} ラウンドで全員完了\`;
+    if (round > seedLeavesAt && alive < PIECES) return \`配布元が抜けた後、\${PIECES - alive} 個のピースが群れのどこにも無く、誰も完成できない\`;
+  }
+  return "200 ラウンドで終わらなかった";
+}
+for (const strategy of ["random", "rarest"]) {
+  console.log(\`\${strategy.padEnd(6)}: \${simulate(strategy, 999)}  /  配布元が 24 ラウンドで抜けると: \${simulate(strategy, 24)}\`);
+}
+console.log("\\n配布元は 1 ラウンドに 1 ピースしか送れないので、20 ピースを出し切るには最低 20 ラウンドかかる。");
+console.log("rarest first は群れにまだ少ないピースを優先して受け取るので、配布元が早めに抜けても全ピースが残りやすい");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "DHT と Kademlia",
+      titleHtml: "DHT — 中央のサーバー無しで「誰が持っているか」を探す",
+      leadHtml: "ファイルを持っているピアの一覧を中央のサーバー（トラッカー）に聞くと、そこが止まれば全体が止まります。<strong>DHT（分散ハッシュテーブル）</strong>は、この一覧を参加者全員で分担して持つ仕組みです。BitTorrent などが使う <strong>Kademlia</strong> では、ピアにもデータにも 160 ビットなどの ID を付け、2 つの ID の <strong>XOR を「距離」</strong>とみなします。各ピアは距離の桁ごとに少数の知り合い（<strong>k バケット</strong>）を覚えておき、目的の ID に近い知り合いに次々と聞いていくと、参加者が N 人でも <strong>多くて log₂ N 回程度</strong>の問い合わせでたどり着けます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "Kademlia 風の探索",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "kademlia.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "kad",
+              label: "16 ビット ID・1000 ノード",
+              code: `const BITS = 16, N = 1000, K = 3;
+let s = 7;
+const rand = () => (s = (s * 16807) % 2147483647) / 2147483647;
+const ids = [...new Set(Array.from({ length: N * 2 }, () => Math.floor(rand() * 2 ** BITS)))].slice(0, N);
+const dist = (a, b) => a ^ b;                                  // XOR 距離
+const bucketOf = (a, b) => BITS - 1 - Math.floor(Math.log2(dist(a, b)));   // 先頭から何ビット一致するか
+
+// 各ノードの経路表: 一致ビット数ごとに最大 K 個の知り合い
+const table = new Map(ids.map((id) => {
+  const buckets = Array.from({ length: BITS }, () => []);
+  for (const other of ids) if (other !== id) { const b = bucketOf(id, other); if (buckets[b].length < K) buckets[b].push(other); }
+  return [id, buckets.flat()];
+}));
+function lookup(start, target) {
+  let current = start, hops = 0;
+  const path = [current];
+  while (true) {
+    const next = table.get(current).reduce((best, x) => (dist(x, target) < dist(best, target) ? x : best), current);
+    if (next === current) return { found: current, hops, path };   // これ以上近い知り合いがいない = 一番近いノード
+    current = next; hops++; path.push(current);
+  }
+}
+const hex = (x) => x.toString(16).padStart(4, "0");
+const target = 0xbeef;
+const r = lookup(ids[0], target);
+console.log(\`目的の ID \${hex(target)} に一番近いノードを探す: \${r.path.map(hex).join(" → ")}（\${r.hops} 回）\`);
+const exact = ids.reduce((b, x) => (dist(x, target) < dist(b, target) ? x : b));
+console.log(\`本当に一番近いノード: \${hex(exact)} \${r.found === exact ? "✓" : "（近いが別のノード）"}\`);
+let total = 0;
+for (let i = 0; i < 200; i++) total += lookup(ids[i], Math.floor(rand() * 2 ** BITS)).hops;
+console.log(\`\\n200 回の平均: \${(total / 200).toFixed(1)} 回（上限の目安 log₂ \${N} ≒ \${Math.log2(N).toFixed(1)} 回より少ない）。各ノードが覚えているのは最大 \${BITS * K} 個だけ\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "NAT 越え",
+      titleHtml: "NAT 越え — 家のルーターの内側どうしをつなぐ",
+      leadHtml: "家庭のパソコンやスマホの多くは、ルーターの <strong>NAT</strong> の内側にあり、外から直接つなぐことができません。NAT は「内側から外に送ったことのある相手からの返事」だけを通すので、2 つのピアが <strong>ほぼ同時にお互いへ UDP を送る</strong>と、両方の NAT に穴が開き、直接通信できるようになります（<strong>UDP ホールパンチング</strong>）。自分の外から見たアドレスは <strong>STUN</strong> サーバーで調べ、どうしても穴が開かない NAT（相手ごとに外側のポートが変わる「対称型 NAT」など）の場合は、<strong>TURN</strong> サーバーに中継してもらいます。WebRTC はこの手順（ICE）を自動で行います。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ホールパンチングのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "hole-punch.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "punch",
+              label: "NAT の種類で成否が変わる",
+              code: `// NAT: 内側から送った (宛先) を覚え、その宛先からの返事だけを通す
+class NAT {
+  constructor(publicIp, symmetric) { this.ip = publicIp; this.symmetric = symmetric; this.map = new Map(); this.allowed = new Set(); this.nextPort = 40000; }
+  send(dest) {                                   // 外側のポートを割り当てて、宛先を許可リストに入れる
+    const key = this.symmetric ? dest : "any";   // 対称型 NAT は宛先ごとに別のポート
+    if (!this.map.has(key)) this.map.set(key, this.nextPort++);
+    const port = this.map.get(key);
+    this.allowed.add(\`\${port}<-\${dest}\`);
+    return \`\${this.ip}:\${port}\`;
+  }
+  receive(port, from) { return this.allowed.has(\`\${port}<-\${from}\`); }
+}
+function tryConnect(symA, symB) {
+  const a = new NAT("203.0.113.1", symA), b = new NAT("198.51.100.2", symB);
+  // 1) STUN サーバーに送って、外から見た自分のアドレスを知る
+  const aSeen = a.send("stun:3478"), bSeen = b.send("stun:3478");
+  // 2) 相手に（シグナリングサーバー経由で）教え合い、同時に相手へ送る
+  const aOut = a.send(bSeen), bOut = b.send(aSeen);
+  // 3) 相手からのパケットが自分の NAT を通るか
+  const aGets = a.receive(Number(aSeen.split(":")[1]), bOut);
+  const bGets = b.receive(Number(bSeen.split(":")[1]), aOut);
+  return aGets && bGets ? "直接つながった" : "失敗 → TURN サーバーで中継";
+}
+console.log("普通の NAT   ↔ 普通の NAT  :", tryConnect(false, false));
+console.log("普通の NAT   ↔ 対称型 NAT  :", tryConnect(false, true));
+console.log("対称型 NAT   ↔ 対称型 NAT  :", tryConnect(true, true));
+console.log("\\n対称型 NAT は、STUN に見せたポートと相手に送るときのポートが違うので、教えたアドレスが役に立たない");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "信頼と公平",
+      titleHtml: "信頼と公平 — 知らない相手と協力する",
+      leadHtml: "P2P では、相手が正直とは限りません。壊れたデータや偽のデータを送る人、受け取るだけで配らない人（<strong>ただ乗り</strong>）、大量の偽の参加者を作って多数派を装う人（<strong>シビル攻撃</strong>）がいます。BitTorrent は、ピースごとのハッシュの検証で偽データを弾き、<strong>たくさん送ってくれる相手に優先して送る</strong>（tit-for-tat、しっぺ返し）ことでただ乗りを不利にしています。新しい参加者にもチャンスを与えるため、ときどきランダムな相手にも送ります（楽観的アンチョーク）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "受け取ったピースを検証する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "verify.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "verify",
+              label: "SHA-256 でピースを確認",
+              code: `const sha256 = async (bytes) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const enc = (s) => new TextEncoder().encode(s);
+// 配布元が作るメタ情報: 各ピースのハッシュ（BitTorrent v1 は SHA-1、v2 は SHA-256）
+const pieces = ["piece-0: hello ", "piece-1: peer ", "piece-2: world"];
+const meta = await Promise.all(pieces.map((p) => sha256(enc(p))));
+
+// 届いたピース（1 つは悪意あるピアが改ざん）
+const received = ["piece-0: hello ", "piece-1: EVIL ", "piece-2: world"];
+for (const [i, data] of received.entries()) {
+  const ok = (await sha256(enc(data))) === meta[i];
+  console.log(\`ピース \${i}: \${ok ? "OK → 保存して他の人にも配る" : "ハッシュ不一致 → 捨てて別のピアから取り直す（送った相手の評価を下げる）"}\`);
+}
+console.log("\\nメタ情報（ハッシュの一覧）自体は、信頼できる所から手に入れる必要がある（マグネットリンクはその全体のハッシュを含む）");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "P2P を使う・作るときの注意",
+          cards: [
+            { title: "利用者として", items: [
+              "P2P では自分の IP アドレスが他の参加者に見える",
+              "ダウンロードしながら自分もアップロードしている（回線の上りを使う。契約や会社のルールを確認）",
+              "著作権のあるファイルの共有は違法になりうる。技術自体は合法で、Linux の ISO やゲームの更新などにも使われる"
+            ] },
+            { title: "作る側として", items: [
+              "受け取ったデータは必ずハッシュや署名で検証する",
+              "接続できない環境に備えて、TURN のような中継の手段を用意する",
+              "シビル攻撃への対策（参加のコスト・信頼できる入口のノード・評判）を考える",
+              "ブラウザ同士なら WebRTC のデータチャネルで P2P 通信ができる"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "P2P の利点・ピースの交換・DHT・NAT 越え・信頼の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "P2P 理解度クイズ",
+          questions: [
+            { q: "Q1. P2P の配信が利用者の増加に強い理由は？", options: ["サーバーが速いから", "受け取った人が配る側にもなり、配る力が参加者とともに増えるから", "データが小さくなるから", "暗号化されるから"], ans: 1, exp: "全員の上り回線の合計が配る力になります。" },
+            { q: "Q2. BitTorrent で rarest first（珍しいピースから集める）を使う理由は？", options: ["速く見えるから", "特定のピースが群れから消えて誰も完成できなくなるのを防ぐため", "ハッシュを省くため", "理由は無い"], ans: 1, exp: "珍しいピースを先に広めておくと、配布元が抜けても全ピースが残りやすくなります。" },
+            { q: "Q3. Kademlia での「距離」は？", options: ["物理的な距離", "2 つの ID の XOR", "通信の遅延", "IP アドレスの差"], ans: 1, exp: "XOR 距離で近い知り合いに次々聞くと、多くても log₂ N 回程度でたどり着けます。" },
+            { q: "Q4. UDP ホールパンチングの考え方は？", options: ["ルーターの設定を変える", "両方のピアがほぼ同時に相手へ送り、それぞれの NAT に返事を通す穴を開ける", "TCP だけを使う", "VPN を使う"], ans: 1, exp: "外から見た自分のアドレスは STUN で調べ、シグナリングで教え合います。" },
+            { q: "Q5. ホールパンチングがうまくいかないことが多い NAT は？", options: ["普通の NAT", "宛先ごとに外側のポートが変わる対称型 NAT", "NAT が無い環境", "IPv6"], ans: 1, exp: "その場合は TURN サーバーで中継します。" },
+            { q: "Q6. 悪意あるピアからの偽のピースを防ぐ方法は？", options: ["速いピアだけを使う", "メタ情報のハッシュと照合して、一致しないピースは捨てる", "ファイル名を確認する", "防げない"], ans: 1, exp: "ハッシュの一覧は信頼できる所（.torrent やマグネットリンク）から得ます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コード（クリックでコピー）",
+          rows: [
+            ["参加者どうしが直接やり取り", "", "P2P（ピアツーピア）"],
+            ["ファイルの小さな断片", "BitTorrent", "ピース"],
+            ["珍しい断片から集める", "", "rarest first"],
+            ["参加者で分担して持つ索引", "", "DHT（分散ハッシュテーブル）"],
+            ["XOR 距離の DHT", "BitTorrent・IPFS など", "Kademlia"],
+            ["外から見た自分のアドレスを調べる", "", "STUN"],
+            ["つながらないときの中継", "", "TURN"],
+            ["接続方法を自動で選ぶ手順", "WebRTC", "ICE"],
+            ["ブラウザ間の P2P のデータ通信", "JavaScript", "pc.createDataChannel(\"chat\")"],
+            ["送ってくれる相手に優先して送る", "", "tit-for-tat（しっぺ返し）"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
