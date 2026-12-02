@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KVM と仮想マシン — QEMU・libvirt・virsh</title>
+  <meta name="description" content="KVM・QEMU・libvirt の役割、使えるかの確認、qemu-img で仮想ディスク、virt-install（ビルダー付き）と cloud-init、virsh での操作" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "KVM と仮想マシン — QEMU・libvirt・virsh",
+        badge: "Linux · KVM",
+        storageKey: "tg_linux_kvm_v1",
+        defaultTheme: "dark",
+        accent: "#fb923c",
+        accentWarm: "#f87171",
+        sidebarNote: "qemu-img の出力は Ubuntu 24.04（QEMU 8.2）で実行した結果です。virsh・virt-install の出力は KVM の使える Ubuntu ホストでの実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgkvm)"/>
+          <rect x="6" y="7" width="20" height="14" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+          <rect x="10" y="11" width="12" height="6" rx="1" fill="#0b0d12"/>
+          <path d="M12 25h8M16 21v4" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgkvm" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#f87171"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "KVM とは",
+          titleHtml: "KVM — Linux カーネルそのものをハイパーバイザにする",
+          leadHtml: "<strong>KVM</strong>（Kernel-based Virtual Machine）は、CPU の仮想化支援機能（Intel VT-x / AMD-V）を使って <strong>Linux カーネル自身を仮想マシンの土台（ハイパーバイザ）にする</strong> モジュールです。ディスクやネットワークなどの機器のまねは <strong>QEMU</strong> が担当し、それらの管理を <strong>libvirt</strong>（<code>virsh</code>・virt-manager）がまとめます。多くのクラウドの仮想マシンも KVM の上で動いています。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "3 つの層",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "kvm", title: "KVM", sub: "カーネルモジュール", detailTitle: "CPU とメモリの仮想化", badge: "/dev/kvm", descHtml: "<code>kvm</code> と <code>kvm_intel</code> / <code>kvm_amd</code> モジュール。仮想マシンの CPU 命令をほぼそのまま実機で実行させます。", lang: "bash", code: `lsmod | grep kvm\nls -l /dev/kvm` },
+                { id: "qemu", title: "QEMU", sub: "機器のまね", detailTitle: "ディスク・NIC・画面などを用意", badge: "qemu-system-x86_64", descHtml: "仮想マシン 1 台 = QEMU のプロセス 1 つ。<code>ps</code> で見えます。virtio という仮想向けの機器で速く動きます。", lang: "bash", code: `ps -eo pid,comm,args | grep [q]emu` },
+                { id: "libvirt", title: "libvirt", sub: "管理", detailTitle: "定義・起動・停止・ネットワーク", badge: "virsh / virt-manager", descHtml: "仮想マシンの設定を XML で保存し、起動・停止・スナップショット・仮想ネットワーク（virbr0）を管理します。", lang: "bash", code: `virsh list --all\nvirsh net-list` },
+                { id: "disk", title: "ディスクイメージ", sub: "qcow2", detailTitle: "仮想マシンのディスクはファイル", badge: "qemu-img", descHtml: "qcow2 は使った分だけ大きくなり、スナップショットや差分（バッキングファイル）が使えます。", lang: "bash", code: `qemu-img info disk.qcow2` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "仮想マシンとコンテナ",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "仮想マシン（KVM）", "コンテナ（Docker）"],
+              rows: [
+                ["<strong>カーネル</strong>", "VM ごとに別（Windows も動く）", "ホストと共有（Linux だけ）"],
+                ["<strong>分離の強さ</strong>", "強い（ハードウェアの仕組みで分ける）", "カーネルの機能で分ける"],
+                ["<strong>起動</strong>", "OS の起動が必要（数十秒）", "プロセスの起動（ほぼ一瞬）"],
+                ["<strong>向いている物</strong>", "別の OS・カーネルの検証・強い分離が要る環境", "アプリの配布・たくさん並べる"],
+                ["<strong>組み合わせ</strong>", "VM の中で Docker を動かすのはよくある形", "—"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "使えるか確かめる",
+          titleHtml: "統合ターミナルで KVM の準備",
+          leadHtml: "CPU の仮想化支援が BIOS / UEFI で有効になっていることが前提です。クラウドの VM の中で KVM を使う（入れ子の仮想化）には、クラウド側の対応も必要です。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "kvm-host",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: {},
+              welcomeCommand: "grep -cE '(vmx|svm)' /proc/cpuinfo",
+              welcomeButtonLabel: "▶ CPU を確認",
+              commands: [
+                { cmd: "grep -cE '(vmx|svm)' /proc/cpuinfo", step: "STEP 1", stepLabel: "CPU", desc: "vmx（Intel）か svm（AMD）を持つ論理 CPU の数。0 なら使えない", output: lines("8") },
+                { cmd: "sudo apt install qemu-kvm libvirt-daemon-system virtinst cpu-checker", step: "STEP 2", stepLabel: "install", desc: "KVM・QEMU・libvirt・virt-install を入れる", output: lines("…\nSetting up libvirt-daemon-system (10.0.0-2ubuntu8.19) ...") },
+                { cmd: "kvm-ok", step: "STEP 3", stepLabel: "kvm-ok", desc: "使えるかの最終確認（cpu-checker パッケージ）", output: lines("INFO: /dev/kvm exists\nKVM acceleration can be used") },
+                { cmd: "sudo usermod -aG libvirt,kvm $USER", step: "STEP 4", stepLabel: "グループ", desc: "sudo なしで virsh を使えるように（ログインし直して反映）", output: [] },
+                { cmd: "virsh net-list --all", step: "STEP 5", stepLabel: "ネットワーク", desc: "libvirt の既定の NAT ネットワーク（virbr0・192.168.122.0/24）", output: lines(" Name      State    Autostart   Persistent\n--------------------------------------------\n default   active   yes         yes") },
+                { cmd: "ip -br addr show virbr0", desc: "ホスト側のブリッジ（仮想マシンのゲートウェイ）", output: lines("virbr0           UP             192.168.122.1/24") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ディスクイメージ",
+          titleHtml: "qemu-img — 仮想ディスクを作る・調べる・増やす",
+          leadHtml: "qcow2 の仮想ディスクは、<strong>見かけの大きさ（virtual size）と実際に使っている大きさ（disk size）が別</strong> です。※ 出力は Ubuntu 24.04 の QEMU 8.2 で実行した結果です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "images",
+              runtimeLabel: "qemu-img 8.2.2 の実行結果",
+              initialFiles: {},
+              welcomeCommand: "qemu-img create -f qcow2 disk.qcow2 20G",
+              welcomeButtonLabel: "▶ 20G のディスクを作る",
+              commands: [
+                { cmd: "qemu-img create -f qcow2 disk.qcow2 20G", step: "STEP 1", stepLabel: "create", desc: "20 GiB のディスク（この時点ではほぼ空）", output: lines("Formatting 'disk.qcow2', fmt=qcow2 cluster_size=65536 extended_l2=off compression_type=zlib size=21474836480 lazy_refcounts=off refcount_bits=16"), mutate: (files) => files.set("disk.qcow2", "（qcow2 イメージ）") },
+                { cmd: "qemu-img info disk.qcow2", step: "STEP 2", stepLabel: "info", desc: "virtual size 20 GiB / disk size 196 KiB", output: lines("image: disk.qcow2\nfile format: qcow2\nvirtual size: 20 GiB (21474836480 bytes)\ndisk size: 196 KiB\ncluster_size: 65536\nFormat specific information:\n    compat: 1.1\n    compression type: zlib\n    lazy refcounts: false\n    refcount bits: 16\n    corrupt: false\n    extended l2: false") },
+                { cmd: "qemu-img snapshot -c before-upgrade disk.qcow2 && qemu-img snapshot -l disk.qcow2", step: "STEP 3", stepLabel: "snapshot", desc: "イメージの中にスナップショットを作る（VM を止めてから）", output: lines("Snapshot list:\nID        TAG               VM SIZE                DATE     VM CLOCK     ICOUNT\n1         before-upgrade        0 B 2026-12-02 12:26:28 00:00:00.000          0") },
+                { cmd: "qemu-img create -f qcow2 -b disk.qcow2 -F qcow2 overlay.qcow2", step: "STEP 4", stepLabel: "差分", desc: "元のディスクを読み取り専用の土台にして、変更だけを overlay に書く（使い捨ての検証環境に）", output: lines("Formatting 'overlay.qcow2', fmt=qcow2 cluster_size=65536 extended_l2=off compression_type=zlib size=21474836480 backing_file=disk.qcow2 backing_fmt=qcow2 lazy_refcounts=off refcount_bits=16"), mutate: (files) => files.set("overlay.qcow2", "（差分イメージ。土台は disk.qcow2）") },
+                { cmd: "qemu-img resize disk.qcow2 +10G", step: "STEP 5", stepLabel: "resize", desc: "ディスクを 10 GiB 増やす（中のパーティションとファイルシステムは VM の中で広げる）", output: lines("Image resized.") },
+                { cmd: "qemu-img convert -O raw disk.qcow2 disk.raw", desc: "形式を変換（raw・vmdk・vdi なども）", output: [] }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "ディスクの形式",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["形式", "特徴"],
+              rows: [
+                ["<code>qcow2</code>", "使った分だけ・スナップショット・差分・圧縮。KVM の標準"],
+                ["<code>raw</code>", "そのままのバイト列。少し速く単純。スナップショットは無い"],
+                ["<code>vmdk</code> / <code>vdi</code>", "VMware / VirtualBox の形式（qemu-img convert で相互変換）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "virt-install",
+          titleHtml: "virt-install で仮想マシンを作る",
+          leadHtml: "インストーラーの ISO から入れる方法と、<strong>クラウドイメージ + cloud-init</strong> で数十秒で立ち上げる方法があります。オプションを選んでコマンドを組み立ててください。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "virt-install ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "src", label: "作り方", options: [{ value: "iso", label: "ISO からインストール" }, { value: "cloud", label: "クラウドイメージ + cloud-init" }] },
+                { id: "mem", label: "メモリ", options: [{ value: "2048", label: "2 GiB" }, { value: "4096", label: "4 GiB" }] },
+                { id: "cpu", label: "vCPU", options: [{ value: "2", label: "2" }, { value: "4", label: "4" }] }
+              ],
+              flags: [
+                { id: "graphics", flag: "--graphics none", desc: "画面を使わずシリアルコンソールで操作（サーバー向け）", checked: true },
+                { id: "bridge", flag: "--network bridge=br0", desc: "LAN に直接つなぐ（既定は NAT の default ネットワーク）", checked: false },
+                { id: "auto", flag: "--autostart", desc: "ホストの起動時に自動で起動", checked: false }
+              ],
+              build: (st) => {
+                const t = ["virt-install", "--name", "web1", "--memory", st.mem, "--vcpus", st.cpu];
+                if (st.src === "iso") t.push("--disk", "size=20", "--cdrom", "ubuntu-24.04-live-server-amd64.iso", "--os-variant", "ubuntu24.04");
+                else t.push("--disk", "noble-server-cloudimg-amd64.img,size=20", "--import", "--os-variant", "ubuntu24.04", "--cloud-init", "user-data=user-data.yaml");
+                t.push("--network", st.bridge ? "bridge=br0" : "network=default");
+                if (st.graphics) t.push("--graphics", "none");
+                if (st.auto) t.push("--autostart");
+                const notes = [];
+                notes.push(st.src === "iso" ? "ISO のインストーラーが起動するので、画面（またはシリアルコンソール）で答えていく" : "クラウドイメージは設定済みの OS。cloud-init の user-data でユーザーや SSH 鍵を渡す");
+                if (st.graphics && st.src === "iso") notes.push("--graphics none でインストーラーを操作するには、カーネルの console=ttyS0 が必要なことがある（--extra-args と --location を使う）");
+                if (!st.bridge) notes.push("NAT なので VM は 192.168.122.x。外から入るにはポート転送か bridge が必要");
+                return { tokens: t, plain: t.join(" "), previewHtml: notes.map(n => "・" + escH(n)).join("<br>") };
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "cloud-init の user-data（最小）",
+              tag: { text: "例", kind: "diff" },
+              leftTitle: "手でやること",
+              rightTitle: "user-data.yaml",
+              lang: "yaml",
+              tabs: [
+                {
+                  id: "ci", label: "初期設定",
+                  summary: "起動時に 1 回だけ実行される",
+                  left: [
+                    { t: "# インストール後に毎回手で", d: "del" },
+                    { t: "adduser dev && usermod -aG sudo dev", d: "del" },
+                    { t: "mkdir ~/.ssh && vi ~/.ssh/authorized_keys", d: "del" },
+                    { t: "apt install -y nginx", d: "del" }
+                  ],
+                  right: [
+                    { t: "#cloud-config", d: "add" },
+                    { t: "users:", d: "add" },
+                    { t: "  - name: dev", d: "add" },
+                    { t: "    groups: sudo", d: "add" },
+                    { t: "    sudo: ALL=(ALL) NOPASSWD:ALL", d: "add" },
+                    { t: "    ssh_authorized_keys: [\"ssh-ed25519 AAAA… dev@laptop\"]", d: "add" },
+                    { t: "packages: [nginx]", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "virsh で操作",
+          titleHtml: "virsh — 仮想マシンの一生を操作する",
+          leadHtml: "起動・停止・コンソール接続・スナップショット・削除は <code>virsh</code> で行います。GUI が使えるなら virt-manager でも同じ操作ができます。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "kvm-host",
+              runtimeLabel: "サンプル出力 · libvirt 10.0",
+              initialFiles: {},
+              welcomeCommand: "virsh list --all",
+              welcomeButtonLabel: "▶ virsh list --all",
+              commands: [
+                { cmd: "virsh list --all", step: "STEP 1", stepLabel: "一覧", desc: "止まっている物も含めて", output: lines(" Id   Name   State\n-----------------------\n 1    web1   running\n -    db1    shut off") },
+                { cmd: "virsh domifaddr web1", step: "STEP 2", stepLabel: "IP", desc: "VM の IP（NAT ネットワークの DHCP から）", output: lines(" Name       MAC address          Protocol     Address\n-------------------------------------------------------------------------------\n vnet0      52:54:00:5e:21:9a    ipv4         192.168.122.57/24") },
+                { cmd: "virsh console web1", step: "STEP 3", stepLabel: "console", desc: "シリアルコンソールに接続（抜けるのは Ctrl + ]）", output: lines("Connected to domain 'web1'\nEscape character is ^] (Ctrl + ])\n\nweb1 login:") },
+                { cmd: "virsh snapshot-create-as web1 before-upgrade", step: "STEP 4", stepLabel: "snapshot", desc: "スナップショット", output: lines("Domain snapshot before-upgrade created") },
+                { cmd: "virsh shutdown web1", step: "STEP 5", stepLabel: "shutdown", desc: "OS に正常終了を頼む（ACPI）。止まらなければ destroy（電源を抜くのと同じ）", output: lines("Domain 'web1' is being shutdown") },
+                { cmd: "virsh start db1 && virsh autostart db1", desc: "起動し、ホストの起動時に自動で起動するように", output: lines("Domain 'db1' started\n\nDomain 'db1' marked as autostarted") },
+                { cmd: "virsh dumpxml web1 | grep -E '<memory|<vcpu'", desc: "設定は XML（virsh edit で編集）", output: lines("  <memory unit='KiB'>2097152</memory>\n  <vcpu placement='static'>2</vcpu>") },
+                { cmd: "virsh undefine web1 --remove-all-storage", desc: "定義とディスクを削除（元に戻せない）", output: lines("Domain 'web1' has been undefined\nVolume 'vda'(/var/lib/libvirt/images/web1.qcow2) removed.") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; KVM チートシート",
+          leadHtml: "仮想化の仕組みと操作を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "KVM クイズ",
+              questions: [
+                {
+                  q: "Q1. KVM・QEMU・libvirt の役割分担として正しいのは？",
+                  options: ["全部同じもの", "KVM = CPU とメモリの仮想化 / QEMU = 機器のまね / libvirt = 管理", "QEMU = 管理 / libvirt = カーネル", "KVM は Windows 用"],
+                  ans: 1,
+                  exp: "仮想マシン 1 台は QEMU のプロセス 1 つで、KVM がそれを速くし、libvirt がまとめて管理します。"
+                },
+                {
+                  q: "Q2. KVM が使えるか確認する方法は？",
+                  options: ["<code>kvm-ok</code> や /proc/cpuinfo の vmx / svm", "<code>docker info</code>", "<code>uname -r</code>", "<code>df -h</code>"],
+                  ans: 0,
+                  exp: "CPU の仮想化支援と /dev/kvm があるかを見ます。"
+                },
+                {
+                  q: "Q3. qcow2 で 20G のディスクを作った直後、ファイルの大きさは？",
+                  options: ["20 GiB", "数百 KiB 程度（使った分だけ増える）", "0 バイト", "40 GiB"],
+                  ans: 1,
+                  exp: "virtual size と disk size が別で、書き込んだ分だけ大きくなります。"
+                },
+                {
+                  q: "Q4. 仮想マシンを正常にシャットダウンするのは？",
+                  options: ["<code>virsh destroy</code>", "<code>virsh shutdown</code>", "<code>virsh undefine</code>", "<code>kill -9</code>"],
+                  ans: 1,
+                  exp: "destroy は電源を抜くのと同じ（強制停止）、undefine は定義の削除です。"
+                },
+                {
+                  q: "Q5. 既定の default ネットワークの VM に、外の PC から直接つなげたい。",
+                  options: ["そのままつながる", "bridge でつなぐか、ポート転送が必要（default は NAT）", "DNS を変える", "VM を再起動"],
+                  ans: 1,
+                  exp: "default は virbr0 の NAT なので、外からは見えません。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "KVM チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["使えるか", "", "kvm-ok"],
+                ["インストール", "Ubuntu", "sudo apt install qemu-kvm libvirt-daemon-system virtinst"],
+                ["VM の一覧", "", "virsh list --all"],
+                ["起動 / 停止", "", "virsh start web1 / virsh shutdown web1"],
+                ["強制停止", "", "virsh destroy web1"],
+                ["コンソール", "Ctrl + ] で抜ける", "virsh console web1"],
+                ["IP", "", "virsh domifaddr web1"],
+                ["設定を編集", "", "virsh edit web1"],
+                ["スナップショット", "", "virsh snapshot-create-as web1 snap1"],
+                ["スナップショットに戻す", "", "virsh snapshot-revert web1 snap1"],
+                ["ディスクを作る", "", "qemu-img create -f qcow2 disk.qcow2 20G"],
+                ["ディスクの情報", "", "qemu-img info disk.qcow2"],
+                ["ディスクを増やす", "", "qemu-img resize disk.qcow2 +10G"],
+                ["ネットワーク", "", "virsh net-list --all"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
