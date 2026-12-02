@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gleam 入門 — BEAM と JavaScript で動く型安全な言語</title>
+  <meta name="description" content="型推論とカスタム型・網羅的な case・Result と use・gleam コマンド・JavaScript ターゲットとの違いを、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // JS 以外の言語はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n").slice(0, 5).join("\n")));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const GL_NOTE = "// サンプル出力（ブラウザでは Gleam をコンパイルできません。Gleam 1.19.2 の gleam run（Erlang ターゲット）で実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Gleam 入門 — BEAM と JavaScript で動く型安全な言語",
+        badge: "Language",
+        storageKey: "tg_lang_gleam_v1",
+        defaultTheme: "dark",
+        accent: "#f9a8d4",
+        accentWarm: "#c4b5fd",
+        sidebarNote: "Gleam のコード実行はサンプル出力です（Gleam 1.19.2 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 3l3.6 8.2 8.9.8-6.7 5.9 2 8.7L16 22l-7.8 4.6 2-8.7-6.7-5.9 8.9-.8z" fill="url(#ggl)"/>
+          <defs><linearGradient id="ggl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f9a8d4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Gleam とは",
+          titleHtml: "Gleam とは — 型のある BEAM 言語",
+          leadHtml: "Gleam は Louis Pilfold が作った<strong>静的型付けの関数型言語</strong>で、2024 年に 1.0 になりました。<strong>Erlang VM（BEAM）</strong>向けにも <strong>JavaScript</strong> 向けにもコンパイルできます。Erlang / Elixir の並行処理の強みに<strong>コンパイル時の型チェック</strong>を足し、言語機能はあえて少なく（null・例外・マクロ・クラスなし）保たれています。コンパイラは Rust 製で、フォーマッタ・LSP・パッケージ管理まで <code>gleam</code> コマンド 1 つに入っています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "近い言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Gleam", "Elixir", "Erlang", "TypeScript"],
+              rows: [
+                ["<strong>型</strong>", "静的・型推論（注釈は任意）", "動的 + 段階的な型チェック", "動的（Dialyzer）", "静的（実行時に消える）"],
+                ["<strong>動く場所</strong>", "BEAM と JavaScript", "BEAM", "BEAM", "JavaScript"],
+                ["<strong>エラー処理</strong>", "<code>Result</code> 型だけ（例外なし）", "<code>{:ok, _}</code> + 例外", "<code>{ok, _}</code> + 例外", "例外 + 任意で Result"],
+                ["<strong>null</strong>", "無い（<code>Option</code> 型）", "<code>nil</code>", "アトム <code>undefined</code> など", "<code>null</code> / <code>undefined</code>"],
+                ["<strong>マクロ・メタプロ</strong>", "無い（あえて）", "強力なマクロ", "parse transform", "無い"],
+                ["<strong>パッケージ</strong>", "Hex（Erlang / Elixir と共通）", "Hex", "Hex", "npm"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Gleam の 4 つの特徴",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "types", title: "型推論", sub: "書かなくても型が付く",
+                  detailTitle: "動的言語の書き心地で静的型", badge: "Hindley–Milner 系",
+                  descHtml: "関数の引数や戻り値の型を書かなくても推論されます。公開関数には注釈を書くのが慣習です。",
+                  lang: "gleam", code: `fn double(x) { x * 2 }   // fn(Int) -> Int と推論` },
+                { id: "targets", title: "2 つのターゲット", sub: "Erlang / JavaScript",
+                  detailTitle: "同じコードをサーバーにもブラウザにも", badge: "--target javascript",
+                  descHtml: "<code>gleam build --target javascript</code> で読みやすい ES モジュールを出力します。フロントエンドのフレームワーク Lustre もあります。",
+                  lang: "bash", code: `gleam run                        # BEAM で実行\ngleam run --target javascript    # Node.js などで実行` },
+                { id: "errors", title: "親切なエラー", sub: "どこが・なぜ・どう直す",
+                  detailTitle: "初心者に優しいコンパイラメッセージ", badge: "Rust 製コンパイラ",
+                  descHtml: "パターンの書き漏れや型の不一致を、該当箇所に線を引いて説明してくれます（第 4 章で実例）。",
+                  lang: "bash", code: `error: Inexhaustive patterns\nThe missing patterns are:\n\n    Rect(width:, height:)` },
+                { id: "interop", title: "BEAM のエコシステム", sub: "Erlang / Elixir の資産",
+                  detailTitle: "Hex のパッケージや OTP をそのまま使える", badge: "@external",
+                  descHtml: "Erlang の関数は <code>@external</code> で型を付けて呼び出せます。並行処理には gleam_otp パッケージを使います。",
+                  lang: "gleam", code: `@external(erlang, "erlang", "system_time")\npub fn system_time() -> Int` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install gleam erlang rebar3" },
+                { id: "mise", label: "mise", cmd: "mise use -g gleam@latest erlang@latest" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it ghcr.io/gleam-lang/gleam:v1.19.2-erlang gleam --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "プロジェクトとビルド",
+          titleHtml: "gleam コマンド — 作成・実行・テスト・依存",
+          leadHtml: "<code>gleam new</code> で雛形を作り、<code>gleam run</code> / <code>gleam test</code> で実行とテスト、<code>gleam add</code> で Hex からパッケージを追加します。設定は <code>gleam.toml</code> 1 つです。下のターミナルで試せます（出力はサンプル）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "Gleam 1.19 / Erlang",
+              initialExpanded: ["src", "test"],
+              welcomeCommand: "gleam new hello",
+              welcomeButtonLabel: "▶ gleam new hello を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "gleam new hello", step: "STEP 1", stepLabel: "gleam new",
+                  desc: "プロジェクトの雛形（gleam.toml・src・test・CI 設定）を作る", openFile: "src/hello.gleam",
+                  output: [`Your Gleam project hello has been successfully created.`, `The project can be compiled and tested by running these commands:`, ``, `	cd hello`, `	gleam test`],
+                  mutate: (files) => {
+                    files.set("gleam.toml", `name = "hello"\nversion = "1.0.0"\n\n# Fill out these fields if you intend to generate HTML documentation or publish\n# your project to the Hex package manager.\n#\n# description = ""\n# licences = ["Apache-2.0"]\n# repository = { type = "github", user = "", repo = "" }\n# links = [{ title = "Website", href = "" }]\n#\n# For a full reference of all the available options, you can have a look at\n# https://gleam.run/writing-gleam/gleam-toml/.\n\n[dependencies]\ngleam_stdlib = ">= 1.0.0 and < 2.0.0"\n\n[dev_dependencies]\ngleeunit = ">= 1.0.0 and < 2.0.0"`);
+                    files.set("src/hello.gleam", `import gleam/io\n\npub fn main() -> Nil {\n  io.println("Hello from hello!")\n}`);
+                    files.set("test/hello_test.gleam", `import gleeunit\n\npub fn main() -> Nil {\n  gleeunit.main()\n}\n\n// gleeunit test functions end in \`_test\`\npub fn hello_world_test() {\n  let name = "Joe"\n  let greeting = "Hello, " <> name <> "!"\n\n  assert greeting == "Hello, Joe!"\n}`);
+                    files.set(".github/workflows/test.yml", `# gleam new が用意する GitHub Actions（format チェックとテスト）`);
+                  }
+                },
+                {
+                  cmd: "gleam run", step: "STEP 2", stepLabel: "gleam run",
+                  desc: "依存を取得・コンパイルして main を実行（Erlang ターゲット）", openFile: "src/hello.gleam",
+                  output: [`   Compiled in 0.28s`, `    Running hello.main`, `<span style="color:#fde047;">Hello from hello!</span>`]
+                },
+                {
+                  cmd: "gleam test", step: "STEP 3", stepLabel: "gleam test",
+                  desc: "test/ の _test で終わる関数を実行", openFile: "test/hello_test.gleam",
+                  output: [`   Compiled in 0.12s`, `    Running hello_test.main`, `<span style="color:#34d399;">.</span>`, `<span style="color:#34d399;">1 passed, no failures</span>`]
+                },
+                {
+                  cmd: "gleam add gleam_json", step: "STEP 4", stepLabel: "gleam add",
+                  desc: "Hex からパッケージを追加（gleam.toml と manifest.toml を更新）", openFile: "gleam.toml",
+                  output: [`  Resolving versions`, `Downloading packages`, ` Downloaded 1 package in 0.02s`, `      Added <span style="color:#34d399;">gleam_json v3.1.0</span>`],
+                  mutate: (files) => {
+                    const cur = files.get("gleam.toml") || `[dependencies]\ngleam_stdlib = ">= 1.0.0 and < 2.0.0"`;
+                    files.set("gleam.toml", cur.replace(`gleam_stdlib = ">= 1.0.0 and < 2.0.0"`, `gleam_stdlib = ">= 1.0.0 and < 2.0.0"\ngleam_json = ">= 3.1.0 and < 4.0.0"`));
+                    files.set("manifest.toml", `# This file was generated by Gleam\n# You typically do not need to edit this file\n\npackages = [\n  { name = "gleam_json", version = "3.1.0", build_tools = ["gleam"], requirements = ["gleam_stdlib"], otp_app = "gleam_json", source = "hex" },\n  # ...\n]`);
+                  }
+                },
+                {
+                  cmd: "gleam build --target javascript", step: "STEP 5", stepLabel: "JS へ",
+                  desc: "JavaScript（ES モジュール）を出力", openFile: "build/dev/javascript/hello/hello.mjs",
+                  output: [`  Compiling hello`, `   Compiled in 0.01s`],
+                  mutate: (files) => files.set("build/dev/javascript/hello/hello.mjs", `import * as $io from "../gleam_stdlib/gleam/io.mjs";\n\nexport function main() {\n  return $io.println("Hello from hello!");\n}`)
+                },
+                { cmd: "gleam format", desc: "公式フォーマッタで整形（設定項目なし）", output: [] },
+                { cmd: "cat gleam.toml", desc: "gleam.toml を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "カスタム型とパターン",
+          titleHtml: "カスタム型・パターンマッチ・パイプ",
+          leadHtml: "Gleam には <code>if</code> もループもありません。分岐はすべて <code>case</code>（パターンマッチ）、繰り返しは <code>list.map</code> などの関数か再帰です。データは<strong>カスタム型</strong>（いくつかの形のうちどれか 1 つ）で表し、<code>case</code> は全部の形を網羅しないとコンパイルできません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/hello.gleam",
+              lang: "gleam",
+              runLabel: "▶ gleam run（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(GL_NOTE),
+              presets: [
+                {
+                  id: "main", label: "型・case・パイプ",
+                  code: `import gleam/int
+import gleam/io
+import gleam/list
+import gleam/string
+
+pub type Shape {
+  Circle(radius: Float)
+  Rect(width: Float, height: Float)
+}
+
+fn area(shape: Shape) -> Float {
+  case shape {
+    Circle(r) -> 3.14159 *. r *. r
+    Rect(w, h) -> w *. h
+  }
+}
+
+pub fn main() -> Nil {
+  [Circle(1.0), Rect(2.0, 3.0)]
+  |> list.map(area)
+  |> string.inspect
+  |> io.println
+
+  let total =
+    [1, 2, 3, 4, 5]
+    |> list.filter(int.is_odd)
+    |> list.fold(0, fn(acc, x) { acc + x * x })
+  io.println("odd squares: " <> int.to_string(total))
+
+  case int.parse("42") {
+    Ok(n) -> io.println("parsed: " <> int.to_string(n + 1))
+    Error(_) -> io.println("not a number")
+  }
+  case int.parse("abc") {
+    Ok(n) -> io.println("parsed: " <> int.to_string(n))
+    Error(Nil) -> io.println("not a number")
+  }
+}`,
+                  out: `[3.14159, 6.0]\nodd squares: 35\nparsed: 43\nnot a number\n\n// Float の演算子は *. +. のようにドット付き（Int と Float を混ぜられない）。文字列の連結は <>`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "TypeScript と並べると",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "TypeScript",
+              rightTitle: "Gleam",
+              lang: "gleam",
+              tabs: [
+                {
+                  id: "union", label: "直和型", summary: "判別可能ユニオン → カスタム型",
+                  left: [
+                    { t: "type Shape =", d: "del" },
+                    { t: "  | { kind: \"circle\"; radius: number }", d: "del" },
+                    { t: "  | { kind: \"rect\"; width: number; height: number };", d: "del" }
+                  ],
+                  right: [
+                    { t: "pub type Shape {", d: "add" },
+                    { t: "  Circle(radius: Float)", d: "add" },
+                    { t: "  Rect(width: Float, height: Float)", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                },
+                {
+                  id: "null", label: "無いかもしれない値", summary: "null → Option",
+                  left: [
+                    { t: "function find(id: number): User | null { ... }", d: "del" },
+                    { t: "const u = find(1);", d: "del" },
+                    { t: "console.log(u?.name ?? \"guest\");", d: "del" }
+                  ],
+                  right: [
+                    { t: "fn find(id: Int) -> Option(User) { ... }", d: "add" },
+                    { t: "let name = case find(1) {", d: "add" },
+                    { t: "  Some(u) -> u.name", d: "add" },
+                    { t: "  None -> \"guest\"", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                },
+                {
+                  id: "loop", label: "ループ", summary: "for → list 関数",
+                  left: [
+                    { t: "let total = 0;", d: "del" },
+                    { t: "for (const x of xs) if (x % 2 === 1) total += x * x;", d: "del" }
+                  ],
+                  right: [
+                    { t: "let total =", d: "add" },
+                    { t: "  xs", d: "add" },
+                    { t: "  |> list.filter(int.is_odd)", d: "add" },
+                    { t: "  |> list.fold(0, fn(acc, x) { acc + x * x })", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Result とコンパイルエラー",
+          titleHtml: "Result と use — 例外の無いエラー処理",
+          leadHtml: "Gleam には例外がありません。失敗しうる処理は <code>Result(成功の型, エラーの型)</code> を返し、呼び出し側は <code>case</code> で両方を扱います。連続する処理は <code>use</code> 式で「成功したら次へ、失敗ならそのまま返す」と平らに書けます。2 つ目のタブはコンパイラのエラーメッセージの実例です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/hello.gleam",
+              lang: "gleam",
+              runLabel: "▶ gleam run（サンプル出力）",
+              run: sampleRun(GL_NOTE),
+              presets: [
+                {
+                  id: "result", label: "Result と use",
+                  code: `import gleam/int
+import gleam/io
+import gleam/result
+
+fn parse_age(input: String) -> Result(Int, String) {
+  use n <- result.try(int.parse(input) |> result.replace_error("数字ではありません"))
+  case n >= 0 && n < 150 {
+    True -> Ok(n)
+    False -> Error("範囲外です: " <> int.to_string(n))
+  }
+}
+
+pub fn main() -> Nil {
+  ["30", "abc", "200"]
+  |> list_each(fn(s) {
+    case parse_age(s) {
+      Ok(age) -> io.println(s <> " -> OK " <> int.to_string(age))
+      Error(msg) -> io.println(s <> " -> Error: " <> msg)
+    }
+  })
+}
+
+fn list_each(xs: List(a), f: fn(a) -> Nil) -> Nil {
+  case xs {
+    [] -> Nil
+    [first, ..rest] -> {
+      f(first)
+      list_each(rest, f)
+    }
+  }
+}`,
+                  out: `30 -> OK 30\nabc -> Error: 数字ではありません\n200 -> Error: 範囲外です: 200\n\n// list_each は再帰で書いたループ（標準ライブラリには list.each がある）`
+                },
+                {
+                  id: "errors", label: "コンパイルエラーの例",
+                  code: `import gleam/io
+
+pub type Shape {
+  Circle(radius: Float)
+  Rect(width: Float, height: Float)
+}
+
+fn area(shape: Shape) -> Float {
+  case shape {
+    Circle(r) -> 3.14159 *. r *. r
+  }
+}
+
+pub fn main() -> Nil {
+  io.println("area: " <> area(Circle(1.0)))
+}`,
+                  out: `$ gleam build\n  Compiling hello\nerror: Inexhaustive patterns\n   ┌─ src/hello.gleam:9:3\n   │  \n 9 │ ╭   case shape {\n10 │ │     Circle(r) -> 3.14159 *. r *. r\n11 │ │   }\n   │ ╰───^\n\nThis case expression does not have a pattern for all possible values. If it\nis run on one of the values without a pattern then it will crash.\n\nThe missing patterns are:\n\n    Rect(width:, height:)\n\nerror: Type mismatch\n   ┌─ src/hello.gleam:15:26\n   │\n15 │   io.println("area: " <> area(Circle(1.0)))\n   │                          ^^^^^^^^^^^^^^^^^\n\nThe <> operator expects arguments of this type:\n\n    String\n\nBut this argument has this type:\n\n    Float\n\n// 直し方: case に Rect(w, h) -> w *. h を足し、float.to_string(area(...)) で文字列にする`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "演算子の早見表（他言語との違い）",
+              tag: { text: "一覧", kind: "" },
+              headers: ["やりたいこと", "Gleam", "多くの言語"],
+              rows: [
+                ["整数の四則演算", "<code>+ - * /</code>", "同じ"],
+                ["浮動小数点の四則演算", "<code>+. -. *. /.</code>", "<code>+ - * /</code>"],
+                ["整数 → 浮動小数点", "<code>int.to_float(n)</code>（暗黙変換なし）", "自動"],
+                ["文字列連結", "<code>a &lt;&gt; b</code>", "<code>a + b</code>"],
+                ["0 で割る", "<code>1 / 0</code> は 0（クラッシュしない）。安全に扱うなら <code>int.divide</code> で Result", "例外や Infinity"],
+                ["リストの先頭と残り", "<code>[first, ..rest]</code>", "<code>[first, ...rest]</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "JavaScript ターゲット",
+          titleHtml: "JavaScript ターゲット — 同じコードをブラウザへ",
+          leadHtml: "<code>--target javascript</code> を付けると、Gleam は<strong>人が読める ES モジュール</strong>を出力します。カスタム型はクラスに、<code>case</code> は <code>instanceof</code> の分岐になります。ただし実行環境の違いは残ります。代表例が整数で、BEAM の Int は任意精度ですが、JavaScript では Number（2<sup>53</sup> までが正確）になります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Gleam と出力された JavaScript",
+              tag: { text: "変換", kind: "diff" },
+              leftTitle: "src/hello.gleam",
+              rightTitle: "build/dev/javascript/hello/hello.mjs（抜粋）",
+              lang: "gleam",
+              tabs: [
+                {
+                  id: "type", label: "カスタム型", summary: "バリアントごとにクラスが生成される",
+                  left: [
+                    { t: "pub type Shape {", d: "" },
+                    { t: "  Circle(radius: Float)", d: "del" },
+                    { t: "  Rect(width: Float, height: Float)", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "export class Circle extends $CustomType {", d: "add" },
+                    { t: "  constructor(radius) {", d: "add" },
+                    { t: "    super();", d: "add" },
+                    { t: "    this.radius = radius;", d: "add" },
+                    { t: "  }", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "export class Rect extends $CustomType { /* width, height */ }", d: "add" }
+                  ]
+                },
+                {
+                  id: "case", label: "case", summary: "パターンマッチ → instanceof の分岐",
+                  left: [
+                    { t: "pub fn area(shape: Shape) -> Float {", d: "" },
+                    { t: "  case shape {", d: "del" },
+                    { t: "    Circle(r) -> 3.14159 *. r *. r", d: "del" },
+                    { t: "    Rect(w, h) -> w *. h", d: "del" },
+                    { t: "  }", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "export function area(shape) {", d: "" },
+                    { t: "  if (shape instanceof Circle) {", d: "add" },
+                    { t: "    let r = shape.radius;", d: "add" },
+                    { t: "    return (3.14159 * r) * r;", d: "add" },
+                    { t: "  } else {", d: "add" },
+                    { t: "    let w = shape.width;", d: "add" },
+                    { t: "    let h = shape.height;", d: "add" },
+                    { t: "    return w * h;", d: "add" },
+                    { t: "  }", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "src/hello.gleam",
+              lang: "gleam",
+              runLabel: "▶ gleam run を両ターゲットで（サンプル出力）",
+              run: sampleRun("// サンプル出力（Gleam 1.19.2 で実際に実行した結果です）\n\n"),
+              presets: [
+                {
+                  id: "int", label: "ターゲットで変わる整数",
+                  code: `import gleam/io
+
+pub fn main() -> Nil {
+  io.println("big: " <> int_to_string(9_007_199_254_740_993))
+}
+
+// 外部関数: ターゲットごとに実装を指定する
+@external(erlang, "erlang", "integer_to_binary")
+@external(javascript, "./ffi.mjs", "intToString")
+fn int_to_string(n: Int) -> String`,
+                  out: `$ gleam run\nbig: 9007199254740993\n\n$ gleam run --target javascript\nbig: 9007199254740992\n\n// BEAM の Int は任意精度、JavaScript では Number なので 2^53 を超えると丸められる。\n// ./ffi.mjs には export function intToString(n) { return String(n); } と書いてある`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ターゲットを選ぶときの注意",
+              cards: [
+                { title: "Erlang ターゲット", items: [
+                  "サーバー・並行処理（gleam_otp・Wisp・Mist）向き",
+                  "Int は任意精度",
+                  "Erlang / Elixir のパッケージを @external で使える",
+                  "実行には Erlang/OTP が必要"
+                ] },
+                { title: "JavaScript ターゲット", items: [
+                  "ブラウザ（Lustre）・Node.js・Deno・Bun で動く",
+                  "Int は Number（2^53 まで正確）",
+                  "OTP（プロセス・スーパーバイザ）は使えない",
+                  "パッケージが対応ターゲットを持つか確認する"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Gleam チートシート",
+          leadHtml: "ここまでの確認と、よく使うコマンド・書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Gleam 理解度クイズ",
+              questions: [
+                { q: "Q1. Gleam のコンパイル先として正しい組み合わせは？", options: ["JVM と .NET", "Erlang（BEAM）と JavaScript", "ネイティブと WebAssembly だけ", "Python バイトコード"], ans: 1,
+                  exp: "同じコードを BEAM 向けにも JavaScript 向けにも出力できます。" },
+                { q: "Q2. Gleam で失敗しうる処理の結果を表すのは？", options: ["例外を throw する", "null を返す", "Result 型を返す", "グローバル変数にエラーを書く"], ans: 2,
+                  exp: "Gleam には例外も null もありません。<code>Ok(値)</code> / <code>Error(理由)</code> の Result を返します。" },
+                { q: "Q3. カスタム型のすべての形を case で扱わないと？", options: ["実行時に警告", "コンパイルエラー", "自動で None になる", "何も起きない"], ans: 1,
+                  exp: "網羅性チェックにより、足りないパターンをコンパイラが一覧で教えてくれます。" },
+                { q: "Q4. 浮動小数点同士の掛け算は？", options: ["a * b", "a *. b", "a ** b", "float.mul(a, b) のみ"], ans: 1,
+                  exp: "Int と Float は演算子が分かれていて、Float には <code>*.</code> のようにドットが付きます。" },
+                { q: "Q5. パッケージを追加するコマンドは？", options: ["gleam install x", "gleam add x", "npm install x", "mix deps.get"], ans: 1,
+                  exp: "<code>gleam add</code> で Hex から取得し、gleam.toml と manifest.toml を更新します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Gleam チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド / 書き方（クリックでコピー）",
+              rows: [
+                ["作成", "プロジェクトの雛形", "gleam new hello"],
+                ["実行", "BEAM で main を実行", "gleam run"],
+                ["JS で実行", "Node.js で実行", "gleam run --target javascript"],
+                ["テスト", "_test 関数を実行", "gleam test"],
+                ["依存追加", "Hex から", "gleam add gleam_json"],
+                ["整形", "公式フォーマッタ", "gleam format"],
+                ["型チェックのみ", "高速な確認", "gleam check"],
+                ["ドキュメント", "HTML を生成", "gleam docs build"],
+                ["分岐", "if の代わり", "case x > 0 { True -> \"plus\" False -> \"other\" }"],
+                ["失敗の連鎖", "use + result.try", "use n <- result.try(int.parse(s))"],
+                ["文字列連結", "+ の代わり", "\"a\" <> \"b\""],
+                ["デバッグ出力", "値を表示して返す", "echo value"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
