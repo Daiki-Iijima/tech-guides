@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ada 入門 — 範囲付きの型と task で「壊れない」ソフトを書く言語</title>
+  <meta name="description" content="航空・鉄道・防衛などの高信頼システムで使われる Ada を、gnatmake と Alire、範囲付きの型と型の区別、Constraint_Error による検査、access 型とコンテナ、task と protected オブジェクトのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Ada を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Ada を実行できません。GNAT 16.2（Alire で導入）でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"types_demo": "with Ada.Text_IO; use Ada.Text_IO;\n\nprocedure Types_Demo is\n   type Percent is range 0 .. 100;           -- 値の範囲を持つ整数型\n   type Meters  is new Float;                -- Float と区別される新しい型\n   type Seconds is new Float;\n   type Color   is (Red, Green, Blue);       -- 列挙型\n\n   P    : Percent := 90;\n   D    : Meters  := 100.0;\n   T    : Seconds := 9.58;\nbegin\n   for C in Color loop\n      Put_Line (Color'Image (C) & \" pos =\" & Integer'Image (Color'Pos (C)));\n   end loop;\n   Put_Line (\"speed =\" & Float'Image (Float (D) / Float (T)));\n   P := P + 5;\n   Put_Line (\"P =\" & Percent'Image (P));\n   P := P + 10;                              -- 105 は範囲外 → 実行時に例外\n   Put_Line (\"P =\" & Percent'Image (P));\nend Types_Demo;", "mix": "procedure Mix is\n   type Meters  is new Float;\n   type Seconds is new Float;\n   D : Meters  := 100.0;\n   T : Seconds := 9.58;\n   X : Meters;\nbegin\n   X := D + T;                               -- メートルと秒は足せない\nend Mix;", "tasks_demo": "with Ada.Text_IO; use Ada.Text_IO;\n\nprocedure Tasks_Demo is\n   protected Counter is                      -- protected: 排他制御付きのオブジェクト\n      procedure Increment;\n      function Value return Natural;\n   private\n      Count : Natural := 0;\n   end Counter;\n\n   protected body Counter is\n      procedure Increment is\n      begin\n         Count := Count + 1;\n      end Increment;\n      function Value return Natural is (Count);\n   end Counter;\n\n   task type Worker;                         -- task: 言語に組み込みの並行処理\n   task body Worker is\n   begin\n      for I in 1 .. 100_000 loop\n         Counter.Increment;\n      end loop;\n   end Worker;\n\nbegin\n   declare\n      Workers : array (1 .. 4) of Worker;    -- 宣言した瞬間に 4 つのタスクが動き出す\n   begin\n      null;\n   end;                                      -- ここで全タスクの終了を待つ\n   Put_Line (\"counter =\" & Natural'Image (Counter.Value));\nend Tasks_Demo;", "mem_demo": "with Ada.Text_IO; use Ada.Text_IO;\nwith Ada.Unchecked_Deallocation;\nwith Ada.Containers.Vectors;\n\nprocedure Mem_Demo is\n   type Int_Access is access Integer;        -- access 型（ポインタ）\n   procedure Free is new Ada.Unchecked_Deallocation (Integer, Int_Access);\n\n   package Int_Vectors is new Ada.Containers.Vectors (Positive, Integer);\n   V : Int_Vectors.Vector;                   -- 標準コンテナはスコープを抜けると自動で解放\n   P : Int_Access := new Integer'(42);       -- ヒープに確保\n   A : array (1 .. 3) of Integer := (10, 20, 30);   -- 添字は 1 から（範囲は自由に決められる）\nbegin\n   for I in 1 .. 5 loop\n      V.Append (I * I);\n   end loop;\n   for X of V loop\n      Put (Integer'Image (X));\n   end loop;\n   New_Line;\n   Put_Line (\"P.all =\" & Integer'Image (P.all));\n   Free (P);                                 -- 手動解放（名前の通り「検査しない」解放）\n   Put_Line (\"P is null: \" & Boolean'Image (P = null));\n   Put_Line (\"A(4) ...\");\n   Put_Line (Integer'Image (A (4)));         -- 範囲外 → Constraint_Error\nend Mem_Demo;"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Ada 入門ガイド",
+        badge: "Ada 2022 / GNAT",
+        storageKey: "tg_lang_ada_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#34d399",
+        sidebarNote: "Ada の実行結果はすべて GNAT 16.2（Alire 2.1 で導入、macOS / arm64）で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gada)"/>
+          <path d="M9 24 16 8l7 16M11.5 18.5h9" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gada" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Ada とは・位置づけ",
+          titleHtml: "Ada とは — 信頼性のために設計された言語",
+          leadHtml: "Ada は米国防総省の要求に基づいて Jean Ichbiah のチームが設計し、1983 年に標準化された言語です（名前は Ada Lovelace にちなむ）。<strong>「間違いをコンパイル時に、それが無理なら実行時に確実に見つける」</strong>ことを重視し、値の範囲まで含めた強い型、言語に組み込みの並行処理（task）を持ちます。航空機の制御、鉄道の信号、宇宙機、防衛など<strong>止まってはいけないシステム</strong>で使われてきました。規格は Ada 83・95・2005・2012・2022 と改訂が続き、サブセットの <strong>SPARK</strong> では実行時エラーが起きないことを数学的に証明できます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C・Rust との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Ada", "C", "Rust"],
+              rows: [
+                ["<strong>数値の型</strong>", "範囲付きの型を自分で定義（<code>range 0 .. 100</code>）", "int / long など", "i32 / u8 など"],
+                ["<strong>範囲外・オーバーフロー</strong>", "実行時に <code>Constraint_Error</code>（既定で検査あり）", "未定義動作", "デバッグ時 panic・リリース時は折り返し"],
+                ["<strong>型の区別</strong>", "同じ Float でも別の型にでき、混ぜるとコンパイルエラー", "typedef は別名だけ", "newtype パターン"],
+                ["<strong>並行処理</strong>", "task・protected が言語機能", "pthread など", "スレッド + 所有権"],
+                ["<strong>メモリ</strong>", "スタック中心。ヒープは access 型、解放は明示的（コンテナは自動）", "手動", "所有権"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Ada の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "range", title: "範囲付きの型", sub: "type Percent is range 0 .. 100", detailTitle: "値の意味を型にする", badge: "第 3 章", descHtml: "範囲外の値を入れると実行時に <code>Constraint_Error</code>。配列の範囲外アクセスも同じく検出されます。", lang: "ada", code: `type Percent is range 0 .. 100;\nP : Percent := 90;` },
+                { id: "distinct", title: "型の区別", sub: "is new", detailTitle: "メートルと秒を混ぜられない", badge: "第 3 章", descHtml: "<code>type Meters is new Float;</code> は Float と別の型。単位の取り違えをコンパイル時に防ぎます。", lang: "ada", code: `type Meters  is new Float;\ntype Seconds is new Float;` },
+                { id: "task", title: "task と protected", sub: "言語組み込みの並行処理", detailTitle: "スレッドもロックも構文で", badge: "第 5 章", descHtml: "<code>task</code> は並行に動く単位、<code>protected</code> は排他制御付きのオブジェクト。", lang: "ada", code: `protected Counter is\n   procedure Increment;\nend Counter;` },
+                { id: "spark", title: "SPARK", sub: "形式検証できるサブセット", detailTitle: "実行時エラーが無いことを証明", badge: "第 6 章", descHtml: "事前・事後条件を書き、ツール（GNATprove）で範囲外やオーバーフローが起きないことを証明できます。", lang: "ada", code: `function Div (A, B : Integer) return Integer\n  with Pre => B /= 0;` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（Alire）",
+              tabs: [
+                { id: "alr", label: "Alire（各 OS）", cmd: "# https://alire.ada.dev/ から alr を入手して\nalr toolchain --select   # GNAT と gprbuild を選んで導入" },
+                { id: "deb", label: "Ubuntu / Debian", cmd: "sudo apt install gnat gprbuild" },
+                { id: "ver", label: "確認", cmd: "gnat --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドの流れ",
+          titleHtml: "ビルドの流れ — gnatmake と Alire",
+          leadHtml: "Ada の代表的なコンパイラは GCC ベースの <strong>GNAT</strong> です。<code>gnatmake</code> は依存するユニットを自動でたどって<strong>コンパイル（gcc -c）→ バインド（gnatbind: 初期化順の決定）→ リンク（gnatlink）</strong>を行います。プロジェクト管理には Rust の cargo に相当する <strong>Alire</strong>（<code>alr</code>）が使われます（出力は Alire 2.1 / GNAT 16.2 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "Alire 2.1 · GNAT 16.2 · サンプル出力",
+              initialExpanded: ["src"],
+              welcomeCommand: "alr init --bin hello",
+              welcomeButtonLabel: "▶ alr init --bin hello",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "alr init --bin hello", step: "STEP 1", stepLabel: "init",
+                  desc: "実行ファイル用のクレート（alire.toml・hello.gpr・src）を作る",
+                  openFile: "alire.toml",
+                  output: [`<span style="color:#34d399;">Success:</span> hello initialized successfully.`],
+                  mutate: (f) => {
+                    f.set("alire.toml", `name = "hello"\ndescription = ""\nversion = "0.1.0-dev"\n\nauthors = ["Your Name"]\nmaintainers = ["Your Name <example@example.com>"]\nlicenses = "MIT OR Apache-2.0 WITH LLVM-exception"\nwebsite = ""\ntags = []\n\nexecutables = ["hello"]`);
+                    f.set("hello.gpr", `with "config/hello_config.gpr";\nproject Hello is\n\n   for Source_Dirs use ("src/", "config/");\n   for Object_Dir use "obj/" & Hello_Config.Build_Profile;\n   for Create_Missing_Dirs use "True";\n   for Exec_Dir use "bin";\n   for Main use ("hello.adb");\n   ...（抜粋）\nend Hello;`);
+                    f.set("src/hello.adb", `procedure Hello is\nbegin\n   null;\nend Hello;`);
+                  }
+                },
+                {
+                  cmd: "alr build", step: "STEP 2", stepLabel: "build",
+                  desc: "src/hello.adb に出力処理を書いてビルド（gprbuild が動く）",
+                  openFile: "src/hello.adb",
+                  output: [`Compile`, `   [Ada]          hello.adb`, `Bind`, `   [gprbind]      hello.bexch`, `   [Ada]          hello.ali`, `Link`, `   [link]         hello.adb`, `<span style="color:#34d399;">Success:</span> Build finished successfully in 0.65 seconds.`],
+                  mutate: (f) => { f.set("src/hello.adb", `with Ada.Text_IO;\n\nprocedure Hello is\nbegin\n   Ada.Text_IO.Put_Line ("Hello, Ada!");\nend Hello;`); f.set("bin/hello", "(バイナリ: 実行ファイル)"); }
+                },
+                { cmd: "./bin/hello", step: "STEP 3", stepLabel: "run", desc: "実行", output: [`<span style="color:#fde047;">Hello, Ada!</span>`] },
+                { cmd: "gnatmake types_demo.adb", step: "STEP 4", stepLabel: "gnatmake", desc: "Alire を使わずファイル 1 つをビルドすると、3 段階が見える", output: [`gcc -c types_demo.adb`, `gnatbind -x types_demo.ali`, `gnatlink types_demo.ali`] },
+                { cmd: "gnat --version", desc: "バージョン確認", output: [`GNAT 16.2.0`] },
+                { cmd: "cat hello.gpr", desc: "GNAT のプロジェクトファイルを表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "範囲付きの型",
+          titleHtml: "型 — 範囲・区別・列挙で値の意味を表す",
+          leadHtml: "Ada の型の特徴は 2 つ。<strong>値の範囲を型に含められる</strong>こと（<code>range 0 .. 100</code>）と、<strong>中身が同じでも別の型として区別できる</strong>こと（<code>is new Float</code>）です。範囲外の値は実行時に <code>Constraint_Error</code> になり、違う型どうしの演算はコンパイルエラーになります。<code>'Image</code> や <code>'Pos</code> のような属性で型の情報を取り出せます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "types_demo.adb",
+              lang: "ada",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "types", label: "範囲付きの型と列挙", code: SRC.types_demo },
+                { id: "mix", label: "メートル + 秒", code: SRC.mix }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /X := D \+ T;/.test(c), "mix.adb:8:11: error: invalid operand types for operator \"+\"\nmix.adb:8:11: error: left operand has type \"Meters\" defined at line 2\nmix.adb:8:11: error: right operand has type \"Seconds\" defined at line 3\ngnatmake: \"mix.adb\" compilation error\n\n※ どちらも中身は Float だが、別の型として扱われる。意図して混ぜるなら Float (D) のように明示的に変換する"],
+                ["Percent", "RED pos = 0\nGREEN pos = 1\nBLUE pos = 2\nspeed = 1.04384E+01\nP = 95\n\nraised CONSTRAINT_ERROR : types_demo.adb:19 range check failed\n\n※ 95 + 10 = 105 は Percent（0 .. 100）の範囲外。C なら黙って 105 になるところで止まる"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C と Ada",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C",
+              rightTitle: "Ada",
+              lang: "ada",
+              tabs: [
+                {
+                  id: "units", label: "単位の取り違え", summary: "typedef では防げない",
+                  left: [
+                    { t: "typedef double meters;", d: "" },
+                    { t: "typedef double seconds;", d: "" },
+                    { t: "meters x = d + t;   /* 通ってしまう（ただの double の別名） */", d: "del" }
+                  ],
+                  right: [
+                    { t: "type Meters  is new Float;", d: "" },
+                    { t: "type Seconds is new Float;", d: "" },
+                    { t: "X := D + T;   -- コンパイルエラー: invalid operand types", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリと検査",
+          titleHtml: "メモリ — スタック中心・access 型・範囲検査",
+          leadHtml: "Ada では大きさの決まったデータ（配列も含む）はスタックに置くのが基本です。ヒープが必要なら <strong>access 型</strong>（ポインタ）で <code>new</code> し、解放は <code>Ada.Unchecked_Deallocation</code> で明示的に行います（名前の通り「検査しない」危険な操作として目立たせています）。普段は <strong>標準コンテナ</strong>（<code>Ada.Containers.Vectors</code> など）を使えば、スコープを抜けたときに自動で解放されます。配列の添字も範囲検査されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mem_demo.adb",
+              lang: "ada",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "mem", label: "コンテナ・access・範囲外", code: SRC.mem_demo }
+              ],
+              run: (code) => sampleRun(code, [
+                ["Unchecked_Deallocation", "(コンパイル時)\nmem_demo.adb:25:32: warning: value not in range of subtype of \"Standard.Integer\" defined at line 12 [enabled by default]\nmem_demo.adb:25:32: warning: Constraint_Error will be raised at run time [enabled by default]\n\n 1 4 9 16 25\nP.all = 42\nP is null: TRUE\nA(4) ...\n\nraised CONSTRAINT_ERROR : mem_demo.adb:25 range check failed\n\n※ A は 1 .. 3 なので A (4) は範囲外。コンパイラが先に警告し、実行時には例外で止まる。\n   Free の後 P は自動で null になる"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "メモリの置き場所",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["書き方", "置き場所", "解放"],
+              rows: [
+                ["ローカル変数・配列", "スタック", "スコープ終了で自動"],
+                ["<code>Ada.Containers.Vectors</code> など", "ヒープ（コンテナが管理）", "スコープ終了で自動"],
+                ["<code>new T</code>（access 型）", "ヒープ", "<code>Unchecked_Deallocation</code> で手動"],
+                ["<code>Controlled</code> 型", "—", "<code>Finalize</code> でデストラクタ（RAII）"],
+                ["検査を外す", "—", "<code>pragma Suppress</code> / <code>-gnatp</code>（性能のため。SPARK で安全を証明した部分に使う）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "task と protected",
+          titleHtml: "並行処理 — task と protected オブジェクト",
+          leadHtml: "Ada は並行処理が<strong>言語機能</strong>です。<code>task</code> は並行に動く実行単位で、宣言されたブロックに入ると動き出し、ブロックを抜けるときに全タスクの終了を待ちます。共有データは <strong><code>protected</code> オブジェクト</strong>に入れると、手続きの呼び出しが自動で排他制御されます。タスク同士が待ち合わせる <code>entry</code> / <code>accept</code>（ランデブー）もあります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "tasks_demo.adb",
+              lang: "ada",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "tasks", label: "task と protected", code: SRC.tasks_demo }
+              ],
+              run: (code) => sampleRun(code, [
+                ["protected Counter", "counter = 400000\n\n※ Increment は protected の中なので、4 タスクが同時に呼んでも 1 つずつ実行される。ロックの取り忘れが構造的に起きない"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "並行処理の道具",
+              cards: [
+                { title: "言語機能", items: ["<code>task</code> / <code>task type</code>: 並行に動く単位", "<code>protected</code>: 排他制御付きのデータと操作", "<code>entry</code> + <code>when</code> 条件: 条件が満たされるまで呼び出し側を待たせる", "<code>select</code> / <code>delay</code>: タイムアウト付きの待ち合わせ"] },
+                { title: "リアルタイム向け", items: ["Ravenscar プロファイル: 解析しやすいように機能を絞った並行処理（組み込み・認証向け）", "優先度と上限優先度プロトコルでスケジューリングを解析可能に", "Ada 2022 で <code>parallel</code> ブロック / ループ（並列処理）が追加", "タスクの不具合も実行時検査で検出しやすい"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Ada を選ぶ場面・選ばない場面",
+          leadHtml: "Ada は「書くのに少し手間がかかっても、後で壊れないこと」を最優先にする場面で選ばれます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Ada の評価"],
+              rows: [
+                ["航空・鉄道・宇宙・防衛の制御ソフト", "<strong>向く</strong>: 長い実績と認証の事例（DO-178C など）"],
+                ["実行時エラーが無いことの証明", "<strong>向く</strong>: SPARK と GNATprove"],
+                ["組み込み・リアルタイム", "<strong>向く</strong>: Ravenscar プロファイル・ベアメタル向けランタイム"],
+                ["Web・スタートアップの製品開発", "<strong>不向き寄り</strong>: ライブラリと人材が少ない"],
+                ["同じ目的の新しい選択肢", "Rust（メモリ安全）も安全性重視の分野で検討されている"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "SPARK で前提条件を書く",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "普通の Ada",
+              rightTitle: "SPARK（契約付き）",
+              lang: "ada",
+              tabs: [
+                {
+                  id: "pre", label: "割り算", summary: "0 除算が起きないことを証明",
+                  left: [
+                    { t: "function Div (A, B : Integer) return Integer is", d: "" },
+                    { t: "begin", d: "" },
+                    { t: "   return A / B;     -- B = 0 なら実行時に例外", d: "del" },
+                    { t: "end Div;", d: "" }
+                  ],
+                  right: [
+                    { t: "function Div (A, B : Integer) return Integer", d: "" },
+                    { t: "  with Pre => B /= 0 and then not (A = Integer'First and B = -1);", d: "add" },
+                    { t: "-- GNATprove が、すべての呼び出し元で Pre が守られることを証明する", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Ada チートシート",
+          leadHtml: "範囲付きの型・型の区別・task の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Ada 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>type Percent is range 0 .. 100;</code> の変数に 105 を入れると？", options: ["100 になる", "105 になる", "実行時に Constraint_Error", "0 になる"], ans: 2, exp: "範囲検査は既定で有効です。" },
+                { q: "Q2. <code>Meters</code> と <code>Seconds</code>（どちらも <code>is new Float</code>）を足すと？", options: ["普通に足せる", "コンパイルエラー", "実行時エラー", "警告のみ"], ans: 1, exp: "別の型なので、明示的に変換しないと演算できません。" },
+                { q: "Q3. gnatmake の 3 段階の正しい順は？", options: ["link → bind → compile", "compile → bind → link", "bind → compile → link", "compile → link → bind"], ans: 1, exp: "gcc -c → gnatbind → gnatlink の順です。" },
+                { q: "Q4. 共有データを複数の task から安全に更新するには？", options: ["グローバル変数に直接", "protected オブジェクトに入れる", "access 型を使う", "pragma Suppress"], ans: 1, exp: "protected の手続きは自動で排他制御されます。" },
+                { q: "Q5. SPARK の役割は？", options: ["Ada の GUI ライブラリ", "Ada のサブセットで、実行時エラーが無いことなどを形式的に証明する", "パッケージマネージャ", "コンパイラの最適化"], ans: 1, exp: "GNATprove というツールで証明します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Ada チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Ada の書き方（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "Alire", "alr init --bin hello"],
+                ["ビルド / 実行", "Alire", "alr build && alr run"],
+                ["1 ファイルをビルド", "gnatmake", "gnatmake main.adb"],
+                ["範囲付きの型", "range", "type Percent is range 0 .. 100;"],
+                ["区別される型", "is new", "type Meters is new Float;"],
+                ["列挙型", "( )", "type Color is (Red, Green, Blue);"],
+                ["配列", "添字の範囲を指定", "A : array (1 .. 10) of Integer := (others => 0);"],
+                ["文字列にする", "'Image", "Put_Line (Integer'Image (X));"],
+                ["ループ", "for in", "for I in A'Range loop ... end loop;"],
+                ["例外処理", "exception", "exception when Constraint_Error => Put_Line (\"range\");"],
+                ["排他制御", "protected", "protected Counter is procedure Inc; end Counter;"],
+                ["タスク", "task", "task type Worker; task body Worker is begin ... end Worker;"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
