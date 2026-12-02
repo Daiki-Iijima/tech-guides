@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Koa 実践ガイド — async/await とオニオンモデルの最小フレームワーク</title>
+  <meta name="description" content="Express のチームが作った小さなフレームワーク Koa を、ctx・オニオン型ミドルウェア・@koa/router・Koa 3 の変更点で学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Koa 実践ガイド",
+        badge: "Koa 3",
+        storageKey: "tg_koa_v1",
+        defaultTheme: "dark",
+        accent: "#a3e635",
+        accentWarm: "#34d399",
+        sidebarNote: "コードは Koa 3（Node.js 18 以上）と @koa/router で確認しています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gko)"/>
+          <circle cx="16" cy="16" r="8" stroke="#0b0d12" stroke-width="2.2"/>
+          <circle cx="16" cy="16" r="4.5" stroke="#0b0d12" stroke-width="2.2"/>
+          <circle cx="16" cy="16" r="1.4" fill="#0b0d12"/>
+          <defs><linearGradient id="gko" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a3e635"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "Koa とは",
+          titleHtml: "Koa とは — Express の作者たちによる「次の」最小フレームワーク",
+          leadHtml: "Koa は Express を作ったチームが、<strong>async/await 前提</strong> でゼロから設計し直したフレームワークです。コアにはルーターすら無く、<strong>ミドルウェアをつなぐ仕組み</strong> と <strong><code>ctx</code>（コンテキスト）</strong> だけを持ちます。2025 年 4 月に Koa 3 が出ました（Node.js 18 以上）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Express との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "Express", "Koa"],
+              rows: [
+                ["<strong>ハンドラの引数</strong>", "<code>(req, res, next)</code>", "<code>(ctx, next)</code> — req と res を 1 つにまとめた ctx"],
+                ["<strong>応答の返し方</strong>", "<code>res.json(obj)</code> を呼ぶ", "<code>ctx.body = obj</code> に代入するだけ"],
+                ["<strong>ミドルウェア</strong>", "一方通行（next の後に戻る設計ではない）", "<code>await next()</code> で内側を待ち、戻ってきてから後処理（オニオン型）"],
+                ["<strong>同梱物</strong>", "ルーター・静的配信・ボディ解析", "何も無い（<code>@koa/router</code> などを足す）"],
+                ["<strong>エラー処理</strong>", "4 引数の専用ミドルウェア", "外側のミドルウェアで普通に <code>try / catch</code>"],
+                ["<strong>サイズ</strong>", "小さい", "さらに小さい（コアは数百行規模）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Koa の 4 つの考え方",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "ctx", title: "ctx", sub: "Context",
+                  detailTitle: "リクエストとレスポンスを 1 つに", badge: "ctx.body / ctx.status",
+                  descHtml: "<code>ctx.request</code> と <code>ctx.response</code> の主要な項目は <code>ctx</code> から直接触れます（<code>ctx.path</code>、<code>ctx.query</code>、<code>ctx.body</code> など）。",
+                  lang: "js",
+                  code: `app.use(async (ctx) => {\n  ctx.status = 200;\n  ctx.body = { path: ctx.path, query: ctx.query };\n});`
+                },
+                {
+                  id: "onion", title: "オニオン型", sub: "await next()",
+                  detailTitle: "内側の処理が終わるのを待てる", badge: "前処理と後処理を 1 か所に",
+                  descHtml: "<code>await next()</code> の前が「行き」、後ろが「帰り」。計測やエラー処理を 1 つの関数で書けます。",
+                  lang: "js",
+                  code: `app.use(async (ctx, next) => {\n  const start = Date.now();\n  await next();                       // 内側を全部実行\n  ctx.set("X-Response-Time", \`\${Date.now() - start}ms\`);\n});`
+                },
+                {
+                  id: "minimal", title: "最小のコア", sub: "必要な物だけ足す",
+                  detailTitle: "ルーターもボディ解析も別パッケージ", badge: "組み合わせ自由",
+                  descHtml: "ルーティングは <code>@koa/router</code>、JSON 解析は <code>@koa/bodyparser</code>、静的配信は <code>koa-static</code> などを選んで足します。",
+                  lang: "bash",
+                  code: `npm install koa @koa/router @koa/bodyparser`
+                },
+                {
+                  id: "errors", title: "エラー", sub: "ctx.throw / try-catch",
+                  detailTitle: "例外は普通に投げて外側で捕まえる", badge: "http-errors",
+                  descHtml: "<code>ctx.throw(404, \"not found\")</code> で HTTP エラーを投げると、捕まえなければ Koa がそのステータスとメッセージで応答します。",
+                  lang: "js",
+                  code: `router.get("/users/:id", (ctx) => {\n  const user = find(ctx.params.id);\n  if (!user) ctx.throw(404, "user not found");\n  ctx.body = user;\n});`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（Node.js 18 以上）",
+              tabs: [
+                { id: "core", label: "Koa 本体", cmd: "npm install koa" },
+                { id: "set", label: "よく使う一式", cmd: "npm install koa @koa/router @koa/bodyparser" },
+                { id: "ts", label: "TypeScript の型", cmd: "npm install -D @types/koa" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "最初のアプリ",
+          titleHtml: "最初の Koa アプリ",
+          leadHtml: "Koa も専用 CLI はありません。<code>npm install koa</code> して 1 ファイル書けば動きます。ターミナルで順に実行してみましょう（出力はサンプルです）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-koa",
+              runtimeLabel: "Node.js",
+              welcomeCommand: "npm init -y",
+              welcomeButtonLabel: "▶ npm init -y を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "npm init -y", step: "STEP 1", stepLabel: "npm init",
+                  desc: "package.json を作る",
+                  openFile: "package.json",
+                  output: [`Wrote to /home/you/hello-koa/package.json`],
+                  mutate: (files) => files.set("package.json", JSON.stringify({ name: "hello-koa", version: "1.0.0", main: "index.js", license: "ISC" }, null, 2))
+                },
+                {
+                  cmd: "npm pkg set type=module", step: "STEP 2", stepLabel: "ESM 化",
+                  desc: "import 構文を使えるようにする",
+                  openFile: "package.json",
+                  output: [],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"hello-koa","version":"1.0.0"}');
+                    p.type = "module";
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "npm install koa @koa/router @koa/bodyparser", step: "STEP 3", stepLabel: "install",
+                  desc: "Koa 本体とルーター・ボディ解析を追加",
+                  openFile: "package.json",
+                  output: [``, `added 77 packages in 2s`, ``, `<span style="color:#34d399;">found 0 vulnerabilities</span>`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"hello-koa","version":"1.0.0"}');
+                    p.dependencies = { "@koa/bodyparser": "^6.1.0", "@koa/router": "^15.7.1", koa: "^3.3.0" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code app.js", step: "STEP 4", stepLabel: "app.js",
+                  desc: "アプリ本体を書く（自動で書き込まれます）",
+                  openFile: "app.js",
+                  output: [`<span class="tok-com">app.js を作成しました</span>`],
+                  mutate: (files) => files.set("app.js", `import Koa from "koa";\n\nconst app = new Koa();\n\n// 応答時間を測るミドルウェア（外側）\napp.use(async (ctx, next) => {\n  const start = Date.now();\n  await next();\n  ctx.set("X-Response-Time", \`\${Date.now() - start}ms\`);\n});\n\n// 応答を作るミドルウェア（内側）\napp.use(async (ctx) => {\n  ctx.body = "Hello Koa!";\n});\n\napp.listen(3000, () => console.log("http://localhost:3000"));`)
+                },
+                {
+                  cmd: "node --watch app.js", step: "STEP 5", stepLabel: "起動",
+                  desc: "ファイル変更で自動再起動しながら起動",
+                  openFile: "app.js",
+                  output: [`<span style="color:#fde047;">http://localhost:3000</span>`]
+                },
+                {
+                  cmd: "curl -i http://localhost:3000/", step: "STEP 6", stepLabel: "curl",
+                  desc: "外側のミドルウェアが足したヘッダーを確認",
+                  output: [`HTTP/1.1 200 OK`, `Content-Type: text/plain; charset=utf-8`, `Content-Length: 10`, `X-Response-Time: 1ms`, ``, `<span style="color:#34d399;">Hello Koa!</span>`]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ポイント",
+              cards: [
+                {
+                  title: "ctx.body の型で Content-Type が決まる",
+                  items: [
+                    "文字列 → <code>text/plain</code>（HTML っぽい文字列なら <code>text/html</code>）",
+                    "オブジェクト / 配列 → <code>application/json</code>",
+                    "Buffer / Stream → <code>application/octet-stream</code>",
+                    "何も設定しない → <code>404 Not Found</code>"
+                  ]
+                },
+                {
+                  title: "つまずきやすい点",
+                  items: [
+                    "ミドルウェアは必ず <code>async</code> にして <code>await next()</code> する（<code>await</code> を忘れると後処理が先に動く）",
+                    "<code>ctx.request.body</code> はボディ解析ミドルウェアを入れないと <code>undefined</code>",
+                    "<code>ctx.body</code> は代入するだけで、送信は全ミドルウェアが終わった後"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "オニオンモデル",
+          titleHtml: "オニオンモデルを動かして理解する",
+          leadHtml: "Koa のミドルウェアは <code>koa-compose</code> という小さな関数でつながっています。下はその <strong>中身とほぼ同じ実装</strong> です（ブラウザで実際に実行）。<code>await next()</code> を消したり、順番を変えたりして出力を比べてみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "compose.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "onion",
+                  label: "行きと帰り",
+                  code: `// koa-compose とほぼ同じ実装
+    function compose(middleware) {
+      return function (ctx) {
+        let index = -1;
+        function dispatch(i) {
+          if (i <= index) return Promise.reject(new Error("next() called multiple times"));
+          index = i;
+          const fn = middleware[i];
+          if (!fn) return Promise.resolve();
+          return Promise.resolve(fn(ctx, () => dispatch(i + 1)));
+        }
+        return dispatch(0);
+      };
+    }
+
+    const mw = [
+      async (ctx, next) => { console.log("1 行き"); await next(); console.log("1 帰り"); },
+      async (ctx, next) => { console.log("  2 行き"); await next(); console.log("  2 帰り"); },
+      async (ctx) => { console.log("    3 ここで ctx.body を設定"); ctx.body = "Hello"; }
+    ];
+
+    const ctx = {};
+    await compose(mw)(ctx);
+    console.log("送信される body:", ctx.body);`
+                },
+                {
+                  id: "errors",
+                  label: "エラーを外側で捕まえる",
+                  code: `function compose(middleware) {
+      return (ctx) => {
+        const dispatch = (i) => {
+          const fn = middleware[i];
+          return fn ? Promise.resolve(fn(ctx, () => dispatch(i + 1))) : Promise.resolve();
+        };
+        return dispatch(0);
+      };
+    }
+    // ctx.throw の代わり（http-errors と同じく status を持つ Error を投げる）
+    const httpError = (status, msg) => Object.assign(new Error(msg), { status, expose: status < 500 });
+
+    // いちばん外側に置くエラーハンドラ
+    const errorHandler = async (ctx, next) => {
+      try {
+        await next();
+      } catch (err) {
+        ctx.status = err.status ?? 500;
+        ctx.body = { error: err.expose ? err.message : "Internal Server Error" };
+        console.log("捕まえた:", err.message);
+      }
+    };
+    const route = async (ctx) => {
+      if (ctx.path === "/users/9") throw httpError(404, "user not found");
+      if (ctx.path === "/boom") throw new Error("DB に接続できません");
+      ctx.status = 200; ctx.body = { id: 1, name: "Aiko" };
+    };
+
+    for (const path of ["/users/1", "/users/9", "/boom"]) {
+      const ctx = { path };
+      await compose([errorHandler, route])(ctx);
+      console.log(path, "→", ctx.status, JSON.stringify(ctx.body));
+    }`
+                },
+                {
+                  id: "forget",
+                  label: "await を忘れると",
+                  code: `// next() を await しないと、内側の非同期処理を待たずに「帰り」が動いてしまう
+    function compose(mw) {
+      return (ctx) => {
+        const dispatch = (i) => mw[i] ? Promise.resolve(mw[i](ctx, () => dispatch(i + 1))) : Promise.resolve();
+        return dispatch(0);
+      };
+    }
+    const slowDb = () => new Promise(r => setTimeout(() => r({ id: 1 }), 50));
+
+    const bad = [
+      async (ctx, next) => { next(); console.log("× 帰り: body =", ctx.body); },   // await なし
+      async (ctx) => { ctx.body = await slowDb(); }
+    ];
+    const good = [
+      async (ctx, next) => { await next(); console.log("○ 帰り: body =", JSON.stringify(ctx.body)); },
+      async (ctx) => { ctx.body = await slowDb(); }
+    ];
+    await compose(bad)({});
+    await compose(good)({});`
+                }
+              ]
+            }
+          ]
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "ルーティング",
+          titleHtml: "@koa/router でルーティング",
+          leadHtml: "ルーターも 1 つのミドルウェアです。<code>router.routes()</code> でルートを、<code>router.allowedMethods()</code> で <strong>405 Method Not Allowed</strong> の応答を足します。<code>DELETE /</code> を送ると 405 が返り、<code>Allow</code> ヘッダーに使えるメソッドが入ります。応答は実際の Koa 3 + @koa/router で取得したものと同じです。",
+          blocks: (() => {
+            let users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ben" }];
+            let nextId = 3;
+            const names = ["Chika", "Daichi", "Emi"];
+            const J = "application/json; charset=utf-8";
+            const T = "text/plain; charset=utf-8";
+            const r = (routeId, routeLabel, status, body) => ({ routeId, routeLabel, status, contentType: J, body: JSON.stringify(body, null, 2), isJson: true });
+            const t = (routeId, routeLabel, status, body) => ({ routeId, routeLabel, status, contentType: T, body, isJson: false });
+            return [
+              {
+                type: "api-tester",
+                filename: "app.js",
+                lang: "js",
+                initialPresetIndex: 1,
+                codeBlocks: [
+                  { id: null, code: `const app = new Koa();\nconst router = new Router();\nlet users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ben" }];\napp.use(bodyParser());\n` },
+                  { id: "root", code: `router.get("/", (ctx) => { ctx.body = "Hello Koa!"; });` },
+                  { id: "list", code: `router.get("/users", (ctx) => { ctx.body = users; });` },
+                  { id: "one", code: `router.get("/users/:id", (ctx) => {\n  const user = users.find(u => u.id === Number(ctx.params.id));\n  if (!user) ctx.throw(404, "user not found");\n  ctx.body = user;\n});` },
+                  { id: "create", code: `router.post("/users", (ctx) => {\n  const user = { id: nextId++, ...ctx.request.body };\n  users.push(user);\n  ctx.status = 201;\n  ctx.body = user;\n});` },
+                  { id: "del", code: `router.delete("/users/:id", (ctx) => {\n  users = users.filter(u => u.id !== Number(ctx.params.id));\n  ctx.status = 204;\n});` },
+                  { id: "boom", code: `router.get("/boom", () => { throw new Error("db down"); });\n` },
+                  { id: "allowed", code: `app.use(router.routes()).use(router.allowedMethods());` },
+                  { id: "notfound", code: `// どこでも ctx.body が設定されなければ Koa 既定の 404` }
+                ],
+                presets: [
+                  { method: "GET", path: "/", label: "GET /" },
+                  { method: "GET", path: "/users", label: "GET /users" },
+                  { method: "GET", path: "/users/1", label: "GET /users/1" },
+                  { method: "GET", path: "/users/9", label: "GET /users/9" },
+                  { method: "POST", path: "/users", label: "POST /users" },
+                  { method: "DELETE", path: "/users/2", label: "DELETE /users/2" },
+                  { method: "GET", path: "/boom", label: "GET /boom" },
+                  { method: "DELETE", path: "/", label: "DELETE /" },
+                  { method: "GET", path: "/nope", label: "GET /nope" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const p = path.split("?")[0];
+                  const m = p.match(/^\/users\/([^/]+)$/);
+                  if (p === "/" && method === "GET") return t("root", 'router.get("/")', 200, "Hello Koa!");
+                  if (p === "/" || p === "/boom" ? method !== "GET" : false) return t("allowed", "allowedMethods() → Allow: HEAD, GET", 405, "Method Not Allowed");
+                  if (p === "/users" && method === "GET") return r("list", 'router.get("/users")', 200, users);
+                  if (p === "/users" && method === "POST") {
+                    const u = { id: nextId, name: names[(nextId - 3) % names.length] };
+                    nextId++;
+                    users.push(u);
+                    return r("create", `router.post("/users")  body: {"name":"${u.name}"}`, 201, u);
+                  }
+                  if (p === "/users") return t("allowed", "allowedMethods() → Allow: HEAD, GET, POST", 405, "Method Not Allowed");
+                  if (m && method === "GET") {
+                    const u = users.find(x => x.id === Number(m[1]));
+                    return u ? r("one", 'router.get("/users/:id")', 200, u) : t("one", "ctx.throw(404)", 404, "user not found");
+                  }
+                  if (m && method === "DELETE") {
+                    users = users.filter(x => x.id !== Number(m[1]));
+                    return { routeId: "del", routeLabel: 'router.delete("/users/:id")', status: 204, contentType: "（204 は本文なし）", body: "", isJson: false };
+                  }
+                  if (m) return t("allowed", "allowedMethods() → Allow: HEAD, GET, DELETE", 405, "Method Not Allowed");
+                  if (p === "/boom" && method === "GET") return t("boom", "例外 → Koa 既定のエラー応答", 500, "Internal Server Error");
+                  return t("notfound", "既定の 404", 404, "Not Found");
+                }
+              },
+              {
+                type: "comparison-table",
+                heading: "ctx の早見表（Express との対応）",
+                tag: { text: "早見表", kind: "" },
+                headers: ["Koa", "Express", "意味"],
+                rows: [
+                  ["<code>ctx.params.id</code>（@koa/router）", "<code>req.params.id</code>", "パスパラメータ"],
+                  ["<code>ctx.query</code>", "<code>req.query</code>", "クエリ文字列"],
+                  ["<code>ctx.request.body</code>（bodyparser）", "<code>req.body</code>", "リクエスト本文"],
+                  ["<code>ctx.get(\"Authorization\")</code>", "<code>req.get(\"Authorization\")</code>", "リクエストヘッダー"],
+                  ["<code>ctx.status = 201</code>", "<code>res.status(201)</code>", "ステータス"],
+                  ["<code>ctx.body = obj</code>", "<code>res.json(obj)</code>", "本文（型で Content-Type が決まる）"],
+                  ["<code>ctx.set(\"X-A\", \"1\")</code>", "<code>res.set(\"X-A\", \"1\")</code>", "レスポンスヘッダー"],
+                  ["<code>ctx.state.user</code>", "<code>res.locals.user</code>", "ミドルウェア間で値を渡す"],
+                  ["<code>ctx.redirect(\"/login\")</code>", "<code>res.redirect(\"/login\")</code>", "リダイレクト"]
+                ]
+              }
+            ];
+          })()
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "Express と書き比べ",
+          titleHtml: "Express のコードを Koa で書くと",
+          leadHtml: "同じ処理を書き比べると、Koa は <strong>「呼ぶ」より「代入する」</strong>、<strong>「専用の仕組み」より「普通の async/await」</strong> で書けることが分かります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "書き比べ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Express",
+              rightTitle: "Koa",
+              lang: "js",
+              tabs: [
+                {
+                  id: "timing",
+                  label: "応答時間の計測",
+                  summary: "後処理を 1 つの関数内に書ける",
+                  left: [
+                    { t: "app.use((req, res, next) => {", d: "" },
+                    { t: "  const start = Date.now();", d: "" },
+                    { t: '  res.on("finish", () => {', d: "del" },
+                    { t: "    console.log(Date.now() - start);", d: "del" },
+                    { t: "  });", d: "del" },
+                    { t: "  next();", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "app.use(async (ctx, next) => {", d: "" },
+                    { t: "  const start = Date.now();", d: "" },
+                    { t: "  await next();", d: "add" },
+                    { t: "  console.log(Date.now() - start);", d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "errors",
+                  label: "エラー処理",
+                  summary: "try / catch で書ける",
+                  left: [
+                    { t: "// いちばん最後に 4 引数の関数を置く", d: "" },
+                    { t: "app.use((err, req, res, next) => {", d: "del" },
+                    { t: "  res.status(err.status || 500);", d: "del" },
+                    { t: "  res.json({ error: err.message });", d: "del" },
+                    { t: "});", d: "del" }
+                  ],
+                  right: [
+                    { t: "// いちばん最初に置いて内側を囲む", d: "" },
+                    { t: "app.use(async (ctx, next) => {", d: "add" },
+                    { t: "  try {", d: "add" },
+                    { t: "    await next();", d: "add" },
+                    { t: "  } catch (err) {", d: "add" },
+                    { t: "    ctx.status = err.status || 500;", d: "add" },
+                    { t: "    ctx.body = { error: err.message };", d: "add" },
+                    { t: "  }", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                },
+                {
+                  id: "json",
+                  label: "JSON API",
+                  summary: "res.json() → ctx.body =",
+                  left: [
+                    { t: "app.use(express.json());", d: "" },
+                    { t: 'app.post("/users", (req, res) => {', d: "" },
+                    { t: "  const user = save(req.body);", d: "del" },
+                    { t: "  res.status(201).json(user);", d: "del" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "app.use(bodyParser());", d: "" },
+                    { t: 'router.post("/users", (ctx) => {', d: "" },
+                    { t: "  const user = save(ctx.request.body);", d: "add" },
+                    { t: "  ctx.status = 201;", d: "add" },
+                    { t: "  ctx.body = user;", d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "Koa の構成ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [],
+              flags: [
+                { id: "router", flag: "@koa/router", desc: "ルーティング（ほぼ必須）", checked: true },
+                { id: "body", flag: "@koa/bodyparser", desc: "JSON / フォームを ctx.request.body に", checked: true },
+                { id: "cors", flag: "@koa/cors", desc: "CORS ヘッダー", checked: false },
+                { id: "static", flag: "koa-static", desc: "public/ などの静的ファイル配信", checked: false },
+                { id: "helmet", flag: "koa-helmet", desc: "セキュリティ関連ヘッダー", checked: false }
+              ],
+              build: (st) => {
+                const list = [
+                  ["router", "@koa/router", 'import Router from "@koa/router";', null],
+                  ["body", "@koa/bodyparser", 'import { bodyParser } from "@koa/bodyparser";', "app.use(bodyParser());"],
+                  ["cors", "@koa/cors", 'import cors from "@koa/cors";', "app.use(cors());"],
+                  ["static", "koa-static", 'import serve from "koa-static";', 'app.use(serve("public"));'],
+                  ["helmet", "koa-helmet", 'import helmet from "koa-helmet";', "app.use(helmet());"]
+                ].filter(x => st[x[0]]);
+                const tokens = ["npm", "install", "koa", ...list.map(x => x[1])];
+                const code = ['import Koa from "koa";', ...list.map(x => x[2]), "", "const app = new Koa();", ...list.filter(x => x[3]).map(x => x[3])];
+                if (st.router) code.push("const router = new Router();", "// router.get(...)", "app.use(router.routes()).use(router.allowedMethods());");
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return {
+                  tokens,
+                  plain: tokens.join(" "),
+                  previewHtml: `<strong>app.js の骨組み</strong><pre style="margin:8px 0 0; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code.join("\n"))}</pre>`
+                };
+              }
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "Koa 3 の変更点",
+          titleHtml: "Koa 2 → 3 で変わったこと",
+          leadHtml: "Koa 3 は大きな書き直しではなく、<strong>古い仕組みの削除と標準 API への置き換え</strong> が中心です。公式の移行ガイドに沿って要点をまとめます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "変更点",
+              tag: { text: "移行", kind: "diff" },
+              leftTitle: "Koa 2",
+              rightTitle: "Koa 3",
+              lang: "js",
+              tabs: [
+                {
+                  id: "back",
+                  label: "redirect('back')",
+                  summary: "ctx.back() に",
+                  left: [{ t: "ctx.redirect('back');", d: "del" }],
+                  right: [{ t: "ctx.back();             // 戻り先が無ければ第 1 引数の URL へ", d: "add" }]
+                },
+                {
+                  id: "gen",
+                  label: "ジェネレータ",
+                  summary: "async 関数だけに",
+                  left: [
+                    { t: "app.use(convert(function* (next) {", d: "del" },
+                    { t: "  this.body = yield fetchData();", d: "del" },
+                    { t: "  yield next;", d: "del" },
+                    { t: "}));", d: "del" }
+                  ],
+                  right: [
+                    { t: "app.use(async (ctx, next) => {", d: "add" },
+                    { t: "  ctx.body = await fetchData();", d: "add" },
+                    { t: "  await next();", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                },
+                {
+                  id: "als",
+                  label: "AsyncLocalStorage",
+                  summary: "どこからでも現在の ctx",
+                  left: [
+                    { t: "// ctx を関数の引数で延々とバケツリレー", d: "" },
+                    { t: "function audit(ctx, action) {", d: "del" },
+                    { t: "  log(ctx.state.user, action);", d: "del" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "const app = new Koa({ asyncLocalStorage: true });", d: "add" },
+                    { t: "function audit(action) {", d: "add" },
+                    { t: "  const ctx = app.currentContext;", d: "add" },
+                    { t: "  log(ctx.state.user, action);", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "qs",
+                  label: "クエリ解析",
+                  summary: "URLSearchParams ベースに",
+                  left: [
+                    { t: "// Node の querystring で解析されていた", d: "del" },
+                    { t: "const qs = require('querystring');", d: "del" }
+                  ],
+                  right: [
+                    { t: "// 標準の URLSearchParams に置き換え", d: "add" },
+                    { t: "const q = new URLSearchParams(ctx.querystring);", d: "add" },
+                    { t: "q.getAll('tag');  // ?tag=a&tag=b → ['a', 'b']", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "移行チェック",
+              cards: [
+                {
+                  title: "まずやること",
+                  items: [
+                    "Node.js を 18 以上にする",
+                    "<code>koa-convert</code> とジェネレータ関数のミドルウェアを async 関数に書き換え",
+                    "<code>ctx.redirect('back')</code> を <code>ctx.back()</code> に"
+                  ]
+                },
+                {
+                  title: "確認すること",
+                  items: [
+                    "<code>http-errors</code> v2 に上がり <code>ctx.throw()</code> の引数の扱いが変わった",
+                    "クエリの解析結果が細かく変わる場合がある（<code>user[]=a</code> のような書き方）",
+                    "使っているミドルウェアが Koa 3 対応版か"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 7 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "オニオンモデルと ctx の使い方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Koa 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. Koa でレスポンスの本文を返す方法は？",
+                  options: ["ctx.send(obj)", "ctx.body = obj", "return obj", "ctx.json(obj)"],
+                  ans: 1,
+                  exp: "Koa は <code>ctx.body</code> に代入します。実際の送信は全ミドルウェアが終わってから行われます。"
+                },
+                {
+                  q: "Q2. ミドルウェア A（外側）→ B（内側）の順に登録。A の <code>await next()</code> の後ろの処理はいつ動く？",
+                  options: ["B より前", "B が終わった後", "動かない", "並列で同時に"],
+                  ans: 1,
+                  exp: "オニオン型なので、A の後半は B（とその内側）が全部終わってから動きます。"
+                },
+                {
+                  q: "Q3. Koa 本体に含まれないものは？",
+                  options: ["ctx", "ミドルウェアの合成", "ルーター", "app.listen"],
+                  ans: 2,
+                  exp: "ルーターは <code>@koa/router</code> などを追加します。Koa のコアは最小限です。"
+                },
+                {
+                  q: "Q4. <code>router.allowedMethods()</code> を入れると、GET しか無いパスに DELETE を送ったときは？",
+                  options: ["404 Not Found", "405 Method Not Allowed + Allow ヘッダー", "200", "500"],
+                  ans: 1,
+                  exp: "<code>allowedMethods()</code> は 405 と <code>Allow: HEAD, GET</code> のようなヘッダーを返します。"
+                },
+                {
+                  q: "Q5. Koa 3 で <code>ctx.redirect('back')</code> の代わりに使うのは？",
+                  options: ["ctx.return()", "ctx.back()", "ctx.redirect(-1)", "ctx.history()"],
+                  ans: 1,
+                  exp: "Koa 3 で <code>'back'</code> の特別扱いが消え、<code>ctx.back()</code> が追加されました。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Koa チートシート",
+              leftHeader: "Express での書き方",
+              rightHeader: "Koa（クリックでコピー）",
+              rows: [
+                ["アプリ作成", "const app = express()", "const app = new Koa();"],
+                ["ミドルウェア", "app.use((req, res, next) => …)", "app.use(async (ctx, next) => { await next(); });"],
+                ["本文を返す", "res.json(obj)", "ctx.body = obj;"],
+                ["ステータス", "res.status(201)", "ctx.status = 201;"],
+                ["HTTP エラー", "next(createError(404))", "ctx.throw(404, \"not found\");"],
+                ["ルーター", "express.Router()", "const router = new Router();"],
+                ["ルート登録", "app.use(router)", "app.use(router.routes()).use(router.allowedMethods());"],
+                ["パスパラメータ", "req.params.id", "ctx.params.id"],
+                ["本文の解析", "app.use(express.json())", "app.use(bodyParser());"],
+                ["本文の取得", "req.body", "ctx.request.body"],
+                ["値の受け渡し", "res.locals.user", "ctx.state.user"],
+                ["前のページへ", "res.redirect(\"back\")（4 系）", "ctx.back();"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
