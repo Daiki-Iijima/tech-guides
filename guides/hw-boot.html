@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>コンピュータの起動（UEFI・ブートローダ・カーネル・systemd）</title>
+  <meta name="description" content="電源投入からログインまでのリレー・BIOS と UEFI・MBR と GPT・カーネルコマンドライン・systemd の並列起動を、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const HWBOOT_PARAMS = {
+  quiet: "カーネルのログを画面にほとんど出さない",
+  splash: "起動画面（Plymouth など）を表示する（ディストリビューションの起動画面用）",
+  nomodeset: "カーネルにグラフィックのモード設定をさせない（GPU ドライバが原因で画面が映らないときの回避策）",
+  "systemd.unit=rescue.target": "最小限のサービスだけ起動し、root のシェルを出す（レスキューモード）",
+  "init=/bin/bash": "systemd の代わりに bash を PID 1 として起動する（パスワードを忘れたときの最終手段。サービスは何も動かない）",
+  "console=ttyS0,115200": "シリアルポートにコンソールを出す（クラウドの VM や組み込み機器で使う）",
+  "mitigations=off": "Spectre などの CPU 脆弱性対策を切る（速くなるが危険。検証用）"
+};
+
+const GUIDE_CONFIG = {
+  meta: {
+    title: "コンピュータの起動 実践ガイド",
+    badge: "Computer · Boot",
+    storageKey: "tg_hw_boot_v1",
+    defaultTheme: "dark",
+    accent: "#fb923c",
+    accentWarm: "#f472b6",
+    sidebarNote: "パーティションテーブルの解析・カーネルコマンドライン・サービスの並列起動はページ内のシミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gb)"/>
+      <path d="M16 7v9" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+      <path d="M11 10.5a8 8 0 1 0 10 0" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+      <defs><linearGradient id="gb" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "起動の全体像",
+      titleHtml: "電源ボタンからログイン画面まで",
+      leadHtml: "電源を入れた直後の CPU は、メモリに OS もプログラムも何も無い状態から始まります。そこで <strong>小さなプログラムが次の大きなプログラムを読み込む</strong>、というリレーを何段か繰り返して OS を立ち上げます（自分で自分を引っ張り上げる様子から <strong>ブートストラップ</strong>、略して <strong>ブート</strong>）。PC の Linux を例に、各段の役割を見ていきます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "起動のリレー（x86-64 PC の Linux の場合）",
+          tag: { text: "整理", kind: "" },
+          headers: ["段", "誰が", "何をするか", "どこにあるか"],
+          rows: [
+            ["<strong>1. ファームウェア</strong>", "UEFI（古い PC は BIOS）", "ハードウェアの初期化と検査、起動するディスクを選ぶ", "マザーボードのフラッシュメモリ"],
+            ["<strong>2. ブートローダ</strong>", "GRUB / systemd-boot", "カーネルと initramfs をメモリに読み込み、起動オプションを渡す", "ディスクの EFI システムパーティション"],
+            ["<strong>3. カーネル</strong>", "Linux カーネル", "CPU・メモリ管理・デバイスの初期化", "/boot/vmlinuz-…"],
+            ["<strong>4. initramfs</strong>", "メモリ上の小さなファイルシステム", "本当のルートファイルシステム（暗号化・RAID・LVM など）を見つけてマウント", "/boot/initrd.img-…"],
+            ["<strong>5. init（PID 1）</strong>", "systemd", "サービスを依存関係の順に並列で起動", "/sbin/init → systemd"],
+            ["<strong>6. ログイン</strong>", "getty / ディスプレイマネージャ", "ログインプロンプト・ログイン画面を出す", "systemd のサービス"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "起動リレーのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "boot-chain.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "chain",
+              label: "どこで止まるか",
+              code: `// BROKEN に壊れた段を入れて ▶ 実行。どんなエラーで止まるかを見る
+const BROKEN = "";   // "esp" / "kernel" / "root" / "systemd" を試す
+
+const stages = [
+  { id: "firmware", name: "UEFI ファームウェア", ok: "メモリ・CPU を初期化、起動エントリから EFI システムパーティションを選択", fail: "" },
+  { id: "esp", name: "ブートローダ (GRUB)", ok: "grub.cfg を読み、カーネルと initramfs をメモリへ", fail: "起動できるデバイスが見つからない（No bootable device など）" },
+  { id: "kernel", name: "Linux カーネル", ok: "展開して起動、デバイスを初期化、initramfs を展開", fail: "カーネルパニック（initramfs を展開できない等）" },
+  { id: "root", name: "initramfs", ok: "root=UUID=… のディスクを見つけてマウント → switch_root", fail: "ルートファイルシステムが見つからず、initramfs の緊急シェル（(initramfs) プロンプト）に落ちる" },
+  { id: "systemd", name: "systemd (PID 1)", ok: "default.target までのサービスを並列起動", fail: "必須のマウントやサービスが失敗 → emergency.target（緊急モード）" },
+  { id: "login", name: "ログイン", ok: "getty / GDM がログインを待つ", fail: "" },
+];
+let t = 0;
+for (const s of stages) {
+  t += 1;
+  if (s.id === BROKEN) { console.log(\`[\${t}] ✕ \${s.name}: \${s.fail}\`); console.log("    → ここで止まる。直すにはこの段より前の手段（USB の起動ディスク等）を使う"); break; }
+  console.log(\`[\${t}] ✓ \${s.name}: \${s.ok}\`);
+}`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "BIOS と UEFI",
+      titleHtml: "BIOS と UEFI、MBR と GPT",
+      leadHtml: "古い PC の <strong>BIOS</strong> は、ディスクの先頭 512 バイト（<strong>MBR</strong>）にある小さなプログラムを実行するだけでした。今の PC の <strong>UEFI</strong> は FAT 形式の <strong>EFI システムパーティション</strong>からブートローダのファイル（<code>.efi</code>）を直接読み込み、<strong>セキュアブート</strong>で署名を確かめることもできます。ディスクの区切り方も、4 区画・2 TiB 程度までの <strong>MBR</strong> から、大容量・多数の区画を扱える <strong>GPT</strong> に移りました。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "BIOS + MBR と UEFI + GPT",
+          tag: { text: "比較", kind: "diff" },
+          highlightCol: 2,
+          headers: ["項目", "BIOS + MBR", "UEFI + GPT"],
+          rows: [
+            ["<strong>ブートの仕方</strong>", "先頭セクタの 446 バイトのコードを実行", "EFI システムパーティションの .efi ファイルを実行"],
+            ["<strong>パーティション数</strong>", "基本 4 つ（拡張パーティションで増やす）", "通常 128 個まで"],
+            ["<strong>ディスク容量</strong>", "512 バイトセクタで約 2 TiB まで（32 ビットの LBA）", "事実上無制限（64 ビットの LBA）"],
+            ["<strong>冗長性</strong>", "1 か所だけ", "ディスクの末尾に予備のヘッダを持つ"],
+            ["<strong>セキュリティ</strong>", "無し", "セキュアブート（署名されたブートローダ・カーネルだけ起動）"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "MBR のパーティションテーブルを読む",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "mbr.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "parse",
+              label: "512 バイトを解析",
+              code: `// MBR の形: 0〜445 ブートコード / 446〜509 パーティション 16 バイト × 4 / 510〜511 署名 0x55 0xAA
+const sector = new Uint8Array(512);
+const view = new DataView(sector.buffer);
+function setEntry(i, bootable, type, firstLba, sectors) {
+  const off = 446 + i * 16;
+  sector[off] = bootable ? 0x80 : 0x00;     // 起動フラグ
+  sector[off + 4] = type;                   // 種類コード
+  view.setUint32(off + 8, firstLba, true);  // 開始位置（リトルエンディアン）
+  view.setUint32(off + 12, sectors, true);  // セクタ数
+}
+setEntry(0, true, 0x83, 2048, 41943040);    // Linux 20 GiB
+setEntry(1, false, 0x82, 41945088, 8388608); // Linux swap 4 GiB
+sector[510] = 0x55; sector[511] = 0xaa;
+
+// ---- ここから解析（ファームウェアやパーティションツールがやること）----
+const TYPES = { 0x07: "NTFS / exFAT", 0x0b: "FAT32", 0x82: "Linux swap", 0x83: "Linux", 0xee: "GPT 保護用（中身は GPT）", 0xef: "EFI システム" };
+if (sector[510] !== 0x55 || sector[511] !== 0xaa) throw new Error("MBR の署名が無い");
+for (let i = 0; i < 4; i++) {
+  const off = 446 + i * 16;
+  const type = sector[off + 4];
+  if (!type) continue;
+  const first = view.getUint32(off + 8, true), count = view.getUint32(off + 12, true);
+  console.log(\`#\${i + 1} \${sector[off] === 0x80 ? "*" : " "} 種類 0x\${type.toString(16).padStart(2, "0")} (\${TYPES[type] || "?"})  開始 LBA \${first}  \${(count * 512 / 2 ** 30).toFixed(1)} GiB\`);
+}
+console.log(\`\\n32 ビットのセクタ数 × 512 バイト = 最大 \${(2 ** 32 * 512 / 2 ** 40).toFixed(0)} TiB → これが MBR の容量の壁\`);
+console.log("GPT ディスクの先頭にも 0xEE の MBR が 1 つ置かれ、古いツールが誤って上書きしないよう守っている");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ブートローダとカーネル",
+      titleHtml: "ブートローダとカーネルコマンドライン",
+      leadHtml: "ブートローダ（Linux では主に <strong>GRUB</strong>）は、どのカーネルを、どのオプションで起動するかを決めます。このオプションが <strong>カーネルコマンドライン</strong>で、起動後は <code>/proc/cmdline</code> で確認できます。起動しなくなったとき、GRUB のメニューで <code>e</code> を押してこの行を一時的に書き換えるのは定番の復旧手段です。",
+      blocks: [
+        {
+          type: "flag-builder",
+          heading: "カーネルコマンドラインを組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "root", label: "ルート", options: [
+              { value: "root=UUID=3f1c2a9e-7b4d-4e21-9c55-1a2b3c4d5e6f", label: "root=UUID=…（推奨）" },
+              { value: "root=/dev/sda2", label: "root=/dev/sda2（ディスクの順番が変わると壊れる）" }
+            ] },
+            { id: "mode", label: "マウント", options: [
+              { value: "ro", label: "ro（読み取り専用で始めて、後で rw に）" }, { value: "rw", label: "rw" }
+            ] }
+          ],
+          flags: [
+            { id: "quiet", flag: "quiet", desc: HWBOOT_PARAMS.quiet, checked: true },
+            { id: "splash", flag: "splash", desc: HWBOOT_PARAMS.splash, checked: true },
+            { id: "nomodeset", flag: "nomodeset", desc: HWBOOT_PARAMS.nomodeset, checked: false },
+            { id: "rescue", flag: "systemd.unit=rescue.target", desc: HWBOOT_PARAMS["systemd.unit=rescue.target"], checked: false },
+            { id: "initbash", flag: "init=/bin/bash", desc: HWBOOT_PARAMS["init=/bin/bash"], checked: false },
+            { id: "serial", flag: "console=ttyS0,115200", desc: HWBOOT_PARAMS["console=ttyS0,115200"], checked: false }
+          ],
+          build: (st) => {
+            const tokens = ["linux", "/boot/vmlinuz-6.8.0-49-generic", st.root, st.mode];
+            const map = { quiet: "quiet", splash: "splash", nomodeset: "nomodeset", rescue: "systemd.unit=rescue.target", initbash: "init=/bin/bash", serial: "console=ttyS0,115200" };
+            for (const [id, p] of Object.entries(map)) if (st[id]) tokens.push(p);
+            const effects = [];
+            if (st.root.includes("/dev/sda")) effects.push("ディスクを足したり USB を挿したまま起動すると sda / sdb の順番が入れ替わり、ルートが見つからないことがある");
+            if (st.initbash) effects.push("PID 1 が bash になる。ルートは ro のまま始まるので、書き換えるには mount -o remount,rw / が必要。終了すると PID 1 が死にカーネルパニックになるので、exec /sbin/init で通常の起動へ進める");
+            else if (st.rescue) effects.push("rescue.target で起動。root のパスワードを聞かれ、最小限の状態で修復作業ができる");
+            if (st.serial) effects.push("画面の無いサーバーでも、シリアルコンソール（クラウドのコンソール機能など）でログを見られる");
+            if (!st.quiet) effects.push("起動中のカーネルのログが画面に流れる。起動が止まる原因を探すときは quiet を外す");
+            return {
+              tokens,
+              plain: tokens.join(" "),
+              previewHtml: `<span style="color:var(--text-muted); font-size:0.8rem;">GRUB の設定（grub.cfg）の linux 行に相当。起動後は <code>cat /proc/cmdline</code> で確認できる</span><br>${effects.map((e) => "・" + e).join("<br>") || "・通常の起動"}`
+            };
+          }
+        },
+        {
+          type: "checklist",
+          heading: "カーネルが起動直後にやること",
+          cards: [
+            { title: "順番に", items: [
+              "圧縮されたカーネル自身を展開し、CPU を 64 ビットモードで動かす準備をする",
+              "物理メモリの地図（ファームウェアが渡す）を受け取り、ページテーブルを作って仮想メモリを有効にする",
+              "割り込み・タイマー・スケジューラを初期化し、各 CPU コアを起こす",
+              "initramfs を展開して、その中の /init を最初のユーザー空間プロセスとして起動する"
+            ] },
+            { title: "セキュアブートの信頼の連鎖", items: [
+              "UEFI が、Microsoft などの鍵で署名された shim を確認して起動",
+              "shim が、ディストリビューションの鍵で署名された GRUB を確認",
+              "GRUB が、署名されたカーネルを確認して起動",
+              "どこかで署名が合わなければ起動を止める → 改ざんされたブートローダ（ブートキット）を防ぐ"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "systemd と並列起動",
+      titleHtml: "PID 1 と systemd — サービスを依存関係の順に並列で",
+      leadHtml: "カーネルが最初に起動するユーザー空間のプロセスが <strong>PID 1（init）</strong>で、今の多くの Linux では <strong>systemd</strong> です。systemd は各サービス（<strong>ユニット</strong>）の <strong>依存関係</strong>（<code>Requires=</code> / <code>Wants=</code>）と <strong>順序</strong>（<code>After=</code>）を読み、依存し合わないものは <strong>同時に</strong>起動します。起動が遅いときは、一番長い依存の鎖（<strong>クリティカルチェーン</strong>）を探します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "並列起動とクリティカルチェーンのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "systemd-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "parallel",
+              label: "依存関係と起動時刻",
+              code: `// ユニット: 起動にかかる秒数と、After=（先に終わっていてほしいもの）
+const units = {
+  "local-fs.target":                   { time: 0.3, after: [] },
+  "systemd-journald.service":          { time: 0.2, after: [] },
+  "NetworkManager.service":            { time: 0.5, after: ["systemd-journald.service"] },
+  "NetworkManager-wait-online.service":{ time: 5.0, after: ["NetworkManager.service"] },
+  "network-online.target":             { time: 0.0, after: ["NetworkManager-wait-online.service"] },
+  "postgresql.service":                { time: 1.5, after: ["local-fs.target"] },
+  "docker.service":                    { time: 1.8, after: ["network-online.target", "local-fs.target"] },
+  "sshd.service":                      { time: 0.1, after: ["NetworkManager.service"] },
+  "multi-user.target":                 { time: 0.0, after: ["docker.service", "postgresql.service", "sshd.service"] },
+};
+const done = {}, via = {};
+function finish(name) {
+  if (done[name] !== undefined) return done[name];
+  const u = units[name];
+  let start = 0;
+  for (const dep of u.after) { const t = finish(dep); if (t >= start) { start = t; via[name] = dep; } }
+  return (done[name] = start + u.time);
+}
+const total = finish("multi-user.target");
+for (const n of Object.keys(units).sort((a, b) => done[a] - done[b]))
+  console.log(\`\${(done[n] - units[n].time).toFixed(1).padStart(5)}s 〜 \${done[n].toFixed(1).padStart(4)}s  \${n}\`);
+console.log(\`\\n並列なら \${total.toFixed(1)}s（1 つずつ順に起動すると \${Object.values(units).reduce((s, u) => s + u.time, 0).toFixed(1)}s）\`);
+
+let chain = [], cur = "multi-user.target";
+while (cur) { chain.push(cur); cur = via[cur]; }
+console.log("クリティカルチェーン:\\n  " + chain.join("\\n  ← "));
+console.log("→ docker を network-online.target に依存させない、wait-online を無効にする、などで短くなる");`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "ユニットファイルの依存関係",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "順序だけ（よくある勘違い）",
+          rightTitle: "依存＋順序",
+          lang: "ini",
+          tabs: [
+            {
+              id: "unit", label: "myapp.service", summary: "Wants= と After= はセットで書く",
+              left: [
+                { t: "[Unit]", d: "" },
+                { t: "Description=My App", d: "" },
+                { t: "After=postgresql.service   # 「起動するなら後に」だけ。DB は起動されない", d: "del" },
+                { t: "", d: "" },
+                { t: "[Service]", d: "" },
+                { t: "ExecStart=/usr/local/bin/myapp", d: "" }
+              ],
+              right: [
+                { t: "[Unit]", d: "" },
+                { t: "Description=My App", d: "" },
+                { t: "Wants=postgresql.service   # 一緒に起動してほしい（失敗しても自分は起動）", d: "add" },
+                { t: "After=postgresql.service   # 起動が終わってから自分を起動", d: "add" },
+                { t: "", d: "" },
+                { t: "[Service]", d: "" },
+                { t: "ExecStart=/usr/local/bin/myapp", d: "" },
+                { t: "", d: "" },
+                { t: "[Install]", d: "add" },
+                { t: "WantedBy=multi-user.target  # systemctl enable で起動時に有効", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "起動を観察する",
+      titleHtml: "起動を観察する",
+      leadHtml: "Linux では <code>systemd-analyze</code> で各段にかかった時間、<code>journalctl -b</code> や <code>dmesg</code> で起動時のログが見られます。下は <strong>サンプル出力</strong>です（Linux の部分は典型的な例、<code>sysctl kern.boottime</code> と <code>uptime</code> は macOS で実際に取った出力）。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "boot-lab",
+          runtimeLabel: "サンプル出力",
+          initialExpanded: [],
+          welcomeCommand: "systemd-analyze",
+          welcomeButtonLabel: "▶ 起動時間の内訳を見る",
+          initialFiles: { "README.md": "# boot-lab\n\nサンプル出力です。Linux のコマンドは典型的な例、macOS のコマンドは実出力です。" },
+          commands: [
+            {
+              cmd: "systemd-analyze", step: "STEP 1", stepLabel: "analyze", desc: "Linux: ファームウェア・ブートローダ・カーネル・initrd・ユーザー空間の時間（出力は例）",
+              output: ["Startup finished in 3.512s (firmware) + 2.104s (loader) + 1.832s (kernel) + 4.215s (initrd) + 6.901s (userspace) = 18.566s", "graphical.target reached after 6.874s in userspace."]
+            },
+            {
+              cmd: "systemd-analyze blame | head -5", step: "STEP 2", stepLabel: "blame", desc: "Linux: 起動に時間がかかったユニット順（出力は例）",
+              output: ["5.012s NetworkManager-wait-online.service", "1.770s docker.service", "1.502s postgresql@16-main.service", "  812ms snapd.service", "  431ms systemd-journal-flush.service"]
+            },
+            {
+              cmd: "systemd-analyze critical-chain", step: "STEP 3", stepLabel: "chain", desc: "Linux: 一番長い依存の鎖（出力は例）",
+              output: [
+                "The time when unit became active or started is printed after the \"@\" character.",
+                "The time the unit took to start is printed after the \"+\" character.",
+                "",
+                "graphical.target @6.874s",
+                "└─multi-user.target @6.873s",
+                "  └─docker.service @5.102s +1.770s",
+                "    └─network-online.target @5.098s",
+                "      └─NetworkManager-wait-online.service @0.085s +5.012s",
+                "        └─NetworkManager.service @0.071s +0.012s"
+              ]
+            },
+            {
+              cmd: "cat /proc/cmdline", desc: "Linux: 今回の起動で使われたカーネルコマンドライン（出力は例）",
+              output: ["BOOT_IMAGE=/boot/vmlinuz-6.8.0-49-generic root=UUID=3f1c2a9e-7b4d-4e21-9c55-1a2b3c4d5e6f ro quiet splash"]
+            },
+            {
+              cmd: "journalctl -b -p err", desc: "Linux: 今回の起動のエラー以上のログだけ（出力は例）",
+              output: ["Dec 02 09:00:03 host kernel: ACPI BIOS Error (bug): Could not resolve symbol [\\_SB.PCI0.GPP0], AE_NOT_FOUND (20230628/dswload2-162)", `<span class="tok-com"># ファームウェア由来の無害なエラーもよく出る。起動が止まる原因かどうかは前後のログで判断する</span>`]
+            },
+            {
+              cmd: "sysctl kern.boottime", desc: "macOS: 前回起動した時刻（実出力）",
+              output: ["kern.boottime: { sec = 1795760683, usec = 680015 } Fri Nov 27 15:24:43 2026"]
+            },
+            {
+              cmd: "uptime", desc: "macOS / Linux: 起動からの経過時間と負荷（macOS の実出力）",
+              output: ["11:33  up 4 days, 20:09, 12 users, load averages: 10.43 7.64 6.73"]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "ファームウェア・ブートローダ・カーネル・systemd の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "起動の仕組み 理解度クイズ",
+          questions: [
+            { q: "Q1. UEFI がブートローダを読み込む場所は？", options: ["ディスク先頭 446 バイト", "EFI システムパーティション（FAT）の .efi ファイル", "/etc/fstab", "メモリ"], ans: 1, exp: "BIOS は MBR のコードを実行しましたが、UEFI はファイルシステムからブートローダのファイルを読み込みます。" },
+            { q: "Q2. MBR で扱えるディスク容量の上限が約 2 TiB なのはなぜ？", options: ["FAT の制限", "セクタ番号が 32 ビットで、512 バイト × 2^32 = 2 TiB", "BIOS のメモリ不足", "暗号化のため"], ans: 1, exp: "GPT は 64 ビットの LBA を使うので、この壁がありません。" },
+            { q: "Q3. initramfs の主な役割は？", options: ["ログインを受け付ける", "本当のルートファイルシステムを見つけてマウントする", "カーネルをコンパイルする", "BIOS を更新する"], ans: 1, exp: "暗号化・RAID・LVM・特殊なドライバが必要なディスクでも、initramfs の中の道具でマウントしてから本番の init に引き継ぎます。" },
+            { q: "Q4. systemd のユニットで After=postgresql.service だけを書くと？", options: ["DB も必ず起動される", "DB が起動される場合に順序だけが決まり、DB 自体は起動されない", "エラーになる", "DB の前に起動する"], ans: 1, exp: "After= は順序だけ。一緒に起動させたいなら Wants= か Requires= も書きます。" },
+            { q: "Q5. 起動が遅い原因を調べる最初のコマンドとして適切なのは？", options: ["systemd-analyze blame / critical-chain", "top", "df -h", "ping"], ans: 0, exp: "blame は時間のかかったユニット順、critical-chain は待ちの鎖を示します。並列起動なので、鎖の上にあるものを短くすることが効きます。" },
+            { q: "Q6. Linux で最初に起動するユーザー空間のプロセスの PID は？", options: ["0", "1", "100", "毎回変わる"], ans: 1, exp: "PID 1（init、多くは systemd）です。孤児になったプロセスを引き取る役目もあり、PID 1 が終了するとカーネルパニックになります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["起動時間の内訳", "Linux", "systemd-analyze"],
+            ["遅いユニット", "Linux", "systemd-analyze blame"],
+            ["待ちの鎖", "Linux", "systemd-analyze critical-chain"],
+            ["今回の起動のログ", "Linux", "journalctl -b"],
+            ["前回の起動のログ", "起動に失敗した後に", "journalctl -b -1"],
+            ["カーネルのログ", "Linux", "sudo dmesg -T | less"],
+            ["カーネルコマンドライン", "Linux", "cat /proc/cmdline"],
+            ["UEFI の起動エントリ", "Linux", "efibootmgr -v"],
+            ["GRUB の設定を反映", "Debian / Ubuntu", "sudo update-grub"],
+            ["パーティションの種類（MBR/GPT）", "Linux", "sudo fdisk -l"],
+            ["サービスを起動時に有効", "systemd", "sudo systemctl enable --now myapp"],
+            ["起動した時刻", "macOS", "sysctl kern.boottime"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
