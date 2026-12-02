@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PWA と Service Worker 実践ガイド</title>
+  <meta name="description" content="Web アプリをインストール可能・オフライン対応にする PWA を、manifest・Service Worker のライフサイクル・キャッシュ戦略の模型と vite-plugin-pwa で学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "PWA と Service Worker 実践ガイド",
+        badge: "Web Platform",
+        storageKey: "tg_pwa_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#5a0fc8",
+        sidebarNote: "Web アプリをインストール可能・オフライン対応にする PWA を、manifest・Service Worker のライフサイクル・キャッシュ戦略の模型で学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="7" width="28" height="18" rx="5" fill="#5a0fc8"/>
+          <text x="16" y="20.5" text-anchor="middle" font-family="sans-serif" font-size="9" font-weight="800" fill="#fff">PWA</text>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・何ができるか",
+          titleHtml: "PWA とは — Web アプリをアプリのように",
+          leadHtml: "PWA（Progressive Web App）は特定のフレームワークではなく、<strong>Web アプリにネイティブアプリのような体験を足すための仕組みの総称</strong>です。中心は 2 つ。ホーム画面への追加や起動方法を宣言する <strong>Web App Manifest</strong> と、通信を仲介してオフライン対応やキャッシュを行う <strong>Service Worker</strong> です（HTTPS が前提）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Web サイト・PWA・ネイティブアプリ",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "普通の Web サイト", "PWA", "ネイティブアプリ"],
+              rows: [
+                ["<strong>配布</strong>", "URL", "URL（＋ホーム画面に追加・一部ストア掲載も可）", "アプリストア"],
+                ["<strong>オフライン</strong>", "不可", "Service Worker のキャッシュで可能", "可能"],
+                ["<strong>更新</strong>", "即時", "即時（Service Worker の更新手順あり）", "ストア審査"],
+                ["<strong>端末機能</strong>", "Web API の範囲", "Web API + 通知・バッジなど（ブラウザ / OS により差あり）", "すべて"],
+                ["<strong>起動</strong>", "ブラウザのタブ", "独立したウィンドウ（standalone）", "アプリ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "PWA の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "manifest", title: "Manifest", sub: "manifest.webmanifest", detailTitle: "名前・アイコン・起動方法", badge: "インストール可能に", descHtml: "アプリ名・アイコン・テーマ色・表示モードを JSON で宣言し、HTML から <code>&lt;link rel=\"manifest\"&gt;</code> で参照します。", lang: "json", code: `{\n  "name": "Todo PWA",\n  "short_name": "Todo",\n  "start_url": "/",\n  "display": "standalone",\n  "theme_color": "#5a0fc8",\n  "icons": [{ "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }]\n}` },
+                { id: "sw", title: "Service Worker", sub: "通信の仲介役", detailTitle: "ページとネットワークの間に立つ JS", badge: "ページと別スレッド", descHtml: "登録するとページとは別に動き、<code>fetch</code> イベントでリクエストを横取りしてキャッシュから返したりできます。", lang: "js", code: `// main.js\nif ('serviceWorker' in navigator) {\n  navigator.serviceWorker.register('/sw.js');\n}` },
+                { id: "cache", title: "Cache API", sub: "caches.open", detailTitle: "応答を保存して再利用", badge: "オフラインの要", descHtml: "リクエストと応答の組を名前付きのキャッシュに保存します。どう使うかが「キャッシュ戦略」です。", lang: "js", code: `const cache = await caches.open('v1');\nawait cache.addAll(['/', '/app.js', '/style.css']);\nconst hit = await caches.match(request);` },
+                { id: "tools", title: "道具", sub: "Workbox / vite-plugin-pwa", detailTitle: "定番の処理を設定で", badge: "手書きを減らす", descHtml: "Workbox（Google）でキャッシュ戦略を宣言的に書け、<code>vite-plugin-pwa</code> は manifest と Service Worker の生成をビルドに組み込みます。", lang: "bash", code: `npm install -D vite-plugin-pwa` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "始め方",
+              tabs: [
+                { id: "vite", label: "Vite に追加", cmd: "npm install -D vite-plugin-pwa" },
+                { id: "workbox", label: "Workbox CLI", cmd: "npx workbox-cli wizard" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ライフサイクル",
+          titleHtml: "Service Worker のライフサイクル — install・activate・fetch",
+          leadHtml: "Service Worker は<strong>登録 → install（事前キャッシュ）→ waiting → activate（古いキャッシュの掃除）→ fetch の横取り</strong>と進みます。新しい版は、古い版が制御しているタブがすべて閉じるまで <strong>waiting</strong> で待つのが既定です（<code>skipWaiting()</code> で早められる）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "lifecycle.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "update",
+                  label: "更新の流れ",
+                  code: `// Service Worker の状態遷移を真似た模型
+    const reg = { active: null, waiting: null, tabs: 2 };
+
+    function deploy(version, { skipWaiting = false } = {}) {
+      console.log(\`--- \${version} をデプロイ ---\`);
+      console.log(\`  install: \${version} が事前キャッシュ（precache）を作る\`);
+      if (!reg.active || skipWaiting || reg.tabs === 0) return activate(version);
+      reg.waiting = version;
+      console.log(\`  waiting: \${reg.active} が開いているタブ \${reg.tabs} 枚を制御中なので待機\`);
+    }
+    function activate(version) {
+      if (reg.active) console.log(\`  activate: \${version} が \${reg.active} の古いキャッシュを削除\`);
+      else console.log(\`  activate: \${version} が有効に\`);
+      reg.active = version; reg.waiting = null;
+    }
+    function closeAllTabs() {
+      console.log("--- タブをすべて閉じた ---");
+      reg.tabs = 0;
+      if (reg.waiting) activate(reg.waiting);
+      reg.tabs = 1;
+    }
+
+    deploy("v1");
+    deploy("v2");              // v1 が動いているので v2 は待つ
+    closeAllTabs();            // 全部閉じると v2 が有効になる
+    deploy("v3", { skipWaiting: true });   // skipWaiting() なら待たずに切り替え
+    console.log("現在:", JSON.stringify({ active: reg.active, waiting: reg.waiting }));`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "最小の sw.js",
+              tag: { text: "例", kind: "" },
+              leftTitle: "sw.js",
+              rightTitle: "ポイント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "min", label: "事前キャッシュ + オフライン", summary: "install / activate / fetch",
+                  left: [
+                    { t: "const CACHE = 'app-v2';", d: "" },
+                    { t: "const ASSETS = ['/', '/index.html', '/app.js', '/style.css'];", d: "" },
+                    { t: "", d: "" },
+                    { t: "self.addEventListener('install', (e) => {", d: "add" },
+                    { t: "  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)));", d: "add" },
+                    { t: "});", d: "add" },
+                    { t: "", d: "" },
+                    { t: "self.addEventListener('activate', (e) => {", d: "add" },
+                    { t: "  e.waitUntil(caches.keys().then((keys) =>", d: "add" },
+                    { t: "    Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))));", d: "add" },
+                    { t: "});", d: "add" },
+                    { t: "", d: "" },
+                    { t: "self.addEventListener('fetch', (e) => {", d: "add" },
+                    { t: "  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)));", d: "add" },
+                    { t: "});", d: "add" }
+                  ],
+                  right: [
+                    { t: "install: 必要なファイルを先に保存（precache）", d: "" },
+                    { t: "waitUntil: Promise が終わるまでその段階を完了させない", d: "" },
+                    { t: "activate: 名前の違う古いキャッシュを削除", d: "" },
+                    { t: "fetch: キャッシュにあればそれを、なければネットへ（cache first）", d: "" },
+                    { t: "キャッシュ名に版を入れると更新時の掃除が簡単", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "キャッシュ戦略",
+          titleHtml: "キャッシュ戦略 — 速さと新しさのバランス",
+          leadHtml: "リクエストの種類ごとに「キャッシュとネットワークのどちらを優先するか」を決めます。戦略とネットワークの状態を選んで、どこから応答が返るか確かめましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "キャッシュ戦略シミュレーター",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "strategy",
+                  label: "戦略",
+                  options: [
+                    { value: "CacheFirst", label: "Cache First" },
+                    { value: "NetworkFirst", label: "Network First" },
+                    { value: "StaleWhileRevalidate", label: "Stale While Revalidate" },
+                    { value: "NetworkOnly", label: "Network Only" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "cached", flag: "キャッシュに古い版がある", desc: "以前取得した応答が保存されている", checked: true },
+                { id: "offline", flag: "オフライン", desc: "ネットワークに繋がらない", checked: false }
+              ],
+              build: (st) => {
+                const steps = [];
+                let result;
+                const net = !st.offline;
+                if (st.strategy === "CacheFirst") {
+                  if (st.cached) { steps.push("キャッシュを見る → ある"); result = "キャッシュの応答（古いかもしれない）"; }
+                  else if (net) { steps.push("キャッシュを見る → ない", "ネットワークから取得してキャッシュに保存"); result = "ネットワークの応答"; }
+                  else { steps.push("キャッシュを見る → ない", "ネットワーク → 失敗"); result = "エラー"; }
+                } else if (st.strategy === "NetworkFirst") {
+                  if (net) { steps.push("ネットワークから取得してキャッシュを更新"); result = "最新の応答"; }
+                  else if (st.cached) { steps.push("ネットワーク → 失敗", "キャッシュにフォールバック"); result = "キャッシュの応答（オフライン時の代わり）"; }
+                  else { steps.push("ネットワーク → 失敗", "キャッシュ → ない"); result = "エラー"; }
+                } else if (st.strategy === "StaleWhileRevalidate") {
+                  if (st.cached) { steps.push("キャッシュをすぐ返す"); if (net) steps.push("裏でネットワークから取得してキャッシュを更新（次回から新しい版）"); else steps.push("裏での更新は失敗（次回もキャッシュ）"); result = "キャッシュの応答（即座）"; }
+                  else if (net) { steps.push("キャッシュ → ない", "ネットワークから取得して保存"); result = "ネットワークの応答"; }
+                  else { steps.push("キャッシュ → ない", "ネットワーク → 失敗"); result = "エラー"; }
+                } else {
+                  if (net) { steps.push("常にネットワーク"); result = "最新の応答"; } else { steps.push("ネットワーク → 失敗"); result = "エラー"; }
+                }
+                const use = { CacheFirst: "ハッシュ付きの JS / CSS・フォント・画像（変わらないもの）", NetworkFirst: "HTML・API（新しさ優先、オフライン時は前回の値）", StaleWhileRevalidate: "アバター画像・頻繁に変わらない API（速さ優先で少し古くてもよい）", NetworkOnly: "決済・ログインなど、キャッシュしてはいけないもの" }[st.strategy];
+                const code = `registerRoute(match, new ${st.strategy}({ cacheName: 'my-cache' }));`;
+                return {
+                  tokens: [code],
+                  plain: `import { registerRoute } from 'workbox-routing';\nimport { ${st.strategy} } from 'workbox-strategies';\n${code}`,
+                  previewHtml: `<ol style="margin:0 0 6px; padding-left:20px;">${steps.map((s) => `<li>${s}</li>`).join("")}</ol><strong>結果:</strong> <span style="color:${result === "エラー" ? "#f87171" : "var(--accent-green)"}; font-weight:700;">${result}</span><br><span style="color:var(--text-muted); font-size:0.8rem;">向いているもの: ${use}</span>`
+                };
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "Workbox で書く",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "手書き（Network First）",
+              rightTitle: "Workbox",
+              lang: "js",
+              tabs: [
+                {
+                  id: "nf", label: "API を Network First", summary: "1 行で",
+                  left: [
+                    { t: "self.addEventListener('fetch', (e) => {", d: "del" },
+                    { t: "  if (!new URL(e.request.url).pathname.startsWith('/api/')) return;", d: "del" },
+                    { t: "  e.respondWith(fetch(e.request).then((res) => {", d: "del" },
+                    { t: "    const copy = res.clone();", d: "del" },
+                    { t: "    caches.open('api').then((c) => c.put(e.request, copy));", d: "del" },
+                    { t: "    return res;", d: "del" },
+                    { t: "  }).catch(() => caches.match(e.request)));", d: "del" },
+                    { t: "});", d: "del" }
+                  ],
+                  right: [
+                    { t: "import { registerRoute } from 'workbox-routing';", d: "add" },
+                    { t: "import { NetworkFirst } from 'workbox-strategies';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "registerRoute(", d: "add" },
+                    { t: "  ({ url }) => url.pathname.startsWith('/api/'),", d: "add" },
+                    { t: "  new NetworkFirst({ cacheName: 'api', networkTimeoutSeconds: 3 }),", d: "add" },
+                    { t: ");", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Vite で PWA 化",
+          titleHtml: "vite-plugin-pwa で既存アプリを PWA にする",
+          leadHtml: "Vite のプロジェクトなら、プラグインを足すだけで manifest と Service Worker（中身は Workbox）がビルド時に生成されます。（出力はサンプルです）",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "todo-pwa",
+              runtimeLabel: "Vite + PWA",
+              initialExpanded: ["src", "public"],
+              welcomeCommand: "npm install -D vite-plugin-pwa",
+              welcomeButtonLabel: "▶ vite-plugin-pwa を導入",
+              initialFiles: {
+                "package.json": JSON.stringify({ name: "todo-pwa", type: "module", scripts: { dev: "vite", build: "vite build", preview: "vite preview" }, devDependencies: { vite: "^x.y.z" } }, null, 2),
+                "vite.config.js": "import { defineConfig } from 'vite';\n\nexport default defineConfig({});",
+                "index.html": "<!doctype html>\n<html lang=\"ja\">\n  <head><title>Todo</title></head>\n  <body><div id=\"app\"></div><script type=\"module\" src=\"/src/main.js\"><\/script></body>\n</html>",
+                "src/main.js": "document.getElementById('app').textContent = 'Todo PWA';"
+              },
+              commands: [
+                {
+                  cmd: "npm install -D vite-plugin-pwa",
+                  step: "STEP 1", stepLabel: "install",
+                  desc: "プラグインを導入し設定に追加",
+                  openFile: "vite.config.js",
+                  output: [`added 2xx packages in 9s`],
+                  mutate: (files) => {
+                    files.set("vite.config.js", `import { defineConfig } from 'vite';\nimport { VitePWA } from 'vite-plugin-pwa';\n\nexport default defineConfig({\n  plugins: [\n    VitePWA({\n      registerType: 'autoUpdate',\n      manifest: {\n        name: 'Todo PWA',\n        short_name: 'Todo',\n        theme_color: '#5a0fc8',\n        icons: [\n          { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },\n          { src: 'pwa-512x512.png', sizes: '512x512', type: 'image/png' },\n        ],\n      },\n    }),\n  ],\n});`);
+                    files.set("public/pwa-192x192.png", "(画像)");
+                    files.set("public/pwa-512x512.png", "(画像)");
+                  }
+                },
+                {
+                  cmd: "npm run build",
+                  step: "STEP 2", stepLabel: "build",
+                  desc: "manifest と Service Worker が生成される",
+                  output: [`vite vX.Y.Z building for production...`, `<span style="color:#34d399;">✓</span> built in 500ms`, ``, `PWA vX.Y.Z`, `mode      generateSW`, `precache  5 entries (12.34 KiB)`, `files generated`, `  dist/sw.js`, `  dist/workbox-xxxx.js`, `  dist/manifest.webmanifest`],
+                  mutate: (files) => { files.set("dist/manifest.webmanifest", JSON.stringify({ name: "Todo PWA", short_name: "Todo", start_url: "/", display: "standalone", theme_color: "#5a0fc8" }, null, 2)); files.set("dist/sw.js", "// Workbox が生成した Service Worker"); }
+                },
+                { cmd: "npm run preview", step: "STEP 3", stepLabel: "preview", desc: "本番ビルドで確認（DevTools > Application で SW とキャッシュを見る）", output: [`  ➜  Local:   http://localhost:4173/`, `<span class="tok-com"># Service Worker は localhost でも動く（本番は HTTPS 必須）</span>`] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "注意点と確認方法",
+          titleHtml: "ハマりどころと確認方法",
+          leadHtml: "Service Worker は強力な分、<strong>古い版が残り続ける</strong>などの事故が起きやすい仕組みです。更新の流れと確認の手段を押さえておきましょう。",
+          blocks: [
+            {
+              type: "checklist",
+              heading: "よくある問題",
+              cards: [
+                {
+                  title: "更新まわり",
+                  items: [
+                    "デプロイしても古い画面のまま → 新しい SW が waiting になっている（タブを閉じる / skipWaiting / 更新通知）",
+                    "<code>sw.js</code> 自体を長期キャッシュさせない（サーバーの Cache-Control に注意）",
+                    "HTML を Cache First にすると更新に気付けない → Network First か事前キャッシュ + 更新通知",
+                    "壊れた SW を消すには、同じ URL に「何もしない SW」を配布するか unregister"
+                  ]
+                },
+                {
+                  title: "確認の手段",
+                  items: [
+                    "Chrome DevTools の Application タブ: Manifest・Service Workers・Cache Storage",
+                    "Network タブの「Offline」でオフラインの動きを確認",
+                    "Lighthouse の PWA 関連の項目で manifest やアイコンを点検",
+                    "開発中は「Update on reload」をオンにすると毎回新しい SW になる"
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "Service Worker の制約",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["項目", "内容"],
+              rows: [
+                ["HTTPS", "必須（localhost は例外的に可）"],
+                ["スコープ", "sw.js を置いたパス以下のページだけを制御（ルートに置くのが基本）"],
+                ["DOM", "触れない（ページとは <code>postMessage</code> でやり取り）"],
+                ["使える API", "fetch・Cache・IndexedDB など（localStorage は不可）"],
+                ["寿命", "イベントがない時はブラウザが停止させる（状態を変数に持たない）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; PWA 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "PWA 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. アプリ名・アイコン・起動時の表示モードを宣言するのは？",
+                  options: ["Service Worker", "Web App Manifest", "Cache API", "robots.txt"],
+                  ans: 1,
+                  exp: "manifest.webmanifest に JSON で書き、HTML の link 要素で参照します。"
+                },
+                {
+                  q: "Q2. 新しい Service Worker をデプロイしたのに古い版のまま。よくある原因は？",
+                  options: ["HTTPS ではない", "新しい版が waiting で、古い版が制御中のタブが開いている", "manifest がない", "Cache API が使えない"],
+                  ans: 1,
+                  exp: "既定では古い版が制御するタブがすべて閉じるまで新しい版は待機します。"
+                },
+                {
+                  q: "Q3. ハッシュ付きの JS / CSS に向いたキャッシュ戦略は？",
+                  options: ["Network Only", "Cache First", "Network First", "キャッシュしない"],
+                  ans: 1,
+                  exp: "内容が変わればファイル名も変わるので、キャッシュを優先して問題ありません。"
+                },
+                {
+                  q: "Q4. 「キャッシュをすぐ返し、裏で最新を取って次回に備える」戦略は？",
+                  options: ["Cache First", "Network First", "Stale While Revalidate", "Cache Only"],
+                  ans: 2,
+                  exp: "速さを優先しつつ、次の表示では新しい版になります。"
+                },
+                {
+                  q: "Q5. Service Worker からできないことは？",
+                  options: ["fetch の横取り", "Cache API の利用", "DOM の直接操作", "IndexedDB の利用"],
+                  ans: 2,
+                  exp: "ページとは別スレッドで動くので DOM には触れません。postMessage でページに頼みます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "PWA 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["manifest を参照", "HTML", "<link rel=\"manifest\" href=\"/manifest.webmanifest\">"],
+                ["SW を登録", "ページ", "navigator.serviceWorker.register('/sw.js')"],
+                ["事前キャッシュ", "install", "e.waitUntil(caches.open('v1').then(c => c.addAll(urls)))"],
+                ["古いキャッシュ削除", "activate", "caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k))))"],
+                ["リクエスト横取り", "fetch", "e.respondWith(caches.match(e.request).then(r => r || fetch(e.request)))"],
+                ["すぐ有効化", "install", "self.skipWaiting()"],
+                ["開いているページも制御", "activate", "self.clients.claim()"],
+                ["Workbox の戦略", "-", "registerRoute(match, new NetworkFirst())"],
+                ["Vite で PWA 化", "-", "npm install -D vite-plugin-pwa"],
+                ["登録解除", "ページ", "(await navigator.serviceWorker.getRegistration())?.unregister()"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
