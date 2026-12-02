@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Emacs Lisp 入門 — エディタを丸ごと書き換えられる Lisp</title>
+  <meta name="description" content="S 式の基本・バッファ操作・コマンドとキー割り当てとフック・lexical-binding と動的スコープの落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // Emacs Lisp はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    const EL = {"basic": ";;; -*- lexical-binding: t -*-\n;; 前置記法のリストがコードの単位\n(message \"%s\" (+ 1 2 3))\n(message \"%s\" (* 2 (- 10 4)))\n(message \"%s\" (/ 10 4))\n(message \"%s\" (/ 10.0 4))\n(defun square (x) (* x x))\n(message \"%s\" (mapcar #'square '(1 2 3 4)))\n(message \"%s\" (seq-filter (lambda (n) (zerop (% n 2))) '(1 2 3 4 5 6)))\n(message \"%s\" (seq-reduce #'+ '(1 2 3 4 5) 0))\n(let ((user '(:name \"Ann\" :age 30)))\n  (message \"%s は %d 歳\" (plist-get user :name) (plist-get user :age)))\n(message \"%S\" (string-to-list \"abc\"))\n(message \"%s\" (upcase (string-join '(\"emacs\" \"lisp\") \"-\")))\n(message \"%s\" (format \"%05.1f\" 3.14159))", "buffer": ";;; -*- lexical-binding: t -*-\n;; バッファ = Emacs が編集しているテキストの入れ物\n(with-temp-buffer\n  (insert \"TODO: buy milk\\nDONE: write guide\\nTODO: review PR\\n\")\n  (goto-char (point-min))\n  (let ((count 0))\n    (while (re-search-forward \"^TODO: \\\\(.*\\\\)$\" nil t)\n      (setq count (1+ count))\n      (message \"見つけた: %s\" (match-string 1)))\n    (message \"TODO は %d 件\" count))\n  (goto-char (point-min))\n  (while (re-search-forward \"^TODO\" nil t)\n    (replace-match \"DOING\"))\n  (message \"%s\" (buffer-string))\n  (message \"行数: %d, 文字数: %d\" (count-lines (point-min) (point-max)) (buffer-size)))", "cmd": ";;; -*- lexical-binding: t -*-\n;; 対話的に呼べる「コマンド」を定義する\n(defun my/insert-date ()\n  \"今日の日付をカーソル位置に挿入する。\"\n  (interactive)\n  (insert (format-time-string \"%Y-%m-%d\" (date-to-time \"2026-12-02 10:00:00\")))) ; デモ用に日時を固定\n\n(defvar my/greeting \"こんにちは\" \"あいさつの文字列。\")\n(defcustom my/tab-width 4 \"タブ幅。\" :type 'integer :group 'editing)\n\n(with-temp-buffer\n  (my/insert-date)\n  (message \"挿入結果: %s\" (buffer-string)))\n(message \"commandp: %s / 関数の説明: %s\" (commandp 'my/insert-date) (documentation 'my/insert-date))\n(message \"%s\" my/greeting)\n\n;; フック: あるモードになった時に関数を呼ぶ\n(add-hook 'text-mode-hook (lambda () (message \"text-mode になった\")))\n(with-temp-buffer (text-mode))\n;; キー割り当て\n(keymap-global-set \"C-c d\" #'my/insert-date)\n(message \"C-c d -> %s\" (keymap-lookup global-map \"C-c d\"))", "lex": ";;; -*- lexical-binding: t -*-\n(defun make-counter ()\n  (let ((n 0))\n    (lambda () (setq n (1+ n)))))\n(let ((c (make-counter)))\n  (funcall c) (funcall c)\n  (message \"クロージャ: %d\" (funcall c)))\n(message \"lexical-binding: %s\" lexical-binding)", "dyn": "(defun make-counter ()\n  (let ((n 0))\n    (lambda () (setq n (1+ n)))))\n(let ((c (make-counter)))\n  (funcall c))", "pit": ";; ① 空リストと nil は同じ。偽は nil だけ\n(message \"%s %s %s\" (eq nil '()) (if 0 \"0 は真\" \"0 は偽\") (if \"\" \"空文字は真\" \"偽\"))\n;; ② 整数の割り算は切り捨て\n(message \"%s %s\" (/ 7 2) (/ 7 2.0))\n;; ③ 比較は 3 種類\n(message \"%s %s %s\" (eq \"ab\" (concat \"a\" \"b\")) (equal \"ab\" (concat \"a\" \"b\")) (string= \"ab\" \"ab\"))\n;; ④ setq でグローバル変数を書き換えてしまう\n(defvar counter 0)\n(defun bump () (setq counter (1+ counter)))\n(bump) (bump)\n(message \"counter = %d\" counter)\n;; ⑤ 動的スコープと lexical-binding\n(message \"lexical-binding: %s\" lexical-binding)"};
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const EL_NOTE = ";; サンプル出力（ブラウザでは動きません。GNU Emacs 31.1 で emacs --batch -l file.el を実際に実行した結果です。message の出力を表示）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Emacs Lisp 入門 — エディタを丸ごと書き換えられる Lisp",
+        badge: "Language",
+        storageKey: "tg_lang_emacs_lisp_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#818cf8",
+        sidebarNote: "Emacs Lisp のコード実行はサンプル出力です（GNU Emacs 31.1 のバッチモードで実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="14" fill="url(#gel)"/>
+          <path d="M22 9c-6-2-13 0-12 4s11 1 11 5-8 5-12 3" stroke="#0b0d12" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+          <defs><linearGradient id="gel" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Emacs Lisp とは",
+          titleHtml: "Emacs Lisp とは — エディタの中で動く Lisp",
+          leadHtml: "GNU Emacs は、C で書かれた小さな核の上で、機能の大部分が <strong>Emacs Lisp（Elisp）</strong>で書かれたエディタです。キー操作もメニューもモードも Elisp の関数なので、<strong>設定ファイル（init.el）に Elisp を書けば、エディタのどこでも書き換えられます</strong>。Org mode や Magit のような大きなアプリケーションも Elisp で作られています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "エディタの拡張言語の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Emacs Lisp", "Vim script", "Lua（Neovim）", "TypeScript（VS Code）"],
+              rows: [
+                ["<strong>拡張できる範囲</strong>", "ほぼすべて（エディタ自体が Elisp 製）", "広い", "広い", "公開された拡張 API の範囲"],
+                ["<strong>反映のしかた</strong>", "動いている Emacs で式を評価すると即反映", "<code>:source</code>", "<code>:source</code> / <code>:lua</code>", "拡張機能をビルドして再読み込み"],
+                ["<strong>言語の系統</strong>", "Lisp（動的スコープの歴史あり）", "独自", "Lua", "TypeScript"],
+                ["<strong>パッケージ</strong>", "package.el（GNU ELPA / MELPA）", "プラグインマネージャ", "lazy.nvim など", "Marketplace"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Emacs Lisp の 4 つの要素",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "eval", title: "その場で評価", sub: "C-x C-e / M-:",
+                  detailTitle: "書いた式をカーソル位置で実行", badge: "再起動不要",
+                  descHtml: "式の後ろで <code>C-x C-e</code> を押すとその式が評価され、結果がエコーエリアに出ます。関数を定義し直せば、その瞬間からエディタの動きが変わります。",
+                  lang: "elisp", code: `(setq-default indent-tabs-mode nil)   ; ← ここで C-x C-e` },
+                { id: "buffer", title: "バッファ", sub: "編集対象のテキスト",
+                  detailTitle: "テキストを操作する API が豊富", badge: "point / mark",
+                  descHtml: "ファイルの中身はバッファに読み込まれ、カーソル位置（point）を動かしながら挿入・検索・置換します（第 3 章）。",
+                  lang: "elisp", code: `(goto-char (point-min))\n(re-search-forward "TODO")\n(replace-match "DONE")` },
+                { id: "cmd", title: "コマンドとキー", sub: "interactive",
+                  detailTitle: "関数に (interactive) を付けると M-x で呼べる", badge: "keymap",
+                  descHtml: "コマンドを定義してキーに割り当てるのが、Emacs のカスタマイズの基本形です。",
+                  lang: "elisp", code: `(keymap-global-set "C-c d" #'my/insert-date)` },
+                { id: "hook", title: "フックとモード", sub: "add-hook",
+                  detailTitle: "「〇〇の時に実行」を差し込む", badge: "mode-hook",
+                  descHtml: "ファイルの種類ごとのモードに入った時・保存する前など、決まったタイミングで関数を呼べます。",
+                  lang: "elisp", code: `(add-hook 'python-mode-hook #'display-line-numbers-mode)` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストールと実行",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install --cask emacs" },
+                { id: "apt", label: "Ubuntu / Debian", cmd: "sudo apt install emacs" },
+                { id: "batch", label: "スクリプトとして実行", cmd: "emacs --batch -l script.el" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it silex/emacs" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "基本の書き方",
+          titleHtml: "基本 — S 式・関数・リスト",
+          leadHtml: "Lisp なのでコードは <code>(関数 引数 ...)</code> の形です。関数は <code>defun</code>、局所変数は <code>let</code>、関数を値として渡すときは <code>#'</code> を付けます。ファイルの 1 行目の <code>lexical-binding: t</code> は、今の Elisp では<strong>必ず書くもの</strong>です（第 5 章で理由を見ます）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "basic.el",
+              lang: "elisp",
+              runLabel: "▶ emacs --batch -l basic.el（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(EL_NOTE),
+              presets: [
+                { id: "basic", label: "基本", code: EL.basic, out: `6\n12\n2\n2.5\n(1 4 9 16)\n(2 4 6)\n15\nAnn は 30 歳\n(97 98 99)\nEMACS-LISP\n003.1\n\n;; (/ 10 4) は整数の割り算で 2。plist（:key 値 の並び）は小さな設定データによく使う\n;; 文字列は文字コードのリストに変換できる（a = 97）` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う関数",
+              tag: { text: "一覧", kind: "" },
+              headers: ["関数", "意味", "例"],
+              rows: [
+                ["<code>setq</code> / <code>let</code>", "代入 / 局所変数", "<code>(let ((x 1)) (+ x 1))</code>"],
+                ["<code>defun</code> / <code>lambda</code>", "関数定義 / 無名関数", "<code>(defun f (x) (* x 2))</code>"],
+                ["<code>mapcar</code> / <code>seq-filter</code> / <code>seq-reduce</code>", "map / filter / reduce", "<code>(mapcar #'1+ '(1 2))</code>"],
+                ["<code>if</code> / <code>when</code> / <code>cond</code>", "条件分岐", "<code>(when (&gt; x 0) (message \"pos\"))</code>"],
+                ["<code>message</code> / <code>format</code>", "表示 / 文字列の組み立て", "<code>(message \"%s: %d\" name n)</code>"],
+                ["<code>plist-get</code> / <code>alist-get</code>", "属性リスト / 連想リストから取り出す", "<code>(plist-get '(:a 1) :a)</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "バッファを操作する",
+          titleHtml: "バッファ操作 — Emacs らしい Elisp",
+          leadHtml: "Elisp の多くは「バッファの中のテキストを、カーソル（point）を動かしながら書き換える」コードです。<code>with-temp-buffer</code> を使うと、画面に出ない一時バッファで同じ操作を試せます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "buffer.el",
+              lang: "elisp",
+              runLabel: "▶ emacs --batch -l buffer.el（サンプル出力）",
+              run: sampleRun(EL_NOTE),
+              presets: [
+                { id: "buffer", label: "検索と置換", code: EL.buffer, out: `見つけた: buy milk\n見つけた: review PR\nTODO は 2 件\nDOING: buy milk\nDONE: write guide\nDOING: review PR\n\n行数: 3, 文字数: 51\n\n;; re-search-forward は見つかった所まで point を進める。\\\\( \\\\) がキャプチャ（Elisp の正規表現は括弧にバックスラッシュが要る）` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "バッファ操作の基本関数",
+              tag: { text: "一覧", kind: "" },
+              headers: ["関数", "意味"],
+              rows: [
+                ["<code>(point)</code> / <code>(point-min)</code> / <code>(point-max)</code>", "現在位置 / 先頭 / 末尾"],
+                ["<code>(goto-char pos)</code> / <code>(forward-line n)</code>", "位置へ移動 / n 行移動"],
+                ["<code>(insert \"...\")</code> / <code>(delete-region a b)</code>", "挿入 / 範囲を削除"],
+                ["<code>(re-search-forward re nil t)</code> / <code>(match-string 1)</code>", "正規表現で検索 / キャプチャを取り出す"],
+                ["<code>(replace-match \"...\")</code>", "直前に見つけた部分を置換"],
+                ["<code>(buffer-string)</code> / <code>(save-excursion ...)</code>", "全文を文字列で / 位置を保存して実行"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "コマンド・キー・フック",
+          titleHtml: "コマンドを作ってキーに割り当てる",
+          leadHtml: "関数に <code>(interactive)</code> を付けると <code>M-x</code> から呼べる<strong>コマンド</strong>になり、キーにも割り当てられます。<code>defvar</code> / <code>defcustom</code> は説明付きの変数、<code>add-hook</code> はモードに入った時などに関数を呼ぶ仕組みです。下のコードはそのまま <code>init.el</code> に書ける形です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cmd.el",
+              lang: "elisp",
+              runLabel: "▶ emacs --batch -l cmd.el（サンプル出力）",
+              run: sampleRun(EL_NOTE),
+              presets: [
+                { id: "cmd", label: "コマンドとキー割り当て", code: EL.cmd, out: `挿入結果: 2026-12-02\ncommandp: t / 関数の説明: 今日の日付をカーソル位置に挿入する。\nこんにちは\ntext-mode になった\nC-c d -> my/insert-date\n\n;; commandp が t = M-x my/insert-date で呼べる。関数の最初の文字列はドキュメント（C-h f で表示される）\n;; keymap-global-set は Emacs 29 から。古い書き方は (global-set-key (kbd "C-c d") #'my/insert-date)` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "init.el を育てるコツ",
+              cards: [
+                { title: "書き方", items: [
+                  "自作の関数・変数には <code>my/</code> などの接頭辞（名前空間が 1 つしかないため）",
+                  "パッケージの設定は <code>use-package</code> でまとめる（Emacs 29 から標準）",
+                  "<code>C-h f</code>（関数）/ <code>C-h v</code>（変数）/ <code>C-h k</code>（キー）で何でも調べられる",
+                  "変更は <code>C-x C-e</code> で試してから保存"
+                ] },
+                { title: "パッケージ", items: [
+                  "<code>M-x package-install</code> で GNU ELPA / NonGNU ELPA から入れる",
+                  "MELPA を使うなら <code>package-archives</code> に追加",
+                  "起動が遅くなったら <code>use-package</code> の <code>:defer</code> で遅延読み込み",
+                  "設定が壊れたら <code>emacs -Q</code>（設定なし）で起動して切り分け"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "スコープと落とし穴",
+          titleHtml: "lexical-binding と Emacs Lisp の落とし穴",
+          leadHtml: "Emacs Lisp はもともと<strong>動的スコープ</strong>の言語で、ファイル先頭に <code>lexical-binding: t</code> を書いたときだけ、他の言語と同じ<strong>レキシカルスコープ</strong>（クロージャが使える）になります。Emacs 31 では、この指定が無いファイルを読み込むと警告が出ます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "scope.el",
+              lang: "elisp",
+              runLabel: "▶ emacs --batch -l（サンプル出力）",
+              run: sampleRun(EL_NOTE),
+              presets: [
+                { id: "lex", label: "lexical-binding: t", code: EL.lex, out: `クロージャ: 3\nlexical-binding: t\n\n;; make-counter が返した lambda は、let の n を覚えている（クロージャ）` },
+                { id: "dyn", label: "指定なし（動的スコープ）", code: EL.dyn, out: `Warning (files): Missing \`lexical-binding' cookie in "/app/dyn.el".\nYou can add one with \`M-x elisp-enable-lexical-binding RET'.\nSee \`(elisp)Selecting Lisp Dialect' and \`(elisp)Converting to Lexical Binding'\nfor more information.\n\ndebug-early-backtrace...done\nSymbol's value as variable is void: n\n\nError: void-variable (n)\n  (1+ n)\n  (setq n (1+ n))\n  #f(lambda () :dynbind (setq n (1+ n)))()\n  funcall(#f(lambda () :dynbind (setq n (1+ n))))\n\n;; 動的スコープでは、lambda は n を覚えていない。呼ばれた時点で n という変数が無いのでエラー\n;; 1 行目に ;;; -*- lexical-binding: t -*- を書けば直る` },
+                { id: "pit", label: "その他の落とし穴", code: EL.pit, out: `Warning (files): Missing \`lexical-binding' cookie in "/app/pit.el".\n(…警告の続きは省略)\nt 0 は真 空文字は真\n3 3.5\nnil t t\ncounter = 2\nlexical-binding: nil\n\n;; ① 偽は nil（= 空リスト ()）だけ。0 や "" は真\n;; ② 整数同士の / は切り捨て\n;; ③ eq は同一オブジェクトか、equal は中身、string= は文字列として\n;; ④ defvar した変数は全体から見えるグローバル変数（名前の衝突に注意）` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Emacs Lisp チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方・キーの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Emacs Lisp 理解度クイズ",
+              questions: [
+                { q: "Q1. カーソルの直前の式を評価するキーは？", options: ["C-x C-s", "C-x C-e", "M-x eval", "C-c C-c だけ"], ans: 1,
+                  exp: "<code>C-x C-e</code>（eval-last-sexp）です。<code>M-:</code> でミニバッファから式を評価することもできます。" },
+                { q: "Q2. 関数を M-x から呼べるコマンドにするには？", options: ["名前を大文字にする", "本体の先頭に (interactive) を書く", "defcommand で定義する", "global-set-key する"], ans: 1,
+                  exp: "<code>(interactive)</code> を付けた関数がコマンドになります。" },
+                { q: "Q3. Emacs Lisp で偽になる値は？", options: ["0", "\"\"", "nil（空リスト）", "false"], ans: 2,
+                  exp: "偽は nil だけで、nil と空リスト () は同じものです。" },
+                { q: "Q4. ファイル先頭の <code>lexical-binding: t</code> が無いと？", options: ["何も変わらない", "動的スコープになり、クロージャが期待どおり動かない（Emacs 31 では警告も出る）", "読み込めない", "速くなる"], ans: 1,
+                  exp: "歴史的な既定は動的スコープです。今は必ず lexical-binding: t を書きます。" },
+                { q: "Q5. Python のファイルを開いた時に関数を実行したい。使うのは？", options: ["add-hook と python-mode-hook", "defcustom", "keymap-global-set", "with-temp-buffer"], ans: 0,
+                  exp: "モードごとのフックに関数を追加します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Emacs Lisp チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方 / キー（クリックでコピー）",
+              rows: [
+                ["式を評価", "カーソル直前", "C-x C-e"],
+                ["ミニバッファで評価", "1 行", "M-:"],
+                ["関数の説明", "ヘルプ", "C-h f"],
+                ["キーの割り当てを調べる", "ヘルプ", "C-h k"],
+                ["スクリプト実行", "バッチ", "emacs --batch -l script.el"],
+                ["ファイル先頭", "必須の 1 行", ";;; -*- lexical-binding: t -*-"],
+                ["関数定義", "defun", "(defun my/hello () (interactive) (message \"hello\"))"],
+                ["キー割り当て", "Emacs 29+", "(keymap-global-set \"C-c h\" #'my/hello)"],
+                ["フック", "モード時に実行", "(add-hook 'prog-mode-hook #'display-line-numbers-mode)"],
+                ["変数の既定値", "バッファごとの変数", "(setq-default indent-tabs-mode nil)"],
+                ["パッケージ設定", "use-package", "(use-package magit :ensure t :bind (\"C-x g\" . magit-status))"],
+                ["一時バッファ", "試し書き", "(with-temp-buffer (insert \"abc\") (buffer-string))"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
