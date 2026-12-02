@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rocq（旧 Coq）入門 — 証明つきのプログラムを書いて OCaml に取り出す</title>
+  <meta name="description" content="定理証明支援系 Rocq Prover（旧 Coq）を、rocq compile でのビルド、帰納的な定義と停止性・網羅性の検査、タクティクによる証明と失敗例、証明済みの関数を OCaml コードに抽出してネイティブ実行するデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Rocq を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Rocq を実行できません。Rocq 9.3.0 でプリセットを実際にコンパイルした結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"Basics.v": "From Stdlib Require Import Lia.\n(* 関数を定義して、計算して、性質を証明する *)\nFixpoint sum (n : nat) : nat :=\n  match n with\n  | O => O\n  | S m => n + sum m\n  end.\n\nCompute sum 10.\n\n(* 2 * (1 + ... + n) = n * (n + 1) を「すべての n について」証明する *)\nTheorem sum_formula : forall n : nat, 2 * sum n = n * (n + 1).\nProof.\n  induction n as [| m IH].\n  - reflexivity.\n  - simpl sum. lia.\nQed.", "Wrong.v": "From Stdlib Require Import Lia.\n\nFixpoint sum (n : nat) : nat :=\n  match n with\n  | O => O\n  | S m => n + sum m\n  end.\n\n(* 間違った式を証明しようとする *)\nTheorem sum_wrong : forall n : nat, 2 * sum n = n * n.\nProof.\n  induction n as [| m IH].\n  - reflexivity.\n  - simpl sum. lia.\nQed.", "Loop.v": "(* 終わらないかもしれない再帰は定義できない *)\nFixpoint loop (n : nat) : nat := loop n.", "Total.v": "Inductive color := Red | Green | Blue.\n\n(* すべてのケースを書かないと定義できない *)\nDefinition next (c : color) : color :=\n  match c with\n  | Red => Green\n  | Green => Blue\n  end.", "Extract.v": "From Stdlib Require Import List.\nImport ListNotations.\n\n(* 挿入ソート *)\nFixpoint insert (x : nat) (l : list nat) : list nat :=\n  match l with\n  | [] => [x]\n  | y :: ys => if Nat.leb x y then x :: l else y :: insert x ys\n  end.\n\nFixpoint isort (l : list nat) : list nat :=\n  match l with\n  | [] => []\n  | x :: xs => insert x (isort xs)\n  end.\n\n(* 並べ替えても要素数は変わらないことを証明 *)\nLemma insert_length : forall x l, length (insert x l) = S (length l).\nProof.\n  intros x l. induction l as [| y ys IH]; simpl.\n  - reflexivity.\n  - destruct (Nat.leb x y); simpl; [reflexivity | rewrite IH; reflexivity].\nQed.\n\nTheorem isort_length : forall l, length (isort l) = length l.\nProof.\n  induction l as [| x xs IH]; simpl.\n  - reflexivity.\n  - rewrite insert_length, IH. reflexivity.\nQed.\n\n(* 証明済みの関数を OCaml のコードとして取り出す *)\nRequire Extraction.\nExtraction Language OCaml.\nExtraction \"isort.ml\" isort.", "main.ml": "open Isort\nlet rec of_int n = if n = 0 then O else S (of_int (n - 1))\nlet rec to_int = function O -> 0 | S n -> 1 + to_int n\nlet rec of_list = function [] -> Nil | x :: xs -> Cons (of_int x, of_list xs)\nlet rec to_list = function Nil -> [] | Cons (x, xs) -> to_int x :: to_list xs\nlet () =\n  to_list (isort (of_list [5; 2; 9; 1; 3]))\n  |> List.map string_of_int |> String.concat \" \" |> print_endline", "isort.ml": "\ntype bool =\n| True\n| False\n\ntype nat =\n| O\n| S of nat\n\ntype 'a list =\n| Nil\n| Cons of 'a * 'a list\n\n(** val leb : nat -> nat -> bool **)\n\nlet rec leb n m =\n  match n with\n  | O -> True\n  | S n' -> (match m with\n             | O -> False\n             | S m' -> leb n' m')\n\n(** val insert : nat -> nat list -> nat list **)\n\nlet rec insert x l = match l with\n| Nil -> Cons (x, Nil)\n| Cons (y, ys) ->\n  (match leb x y with\n   | True -> Cons (x, l)\n   | False -> Cons (y, (insert x ys)))\n\n(** val isort : nat list -> nat list **)\n\nlet rec isort = function\n| Nil -> Nil\n| Cons (x, xs) -> insert x (isort xs)"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Rocq（旧 Coq）入門ガイド",
+        badge: "Rocq 9",
+        storageKey: "tg_lang_rocq_v1",
+        defaultTheme: "dark",
+        accent: "#fbbf24",
+        accentWarm: "#f97316",
+        sidebarNote: "Rocq の出力はすべて Rocq 9.3.0（OCaml 5.5.2 でビルド）で実際にコンパイルしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#grocq)"/>
+          <path d="M7 23l6-10 4 6 3-4 5 8z" fill="#0b0d12"/>
+          <defs><linearGradient id="grocq" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fbbf24"/><stop offset="1" stop-color="#f97316"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Rocq とは・位置づけ",
+          titleHtml: "Rocq とは — 数学の証明とプログラムの正しさを機械で検査する",
+          leadHtml: "Rocq Prover（2025 年に Coq から改名）は、フランスの Inria で 1980 年代から開発されてきた<strong>定理証明支援系</strong>です。依存型を持つ関数型言語 Gallina で<strong>関数を定義し、その性質を「定理」として書き、タクティクで証明</strong>します。証明は小さなカーネルが検査するので、通れば正しいと信頼できます。<strong>検証済み C コンパイラ CompCert</strong> や<strong>四色定理の形式証明</strong>で知られ、証明済みの関数は <strong>OCaml・Haskell のコードに抽出</strong>して実行できます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Lean・Isabelle・Idris との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Rocq", "Lean 4", "Isabelle/HOL", "Idris 2"],
+              rows: [
+                ["<strong>論理</strong>", "帰納的構成の計算（依存型）", "依存型", "高階論理", "依存型"],
+                ["<strong>主な目的</strong>", "証明とプログラム検証", "数学の形式化 + プログラミング", "証明とプログラム検証", "型駆動のプログラミング"],
+                ["<strong>実行</strong>", "OCaml / Haskell に抽出", "C 経由でネイティブ", "SML などにコード生成", "Chez Scheme 経由"],
+                ["<strong>有名な成果</strong>", "CompCert・四色定理・Feit–Thompson 定理", "Mathlib", "seL4 マイクロカーネル", "—"],
+                ["<strong>歴史</strong>", "1984 年〜", "2013 年〜", "1986 年〜", "2009 年〜"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Rocq の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "def", title: "Gallina", sub: "関数の定義", detailTitle: "必ず終わる関数だけ", badge: "第 3 章", descHtml: "<code>Fixpoint</code> で再帰関数を定義。終わらない可能性のある再帰や、ケースの漏れは受け付けません。", lang: "coq", code: `Fixpoint sum (n : nat) : nat := ...` },
+                { id: "thm", title: "定理", sub: "Theorem ... : forall", detailTitle: "性質を型として書く", badge: "第 4 章", descHtml: "「すべての n について 2 × sum n = n(n+1)」のような性質を書きます。", lang: "coq", code: `Theorem sum_formula : forall n, 2 * sum n = n * (n + 1).` },
+                { id: "tac", title: "タクティク", sub: "induction・simpl・lia", detailTitle: "証明を対話的に組み立てる", badge: "第 4 章", descHtml: "帰納法・式の簡約・算術の自動証明などの命令を並べて証明します。", lang: "coq", code: `induction n. reflexivity. simpl. lia.` },
+                { id: "ext", title: "抽出", sub: "Extraction", detailTitle: "証明済みのコードを実行", badge: "第 5 章", descHtml: "定義した関数を OCaml のコードとして出力し、ocamlopt でネイティブにコンパイルできます。", lang: "coq", code: `Extraction "isort.ml" isort.` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install rocq" },
+                { id: "opam", label: "opam", cmd: "opam install rocq-prover" },
+                { id: "ide", label: "エディタ", cmd: "# VS Code 拡張 VsRocq、Emacs の Proof General、CoqIDE / RocqIDE" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドの流れ",
+          titleHtml: "ビルドの流れ — rocq compile で検査して .vo に",
+          leadHtml: "Rocq のファイル（<code>.v</code>）は <code>rocq compile</code>（従来の <code>coqc</code>）で<strong>すべての定義と証明を検査</strong>し、通れば <code>.vo</code>（検査済みのコンパイル結果）を作ります。<code>.vo</code> は他のファイルから <code>Require</code> で読み込めます。普段は<strong>エディタで 1 行ずつ実行しながら、証明の途中の状態（ゴール）を見て</strong>進めます（出力は Rocq 9.3.0 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "rocq-demo",
+              runtimeLabel: "Rocq 9.3.0 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "rocq compile Basics.v",
+              welcomeButtonLabel: "▶ rocq compile",
+              initialFiles: { "Basics.v": SRC["Basics.v"] },
+              commands: [
+                {
+                  cmd: "rocq compile Basics.v", step: "STEP 1", stepLabel: "compile", desc: "定義・計算・証明をすべて検査（Compute の結果が表示される）",
+                  output: [`     = 55`, `     : nat`],
+                  mutate: (f) => { f.set("Basics.vo", "(検査済みのコンパイル結果)"); f.set("Basics.glob", "(相互参照の情報。coqdoc が使う)"); }
+                },
+                { cmd: "rocq repl  # 対話環境", step: "STEP 2", stepLabel: "repl", desc: "定義を入力して Check / Compute", output: [`Rocq &lt; Fixpoint sum (n : nat) : nat := match n with O =&gt; O | S m =&gt; n + sum m end.`, `Rocq &lt; Check sum.`, `sum`, `     : nat -&gt; nat`, `Rocq &lt; Compute sum 100.`, `     = 5050`, `     : nat`] },
+                { cmd: "rocq --version", desc: "バージョン確認", output: [`The Rocq Prover, version 9.3.0`, `compiled with OCaml 5.5.2`] },
+                { cmd: "cat Basics.v", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "コマンド", items: ["<code>rocq compile</code>（= <code>coqc</code>）: ファイルを検査", "<code>rocq repl</code>（= <code>coqtop</code>）: 対話環境", "<code>rocq makefile</code> / dune: 複数ファイルのプロジェクト", "<code>coqchk</code>: .vo を独立に再検査"] },
+                { title: "名前の変化", items: ["Coq は 2025 年の 9.0 で Rocq Prover に改名", "標準ライブラリは <code>From Stdlib Require Import ...</code>（旧 <code>Coq.</code> から）", "古い資料の <code>coqc</code> などのコマンドも引き続き入っている", "ファイル拡張子は <code>.v</code> のまま"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "定義と検査",
+          titleHtml: "定義 — 必ず終わり、全ケースを扱う関数だけ",
+          leadHtml: "Rocq の関数は<strong>全域関数</strong>でなければなりません。<code>Fixpoint</code> の再帰呼び出しは、引数の<strong>構造的に小さい部分</strong>（<code>S m</code> に対する <code>m</code> など）でなければならず、終わらない可能性のある定義は拒否されます。<code>match</code> でケースを漏らすのもエラーです。論理として矛盾しないための制約です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Basics.v",
+              lang: "coq",
+              runLabel: "▶ rocq compile（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "basics", label: "定義と計算", code: SRC["Basics.v"] },
+                { id: "loop", label: "終わらない再帰", code: SRC["Loop.v"] },
+                { id: "total", label: "ケースの漏れ", code: SRC["Total.v"] }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /loop n\./.test(c), "File \"./Loop.v\", line 2, characters 0-40:\nError:\nRecursive definition of loop is ill-formed.\nIn environment\nloop : nat -> nat\nn : nat\nRecursive call to loop has principal argument equal to \n\"n\" instead of a subterm of \"n\".\nRecursive definition is: \"fun n : nat => loop n\".\n\n※ 再帰呼び出しの引数は n より小さい部分でなければならない"],
+                [(c) => c.includes("Inductive color") && !/\| Blue/.test(c), "File \"./Total.v\", line 4, characters 0-95:\nError: Non exhaustive pattern-matching: no clause found for pattern Blue\n\n※ Blue => Red を足すと通る"],
+                ["Compute sum 10", "     = 55\n     : nat\n\n※ Compute の結果が表示され、定理 sum_formula の証明も検査を通った（何も出なければ成功）"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う宣言",
+              tag: { text: "文法", kind: "" },
+              headers: ["宣言", "意味"],
+              rows: [
+                ["<code>Definition</code>", "再帰しない定義"],
+                ["<code>Fixpoint</code>", "構造的な再帰による定義"],
+                ["<code>Inductive</code>", "データ型（自然数・リスト・木など）"],
+                ["<code>Theorem</code> / <code>Lemma</code>", "証明すべき命題"],
+                ["<code>Compute</code> / <code>Check</code>", "計算する / 型を表示する"],
+                ["<code>Require Import</code>", "ライブラリを読み込む"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "タクティクで証明",
+          titleHtml: "証明 — タクティクでゴールを片付ける",
+          leadHtml: "<code>Proof.</code> から <code>Qed.</code> の間に<strong>タクティク</strong>を並べて証明します。<code>induction n</code> で n についての帰納法に分け、<code>reflexivity</code> で両辺が同じことを示し、<code>simpl</code> で式を簡約し、<code>lia</code> で線形算術の式を自動で証明します。<strong>正しくない命題は証明が通らず</strong>、どのタクティクで失敗したかが表示されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Basics.v",
+              lang: "coq",
+              runLabel: "▶ rocq compile（サンプル）",
+              autoRunInitial: false,
+              presets: [
+                { id: "ok", label: "正しい定理", code: SRC["Basics.v"] },
+                { id: "wrong", label: "間違った定理", code: SRC["Wrong.v"] }
+              ],
+              run: (code) => sampleRun(code, [
+                ["sum_wrong", "File \"./Wrong.v\", line 14, characters 15-18:\nError: Tactic failure:  Cannot find witness.\n\n※ 2 * sum n = n * n は n = 1 で 2 = 1 となり偽。lia が反例を前に失敗した。Qed まで通らないので .vo も作られない"],
+                ["sum_formula", "     = 55\n     : nat\n\n※ 証明が通ったので Basics.vo が作られた"]
+              ])
+            },
+            {
+              type: "cheatsheet",
+              heading: "基本のタクティク",
+              leftHeader: "目的",
+              rightHeader: "タクティク（クリックでコピー）",
+              rows: [
+                ["前提を導入", "intros", "intros n m."],
+                ["帰納法", "induction", "induction n as [| m IH]."],
+                ["両辺が同じ", "reflexivity", "reflexivity."],
+                ["簡約", "simpl", "simpl."],
+                ["等式で書き換え", "rewrite", "rewrite IH."],
+                ["場合分け", "destruct", "destruct b."],
+                ["線形算術", "lia", "lia."],
+                ["前提をそのまま使う", "apply / exact", "apply H."]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "抽出と実行",
+          titleHtml: "抽出 — 証明済みの関数を OCaml でネイティブ実行",
+          leadHtml: "Rocq の中の関数は<strong>検査はできても速くは実行できません</strong>。実用のプログラムにするには <code>Extraction</code> で<strong>OCaml（や Haskell・Scheme）のコードとして取り出し</strong>、そのコンパイラでネイティブにします。下の例では、挿入ソートを定義し、「並べ替えても要素数は変わらない」ことを証明してから抽出しました。メモリ管理や並行処理は抽出先の言語（ここでは OCaml の GC とランタイム）に任せる形になります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Extract.v",
+              lang: "coq",
+              runLabel: "▶ 抽出して実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "extract", label: "挿入ソートの抽出", code: SRC["Extract.v"] },
+                { id: "main", label: "OCaml 側の呼び出し", code: SRC["main.ml"] }
+              ],
+              run: (code) => sampleRun(code, [
+                ["Extraction \"isort.ml\"", "$ rocq compile Extract.v\n（証明が通り、isort.ml と isort.mli が生成される）\n\n$ head isort.ml\ntype bool =\n| True\n| False\n\ntype nat =\n| O\n| S of nat\n...\n\n※ Rocq の bool・nat・list がそのまま OCaml の型として出力される"],
+                ["open Isort", "$ ocamlopt isort.mli isort.ml main.ml -o sortapp\n$ ./sortapp\n1 2 3 5 9\n\n※ OCaml 5.5.2 でネイティブにコンパイル。nat は S (S ...) の連結なので大きな数には向かない（実用では Extract Inductive で OCaml の int に置き換える）"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Rocq の定義と抽出された OCaml",
+              tag: { text: "抽出", kind: "diff" },
+              leftTitle: "Rocq（Gallina）",
+              rightTitle: "抽出された OCaml（isort.ml）",
+              lang: "coq",
+              tabs: [
+                {
+                  id: "isort", label: "isort", summary: "ほぼ 1 対 1 に対応",
+                  left: [
+                    { t: "Fixpoint isort (l : list nat) : list nat :=", d: "" },
+                    { t: "  match l with", d: "" },
+                    { t: "  | [] => []", d: "" },
+                    { t: "  | x :: xs => insert x (isort xs)", d: "" },
+                    { t: "  end.", d: "" }
+                  ],
+                  right: [
+                    { t: "(** val isort : nat list -> nat list **)", d: "add" },
+                    { t: "let rec isort = function", d: "" },
+                    { t: "| Nil -> Nil", d: "" },
+                    { t: "| Cons (x, xs) -> insert x (isort xs)", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他との比較",
+          titleHtml: "Rocq を選ぶ場面",
+          leadHtml: "Rocq は<strong>長い歴史と大きな検証プロジェクトの実績</strong>を持つ証明支援系です。ソフトウェアの正しさを数学的に保証したい場面で使われます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Rocq の評価"],
+              rows: [
+                ["コンパイラ・暗号・OS の検証", "<strong>向く</strong>: CompCert、Fiat Cryptography（Chrome などで使われる楕円曲線のコードを生成）"],
+                ["プログラミング言語の意味論の研究", "<strong>向く</strong>: 教材『Software Foundations』"],
+                ["数学の形式化", "<strong>可</strong>: Mathematical Components。新しい分野では Lean の Mathlib が活発"],
+                ["普通のアプリ開発", "<strong>不向き</strong>: 証明のコストが大きい"],
+                ["他の選択肢", "Lean 4、Isabelle/HOL、Agda、F*"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Lean 4 と Rocq",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Lean 4",
+              rightTitle: "Rocq",
+              lang: "coq",
+              tabs: [
+                {
+                  id: "thm", label: "定理と証明", summary: "書き方は違うが考え方は同じ",
+                  left: [
+                    { t: "theorem add_zero (n : Nat) : n + 0 = n := by", d: "" },
+                    { t: "  simp", d: "" }
+                  ],
+                  right: [
+                    { t: "Theorem add_zero : forall n : nat, n + 0 = n.", d: "" },
+                    { t: "Proof. intros n. lia. Qed.", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Rocq チートシート",
+          leadHtml: "定義・証明・抽出の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Rocq 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>Fixpoint loop (n : nat) : nat := loop n.</code> は？", options: ["定義できるが実行すると止まらない", "定義の時点でエラー（再帰の引数が小さくなっていない）", "0 を返す", "警告だけ"], ans: 1, exp: "Rocq の関数は必ず終わらなければなりません。" },
+                { q: "Q2. 偽の命題を証明しようとすると？", options: ["証明が通る", "タクティクが失敗し、.vo が作られない", "警告だけ", "実行時エラー"], ans: 1, exp: "lia が Cannot find witness で失敗しました。" },
+                { q: "Q3. <code>induction n</code> がすることは？", options: ["n を削除", "n = 0 の場合と n = S m の場合（m で成り立つ仮定つき）に分ける", "n を計算", "n をコピー"], ans: 1, exp: "自然数の帰納法です。" },
+                { q: "Q4. 証明済みの関数を速く実行するには？", options: ["Compute を使う", "Extraction で OCaml などに取り出してコンパイル", "rocq repl で実行", "実行できない"], ans: 1, exp: "抽出したコードをネイティブにコンパイルします。" },
+                { q: "Q5. Rocq の以前の名前は？", options: ["Lean", "Coq", "Isabelle", "Agda"], ans: 1, exp: "2025 年に Coq から Rocq Prover に改名されました。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Rocq チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Rocq の書き方（クリックでコピー）",
+              rows: [
+                ["ファイルを検査", "rocq compile", "rocq compile Main.v"],
+                ["対話環境", "rocq repl", "rocq repl"],
+                ["再帰関数", "Fixpoint", "Fixpoint len (l : list nat) : nat := match l with nil => 0 | cons _ t => S (len t) end."],
+                ["データ型", "Inductive", "Inductive color := Red | Green | Blue."],
+                ["計算", "Compute", "Compute len (cons 1 (cons 2 nil))."],
+                ["型を見る", "Check", "Check len."],
+                ["定理", "Theorem", "Theorem t : forall n : nat, n + 0 = n."],
+                ["証明", "Proof ... Qed", "Proof. intros n. lia. Qed."],
+                ["算術の自動証明", "lia", "From Stdlib Require Import Lia."],
+                ["OCaml に抽出", "Extraction", "Require Extraction. Extraction \"out.ml\" len."]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
