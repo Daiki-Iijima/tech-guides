@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>プロセスとスレッド（スケジューラ・システムコール）</title>
+  <meta name="description" content="プロセスの状態・fork と exec と wait・データ競合とロック・スケジューラと nice・システムコールとバッファリング・シグナルとパイプを、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "プロセスとスレッド 実践ガイド",
+    badge: "Computer · OS",
+    storageKey: "tg_hw_os_process_v1",
+    defaultTheme: "dark",
+    accent: "#f472b6",
+    accentWarm: "#a78bfa",
+    sidebarNote: "fork / wait・データ競合・スケジューラ・システムコールの回数はページ内のシミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#go)"/>
+      <circle cx="16" cy="9" r="3" fill="#0b0d12"/><circle cx="10" cy="21" r="3" fill="#0b0d12"/><circle cx="22" cy="21" r="3" fill="#0b0d12"/>
+      <path d="M14.5 11.5l-3 7M17.5 11.5l3 7" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <defs><linearGradient id="go" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f472b6"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "プロセスとスレッド",
+      titleHtml: "プロセスとスレッド — 「実行中のプログラム」の単位",
+      leadHtml: "ディスク上のプログラムを実行すると、OS は <strong>プロセス</strong>を作ります。プロセスは <strong>自分専用の仮想アドレス空間</strong>・開いているファイル（ファイルディスクリプタ）・PID などを持つ「入れ物」です。その中で実際に命令を実行する流れが <strong>スレッド</strong>で、1 つのプロセスに複数のスレッドを持てます。スレッド同士はメモリを共有するので速くやり取りできる反面、同じデータを同時に書き換える危険があります。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "プロセスとスレッドの違い",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "プロセス", "スレッド"],
+          rows: [
+            ["<strong>メモリ</strong>", "それぞれ独立（他のプロセスは見えない）", "同じプロセス内で共有（スタックだけは別々）"],
+            ["<strong>作る重さ</strong>", "重い（アドレス空間などを用意）", "軽い"],
+            ["<strong>切り替え</strong>", "アドレス空間の切り替え（TLB の入れ替え）も伴う", "同じアドレス空間なので軽め"],
+            ["<strong>1 つが落ちると</strong>", "他のプロセスは無事", "プロセス全体が落ちる"],
+            ["<strong>やり取り</strong>", "パイプ・ソケット・共有メモリなど (IPC)", "変数を直接読み書き（要ロック）"],
+            ["<strong>使いどころ</strong>", "隔離したい（ブラウザのタブ、ワーカープロセス）", "共有データを並列に処理したい"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "プロセスの状態遷移",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "states.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "states",
+              label: "状態の移り変わり",
+              code: `// プロセスの代表的な状態と、どのイベントで移るか
+const transitions = {
+  "新規":   { admit: "実行可能" },
+  "実行可能": { dispatch: "実行中" },                        // スケジューラが CPU を割り当てた
+  "実行中":  { timeout: "実行可能", wait_io: "待ち", exit: "終了" },
+  "待ち":   { io_done: "実行可能" },                        // ディスクやネットワークの完了
+};
+const events = ["admit", "dispatch", "timeout", "dispatch", "wait_io", "io_done", "dispatch", "exit"];
+const why = {
+  admit: "生成完了", dispatch: "CPU を割り当て", timeout: "持ち時間（タイムスライス）切れ",
+  wait_io: "read() でディスク待ち", io_done: "データが届いた", exit: "exit() した",
+};
+let state = "新規";
+for (const ev of events) {
+  const next = transitions[state]?.[ev];
+  if (!next) { console.log(\`\${state} で \${ev} は起きない\`); break; }
+  console.log(\`\${state.padEnd(5, "　")} --\${ev.padEnd(8)}--> \${next}   (\${why[ev]})\`);
+  state = next;
+}
+console.log("\\nLinux の ps では R = 実行中/実行可能、S = 待ち（割り込み可）、D = 待ち（I/O、割り込み不可）、Z = ゾンビ");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "fork・exec・wait",
+      titleHtml: "fork・exec・wait — Unix のプロセスの作り方",
+      leadHtml: "Unix 系 OS では、新しいプロセスは <strong><code>fork()</code> で自分を複製</strong>して作ります。子は親のメモリのコピー（実際は Copy-on-Write で共有し、書いたページだけコピー）を持ち、<code>fork()</code> の戻り値だけが違います（子には 0、親には子の PID）。別のプログラムを動かすときは子が <strong><code>exec</code> 系で中身を差し替え</strong>、親は <strong><code>wait</code> で子の終了を受け取ります</strong>。シェルがコマンドを実行するたびに、これが起きています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "fork の動き（C）",
+          tag: { text: "サンプル出力", kind: "" },
+          filename: "fork.c",
+          lang: "c",
+          runLabel: "▶ サンプル出力を表示",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "fork",
+              label: "fork と waitpid",
+              code: `#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+int main(void) {
+    int x = 10;
+    pid_t pid = fork();          // ここで 2 つに分かれる
+    if (pid == 0) {              // 子プロセス
+        x += 1;                  // 子のコピーだけが変わる
+        printf("child : pid=%d ppid=%d x=%d\\n", getpid(), getppid(), x);
+        exit(7);
+    }
+    int status;
+    waitpid(pid, &status, 0);    // 子の終了を待つ（待たないと子はゾンビのまま残る）
+    printf("parent: pid=%d child=%d x=%d\\n", getpid(), pid, x);
+    printf("parent: child exited with %d\\n", WEXITSTATUS(status));
+    return 0;
+}`
+            }
+          ],
+          run: (code) => {
+            const header = "（ブラウザでは C を実行できないため、macOS で cc -o fork fork.c && ./fork を実際に実行した出力を表示。PID は実行ごとに変わる）\n\n";
+            if (!code.includes("fork()")) return header + "fork() が無いので、プロセスは 1 つのまま";
+            const exitCode = (code.match(/exit\((\d+)\)/) || [, "7"])[1];
+            return header + `child : pid=45281 ppid=45280 x=11\nparent: pid=45280 child=45281 x=10\nparent: child exited with ${exitCode}\n\n→ 子で x を変えても親の x は 10 のまま（メモリは別々）`;
+          }
+        },
+        {
+          type: "code-playground",
+          heading: "プロセス表のシミュレータ（ゾンビと孤児）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "proc-table.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "shell",
+              label: "シェルがコマンドを実行",
+              code: `// OS のプロセス表を真似る。fork / exec / exit / wait を順に呼ぶ
+const procs = new Map([[1, { ppid: 0, cmd: "init", state: "S" }], [100, { ppid: 1, cmd: "bash", state: "S" }]]);
+let nextPid = 200;
+
+const fork = (pid) => { const c = nextPid++; procs.set(c, { ...procs.get(pid), ppid: pid, state: "R" }); return c; };
+const exec = (pid, cmd) => { procs.get(pid).cmd = cmd; };          // PID はそのまま、中身だけ差し替え
+const exit = (pid) => {
+  procs.get(pid).state = "Z";                                       // 親が wait するまでゾンビ
+  for (const [p, info] of procs) if (info.ppid === pid) info.ppid = 1; // 子は init（PID 1）が引き取る
+};
+const wait = (pid) => { for (const [p, i] of procs) if (i.ppid === pid && i.state === "Z") { procs.delete(p); return p; } };
+const ps = (title) => {
+  console.log(\`--- \${title}\`);
+  console.log("  PID  PPID STAT CMD");
+  for (const [p, i] of procs) console.log(\`  \${String(p).padStart(3)}  \${String(i.ppid).padStart(4)} \${i.state.padEnd(4)} \${i.cmd}\`);
+};
+
+// $ ls と打ったとき
+const child = fork(100);   ps("bash が fork した直後（子もまだ bash）");
+exec(child, "ls");         ps("子が exec(\\"ls\\") した");
+exit(child);               ps("ls が終わった（Z = ゾンビ）");
+wait(100);                 ps("bash が wait して回収した");
+
+// 親が先に死ぬと
+const p = fork(100), c = fork(p);
+exec(p, "server"); exec(c, "worker");
+exit(p); wait(100);        ps("server が先に終了 → worker は孤児になり PPID が 1 に");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "スレッドとデータ競合",
+      titleHtml: "スレッドとデータ競合 — counter++ は 1 命令ではない",
+      leadHtml: "<code>counter++</code> は CPU から見ると <strong>読む → 足す → 書く</strong> の 3 段階です。2 つのスレッドがこれを同時にやると、片方の結果が上書きされて消えることがあります（<strong>データ競合</strong>）。いつ切り替わるかはスケジューラ次第なので、<strong>毎回結果が変わり、再現しにくい</strong>のが厄介な点です。<strong>ミューテックス（ロック）</strong>やアトミック命令で「読む〜書く」を割り込まれない 1 まとまりにします。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "データ競合のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "race.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "race",
+              label: "ロック無し",
+              code: `// 2 つのスレッドがそれぞれ counter++ を 1000 回。各 ++ は LOAD / ADD / STORE の 3 ステップ
+// スケジューラは 1 ステップごとに、どちらのスレッドを進めるかをランダムに選ぶ
+const USE_LOCK = false;    // true にすると正しく 2000 になる
+const N = 1000;
+let seed = Number(Date.now() % 100000);   // 実行ごとに切り替わり方が変わる
+const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+
+let counter = 0, lockOwner = null;
+const threads = [0, 1].map((id) => ({ id, done: 0, step: 0, reg: 0 }));
+
+while (threads.some((t) => t.done < N)) {
+  const live = threads.filter((t) => t.done < N);
+  const t = live[Math.floor(rand() * live.length)];
+  if (USE_LOCK && t.step === 0) {
+    if (lockOwner !== null && lockOwner !== t.id) continue;   // ロック待ち
+    lockOwner = t.id;
+  }
+  if (t.step === 0) t.reg = counter;          // LOAD
+  else if (t.step === 1) t.reg = t.reg + 1;   // ADD（レジスタの中だけ）
+  else { counter = t.reg; t.done++; if (USE_LOCK) lockOwner = null; }   // STORE
+  t.step = (t.step + 1) % 3;
+}
+console.log(\`期待値 \${2 * N} / 実際 \${counter}\${counter === 2 * N ? "  ✓" : \`  ← \${2 * N - counter} 回分の更新が消えた\`}\`);
+console.log("▶ を何度か押すと毎回値が変わる。USE_LOCK = true にすると常に 2000");`
+            },
+            {
+              id: "trace",
+              label: "消える瞬間",
+              code: `// 更新が消える典型的な順番を 1 ステップずつ表示
+let counter = 0;
+const A = { reg: 0 }, B = { reg: 0 };
+const steps = [
+  ["A", "LOAD",  () => (A.reg = counter)],
+  ["B", "LOAD",  () => (B.reg = counter)],   // A が書く前に B も 0 を読んだ
+  ["A", "ADD",   () => (A.reg += 1)],
+  ["A", "STORE", () => (counter = A.reg)],
+  ["B", "ADD",   () => (B.reg += 1)],
+  ["B", "STORE", () => (counter = B.reg)],   // A の結果を 1 で上書き
+];
+for (const [who, op, f] of steps) {
+  f();
+  console.log(\`\${who}: \${op.padEnd(5)}  A.reg=\${A.reg} B.reg=\${B.reg}  counter=\${counter}\`);
+}
+console.log(\`\\n2 回 ++ したのに counter = \${counter}\`);`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "C（pthread）での直し方",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "データ競合あり",
+          rightTitle: "ミューテックス / アトミック",
+          lang: "c",
+          tabs: [
+            {
+              id: "mutex", label: "ミューテックス", summary: "読む〜書くを 1 まとまりに",
+              left: [
+                { t: "long counter = 0;", d: "" },
+                { t: "void *work(void *arg) {", d: "" },
+                { t: "  for (int i = 0; i < 1000000; i++)", d: "" },
+                { t: "    counter++;               // 2 スレッドで実行すると 2000000 にならない", d: "del" },
+                { t: "  return NULL;", d: "" },
+                { t: "}", d: "" }
+              ],
+              right: [
+                { t: "long counter = 0;", d: "" },
+                { t: "pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;", d: "add" },
+                { t: "void *work(void *arg) {", d: "" },
+                { t: "  for (int i = 0; i < 1000000; i++) {", d: "" },
+                { t: "    pthread_mutex_lock(&mu);", d: "add" },
+                { t: "    counter++;", d: "" },
+                { t: "    pthread_mutex_unlock(&mu);", d: "add" },
+                { t: "  }", d: "" },
+                { t: "  return NULL;", d: "" },
+                { t: "}", d: "" }
+              ]
+            },
+            {
+              id: "atomic", label: "アトミック (C11)", summary: "単純な加算ならロック不要",
+              left: [
+                { t: "long counter = 0;", d: "del" },
+                { t: "counter++;", d: "del" }
+              ],
+              right: [
+                { t: "#include <stdatomic.h>", d: "add" },
+                { t: "atomic_long counter = 0;", d: "add" },
+                { t: "atomic_fetch_add(&counter, 1);   // CPU のアトミック命令 1 つで加算", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "スケジューラ",
+      titleHtml: "スケジューラ — 誰にどれだけ CPU を使わせるか",
+      leadHtml: "実行可能なスレッドが CPU コアより多いとき、OS の <strong>スケジューラ</strong>が順番を決めます。短い <strong>タイムスライス</strong>ごとにタイマー割り込みで切り替える（<strong>プリエンプティブ</strong>）ので、1 つのプログラムが CPU を独占できません。Linux は長く CFS（Completely Fair Scheduler）を使い、カーネル 6.6 から <strong>EEVDF</strong> に置き換えました。どちらも「重み（nice 値）に応じて CPU 時間を公平に分ける」考え方です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "スケジューリング方式のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "scheduler.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "compare",
+              label: "FCFS / SJF / SRTF / RR",
+              code: `// ジョブ: [名前, 到着時刻, 必要な CPU 時間]。値を変えて ▶ 実行
+const jobs = [["A", 0, 8], ["B", 1, 2], ["C", 2, 4], ["D", 3, 1]];
+const QUANTUM = 2;   // ラウンドロビンのタイムスライス
+
+function run(policy) {
+  const left = new Map(jobs.map(([n, , b]) => [n, b]));
+  const finish = {}, gantt = [];
+  const queue = [];
+  let t = 0, i = 0, current = null, slice = 0;
+  while (left.size) {
+    while (i < jobs.length && jobs[i][1] <= t) queue.push(jobs[i++][0]);   // 到着したジョブを並べる
+    if (current && policy === "RR" && slice === QUANTUM) { queue.push(current); current = null; }
+    if (current && policy === "SRTF") { queue.unshift(current); current = null; }   // 毎ティック選び直す
+    if (!current && queue.length) {
+      if (policy === "SJF" || policy === "SRTF") queue.sort((a, b) => left.get(a) - left.get(b));   // 残りが短い順
+      current = queue.shift(); slice = 0;
+    }
+    gantt.push(current || "_");
+    if (current) {
+      left.set(current, left.get(current) - 1); slice++;
+      if (left.get(current) === 0) { left.delete(current); finish[current] = t + 1; current = null; }
+    }
+    t++;
+  }
+  const waits = jobs.map(([n, arr, burst]) => finish[n] - arr - burst);
+  const avg = waits.reduce((a, b) => a + b, 0) / jobs.length;
+  return \`\${policy.padEnd(5)}\${gantt.join("")}  平均待ち時間 \${avg.toFixed(2)}\`;
+}
+console.log("     時間 →");
+for (const p of ["FCFS", "SJF", "SRTF", "RR"]) console.log(run(p));
+console.log("\\nFCFS: 長い A の後ろで短いジョブが待たされる（護送船団効果）");
+console.log("SJF : 空いたときに一番短いジョブを選ぶ。ただし走り出した A は止めない（非プリエンプティブ）");
+console.log("SRTF: 短いジョブが来たら横取りする SJF。平均待ちは最小だが、実行時間を前もって知る必要がある");
+console.log("RR  : 全員に少しずつ回すので応答が良い。切り替えの回数は増える");`
+            },
+            {
+              id: "nice",
+              label: "nice 値と CPU の取り分",
+              code: `// Linux では nice 値（-20〜19）が 1 違うと重みが約 1.25 倍違い、CPU の取り分はその比になる
+// （カーネルは 1024 / 1.25^nice に近い値の表を持っている。ここでは式で近似）
+const tasks = [["web", 0], ["batch", 10], ["backup", 19], ["db", -5]];
+const weight = (nice) => 1024 / Math.pow(1.25, nice);
+const total = tasks.reduce((s, [, n]) => s + weight(n), 0);
+for (const [name, nice] of tasks) {
+  const share = weight(nice) / total;
+  console.log(\`\${name.padEnd(7)} nice=\${String(nice).padStart(3)}  重み \${weight(nice).toFixed(0).padStart(5)}  CPU \${(share * 100).toFixed(1).padStart(5)}% \${"█".repeat(Math.round(share * 40))}\`);
+}
+console.log("\\nCPU が 1 コアで、全員がずっと計算し続けている場合の取り分。待ちの多いタスクは使い残す");
+console.log("下げる: nice -n 10 ./batch.sh / 変える: renice -n 5 -p <PID>（上げるには root 権限）");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "コンテキストスイッチ",
+          cards: [
+            { title: "切り替えで起きること", items: [
+              "いまのスレッドのレジスタ・プログラムカウンタ・スタックポインタを保存し、次のスレッドの分を復元",
+              "別プロセスへの切り替えならアドレス空間（ページテーブル）も切り替え、TLB の中身が役に立たなくなる",
+              "キャッシュに載っていたデータも入れ替わっていくので、直後はキャッシュミスが増える"
+            ] },
+            { title: "観察と調整", items: [
+              "Linux の <code>vmstat 1</code> の <code>cs</code> 列が 1 秒あたりのコンテキストスイッチ数",
+              "<code>pidstat -w</code>（sysstat）でプロセスごとの自発的 / 非自発的な切り替え回数",
+              "スレッドを CPU コア数よりはるかに多く作ると、切り替えのコストばかり増える",
+              "<code>taskset</code> で特定のコアに固定（キャッシュを温かく保つ）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "システムコール",
+      titleHtml: "システムコール — アプリが OS に頼みごとをする窓口",
+      leadHtml: "アプリは <strong>ユーザーモード</strong>で動いていて、ファイル・ネットワーク・メモリ確保・プロセス作成のような操作は直接できません。<strong>システムコール</strong>（x86-64 では <code>syscall</code> 命令、ARM64 では <code>svc</code> 命令）で <strong>カーネルモード</strong>に切り替えて OS に頼みます。<code>printf</code> や <code>fs.readFile</code> も、最後は <code>write</code> や <code>read</code> などのシステムコールになります。切り替えにはコストがあるので、<strong>呼ぶ回数を減らす（バッファリング）</strong>のが基本です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "バッファリングでシステムコールの回数を減らす",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "syscalls.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "buffer",
+              label: "1 バイトずつ vs まとめて",
+              code: `// 10 万バイトを書き出すときの write() システムコールの回数
+const TOTAL = 100_000;
+const SYSCALL_NS = 200;   // 1 回のシステムコールの往復コスト（仮定。CPU・OS・対策の有無で変わる）
+
+function writeAll(bufSize) {
+  let calls = 0, buffered = 0;
+  for (let i = 0; i < TOTAL; i++) {
+    buffered++;                                   // まずユーザー空間のバッファに貯める
+    if (buffered === bufSize) { calls++; buffered = 0; }   // 満杯になったら write()
+  }
+  if (buffered) calls++;                          // 最後に残りを flush
+  return calls;
+}
+for (const size of [1, 512, 4096, 65536]) {
+  const calls = writeAll(size);
+  console.log(\`バッファ \${String(size).padStart(5)} B: write() \${String(calls).padStart(6)} 回 ≒ \${(calls * SYSCALL_NS / 1000).toFixed(1).padStart(7)} µs\`);
+}
+console.log("\\nC の stdio（printf / fwrite）や Python の open() は既定でバッファリングしている");
+console.log("端末への出力は行ごと、ファイルやパイプへはまとめて書く（C の stdout の既定の挙動）");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "よく出てくるシステムコール（Linux）",
+          tag: { text: "整理", kind: "" },
+          headers: ["システムコール", "役割", "呼ぶ側の例"],
+          rows: [
+            ["<code>openat</code> / <code>close</code>", "ファイルを開く / 閉じる（ファイルディスクリプタを得る）", "fopen, open()"],
+            ["<code>read</code> / <code>write</code>", "読み書き", "fread, printf, console.log"],
+            ["<code>mmap</code> / <code>munmap</code> / <code>brk</code>", "メモリの確保・ファイルのマップ", "malloc（大きな確保）"],
+            ["<code>clone</code> / <code>fork</code> / <code>execve</code>", "プロセス・スレッドの作成 / プログラムの差し替え", "pthread_create, fork, シェル"],
+            ["<code>wait4</code> / <code>exit_group</code>", "子の終了待ち / プロセス終了", "waitpid, exit"],
+            ["<code>socket</code> / <code>connect</code> / <code>accept</code>", "ネットワーク通信", "HTTP クライアント・サーバー"],
+            ["<code>epoll_wait</code>", "多数の fd のうち準備できた物を待つ", "Node.js（libuv）・nginx のイベントループ"]
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "proc-lab",
+          runtimeLabel: "サンプル出力",
+          initialExpanded: [],
+          welcomeCommand: "strace -e trace=openat,read,write cat hello.txt",
+          welcomeButtonLabel: "▶ strace で cat を覗く",
+          initialFiles: { "hello.txt": "hello\n" },
+          commands: [
+            {
+              cmd: "strace -e trace=openat,read,write cat hello.txt", step: "STEP 1", stepLabel: "strace", desc: "Linux: cat が呼ぶシステムコールを表示（出力は例・抜粋）",
+              output: [
+                "openat(AT_FDCWD, \"/etc/ld.so.cache\", O_RDONLY|O_CLOEXEC) = 3",
+                "openat(AT_FDCWD, \"/lib/x86_64-linux-gnu/libc.so.6\", O_RDONLY|O_CLOEXEC) = 3",
+                "read(3, \"\\177ELF\\2\\1\\1\\3\\0\\0\\0\\0\\0\\0\\0\\0\\3\\0&gt;\\0\\1\\0\\0\\0\"..., 832) = 832",
+                "openat(AT_FDCWD, \"hello.txt\", O_RDONLY) = 3",
+                "read(3, \"hello\\n\", 131072)            = 6",
+                "write(1, \"hello\\n\", 6hello",
+                ")                  = 6",
+                "read(3, \"\", 131072)                    = 0",
+                "+++ exited with 0 +++",
+                `<span class="tok-com"># 共有ライブラリの読み込み → ファイルを開く(fd 3) → 読む → fd 1（標準出力）へ書く → 0 バイト読めたら終端</span>`
+              ]
+            },
+            {
+              cmd: "strace -c ls > /dev/null", step: "STEP 2", stepLabel: "strace -c", desc: "Linux: システムコールの回数を集計（出力は例・抜粋）",
+              output: [
+                "% time     seconds  usecs/call     calls    errors syscall",
+                "------ ----------- ----------- --------- --------- ----------------",
+                " 25.81    0.000080           4        18           mmap",
+                " 14.52    0.000045           5         9           openat",
+                " 11.29    0.000035           3        11           close",
+                "  9.03    0.000028           3         9           fstat",
+                "  7.74    0.000024           8         3           mprotect",
+                "------ ----------- ----------- --------- --------- ----------------",
+                "100.00    0.000310           3        92         3 total"
+              ]
+            },
+            {
+              cmd: "ps -eo pid,ppid,stat,nlwp,comm --forest | head", step: "STEP 3", stepLabel: "ps", desc: "Linux: プロセスの親子関係・状態・スレッド数（NLWP）（出力は例）",
+              output: [
+                "    PID    PPID STAT NLWP COMMAND",
+                "      2       0 S       1 kthreadd",
+                "      1       0 Ss      1 systemd",
+                "    612       1 Ss      1 sshd",
+                "   1840     612 Ss      1  \\_ sshd",
+                "   1902    1840 Ss      1      \\_ bash",
+                "   2311    1902 R+      1          \\_ ps",
+                "    730       1 Ssl    12 node",
+                `<span class="tok-com"># node は 1 プロセスに 12 スレッド（libuv のスレッドプールなど）。s = セッションリーダー、l = マルチスレッド、+ = 前面</span>`
+              ]
+            },
+            {
+              cmd: "cat /proc/self/status | grep -E 'State|Threads|VmRSS|ctxt'",
+              desc: "Linux: プロセスの状態・スレッド数・メモリ・コンテキストスイッチ回数（出力は例）",
+              output: [
+                "State:\tR (running)",
+                "VmRSS:\t    1024 kB",
+                "Threads:\t1",
+                "voluntary_ctxt_switches:\t0",
+                "nonvoluntary_ctxt_switches:\t0"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "シグナルとパイプ",
+      titleHtml: "シグナルとパイプ — プロセス同士の合図とデータの流れ",
+      leadHtml: "<strong>シグナル</strong>は OS からプロセスへの短い通知です。Ctrl+C で SIGINT、<code>kill</code> コマンドの既定は SIGTERM（終了のお願い。後片付けして終われる）、SIGKILL は強制終了で捕まえられません。<strong>パイプ</strong>（<code>ls | grep txt</code> の <code>|</code>）はカーネル内のバッファを介して、前のプロセスの標準出力を次のプロセスの標準入力につなぎます。バッファが一杯なら書く側が、空なら読む側が待たされます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "よく使うシグナル",
+          tag: { text: "整理", kind: "" },
+          headers: ["シグナル", "番号（Linux x86/ARM）", "送られる場面", "捕まえられるか"],
+          rows: [
+            ["<strong>SIGINT</strong>", "2", "端末で Ctrl+C", "○（後片付けして終了できる）"],
+            ["<strong>SIGTERM</strong>", "15", "<code>kill PID</code> の既定・systemd / Docker の停止", "○"],
+            ["<strong>SIGKILL</strong>", "9", "<code>kill -9 PID</code>・OOM Killer", "×（即座に終了）"],
+            ["<strong>SIGHUP</strong>", "1", "端末が閉じた・設定再読み込みの合図に使うデーモンも多い", "○"],
+            ["<strong>SIGCHLD</strong>", "17", "子プロセスが終了した（親へ）", "○"],
+            ["<strong>SIGSEGV</strong>", "11", "不正なメモリアクセス", "○（ただし普通は終了）"],
+            ["<strong>SIGPIPE</strong>", "13", "読む側が閉じたパイプに書いた", "○"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "パイプのバッファのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "pipe.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "pipe",
+              label: "速い書き手と遅い読み手",
+              code: `// producer | consumer。パイプのバッファ容量（Linux の既定は 64 KiB。ここでは 4 マスに縮小）
+const CAPACITY = 4;
+const pipe = [];
+let produced = 0, consumed = 0, tick = 0;
+const TOTAL = 8;
+
+while (consumed < TOTAL) {
+  tick++;
+  // 書き手は毎ティック 1 個書こうとする
+  let w = "";
+  if (produced < TOTAL) {
+    if (pipe.length < CAPACITY) { pipe.push(\`#\${++produced}\`); w = \`write #\${produced}\`; }
+    else w = "write → バッファ満杯で待ち";
+  }
+  // 読み手は 2 ティックに 1 個しか読めない（遅い）
+  let r = "";
+  if (tick % 2 === 0) {
+    if (pipe.length) { pipe.shift(); consumed++; r = \`read #\${consumed}\`; }
+    else r = "read → 空で待ち";
+  }
+  console.log(\`t=\${String(tick).padStart(2)} [\${pipe.join(" ").padEnd(15)}] \${w.padEnd(24)} \${r}\`);
+}
+console.log("\\n書き手が速すぎても、バッファが一杯になると自動で待たされる（背圧）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "プロセス・スレッド・スケジューラ・システムコールの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "OS 理解度クイズ",
+          questions: [
+            { q: "Q1. fork() の戻り値について正しいのは？", options: ["親にも子にも 0", "子には 0、親には子の PID", "親には 0、子には親の PID", "常に -1"], ans: 1, exp: "1 回の呼び出しが 2 回戻ります。戻り値で自分が子か親かを判断します（失敗時は親に -1）。" },
+            { q: "Q2. 終了したのに ps に Z と表示され続けるプロセスの原因は？", options: ["CPU が足りない", "親が wait() で終了状態を回収していない", "メモリリーク", "シグナルを無視している"], ans: 1, exp: "ゾンビは終了状態だけが残った状態です。親が wait するか、親が終了して init が引き取ると消えます。" },
+            { q: "Q3. 2 スレッドで counter++ を 100 万回ずつ実行して 200 万にならない理由は？", options: ["整数があふれた", "読む・足す・書くの間に他のスレッドが割り込み、更新が上書きされた", "キャッシュが無効になった", "コンパイラのバグ"], ans: 1, exp: "データ競合です。ミューテックスやアトミック加算で、読む〜書くを不可分にします。" },
+            { q: "Q4. SIGKILL について正しいのは？", options: ["プログラムで捕まえて後片付けできる", "捕まえることも無視することもできない", "Ctrl+C で送られる", "子プロセスの終了を知らせる"], ans: 1, exp: "SIGKILL（9）は捕まえられず即終了。後片付けをさせたいなら先に SIGTERM を送ります。" },
+            { q: "Q5. 1 バイトずつ write() するより、まとめて書く方が速い主な理由は？", options: ["ディスクが速くなる", "システムコール（ユーザー/カーネルモードの切り替え）の回数が減る", "暗号化が省ける", "スレッドが増える"], ans: 1, exp: "システムコールには毎回切り替えのコストがかかるので、ユーザー空間のバッファに貯めて回数を減らします。" },
+            { q: "Q6. nice 値を大きくすると？", options: ["優先度が上がり CPU を多くもらう", "優先度が下がり CPU の取り分が減る", "メモリが増える", "プロセスが止まる"], ans: 1, exp: "nice は「他に譲る度合い」。19 が最も控えめで、優先度を上げる（負の値）には root 権限が要ります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド & 用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド / 用語（クリックでコピー）",
+          rows: [
+            ["プロセスの一覧（親子つき）", "Linux", "ps -eo pid,ppid,stat,nlwp,comm --forest"],
+            ["プロセスの一覧", "macOS / Linux", "ps aux"],
+            ["CPU を使っている順", "対話的", "top"],
+            ["プロセスツリー", "psmisc", "pstree -p"],
+            ["終了をお願いする", "SIGTERM", "kill <PID>"],
+            ["強制終了", "SIGKILL", "kill -9 <PID>"],
+            ["優先度を下げて実行", "nice", "nice -n 10 ./batch.sh"],
+            ["実行中の優先度を変える", "renice", "renice -n 5 -p <PID>"],
+            ["システムコールを覗く", "Linux", "strace -f -e trace=openat ./app"],
+            ["システムコールを集計", "Linux", "strace -c ./app"],
+            ["コンテキストスイッチ数", "Linux（cs 列）", "vmstat 1"],
+            ["スレッドごとの CPU", "Linux", "top -H -p <PID>"],
+            ["開いているファイル", "macOS / Linux", "lsof -p <PID>"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
