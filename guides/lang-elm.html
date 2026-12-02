@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Elm 入門 — 実行時エラーの起きにくい Web フロント言語</title>
+  <meta name="description" content="The Elm Architecture・Maybe とカスタム型・親切なコンパイラエラー・elm コマンドと ports を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // Elm のコンパイラはブラウザでは動かないため、プリセットごとに「実際の elm repl / elm make の出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n")[0]));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは検査できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const ELM_NOTE = "-- サンプル出力（Elm 0.19.1 で実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Elm 入門 — 実行時エラーの起きにくい Web フロント言語",
+        badge: "Language",
+        storageKey: "tg_lang_elm_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#a3e635",
+        sidebarNote: "Elm のコード実行はサンプル出力です（Elm 0.19.1 の elm repl / elm make で実際に実行した結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M3 3h12L3 15z" fill="#38bdf8"/><path d="M17 3h12v12z" fill="#a3e635"/>
+          <path d="M3 17l7-7 7 7-7 7z" fill="#facc15"/><path d="M29 17v12H17z" fill="#38bdf8"/>
+          <path d="M3 29V19l10 10z" fill="#a3e635"/><path d="M12 10l4-4 4 4-4 4z" fill="#f472b6"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Elm とは",
+          titleHtml: "Elm とは — 型と純粋関数で作るブラウザアプリ",
+          leadHtml: "Elm は Evan Czaplicki が作った<strong>Web フロントエンド専用の純粋関数型言語</strong>で、JavaScript にコンパイルされます。null も例外もなく、すべての分岐を網羅しないとコンパイルが通らないため、<strong>実際のアプリで実行時エラーがほとんど起きない</strong>ことで知られています。画面は <strong>The Elm Architecture（Model・update・view）</strong>で書き、この形は Redux などにも影響を与えました。現行バージョンは 0.19.1 です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "フロントエンドの選択肢との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Elm", "TypeScript + React", "PureScript"],
+              rows: [
+                ["<strong>型</strong>", "静的・型推論・健全", "静的（any や as で抜け道あり）", "静的・型クラスあり"],
+                ["<strong>null / 例外</strong>", "無い（Maybe / Result）", "ある", "無い（Maybe / Either）"],
+                ["<strong>状態管理</strong>", "言語に組み込み（The Elm Architecture）", "useState / Redux など選ぶ", "ライブラリ次第"],
+                ["<strong>副作用</strong>", "コマンド（Cmd）としてランタイムに依頼", "どこでも書ける", "Effect モナド"],
+                ["<strong>JS との連携</strong>", "ports / flags 経由のみ", "自由", "FFI"],
+                ["<strong>学習コスト</strong>", "文法は小さい", "エコシステムが広い", "高め"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Elm の特徴",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "tea", title: "The Elm Architecture", sub: "Model / update / view",
+                  detailTitle: "状態の流れが 1 方向に決まっている", badge: "Redux の元ネタ",
+                  descHtml: "画面の状態（Model）、イベント（Msg）を受けて新しい状態を返す update、状態から HTML を作る view の 3 つだけでアプリを書きます。",
+                  lang: "elm", code: `main =\n    Browser.sandbox { init = 0, update = update, view = view }` },
+                { id: "errors", title: "親切なコンパイラ", sub: "エラーメッセージが会話調",
+                  detailTitle: "何が・なぜ・どう直すかを教えてくれる", badge: "ヒント付き",
+                  descHtml: "型の不一致や分岐の書き漏れを、該当行を示して説明し、直し方の候補まで出してくれます（第 4 章で実物）。",
+                  lang: "elm", code: `-- TYPE MISMATCH --------------- src/Bad2.elm\nThe (++) operator can append List and String values, but not Int values` },
+                { id: "pure", title: "純粋関数", sub: "副作用はランタイムに任せる",
+                  detailTitle: "同じ入力なら必ず同じ出力", badge: "テストしやすい",
+                  descHtml: "HTTP 通信や乱数のような副作用は、関数の中で直接実行せず「やってほしいこと（Cmd）」として返します。",
+                  lang: "elm", code: `update msg model =\n    case msg of\n        Load -> ( model, Http.get { url = "/api", expect = Http.expectString Got } )` },
+                { id: "semver", title: "強制されるセマンティックバージョニング", sub: "elm diff / elm bump",
+                  detailTitle: "公開 API の変更をツールが判定", badge: "パッケージ",
+                  descHtml: "パッケージの公開 API が壊れる変更をすると、ツールがメジャーバージョンを上げることを強制します。",
+                  lang: "bash", code: `elm diff      # 前の版との API の差分\nelm bump      # 差分に応じてバージョンを上げる` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install -g elm" },
+                { id: "brew", label: "Homebrew", cmd: "brew install elm" },
+                { id: "online", label: "ブラウザで試す", cmd: "# https://elm-lang.org/try でインストールせずに試せる" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "The Elm Architecture",
+          titleHtml: "The Elm Architecture — Model・update・view",
+          leadHtml: "カウンターを例に、React と並べます。Elm では<strong>イベントは Msg という型の値</strong>になり、update が「今の Model と Msg から次の Model」を計算します。view は Model から HTML を作る<strong>ただの関数</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              leftTitle: "React（TypeScript）",
+              rightTitle: "Elm",
+              lang: "elm",
+              tabs: [
+                {
+                  id: "state", label: "状態とイベント", summary: "setState → Msg の型",
+                  left: [
+                    { t: "const [count, setCount] = useState(0);", d: "del" },
+                    { t: "const inc = () => setCount(count + 1);", d: "del" },
+                    { t: "const dec = () => setCount(count - 1);", d: "del" }
+                  ],
+                  right: [
+                    { t: "type alias Model = Int", d: "add" },
+                    { t: "", d: "" },
+                    { t: "type Msg = Increment | Decrement", d: "add" },
+                    { t: "", d: "" },
+                    { t: "update : Msg -> Model -> Model", d: "add" },
+                    { t: "update msg model =", d: "add" },
+                    { t: "    case msg of", d: "add" },
+                    { t: "        Increment -> model + 1", d: "add" },
+                    { t: "        Decrement -> model - 1", d: "add" }
+                  ]
+                },
+                {
+                  id: "view", label: "画面", summary: "JSX → 関数で組み立てる HTML",
+                  left: [
+                    { t: "return (", d: "del" },
+                    { t: "  <div>", d: "del" },
+                    { t: "    <button onClick={dec}>-</button>", d: "del" },
+                    { t: "    {count}", d: "del" },
+                    { t: "    <button onClick={inc}>+</button>", d: "del" },
+                    { t: "  </div>", d: "del" },
+                    { t: ");", d: "del" }
+                  ],
+                  right: [
+                    { t: "view : Model -> Html Msg", d: "add" },
+                    { t: "view model =", d: "add" },
+                    { t: "    div []", d: "add" },
+                    { t: "        [ button [ onClick Decrement ] [ text \"-\" ]", d: "add" },
+                    { t: "        , text (String.fromInt model)", d: "add" },
+                    { t: "        , button [ onClick Increment ] [ text \"+\" ]", d: "add" },
+                    { t: "        ]", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "api-tester",
+              filename: "src/Main.elm",
+              lang: "elm",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: `module Main exposing (main)\n\nimport Browser\nimport Html exposing (Html, button, div, text)\nimport Html.Events exposing (onClick)\n\ntype alias Model = Int\n\ntype Msg\n    = Increment\n    | Decrement\n    | Reset\n\nupdate : Msg -> Model -> Model\nupdate msg model =\n    case msg of` },
+                { id: "inc", code: `        Increment ->\n            model + 1` },
+                { id: "dec", code: `        Decrement ->\n            model - 1` },
+                { id: "reset", code: `        Reset ->\n            0` },
+                { id: "view", code: `\nview : Model -> Html Msg\nview model =\n    div []\n        [ button [ onClick Decrement ] [ text "-" ]\n        , text (String.fromInt model)\n        , button [ onClick Increment ] [ text "+" ]\n        , button [ onClick Reset ] [ text "reset" ]\n        ]` }
+              ],
+              presets: [
+                { method: "GET", path: "/view", label: "初期表示（init = 0）" },
+                { method: "POST", path: "Increment", label: "+ をクリック" },
+                { method: "POST", path: "Decrement", label: "- をクリック" },
+                { method: "POST", path: "Reset", label: "reset をクリック" }
+              ],
+              handleRequest: (() => {
+                let model = 0;
+                return ({ path }) => {
+                  const msg = path.replace(/^\//, "");
+                  if (msg === "Increment") model += 1;
+                  else if (msg === "Decrement") model -= 1;
+                  else if (msg === "Reset") model = 0;
+                  else if (msg === "view") return { routeId: "view", routeLabel: "view model", status: 200, contentType: "text/html（view が返す仮想 DOM）", body: `<div><button>-</button>${model}<button>+</button><button>reset</button></div>`, isJson: false };
+                  else return { routeId: null, routeLabel: "未定義の Msg", status: 400, contentType: "text/plain", body: `Msg は Increment / Decrement / Reset のどれか（型に無い値は作れない）`, isJson: false };
+                  const id = { Increment: "inc", Decrement: "dec", Reset: "reset" }[msg];
+                  return { routeId: id, routeLabel: `update ${msg}`, status: 200, contentType: "Model（新しい状態）→ view で再描画", body: `model = ${model}\n<div><button>-</button>${model}<button>+</button><button>reset</button></div>`, isJson: false };
+                };
+              })()
+            }
+          ]
+        },
+
+        {
+          navTitle: "型: Maybe とカスタム型",
+          titleHtml: "型 — Maybe・カスタム型・レコード",
+          leadHtml: "Elm には null がありません。「無いかもしれない値」は <code>Maybe</code>（<code>Just 値</code> か <code>Nothing</code>）で表し、使う側は必ず両方を扱います。下は <code>elm repl</code> に式を入力した結果で、<strong>値の後ろの <code>: 型</code> がコンパイラの推論した型</strong>です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "elm repl",
+              lang: "elm",
+              runLabel: "▶ elm repl に入力（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(ELM_NOTE),
+              presets: [
+                {
+                  id: "repl", label: "式と型",
+                  code: `1 + 2
+"Hello, " ++ "Elm"
+String.length "Elm"
+List.map (\\x -> x * 2) [1, 2, 3]
+List.head [10, 20]
+List.head []
+Maybe.withDefault 0 (List.head [])
+String.toInt "42"
+String.toInt "abc"
+7 // 2
+7 / 2
+{ name = "Ann", age = 30 }`,
+                  out: `> 3 : number\n> "Hello, Elm" : String\n> 3 : Int\n> [2,4,6] : List number\n> Just 10 : Maybe number\n> Nothing : Maybe a\n> 0 : number\n> Just 42 : Maybe Int\n> Nothing : Maybe Int\n> 3 : Int\n> 3.5 : Float\n> { age = 30, name = "Ann" } : { age : number, name : String }\n\n-- List.head は空リストでもエラーにならず Nothing を返す。\n-- number は「Int でも Float でもよい」という型。// は整数の割り算、/ は Float の割り算`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "型の書き方",
+              tag: { text: "一覧", kind: "" },
+              headers: ["書き方", "意味", "TypeScript なら"],
+              rows: [
+                ["<code>type alias User = { name : String, age : Int }</code>", "レコード型に名前を付ける", "<code>type User = { name: string; age: number }</code>"],
+                ["<code>type Msg = Increment | SetName String</code>", "カスタム型（どれか 1 つ）", "判別可能ユニオン"],
+                ["<code>Maybe Int</code>", "Int があるかもしれない", "<code>number | null</code>"],
+                ["<code>Result String Int</code>", "失敗なら String、成功なら Int", "例外 or 自作の Result 型"],
+                ["<code>List a</code>", "何かの型 a のリスト", "<code>T[]</code>"],
+                ["<code>Int -&gt; String -&gt; Bool</code>", "Int と String を受けて Bool を返す関数", "<code>(n: number, s: string) =&gt; boolean</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "コンパイラのエラー",
+          titleHtml: "コンパイラのエラーメッセージ",
+          leadHtml: "Elm の名物です。3 つの間違いを用意しました。<strong>エラーのヒントどおりにコードを直して「▶ elm make」を押す</strong>と、コンパイルが通った結果に変わります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/Main.elm",
+              lang: "elm",
+              runLabel: "▶ elm make（サンプル出力）",
+              run: sampleRun(ELM_NOTE),
+              presets: [
+                {
+                  id: "missing", label: "① 分岐の書き漏れ",
+                  code: `module Bad1 exposing (label)
+
+
+type Status
+    = Active
+    | Banned
+    | Pending
+
+
+label : Status -> String
+label status =
+    case status of
+        Active ->
+            "有効"
+
+        Banned ->
+            "停止中"`,
+                  out: `Compiling ...-- MISSING PATTERNS ----------------------------------------------- src/Bad1.elm\n\nThis \`case\` does not have branches for all possibilities:\n\n12|>    case status of\n13|>        Active ->\n14|>            "有効"\n15|>\n16|>        Banned ->\n17|>            "停止中"\n\nMissing possibilities include:\n\n    Pending\n\nI would have to crash if I saw one of those. Add branches for them!\n\nHint: If you want to write the code for each branch later, use \`Debug.todo\` as a\nplaceholder. Read <https://elm-lang.org/0.19.1/missing-patterns> for more\nguidance on this workflow.\n\n\nDetected problems in 1 module.\n\n-- 末尾に  Pending -> "保留"  を足して実行してみてください`,
+                  variants: [{ test: (s) => s.includes("Bad1") && /Pending\s*->/.test(s), out: `Compiling ...\nSuccess! Compiled 1 module.` }]
+                },
+                {
+                  id: "mismatch", label: "② 型の不一致",
+                  code: `module Bad2 exposing (greeting)
+
+
+greeting : Int -> String
+greeting count =
+    "You have " ++ count ++ " messages"`,
+                  out: `Compiling ...-- TYPE MISMATCH -------------------------------------------------- src/Bad2.elm\n\nThe (++) operator can append List and String values, but not Int values like\nthis:\n\n6|     "You have " ++ count ++ " messages"\n                      ^^^^^\nTry using String.fromInt to turn it into a string? Or put it in [] to make it a\nlist? Or switch to the (::) operator?\n\n\nDetected problems in 1 module.\n\n-- count を (String.fromInt count) に直して実行してみてください`,
+                  variants: [{ test: (s) => s.includes("Bad2") && s.includes("String.fromInt count"), out: `Compiling ...\nSuccess! Compiled 1 module.` }]
+                },
+                {
+                  id: "maybe", label: "③ Maybe をそのまま使う",
+                  code: `module Bad3 exposing (firstName)
+
+
+firstName : List String -> String
+firstName names =
+    String.toUpper (List.head names)`,
+                  out: `Compiling ...-- TYPE MISMATCH -------------------------------------------------- src/Bad3.elm\n\nThe 1st argument to \`toUpper\` is not what I expect:\n\n6|     String.toUpper (List.head names)\n                       ^^^^^^^^^^^^^^^\nThis \`head\` call produces:\n\n    Maybe String\n\nBut \`toUpper\` needs the 1st argument to be:\n\n    String\n\nHint: Use Maybe.withDefault to handle possible errors. Longer term, it is\nusually better to write out the full \`case\` though!\n\n\nDetected problems in 1 module.\n\n-- String.toUpper (Maybe.withDefault "" (List.head names)) に直して実行してみてください`,
+                  variants: [{ test: (s) => s.includes("Bad3") && s.includes("Maybe.withDefault"), out: `Compiling ...\nSuccess! Compiled 1 module.` }]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "elm コマンドと JS 連携",
+          titleHtml: "elm コマンド・パッケージ・JavaScript との連携",
+          leadHtml: "<code>elm</code> コマンド 1 つで、プロジェクト作成・パッケージ追加・コンパイル・開発サーバーまで揃います。依存は <code>elm.json</code> に書かれ、<strong>バージョンは範囲ではなく完全に固定</strong>されます。下のターミナルで試せます（出力はサンプル）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "app",
+              runtimeLabel: "Elm 0.19.1",
+              initialExpanded: ["src"],
+              welcomeCommand: "elm init",
+              welcomeButtonLabel: "▶ elm init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "elm init", step: "STEP 1", stepLabel: "elm init",
+                  desc: "elm.json と src/ を作る", openFile: "elm.json",
+                  output: [`Hello! Elm projects always start with an elm.json file. I can create them!`, `<span class="tok-com">...</span>`, `Knowing all that, would you like me to create an elm.json file now? [Y/n]: y`, `Okay, I created it. Now read that link!`],
+                  mutate: (files) => {
+                    files.set("elm.json", `{\n    "type": "application",\n    "source-directories": [\n        "src"\n    ],\n    "elm-version": "0.19.1",\n    "dependencies": {\n        "direct": {\n            "elm/browser": "1.0.2",\n            "elm/core": "1.0.5",\n            "elm/html": "1.0.1"\n        },\n        "indirect": {\n            "elm/json": "1.1.4",\n            "elm/time": "1.0.0",\n            "elm/url": "1.0.0",\n            "elm/virtual-dom": "1.0.6"\n        }\n    },\n    "test-dependencies": {\n        "direct": {},\n        "indirect": {}\n    }\n}`);
+                    files.set("src/Main.elm", `module Main exposing (main)\n\nimport Browser\nimport Html exposing (Html, button, div, text)\nimport Html.Events exposing (onClick)\n\n\ntype alias Model =\n    Int\n\n\ntype Msg\n    = Increment\n    | Decrement\n\n\nupdate : Msg -> Model -> Model\nupdate msg model =\n    case msg of\n        Increment ->\n            model + 1\n\n        Decrement ->\n            model - 1\n\n\nview : Model -> Html Msg\nview model =\n    div []\n        [ button [ onClick Decrement ] [ text "-" ]\n        , text (String.fromInt model)\n        , button [ onClick Increment ] [ text "+" ]\n        ]\n\n\nmain : Program () Model Msg\nmain =\n    Browser.sandbox { init = 0, update = update, view = view }`);
+                  }
+                },
+                {
+                  cmd: "elm make src/Main.elm --output=main.js", step: "STEP 2", stepLabel: "elm make",
+                  desc: "JavaScript にコンパイル（index.html から読み込む）", openFile: "src/Main.elm",
+                  output: [`Compiling ...`, `<span style="color:#34d399;">Success!</span> Compiled 1 module.`, ``, `    Main ───&gt; main.js`],
+                  mutate: (files) => files.set("main.js", `(function(scope){\n'use strict';\n// ...（Elm のランタイムとコンパイル結果。この例では約 110 KB。--optimize と minify で小さくなる）`)
+                },
+                {
+                  cmd: "elm install elm/json", step: "STEP 3", stepLabel: "elm install",
+                  desc: "パッケージを direct 依存に追加", openFile: "elm.json",
+                  output: [`I found it in your elm.json file, but in the "indirect" dependencies.`, `Should I move it into "direct" dependencies for more general use? [Y/n]: y`, `<span style="color:#34d399;">Success!</span>`],
+                  mutate: (files) => {
+                    const cur = files.get("elm.json");
+                    if (cur) files.set("elm.json", cur.replace(`"elm/html": "1.0.1"\n        },`, `"elm/html": "1.0.1",\n            "elm/json": "1.1.4"\n        },`).replace(`            "elm/json": "1.1.4",\n            "elm/time"`, `            "elm/time"`));
+                  }
+                },
+                {
+                  cmd: "elm reactor", step: "STEP 4", stepLabel: "elm reactor",
+                  desc: "開発用サーバー（ファイルを選ぶとその場でコンパイルして表示）",
+                  output: [`Go to http://localhost:8000 to see your project dashboard.`]
+                },
+                { cmd: "elm make src/Main.elm --optimize --output=main.js", desc: "本番用（Debug を禁止し、出力を小さくする）", output: [`Compiling ...`, `<span style="color:#34d399;">Success!</span>`, ``, `    Main ───&gt; main.js`] },
+                { cmd: "cat elm.json", desc: "elm.json を表示" }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "JavaScript との連携方法",
+              tag: { text: "一覧", kind: "" },
+              headers: ["仕組み", "向き", "例"],
+              rows: [
+                ["<strong>flags</strong>", "JS → Elm（起動時に 1 回）", "<code>Elm.Main.init({ node, flags: { token } })</code>"],
+                ["<strong>ports（出力）</strong>", "Elm → JS", "<code>port saveToStorage : String -&gt; Cmd msg</code> を JS 側で subscribe"],
+                ["<strong>ports（入力）</strong>", "JS → Elm（何度でも）", "<code>port onMessage : (String -&gt; msg) -&gt; Sub msg</code> に JS から send"],
+                ["<strong>カスタム要素</strong>", "Elm の view に JS 製の部品を置く", "Web Components を <code>Html.node \"my-map\"</code> で使う"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Elm チートシート",
+          leadHtml: "ここまでの確認と、よく使うコマンド・書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Elm 理解度クイズ",
+              questions: [
+                { q: "Q1. Elm で「値が無いかもしれない」ことを表すのは？", options: ["null", "undefined", "Maybe（Just / Nothing）", "例外"], ans: 2,
+                  exp: "Elm には null がありません。Maybe を使い、使う側は case か Maybe.withDefault で両方を扱います。" },
+                { q: "Q2. The Elm Architecture の 3 つの部品は？", options: ["Model・update・view", "Controller・Service・Repository", "State・Effect・Reducer", "Props・State・Context"], ans: 0,
+                  exp: "状態（Model）、状態を更新する関数（update）、状態から HTML を作る関数（view）です。" },
+                { q: "Q3. カスタム型の値を case で分岐し、1 つ書き忘れると？", options: ["実行時エラー", "コンパイルエラー（MISSING PATTERNS）", "その値は無視される", "警告だけ"], ans: 1,
+                  exp: "すべての可能性を扱わないとコンパイルできません。" },
+                { q: "Q4. Elm から JavaScript の関数（localStorage など）を使うには？", options: ["直接 import する", "ports を使う", "eval する", "使えない"], ans: 1,
+                  exp: "Elm と JS の境界は ports と flags に限られ、Elm 側の純粋さが保たれます。" },
+                { q: "Q5. Int を文字列に連結したいときは？", options: ["\"n=\" ++ n", "\"n=\" + n", "\"n=\" ++ String.fromInt n", "toString n"], ans: 2,
+                  exp: "<code>++</code> は String と List 用です。Int は <code>String.fromInt</code> で変換します（コンパイラのヒントにも出ます）。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Elm チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド / 書き方（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "elm.json を作る", "elm init"],
+                ["パッケージ追加", "package.elm-lang.org から", "elm install elm/http"],
+                ["コンパイル", "JS を出力", "elm make src/Main.elm --output=main.js"],
+                ["本番ビルド", "最適化", "elm make src/Main.elm --optimize --output=main.js"],
+                ["開発サーバー", "その場でコンパイル", "elm reactor"],
+                ["対話環境", "式と型を確認", "elm repl"],
+                ["整形", "公式フォーマッタ（別途 npm）", "npx elm-format --yes src/"],
+                ["テスト", "elm-test（別途 npm）", "npx elm-test"],
+                ["無いかもしれない値", "Maybe", "Maybe.withDefault 0 (List.head xs)"],
+                ["文字列連結", "++", "\"Hello, \" ++ name"],
+                ["無名関数", "ラムダ", "\\x -> x * 2"],
+                ["パイプ", "左から右へ", "xs |> List.map f |> List.sum"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
