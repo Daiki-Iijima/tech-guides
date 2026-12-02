@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gRPC-Go 実践ガイド — Protocol Buffers で定義する Go の RPC</title>
+  <meta name="description" content="Go で gRPC を使う grpc-go を、.proto の定義・protoc によるコード生成・サーバーとクライアント・ステータスコード・ストリーミング・grpcurl での確認を実際の出力で理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "gRPC-Go 実践ガイド",
+        badge: "Go · grpc-go v1.85",
+        storageKey: "tg_grpc_go_v1",
+        defaultTheme: "dark",
+        accent: "#00add8",
+        accentWarm: "#34d399",
+        sidebarNote: "Go のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（grpc-go v1.85.0 / protoc 36.1 で取得）。4 章の JS デモは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#grg1)"/>
+          <path d="M7 12h12M15 8l4 4-4 4M25 20H13M17 16l-4 4 4 4" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="grg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#00add8"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "gRPC の全体像",
+          titleHtml: "gRPC とは — 関数呼び出しのようにサーバーを呼ぶ",
+          leadHtml: "gRPC は Google 発の <strong>RPC（遠隔手続き呼び出し）フレームワーク</strong>。サービスとメッセージを <strong>Protocol Buffers（.proto）</strong>で定義し、<strong>各言語のサーバーとクライアントのコードを生成</strong>します。通信は HTTP/2 上のバイナリで、<strong>ストリーミング</strong>も標準で扱えます。マイクロサービス間の通信でよく使われ、Go 版の実装が <strong>grpc-go</strong> です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "REST（JSON over HTTP）との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "gRPC", "REST + JSON"],
+              rows: [
+                ["<strong>契約</strong>", ".proto ファイル（必須）", "OpenAPI など（任意）"],
+                ["<strong>コード</strong>", "サーバーの型・クライアントを生成", "手書き or 生成"],
+                ["<strong>データ形式</strong>", "Protocol Buffers（バイナリ・小さい）", "JSON（テキスト・読みやすい）"],
+                ["<strong>通信</strong>", "HTTP/2（ストリーミング 4 種類）", "HTTP/1.1 / 2（基本は 1 往復）"],
+                ["<strong>エラー</strong>", "gRPC ステータスコード（<code>InvalidArgument</code> など 16 種）", "HTTP ステータス"],
+                ["<strong>ブラウザから</strong>", "そのままでは不可（gRPC-Web / Connect が必要）", "そのまま可能"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "gRPC の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "proto", title: ".proto", sub: "サービスとメッセージ",
+                  detailTitle: "契約を 1 か所に", badge: "proto3",
+                  descHtml: "<code>service</code> にメソッド、<code>message</code> に型を書きます。フィールドの番号（<code>= 1</code>）がバイナリ上の識別子なので、<strong>一度使った番号は変えない</strong>のが鉄則です。",
+                  lang: "protobuf",
+                  code: `service Greeter {\n  rpc SayHello(HelloRequest) returns (HelloReply);\n  rpc Countdown(CountdownRequest) returns (stream CountdownReply);\n}\nmessage HelloRequest {\n  string name = 1;\n}`
+                },
+                {
+                  id: "gen", title: "コード生成", sub: "protoc + プラグイン",
+                  detailTitle: "*.pb.go と *_grpc.pb.go", badge: "protoc-gen-go / -go-grpc",
+                  descHtml: "メッセージの型は <code>protoc-gen-go</code>、サービスのインターフェースとクライアントは <code>protoc-gen-go-grpc</code> が生成します（Buf を使う方法もあります）。",
+                  lang: "bash",
+                  code: `protoc --go_out=. --go_opt=paths=source_relative \\\n       --go-grpc_out=. --go-grpc_opt=paths=source_relative \\\n       greet/greet.proto`
+                },
+                {
+                  id: "server", title: "サーバー", sub: "インターフェースを実装",
+                  detailTitle: "Unimplemented を埋め込む", badge: "RegisterGreeterServer",
+                  descHtml: "生成された <code>UnimplementedGreeterServer</code> を埋め込み、必要なメソッドを実装します。未実装のメソッドは <code>Unimplemented</code> エラーを返します。",
+                  lang: "go",
+                  code: `type server struct {\n\tpb.UnimplementedGreeterServer\n}\n\nfunc (s *server) SayHello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloReply, error) {\n\treturn &pb.HelloReply{Message: "Hello, " + req.GetName()}, nil\n}`
+                },
+                {
+                  id: "client", title: "クライアント", sub: "NewGreeterClient",
+                  detailTitle: "メソッド呼び出しで通信", badge: "grpc.NewClient",
+                  descHtml: "<code>grpc.NewClient</code> で接続を作り、生成されたクライアントのメソッドを呼ぶだけです。<code>context</code> でタイムアウトやキャンセルを伝えます。",
+                  lang: "go",
+                  code: `conn, err := grpc.NewClient("localhost:50051",\n\tgrpc.WithTransportCredentials(insecure.NewCredentials()))\nc := pb.NewGreeterClient(conn)\nr, err := c.SayHello(ctx, &pb.HelloRequest{Name: "Aiko"})`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "必要なもの",
+              tabs: [
+                { id: "protoc", label: "protoc", cmd: "brew install protobuf（または公式のリリースから）" },
+                { id: "plugins", label: "Go のプラグイン", cmd: "go install google.golang.org/protobuf/cmd/protoc-gen-go@latest && go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest" },
+                { id: "lib", label: "ライブラリ", cmd: "go get google.golang.org/grpc" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "定義から起動まで",
+          titleHtml: ".proto を書き、生成し、サーバーを動かす",
+          leadHtml: "単純な呼び出し（Unary）とサーバーストリーミングの 2 つのメソッドを持つサービスを作ります。<strong>出力は grpc-go v1.85.0 で実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-grpc",
+              runtimeLabel: "Go + gRPC",
+              initialExpanded: ["greet", "server", "client"],
+              welcomeCommand: "code greet/greet.proto",
+              welcomeButtonLabel: "▶ .proto を書く",
+              initialFiles: { "go.mod": "module example.com/hello-grpc\n\ngo 1.26.1\n" },
+              commands: [
+                {
+                  cmd: "code greet/greet.proto",
+                  step: "STEP 1", stepLabel: ".proto",
+                  desc: "サービスとメッセージの定義",
+                  openFile: "greet/greet.proto",
+                  output: [`<span class="tok-com">greet.proto を作成しました</span>`],
+                  mutate: (f) => { f.set("greet/greet.proto", `syntax = "proto3";\n\npackage greet.v1;\n\noption go_package = "example.com/hello-grpc/greet";\n\nservice Greeter {\n  rpc SayHello(HelloRequest) returns (HelloReply);\n  rpc Countdown(CountdownRequest) returns (stream CountdownReply);\n}\n\nmessage HelloRequest {\n  string name = 1;\n}\n\nmessage HelloReply {\n  string message = 1;\n}\n\nmessage CountdownRequest {\n  int32 from = 1;\n}\n\nmessage CountdownReply {\n  int32 n = 1;\n}\n`); }
+                },
+                {
+                  cmd: "protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative greet/greet.proto",
+                  step: "STEP 2", stepLabel: "protoc",
+                  desc: "Go のコードを生成",
+                  output: [`<span class="tok-com">greet/greet.pb.go と greet/greet_grpc.pb.go が生成された</span>`],
+                  mutate: (f) => { f.set("greet/greet.pb.go", "// Code generated by protoc-gen-go. DO NOT EDIT.\n\npackage greet\n\ntype HelloRequest struct {\n\t// …\n\tName string `protobuf:\"bytes,1,opt,name=name,proto3\" json:\"name,omitempty\"`\n}\n\nfunc (x *HelloRequest) GetName() string { … }\n// …\n"); f.set("greet/greet_grpc.pb.go", "// Code generated by protoc-gen-go-grpc. DO NOT EDIT.\n\npackage greet\n\ntype GreeterClient interface {\n\tSayHello(ctx context.Context, in *HelloRequest, opts ...grpc.CallOption) (*HelloReply, error)\n\tCountdown(ctx context.Context, in *CountdownRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[CountdownReply], error)\n}\n\ntype GreeterServer interface {\n\tSayHello(context.Context, *HelloRequest) (*HelloReply, error)\n\tCountdown(*CountdownRequest, grpc.ServerStreamingServer[CountdownReply]) error\n\tmustEmbedUnimplementedGreeterServer()\n}\n// …\n"); }
+                },
+                {
+                  cmd: "code server/main.go",
+                  step: "STEP 3", stepLabel: "サーバー",
+                  desc: "実装して登録",
+                  openFile: "server/main.go",
+                  output: [`<span class="tok-com">server/main.go を作成しました</span>`],
+                  mutate: (f) => { f.set("server/main.go", "package main\n\nimport (\n\t\"context\"\n\t\"log\"\n\t\"net\"\n\n\tpb \"example.com/hello-grpc/greet\"\n\t\"google.golang.org/grpc\"\n\t\"google.golang.org/grpc/codes\"\n\t\"google.golang.org/grpc/reflection\"\n\t\"google.golang.org/grpc/status\"\n)\n\ntype server struct {\n\tpb.UnimplementedGreeterServer\n}\n\nfunc (s *server) SayHello(ctx context.Context, req *pb.HelloRequest) (*pb.HelloReply, error) {\n\tif req.GetName() == \"\" {\n\t\treturn nil, status.Error(codes.InvalidArgument, \"name is required\")\n\t}\n\treturn &pb.HelloReply{Message: \"Hello, \" + req.GetName()}, nil\n}\n\nfunc (s *server) Countdown(req *pb.CountdownRequest, stream grpc.ServerStreamingServer[pb.CountdownReply]) error {\n\tfor i := req.GetFrom(); i >= 0; i-- {\n\t\tif err := stream.Send(&pb.CountdownReply{N: i}); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\treturn nil\n}\n\nfunc main() {\n\tlis, err := net.Listen(\"tcp\", \":50051\")\n\tif err != nil {\n\t\tlog.Fatal(err)\n\t}\n\ts := grpc.NewServer()\n\tpb.RegisterGreeterServer(s, &server{})\n\treflection.Register(s) // grpcurl などから中身を調べられるように\n\tlog.Println(\"gRPC server listening on :50051\")\n\tlog.Fatal(s.Serve(lis))\n}\n"); }
+                },
+                {
+                  cmd: "go run ./server",
+                  step: "STEP 4", stepLabel: "起動",
+                  desc: "サーバー起動",
+                  output: [`2026/12/02 12:44:49 gRPC server listening on :50051`]
+                },
+                {
+                  cmd: "grpcurl -plaintext localhost:50051 describe greet.v1.Greeter",
+                  step: "STEP 5", stepLabel: "grpcurl",
+                  desc: "リフレクションでサービスを調べる",
+                  output: [`greet.v1.Greeter is a service:`, `service Greeter {`, `  rpc Countdown ( .greet.v1.CountdownRequest ) returns ( stream .greet.v1.CountdownReply );`, `  rpc SayHello ( .greet.v1.HelloRequest ) returns ( .greet.v1.HelloReply );`, `}`]
+                },
+                {
+                  cmd: "grpcurl -plaintext -d '{\"name\":\"Ren\"}' localhost:50051 greet.v1.Greeter/SayHello",
+                  desc: "JSON で呼び出す（grpcurl が変換）",
+                  output: [`{`, `  "message": "Hello, Ren"`, `}`]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クライアントとエラー",
+          titleHtml: "Go のクライアントから呼ぶ・エラーを読む",
+          leadHtml: "gRPC のエラーは<strong>ステータスコード + メッセージ</strong>です。<code>status.FromError</code> で取り出します。選ぶと<strong>実際の出力</strong>が表示されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "client/main.go",
+              lang: "go",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "成功", code: "r, err := c.SayHello(ctx, &pb.HelloRequest{Name: \"Aiko\"})\nfmt.Println(\"SayHello:\", r.GetMessage(), err)" },
+                { id: "invalid", label: "InvalidArgument", code: "_, err = c.SayHello(ctx, &pb.HelloRequest{})\nst, _ := status.FromError(err)\nfmt.Println(\"error code:\", st.Code(), \"message:\", st.Message())" },
+                { id: "stream", label: "ストリーミング", code: "stream, _ := c.Countdown(ctx, &pb.CountdownRequest{From: 3})\nfor {\n\tm, err := stream.Recv()\n\tif err == io.EOF {\n\t\tbreak\n\t}\n\tif err != nil {\n\t\tlog.Fatal(err)\n\t}\n\tfmt.Println(\"recv:\", m.GetN())\n}" },
+                { id: "down", label: "サーバー停止中", code: "// サーバーを止めてから実行\nr, err := c.SayHello(ctx, &pb.HelloRequest{Name: \"Aiko\"})\nfmt.Println(\"SayHello:\", r.GetMessage(), err)" }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（grpc-go v1.85.0）\n\n";
+                if (code.includes("FromError")) return h + "error code: InvalidArgument message: name is required\n\n// grpcurl で呼んだ場合:\n// ERROR:\n//   Code: InvalidArgument\n//   Message: name is required";
+                if (code.includes("Countdown")) return h + "recv: 3\nrecv: 2\nrecv: 1\nrecv: 0\n\n// サーバーが return すると io.EOF でストリームが終わる";
+                if (code.includes("止めて")) return h + "SayHello:  rpc error: code = Unavailable desc = connection error: desc = \"transport: Error while dialing: dial tcp 127.0.0.1:50051: connect: connection refused\"\n\n// grpc.NewClient はすぐには接続せず、最初の呼び出しで接続 → Unavailable";
+                if (code.includes("Aiko")) return h + "SayHello: Hello, Aiko <nil>";
+                return h + "（プリセットを選んでください）";
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使うステータスコードと HTTP の対応（目安）",
+              tag: { text: "対応表", kind: "" },
+              headers: ["gRPC コード", "意味", "HTTP の目安"],
+              rows: [
+                ["<code>OK</code>", "成功", "200"],
+                ["<code>InvalidArgument</code>", "引数が不正（実測）", "400"],
+                ["<code>NotFound</code>", "見つからない", "404"],
+                ["<code>AlreadyExists</code>", "既にある", "409"],
+                ["<code>PermissionDenied</code> / <code>Unauthenticated</code>", "権限なし / 未認証", "403 / 401"],
+                ["<code>DeadlineExceeded</code>", "タイムアウト（context の期限切れ）", "504"],
+                ["<code>Unavailable</code>", "接続できない・一時的に使えない（実測）", "503"],
+                ["<code>Unimplemented</code>", "未実装のメソッド", "501"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Protobuf（実行可）",
+          titleHtml: "Protocol Buffers のバイナリを覗く",
+          leadHtml: "Protobuf はフィールドを<strong>「番号 + 型」と値</strong>で並べるだけの小さなバイナリです。JSON と比べてみましょう（JS で実際にエンコードして実行します）。grpcurl の実測では、<code>n: 0</code> のメッセージが <code>{}</code> と表示されました。proto3 では<strong>既定値（0・空文字）は送られない</strong>ためです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "protobuf-demo.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "encode", label: "HelloRequest をエンコード",
+                  code: `// message HelloRequest { string name = 1; } を手でエンコード
+function encodeString(fieldNo, s) {
+  const bytes = new TextEncoder().encode(s);
+  const tag = (fieldNo << 3) | 2;          // ワイヤ型 2 = 長さ付き
+  return [tag, bytes.length, ...bytes];    // （短い文字列の場合）
+}
+const pb = encodeString(1, "Aiko");
+const json = JSON.stringify({ name: "Aiko" });
+console.log("protobuf:", pb.map(b => b.toString(16).padStart(2, "0")).join(" "), "(" + pb.length + " bytes)");
+console.log("JSON    :", json, "(" + new TextEncoder().encode(json).length + " bytes)");
+console.log("→ フィールド名 \\"name\\" は送らず、番号 1 だけを送る");`
+                },
+                {
+                  id: "default", label: "既定値は送られない",
+                  code: `// message CountdownReply { int32 n = 1; }
+function encodeInt(fieldNo, v) {
+  if (v === 0) return [];                  // proto3: 既定値は省略
+  const out = [(fieldNo << 3) | 0];        // ワイヤ型 0 = varint
+  while (v > 0x7f) { out.push((v & 0x7f) | 0x80); v >>>= 7; }
+  out.push(v);
+  return out;
+}
+for (const n of [2, 1, 0, 300]) {
+  const b = encodeInt(1, n);
+  console.log("n =", String(n).padStart(3), "→", b.length ? b.map(x => x.toString(16).padStart(2, "0")).join(" ") : "（0 バイト）");
+}
+console.log("→ grpcurl で n: 0 が {} と表示されたのはこのため。0 と「未設定」は区別できない");
+console.log("  区別が必要なら optional int32 n = 1; と書く");`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "4 種類の通信",
+          titleHtml: "Unary とストリーミング",
+          leadHtml: "gRPC は 1 往復の呼び出しに加えて、3 種類のストリーミングを .proto の <code>stream</code> キーワードで選べます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: ".proto と生成される Go のシグネチャ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: ".proto",
+              rightTitle: "サーバー側の Go（生成されるインターフェース）",
+              lang: "go",
+              tabs: [
+                {
+                  id: "unary", label: "Unary", summary: "1 リクエスト → 1 レスポンス",
+                  left: [{ t: "rpc SayHello(HelloRequest) returns (HelloReply);", d: "" }],
+                  right: [{ t: "SayHello(context.Context, *HelloRequest) (*HelloReply, error)", d: "" }]
+                },
+                {
+                  id: "server", label: "サーバーストリーミング", summary: "1 → 多（実装済み）",
+                  left: [{ t: "rpc Countdown(CountdownRequest) returns (stream CountdownReply);", d: "add" }],
+                  right: [{ t: "Countdown(*CountdownRequest, grpc.ServerStreamingServer[CountdownReply]) error", d: "add" }, { t: "// stream.Send(…) を繰り返し、return で終了", d: "" }]
+                },
+                {
+                  id: "client", label: "クライアントストリーミング", summary: "多 → 1",
+                  left: [{ t: "rpc Upload(stream Chunk) returns (UploadResult);", d: "add" }],
+                  right: [{ t: "Upload(grpc.ClientStreamingServer[Chunk, UploadResult]) error", d: "add" }, { t: "// stream.Recv() で受け、SendAndClose(…) で返す", d: "" }]
+                },
+                {
+                  id: "bidi", label: "双方向", summary: "多 ↔ 多",
+                  left: [{ t: "rpc Chat(stream ChatMessage) returns (stream ChatMessage);", d: "add" }],
+                  right: [{ t: "Chat(grpc.BidiStreamingServer[ChatMessage, ChatMessage]) error", d: "add" }, { t: "// Recv と Send を別々の goroutine で回すことが多い", d: "" }]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "本番で考えること",
+              cards: [
+                {
+                  title: "接続とセキュリティ",
+                  items: [
+                    "<code>insecure.NewCredentials()</code> は開発用。本番は TLS（<code>credentials.NewTLS</code>）",
+                    "<code>grpc.NewClient</code> の接続は使い回す（呼び出しごとに作らない）",
+                    "呼び出しには必ず期限付きの context を渡す"
+                  ]
+                },
+                {
+                  title: "周辺",
+                  items: [
+                    "認証・ログなどは interceptor（<code>grpc.UnaryInterceptor</code>）で横断的に",
+                    "ブラウザから呼ぶなら gRPC-Web や Connect、REST も欲しいなら grpc-gateway",
+                    ".proto の管理・lint・破壊的変更の検出には Buf が便利"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; gRPC-Go チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "gRPC-Go 理解度クイズ",
+              questions: [
+                { q: "Q1. gRPC のサービスとメッセージを定義するのは？", options: ["OpenAPI", ".proto（Protocol Buffers）", "JSON Schema", "GraphQL SDL"], ans: 1, exp: ".proto からサーバーの型とクライアントを生成します。" },
+                { q: "Q2. サーバーの構造体に埋め込む生成済みの型は？", options: ["GreeterClient", "UnimplementedGreeterServer", "grpc.Server", "proto.Message"], ans: 1, exp: "未実装メソッドは Unimplemented エラーを返し、後からメソッドを追加しても壊れません。" },
+                { q: "Q3. name が空の時にサーバーが返したコードは（実測）？", options: ["OK", "InvalidArgument", "NotFound", "Internal"], ans: 1, exp: "<code>status.Error(codes.InvalidArgument, …)</code> で返し、クライアントは status.FromError で読みました。" },
+                { q: "Q4. grpcurl で n: 0 の応答が {} と表示された理由は？", options: ["バグ", "proto3 では既定値が送られないから", "ストリームが切れたから", "JSON 変換に失敗したから"], ans: 1, exp: "0 や空文字は省略されます。区別したいなら optional を付けます。" },
+                { q: "Q5. サーバー停止中に呼ぶと（実測）？", options: ["NotFound", "Unavailable", "DeadlineExceeded", "panic"], ans: 1, exp: "接続できないため Unavailable（connection refused）でした。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "gRPC-Go チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード / コマンド（クリックでコピー）",
+              rows: [
+                ["生成", "", "protoc --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative x.proto"],
+                ["サーバー", "", "s := grpc.NewServer(); pb.RegisterGreeterServer(s, &server{}); s.Serve(lis)"],
+                ["リフレクション", "", "reflection.Register(s)"],
+                ["エラーを返す", "", "return nil, status.Error(codes.NotFound, \"user not found\")"],
+                ["クライアント", "", "conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))"],
+                ["呼び出し", "", "r, err := pb.NewGreeterClient(conn).SayHello(ctx, &pb.HelloRequest{Name: \"Aiko\"})"],
+                ["エラーを読む", "", "st, _ := status.FromError(err); st.Code(); st.Message()"],
+                ["期限", "", "ctx, cancel := context.WithTimeout(ctx, time.Second); defer cancel()"],
+                ["一覧", "grpcurl", "grpcurl -plaintext localhost:50051 list"],
+                ["呼ぶ", "grpcurl", "grpcurl -plaintext -d '{\"name\":\"Ren\"}' localhost:50051 greet.v1.Greeter/SayHello"],
+                ["送信", "ストリーム", "stream.Send(&pb.CountdownReply{N: i})"],
+                ["受信", "ストリーム", "m, err := stream.Recv() // io.EOF で終了"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
