@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ロケールと文字コード — LANG・locale・iconv</title>
+  <meta name="description" content="ロケールで変わる出力、LC_ALL・LC_xxx・LANG の優先順位（計算ツール付き）、locale-gen と既定の設定、スクリプトでの LC_ALL=C、Shift_JIS の変換" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- LC_ALL > LC_xxx > LANG の優先順位で、カテゴリーごとの実際のロケールを計算する ----
+    const LC_CATS = [
+      ["LC_CTYPE", "文字の種類・文字コード（UTF-8 か）"],
+      ["LC_COLLATE", "並べ替えの順番（sort・ls の並び）"],
+      ["LC_MESSAGES", "メッセージの言語（エラーメッセージ）"],
+      ["LC_TIME", "日付・時刻の書き方（date・ls -l）"],
+      ["LC_NUMERIC", "数字の書き方（小数点・桁区切り）"],
+      ["LC_MONETARY", "通貨の書き方"]
+    ];
+    const INSTALLED = ["C", "C.UTF-8", "POSIX", "ja_JP.UTF-8", "en_US.UTF-8"];
+    const norm = (l) => l.replace(/\.utf-?8$/i, ".UTF-8");
+    const localeRun = (code) => {
+      const env = {};
+      for (const raw of code.split("\n")) {
+        const m = raw.replace(/#.*/, "").trim().match(/^(?:export\s+)?(LANG|LANGUAGE|LC_[A-Z]+)=["']?([^"'\s]*)["']?$/);
+        if (m) env[m[1]] = m[2];
+      }
+      const out = ["インストール済み（この例）: " + INSTALLED.join(", "), "", "カテゴリー     実際の値        決めた変数"];
+      const warn = new Set();
+      for (const [cat, ja] of LC_CATS) {
+        const [val, from] = env.LC_ALL ? [env.LC_ALL, "LC_ALL"] : env[cat] ? [env[cat], cat] : env.LANG ? [env.LANG, "LANG"] : ["POSIX", "（未設定 → POSIX）"];
+        const ok = INSTALLED.some(l => norm(l) === norm(val));
+        if (!ok) warn.add(val);
+        out.push(`${cat.padEnd(14)} ${(ok ? val : "C").padEnd(15)} ${from}${ok ? "" : `（${val} は無いので C に戻る）`}   … ${ja}`);
+      }
+      out.push("");
+      const ctype = env.LC_ALL || env.LC_CTYPE || env.LANG || "POSIX";
+      const ctypeOk = INSTALLED.some(l => norm(l) === norm(ctype));
+      out.push(ctypeOk && /UTF-8/i.test(ctype) ? "文字コード: UTF-8（locale charmap → UTF-8）" : "文字コード: ASCII（locale charmap → ANSI_X3.4-1968）。日本語のファイル名が ? や \\343\\201… と表示されることがある");
+      const msg = env.LC_ALL || env.LC_MESSAGES || env.LANG || "";
+      if (/^ja/.test(msg) && INSTALLED.includes(norm(msg))) out.push("エラーメッセージ: 日本語（翻訳のパッケージがあれば）。検索しにくい時は LC_ALL=C を付けて英語に");
+      if (env.LANGUAGE) out.push(`LANGUAGE=${env.LANGUAGE}: メッセージの言語だけは、ここに並べた順で探す（LC_ALL=C の時は無視される）`);
+      if (warn.size) out.push("", ...[...warn].map(l => `⚠ ${l} はインストールされていない → C に戻る。perl などは「perl: warning: Setting locale failed.」と警告する${env.LC_ALL === l ? `\n  （LC_ALL なので bash も「bash: warning: setlocale: LC_ALL: cannot change locale (${l})」と警告する）` : ""}`), "  → sudo locale-gen " + [...warn][0] + " で作るか、C.UTF-8 を使う");
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ロケールと文字コード — LANG・locale・iconv",
+        badge: "Linux · Locale",
+        storageKey: "tg_linux_locale_v1",
+        defaultTheme: "dark",
+        accent: "#f472b6",
+        accentWarm: "#a78bfa",
+        sidebarNote: "ターミナルの出力は Ubuntu 24.04（glibc 2.39）で実際に実行した結果を元にしています。ロケールの優先順位の計算はブラウザ内で行っています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxglc)"/>
+          <circle cx="16" cy="16" r="8" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M8 16h16M16 8c3 3 3 13 0 16M16 8c-3 3-3 13 0 16" stroke="#0b0d12" stroke-width="1.8"/>
+          <defs><linearGradient id="lxglc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f472b6"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ロケールとは",
+          titleHtml: "ロケール — 言語と地域の約束ごと",
+          leadHtml: "ロケールは「どの言語でメッセージを出すか」「日付や数字をどう書くか」「文字をどう並べるか」「文字コードは何か」をまとめた設定で、<code>ja_JP.UTF-8</code>（日本語・日本・UTF-8）のように書きます。プログラムは環境変数 <code>LANG</code> や <code>LC_*</code> を見て、これを決めます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "同じコマンドでもロケールで変わる（実際の出力）",
+              tag: { text: "実行結果", kind: "diff" },
+              headers: ["コマンド", "LANG=C", "LANG=ja_JP.UTF-8"],
+              rows: [
+                ["<code>ls /nope</code>", "<code>ls: cannot access '/nope': No such file or directory</code>", "<code>ls: '/nope' にアクセスできません: そのようなファイルやディレクトリはありません</code>"],
+                ["<code>date -d '2026-12-02 12:00'</code>", "<code>Wed Dec  2 12:00:00 UTC 2026</code>", "<code>2026年 12月  2日 水曜日 12:00:00 UTC</code>"],
+                ["<code>locale charmap</code>", "<code>ANSI_X3.4-1968</code>（ASCII）", "<code>UTF-8</code>"]
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使うロケール",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["ロケール", "意味", "使いどころ"],
+              rows: [
+                ["<code>C</code> / <code>POSIX</code>", "英語・ASCII・バイト順の並び。必ずある", "スクリプトで結果を安定させたい（<code>LC_ALL=C sort</code>）"],
+                ["<code>C.UTF-8</code>", "C と同じ動きで、文字コードだけ UTF-8。最近の glibc には最初からある", "サーバー・コンテナの既定におすすめ"],
+                ["<code>ja_JP.UTF-8</code>", "日本語のメッセージ・日本式の日付", "日本語のデスクトップ・ターミナル"],
+                ["<code>en_US.UTF-8</code>", "米国英語", "英語のメッセージにしたい開発機"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "優先順位",
+          titleHtml: "LC_ALL > LC_xxx > LANG",
+          leadHtml: "ロケールはカテゴリー（LC_CTYPE・LC_TIME など）ごとに決まります。<strong>LC_ALL があれば全部それ</strong>、無ければ <strong>そのカテゴリーの LC_xxx</strong>、それも無ければ <strong>LANG</strong> です。下の環境変数を書き換えて実行すると、カテゴリーごとの実際の値を計算します（ブラウザ内で計算。インストール済みのロケールは例）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "env.sh",
+              lang: "bash",
+              runLabel: "▶ 計算する",
+              autoRunInitial: true,
+              presets: [
+                { id: "ja", label: "日本語", code: "LANG=ja_JP.UTF-8" },
+                { id: "mix", label: "日本語＋英語のメッセージ", code: "# 日付などは日本式、エラーメッセージは英語で検索しやすく\nLANG=ja_JP.UTF-8\nLC_MESSAGES=C" },
+                { id: "all", label: "LC_ALL が勝つ", code: "LANG=ja_JP.UTF-8\nLC_TIME=ja_JP.UTF-8\nLC_ALL=C" },
+                { id: "none", label: "何も無い（コンテナ）", code: "# Docker の ubuntu イメージの既定" },
+                { id: "missing", label: "無いロケール", code: "# SSH 先にロケールが無い（手元の Mac から LANG が送られてきた）\nLANG=fr_FR.UTF-8" }
+              ],
+              run: localeRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "設定する",
+          titleHtml: "ロケールを作って設定する",
+          leadHtml: "Ubuntu ではロケールは <strong>使う物だけを生成（locale-gen）</strong> します。システム全体の既定は <code>/etc/default/locale</code>（<code>localectl</code> や <code>update-locale</code> で変更）、自分だけなら <code>~/.bashrc</code> などで <code>export LANG=…</code> です。※ 出力は Ubuntu 24.04 で実際に実行した結果です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "server",
+              runtimeLabel: "実行結果 · Ubuntu 24.04",
+              initialFiles: {},
+              welcomeCommand: "locale",
+              welcomeButtonLabel: "▶ locale",
+              commands: [
+                { cmd: "locale", step: "STEP 1", stepLabel: "locale", desc: "今の設定（コンテナでは何も設定されていない）", output: lines("LANG=\nLANGUAGE=\nLC_CTYPE=\"POSIX\"\nLC_NUMERIC=\"POSIX\"\nLC_TIME=\"POSIX\"\nLC_COLLATE=\"POSIX\"\nLC_MONETARY=\"POSIX\"\nLC_MESSAGES=\"POSIX\"\n…\nLC_ALL=") },
+                { cmd: "locale -a", step: "STEP 2", stepLabel: "-a", desc: "インストール済みのロケール", output: lines("C\nC.utf8\nPOSIX") },
+                { cmd: "sudo apt install locales language-pack-ja-base && sudo locale-gen ja_JP.UTF-8", step: "STEP 3", stepLabel: "locale-gen", desc: "日本語のロケールと、メッセージの翻訳を入れる", output: lines("Generating locales (this might take a while)...\n  ja_JP.UTF-8... done\nGeneration complete.") },
+                { cmd: "sudo update-locale LANG=ja_JP.UTF-8 && cat /etc/default/locale", step: "STEP 4", stepLabel: "既定", desc: "システム全体の既定（次のログインから）", output: lines("LANG=ja_JP.UTF-8") },
+                { cmd: "LANG=ja_JP.UTF-8 LC_TIME=C locale | head -5", step: "STEP 5", stepLabel: "確認", desc: "LC_TIME だけ C に（引用符が無いのが直接設定された物）", output: lines("LANG=ja_JP.UTF-8\nLANGUAGE=\nLC_CTYPE=\"ja_JP.UTF-8\"\nLC_NUMERIC=\"ja_JP.UTF-8\"\nLC_TIME=C") },
+                { cmd: "LC_ALL=fr_FR.UTF-8 perl -e 1", desc: "無いロケールを指定すると出る、よく見る警告", output: lines("perl: warning: Setting locale failed.\nperl: warning: Please check that your locale settings:\n\tLANGUAGE = (unset),\n\tLC_ALL = \"fr_FR.UTF-8\",\n\tLANG = (unset)\n    are supported and installed on your system.\nperl: warning: Falling back to the standard locale (\"C\").") },
+                { cmd: "LC_ALL=ja_JP.UTF-8 date -d '2026-12-02 09:05' '+%c / %x / %A'", desc: "LC_TIME が日付の書き方を決める", output: lines("2026年12月02日 09時05分00秒 / 2026年12月02日 / 水曜日") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "スクリプトの罠",
+          titleHtml: "スクリプトが環境によって動きを変える罠",
+          leadHtml: "<code>sort</code> の順番や、メッセージを grep する処理は、ロケールで結果が変わります。<strong>結果を機械的に使うスクリプトでは <code>LC_ALL=C</code> を付ける</strong> のが定石です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "sort の結果（入力: b B a A _c 10 9。実際の出力）",
+              tag: { text: "実行結果", kind: "diff" },
+              headers: ["ロケール", "結果", "理由"],
+              rows: [
+                ["<code>C</code>", "<code>10 9 A B _c a b</code>", "バイトの値の順（大文字 → _ → 小文字）"],
+                ["<code>en_US.UTF-8</code>", "<code>10 9 a A b B _c</code>", "辞書の順。大文字と小文字を近くに、記号は後回し"],
+                ["<code>ja_JP.UTF-8</code>", "<code>10 9 A B _c a b</code>", "ASCII の範囲は C と同じ順（glibc 2.39）"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "スクリプトでの書き方",
+              tag: { text: "対策", kind: "diff" },
+              leftTitle: "環境で変わる",
+              rightTitle: "どこでも同じ",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "sort", label: "sort と comm",
+                  summary: "comm・join は sort と同じ順番であることが前提",
+                  left: [
+                    { t: "sort a.txt > a.sorted", d: "del" },
+                    { t: "comm -12 a.sorted b.sorted", d: "del" }
+                  ],
+                  right: [
+                    { t: "export LC_ALL=C", d: "add" },
+                    { t: "sort a.txt > a.sorted", d: "" },
+                    { t: "comm -12 a.sorted b.sorted", d: "" }
+                  ]
+                },
+                {
+                  id: "grep", label: "メッセージで判定",
+                  summary: "英語のメッセージを前提にしない",
+                  left: [
+                    { t: "if ls \"$f\" 2>&1 | grep -q 'No such file'; then", d: "del" }
+                  ],
+                  right: [
+                    { t: "if [ ! -e \"$f\" ]; then          # 終了ステータスやテストで判定", d: "add" }
+                  ]
+                },
+                {
+                  id: "docker", label: "Dockerfile",
+                  summary: "コンテナの既定は POSIX（ASCII）",
+                  left: [
+                    { t: "FROM ubuntu:24.04", d: "" },
+                    { t: "# 日本語のファイル名や出力が化ける", d: "del" }
+                  ],
+                  right: [
+                    { t: "FROM ubuntu:24.04", d: "" },
+                    { t: "ENV LANG=C.UTF-8", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "文字コード変換",
+          titleHtml: "Shift_JIS のファイルを扱う — iconv と nkf",
+          leadHtml: "Windows で作られた古い CSV などは <strong>Shift_JIS（CP932）</strong> のことがあり、UTF-8 の端末で開くと文字化けします。<code>iconv</code>（glibc に付属）か <code>nkf</code> で変換します。※ 出力は実際に実行した結果です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "data",
+              runtimeLabel: "実行結果 · Ubuntu 24.04",
+              initialFiles: {},
+              welcomeCommand: "printf '日本語' | od -An -tx1",
+              welcomeButtonLabel: "▶ UTF-8 のバイト",
+              commands: [
+                { cmd: "printf '日本語' | od -An -tx1", step: "STEP 1", stepLabel: "UTF-8", desc: "UTF-8 では 1 文字 3 バイト", output: lines(" e6 97 a5 e6 9c ac e8 aa 9e") },
+                { cmd: "printf '日本語' | iconv -f UTF-8 -t SHIFT_JIS | od -An -tx1", step: "STEP 2", stepLabel: "Shift_JIS", desc: "Shift_JIS では 1 文字 2 バイト", output: lines(" 93 fa 96 7b 8c ea") },
+                { cmd: "nkf -g sjis.csv", step: "STEP 3", stepLabel: "判定", desc: "文字コードを推測（nkf パッケージ）", output: lines("Shift_JIS") },
+                { cmd: "iconv -f CP932 -t UTF-8 sjis.csv > utf8.csv", step: "STEP 4", stepLabel: "変換", desc: "Windows の Shift_JIS は CP932 を指定すると ① や ～ なども変換できる", output: [] },
+                { cmd: "nkf -w --overwrite sjis.csv", desc: "nkf で UTF-8 に上書き変換", output: [] },
+                { cmd: "sed -i 's/\\r$//' utf8.csv", desc: "Windows の改行（CRLF）を LF に（dos2unix でも可）", output: [] },
+                { cmd: "convmv -f cp932 -t utf8 --notest *", desc: "ファイル名の文字コードを変換（convmv パッケージ。--notest を外すと試すだけ）", output: [] }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ロケールチートシート",
+          leadHtml: "ロケールと文字コードを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ロケールクイズ",
+              questions: [
+                {
+                  q: "Q1. LANG=ja_JP.UTF-8、LC_ALL=C の時、エラーメッセージの言語は？",
+                  options: ["日本語", "英語（LC_ALL が優先）", "両方", "出ない"],
+                  ans: 1,
+                  exp: "LC_ALL はすべてのカテゴリーを上書きします。"
+                },
+                {
+                  q: "Q2. スクリプトで sort の結果を環境に左右されないようにするには？",
+                  options: ["sort -r", "LC_ALL=C を付ける", "LANG=ja_JP.UTF-8", "sudo で実行"],
+                  ans: 1,
+                  exp: "C ロケールはバイト順で、どこでも同じ結果になります。"
+                },
+                {
+                  q: "Q3. <code>setlocale: LC_ALL: cannot change locale</code> の原因は？",
+                  options: ["ディスクがいっぱい", "指定したロケールがインストールされていない", "権限が無い", "UTF-8 ではない"],
+                  ans: 1,
+                  exp: "locale -a で確認し、locale-gen で作るか C.UTF-8 にします。"
+                },
+                {
+                  q: "Q4. コンテナで日本語が化ける。Dockerfile に足すのは？",
+                  options: ["ENV TZ=Asia/Tokyo", "ENV LANG=C.UTF-8", "RUN apt upgrade", "EXPOSE 80"],
+                  ans: 1,
+                  exp: "既定は POSIX（ASCII）なので、UTF-8 のロケールを指定します。"
+                },
+                {
+                  q: "Q5. Windows で作った Shift_JIS の CSV を UTF-8 にするには？",
+                  options: ["cat", "iconv -f CP932 -t UTF-8", "gzip", "chmod"],
+                  ans: 1,
+                  exp: "nkf -w でも変換できます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ロケールチートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["今の設定", "", "locale"],
+                ["インストール済み", "", "locale -a"],
+                ["文字コード", "", "locale charmap"],
+                ["日本語のロケールを作る", "", "sudo locale-gen ja_JP.UTF-8"],
+                ["システムの既定", "", "sudo update-locale LANG=ja_JP.UTF-8"],
+                ["systemd で", "", "sudo localectl set-locale LANG=ja_JP.UTF-8"],
+                ["1 回だけ英語で", "", "LC_ALL=C コマンド"],
+                ["スクリプトの先頭に", "", "export LC_ALL=C"],
+                ["文字コードの推測", "nkf", "nkf -g file.csv"],
+                ["Shift_JIS → UTF-8", "", "iconv -f CP932 -t UTF-8 in.csv > out.csv"],
+                ["CRLF → LF", "", "sed -i 's/\\r$//' file.csv"],
+                ["コンテナ", "Dockerfile", "ENV LANG=C.UTF-8"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
