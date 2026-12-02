@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ソフトウェアテスト入門 — 単体テスト・境界値・モック・TDD・プロパティベーステスト</title>
+  <meta name="description" content="自動テストの考え方を、ブラウザで動く小さなテストランナーで実際にテストを書いて走らせながら学ぶ。テストピラミッド、境界値、テストダブル、TDD、プロパティベーステスト、pytest の実例まで" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ---------------------------------------------------------------------
+    // このページ専用の小さなテストランナー（Jest / Vitest 風の test・expect）
+    // ---------------------------------------------------------------------
+    async function runTests(code) {
+      const tests = [], logs = [];
+      const fmt = (v) => typeof v === "string" ? JSON.stringify(v) : typeof v === "function" ? "[関数]" : v !== null && typeof v === "object" ? JSON.stringify(v) : String(v);
+      const fail = (msg, exp, act) => { throw new Error(msg + "\n  期待: " + fmt(exp) + "\n  実際: " + fmt(act)); };
+      const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const expect = (actual) => {
+        const m = {
+          toBe: (exp) => { if (!Object.is(actual, exp)) fail("toBe（=== と同じ厳密な一致）" + (typeof actual === "object" && sameJson(actual, exp) ? " ※ 中身は同じでも別のオブジェクト" : ""), exp, actual); },
+          toEqual: (exp) => { if (!sameJson(actual, exp)) fail("toEqual（中身の一致）", exp, actual); },
+          toBeCloseTo: (exp, digits = 2) => { if (!(Math.abs(actual - exp) < 10 ** -digits / 2)) fail("toBeCloseTo（小数点以下 " + digits + " 桁まで）", exp, actual); },
+          toContain: (item) => { if (!actual.includes(item)) fail("toContain", item, actual); },
+          toThrow: (text) => {
+            try { actual(); } catch (e) {
+              if (text && !String(e.message).includes(text)) fail("toThrow（メッセージに含む文字）", text, e.message);
+              return;
+            }
+            throw new Error("toThrow: 例外が投げられなかった");
+          }
+        };
+        m.not = { toBe: (exp) => { if (Object.is(actual, exp)) fail("not.toBe", "「" + fmt(exp) + "」以外", actual); } };
+        return m;
+      };
+      const test = (name, fn) => tests.push({ name, fn });
+      const mockConsole = { log: (...a) => logs.push(a.map((x) => typeof x === "string" ? x : fmt(x)).join(" ")) };
+      const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
+      await new AsyncFn("test", "expect", "console", code)(test, expect, mockConsole);
+      const out = logs.length ? [...logs, ""] : [];
+      let pass = 0;
+      const t0 = performance.now();
+      for (const t of tests) {
+        try { await t.fn(); pass++; out.push("✓ " + t.name); }
+        catch (e) { out.push("✗ " + t.name, "    " + String(e.message).replace(/\n/g, "\n    ")); }
+      }
+      out.push("", "テスト " + tests.length + " 件: " + pass + " 件成功" + (pass < tests.length ? " / " + (tests.length - pass) + " 件失敗 ✗" : " ✓") + "（" + (performance.now() - t0).toFixed(1) + " ms）");
+      return out.join("\n");
+    }
+
+    const PYTEST_FAIL = [
+      "...F                                                                     [100%]",
+      "=================================== FAILURES ===================================",
+      "________________________________ test_rounding _________________________________",
+      "",
+      "    def test_rounding():",
+      "&gt;       assert discount(999, 0.3) == 700",
+      "<span style=\"color:#f87171;\">E       assert 699 == 700</span>",
+      "<span style=\"color:#f87171;\">E        +  where 699 = discount(999, 0.3)</span>",
+      "",
+      "test_calc.py:15: AssertionError",
+      "=========================== short test summary info ============================",
+      "<span style=\"color:#f87171;\">FAILED test_calc.py::test_rounding - assert 699 == 700</span>",
+      " +  where 699 = discount(999, 0.3)",
+      "<span style=\"color:#f87171;\">1 failed, 3 passed in 0.02s</span>"
+    ];
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ソフトウェアテスト — 自動テストで安心して変更する",
+        badge: "Computer",
+        storageKey: "tg_hw_testing_v1",
+        defaultTheme: "dark",
+        accent: "#4ade80",
+        accentWarm: "#2dd4bf",
+        sidebarNote: "テストのラボは、このページに入っている小さなテストランナー（test / expect）で本当にテストを実行しています。第 7 章のターミナルは pytest で実際に実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ts1)"/>
+          <path d="M9.5 16.5l4.5 4.5 8.5-9.5" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="ts1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#4ade80"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "なぜテストを書くか",
+          titleHtml: "自動テスト — 「壊していない」をいつでも確かめられるようにする",
+          leadHtml: "自動テストは、コードが期待どおりに動くことを<strong>コードで確かめる</strong>仕組みです。一番の価値は、書いた瞬間の確認よりも、その後の<strong>変更</strong>にあります。機能追加やリファクタリングのたびに数秒で全部を確かめ直せるので、怖がらずにコードを直せます。テストは粒度ごとに役割が違い、速くて数の多い<strong>単体テスト</strong>を土台に、少数の結合テストと E2E テストを重ねる「テストピラミッド」がよく知られた考え方です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "テストの種類（テストピラミッド）",
+              tag: { text: "地図", kind: "" },
+              highlightCol: 0,
+              headers: ["種類", "何を確かめるか", "速さ・数", "例"],
+              rows: [
+                ["<strong>単体テスト</strong>", "関数やクラス 1 つの振る舞い", "ミリ秒単位。数百〜数千件", "割引計算が正しいか"],
+                ["<strong>結合テスト</strong>", "複数の部品や DB・API とのつながり", "秒単位。数十〜数百件", "注文を保存して読み出せるか"],
+                ["<strong>E2E テスト</strong>", "ブラウザなどから利用者と同じ操作で全体", "数秒〜分。少数", "ログインして購入まで進めるか（Playwright など）"],
+                ["<strong>手動テスト・探索的テスト</strong>", "使い心地や想定外の操作", "人の時間", "リリース前の確認"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "テストの基本の部品",
+              tag: { text: "用語", kind: "" },
+              items: [
+                {
+                  id: "aaa", title: "AAA パターン", sub: "準備・実行・確認",
+                  detailTitle: "Arrange → Act → Assert", badge: "読みやすい形",
+                  descHtml: "テストを「準備する」「対象を実行する」「結果を確かめる」の 3 段に分けて書くと、何を確かめているかが一目で分かります。",
+                  lang: "js",
+                  code: `test("10% 割引", () => {\n  const cart = { total: 1000 };      // Arrange\n  const price = applyCoupon(cart, 0.1); // Act\n  expect(price).toBe(900);            // Assert\n});`
+                },
+                {
+                  id: "assert", title: "アサーション", sub: "期待と実際を比べる",
+                  detailTitle: "expect(実際).toBe(期待)", badge: "失敗時の表示が大事",
+                  descHtml: "失敗したときに「期待した値」と「実際の値」が並んで表示されることで、原因に早くたどり着けます。",
+                  lang: "py",
+                  code: `assert discount(999, 0.3) == 700\n# E   assert 699 == 700`
+                },
+                {
+                  id: "double", title: "テストダブル", sub: "本物の代わり",
+                  detailTitle: "時計・ネットワーク・DB を差し替える", badge: "第 4 章",
+                  descHtml: "外部サービスや現在時刻に依存すると、テストが遅く不安定になります。テスト用の偽物（スタブ・モック・フェイク）に差し替えます。",
+                  lang: "js",
+                  code: `const clock = { now: () => new Date("2026-12-24T10:00:00") };\nexpect(isChristmasEve(clock)).toBe(true);`
+                },
+                {
+                  id: "ci", title: "CI", sub: "毎回自動で走らせる",
+                  detailTitle: "プッシュのたびに全テスト", badge: "GitHub Actions など",
+                  descHtml: "テストは書くだけでなく、プルリクエストやプッシュのたびに自動で走らせて、失敗したらマージできないようにして初めて効果を発揮します。",
+                  lang: "yaml",
+                  code: `on: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci && npm test`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "最初のテスト",
+          titleHtml: "最初のテスト — test と expect を書いて走らせる",
+          leadHtml: "下のエディタは、Jest や Vitest と同じ形の <code>test(名前, 関数)</code> と <code>expect(実際).toBe(期待)</code> が使える小さなテストランナーです。テスト対象の関数とテストを同じ所に書いて「▶ テスト実行」を押すと、本当にテストが走ります。わざと失敗させて、失敗時の表示も確かめてみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cart.test.js",
+              lang: "js",
+              runLabel: "▶ テスト実行",
+              autoRunInitial: true,
+              run: (code) => runTests(code),
+              presets: [
+                {
+                  id: "pass",
+                  label: "全部成功",
+                  code: `// テスト対象
+function totalPrice(items) {
+  return items.reduce((sum, item) => sum + item.price * item.qty, 0);
+}
+
+// テスト
+test("空のカートは 0 円", () => {
+  expect(totalPrice([])).toBe(0);
+});
+test("単価 × 個数を合計する", () => {
+  const items = [{ price: 120, qty: 3 }, { price: 500, qty: 1 }];
+  expect(totalPrice(items)).toBe(860);
+});`
+                },
+                {
+                  id: "fail",
+                  label: "失敗させる",
+                  code: `function totalPrice(items) {
+  // バグ: 個数を掛け忘れている
+  return items.reduce((sum, item) => sum + item.price, 0);
+}
+
+test("空のカートは 0 円", () => {
+  expect(totalPrice([])).toBe(0);
+});
+test("単価 × 個数を合計する", () => {
+  expect(totalPrice([{ price: 120, qty: 3 }, { price: 500, qty: 1 }])).toBe(860);
+});`
+                },
+                {
+                  id: "matchers",
+                  label: "toBe と toEqual",
+                  code: `test("数値や文字列は toBe", () => {
+  expect(1 + 2).toBe(3);
+});
+test("オブジェクトを toBe で比べると…", () => {
+  // toBe は「同じオブジェクトか」を比べるので、中身が同じでも失敗する
+  expect({ id: 1, name: "Taro" }).toBe({ id: 1, name: "Taro" });
+});
+test("オブジェクトの中身は toEqual", () => {
+  expect({ id: 1, name: "Taro" }).toEqual({ id: 1, name: "Taro" });
+});
+test("小数は toBeCloseTo", () => {
+  expect(0.1 + 0.2).toBeCloseTo(0.3);
+});`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "境界値と同値分割",
+          titleHtml: "何をテストするか — 同値分割と境界値",
+          leadHtml: "入力のすべてをテストすることはできません。そこで、同じ扱いを受ける入力をグループに分け（<strong>同値分割</strong>）、各グループから代表を 1 つ選びます。さらにバグはグループの<strong>境目</strong>に集中するので、境目の両側の値を必ず試します（<strong>境界値分析</strong>）。<code>&lt;</code> と <code>&lt;=</code> の書き間違いは、境界値のテストでしか見つかりません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "fee.test.js",
+              lang: "js",
+              runLabel: "▶ テスト実行",
+              autoRunInitial: true,
+              run: (code) => runTests(code),
+              presets: [
+                {
+                  id: "boundary",
+                  label: "境界のバグを捕まえる",
+                  code: `// 入場料: 6 歳未満は無料、6〜12 歳は 500 円、13 歳以上は 1000 円
+function fee(age) {
+  if (age < 0) throw new Error("年齢が負です");
+  if (age < 6) return 0;
+  if (age < 12) return 500;     // ← バグ: 12 歳を含めるなら age <= 12
+  return 1000;
+}
+
+// 代表値だけのテスト（全部通ってしまう）
+test("3 歳は無料", () => expect(fee(3)).toBe(0));
+test("9 歳は 500 円", () => expect(fee(9)).toBe(500));
+test("30 歳は 1000 円", () => expect(fee(30)).toBe(1000));
+
+// 境界値のテスト
+test("5 歳は無料", () => expect(fee(5)).toBe(0));
+test("6 歳は 500 円", () => expect(fee(6)).toBe(500));
+test("12 歳は 500 円", () => expect(fee(12)).toBe(500));
+test("13 歳は 1000 円", () => expect(fee(13)).toBe(1000));
+test("負の年齢はエラー", () => expect(() => fee(-1)).toThrow("負"));`
+                },
+                {
+                  id: "table",
+                  label: "表形式のテスト",
+                  code: `function fee(age) {
+  if (age < 0) throw new Error("年齢が負です");
+  if (age < 6) return 0;
+  if (age <= 12) return 500;
+  return 1000;
+}
+
+// 入力と期待値の表から、テストを機械的に作る（Jest の test.each / pytest の parametrize と同じ考え方）
+const cases = [[0, 0], [5, 0], [6, 500], [12, 500], [13, 1000], [120, 1000]];
+for (const [age, expected] of cases) {
+  test(age + " 歳 → " + expected + " 円", () => expect(fee(age)).toBe(expected));
+}`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "テストケースの考え方",
+              cards: [
+                {
+                  title: "必ず試したい入力",
+                  items: [
+                    "境界の両側（<code>5</code> と <code>6</code>、<code>12</code> と <code>13</code>）",
+                    "空（空文字列・空配列・0 件）と 1 件",
+                    "最大・最小、負の数、0",
+                    "不正な入力（null、型違い、範囲外）でエラーになること"
+                  ]
+                },
+                {
+                  title: "良いテストの性質",
+                  items: [
+                    "<strong>速い</strong>: 遅いテストは走らせなくなる",
+                    "<strong>独立</strong>: 実行順や他のテストの結果に左右されない",
+                    "<strong>再現性</strong>: 何度走らせても同じ結果（時刻や乱数に依存しない）",
+                    "<strong>振る舞いを確かめる</strong>: 内部の実装の細部ではなく、外から見た結果をテストする（リファクタリングで壊れにくい）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "テストダブル",
+          titleHtml: "テストダブル — 時計・ネットワーク・DB を偽物に差し替える",
+          leadHtml: "「現在時刻によって結果が変わる」「外部 API を呼ぶ」コードは、そのままではテストできません（結果が日によって変わり、ネットワークが落ちていれば失敗する）。そこで、依存しているものを<strong>引数などで外から渡せる</strong>ようにして（依存性の注入）、テストでは偽物を渡します。決まった値を返すだけの偽物を<strong>スタブ</strong>、呼ばれ方を記録して確かめる偽物を<strong>モック</strong>（スパイ）、簡易な本物の代わり（メモリ上の DB など）を<strong>フェイク</strong>と呼びます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "テストしやすい形に変える",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "テストしにくい",
+              rightTitle: "依存を外から渡す",
+              lang: "js",
+              tabs: [
+                {
+                  id: "clock",
+                  label: "現在時刻",
+                  summary: "時計を引数に",
+                  left: [
+                    { t: "function greeting() {", d: "" },
+                    { t: "  const h = new Date().getHours();   // テストする時刻で結果が変わる", d: "del" },
+                    { t: "  return h < 12 ? \"おはよう\" : \"こんにちは\";", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "function greeting(now = new Date()) {", d: "add" },
+                    { t: "  const h = now.getHours();", d: "" },
+                    { t: "  return h < 12 ? \"おはよう\" : \"こんにちは\";", d: "" },
+                    { t: "}", d: "" },
+                    { t: "expect(greeting(new Date(\"2026-12-02T09:00\"))).toBe(\"おはよう\");", d: "add" }
+                  ]
+                },
+                {
+                  id: "api",
+                  label: "外部 API",
+                  summary: "HTTP クライアントを差し替え",
+                  left: [
+                    { t: "async function getUserName(id) {", d: "" },
+                    { t: "  const res = await fetch(\"https://api.example.com/users/\" + id);", d: "del" },
+                    { t: "  return (await res.json()).name;", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "async function getUserName(id, http = fetch) {", d: "add" },
+                    { t: "  const res = await http(\"https://api.example.com/users/\" + id);", d: "" },
+                    { t: "  return (await res.json()).name;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "// テストでは http に偽物を渡す", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "doubles.test.js",
+              lang: "js",
+              runLabel: "▶ テスト実行",
+              autoRunInitial: true,
+              run: (code) => runTests(code),
+              presets: [
+                {
+                  id: "stub",
+                  label: "スタブとモック",
+                  code: `async function getUserName(id, http) {
+  const res = await http("https://api.example.com/users/" + id);
+  if (res.status === 404) return null;
+  return (await res.json()).name;
+}
+
+// スタブ: 決まった応答を返すだけの偽の http
+const stubHttp = (status, body) => async () => ({ status, json: async () => body });
+
+test("200 なら名前を返す", async () => {
+  expect(await getUserName(1, stubHttp(200, { name: "Taro" }))).toBe("Taro");
+});
+test("404 なら null", async () => {
+  expect(await getUserName(999, stubHttp(404, {}))).toBe(null);
+});
+
+// モック（スパイ）: 呼ばれ方を記録して、正しい URL を呼んだかを確かめる
+test("正しい URL を 1 回だけ呼ぶ", async () => {
+  const calls = [];
+  const spyHttp = async (url) => { calls.push(url); return { status: 200, json: async () => ({ name: "Hanako" }) }; };
+  await getUserName(42, spyHttp);
+  expect(calls).toEqual(["https://api.example.com/users/42"]);
+});`
+                },
+                {
+                  id: "fake",
+                  label: "フェイク（メモリ DB）",
+                  code: `// 本物の DB の代わりに、同じメソッドを持つメモリ上の簡易版を使う
+class InMemoryUserRepo {
+  constructor() { this.rows = new Map(); this.nextId = 1; }
+  async save(user) { const id = this.nextId++; this.rows.set(id, { ...user, id }); return id; }
+  async findByEmail(email) { return [...this.rows.values()].find((u) => u.email === email) ?? null; }
+}
+async function register(repo, email) {
+  if (await repo.findByEmail(email)) throw new Error("登録済みのメールアドレスです");
+  return repo.save({ email });
+}
+
+test("新しいメールアドレスは登録できる", async () => {
+  const repo = new InMemoryUserRepo();
+  expect(await register(repo, "a@example.com")).toBe(1);
+});
+test("同じメールアドレスは 2 回登録できない", async () => {
+  const repo = new InMemoryUserRepo();
+  await register(repo, "a@example.com");
+  let message = "";
+  try { await register(repo, "a@example.com"); } catch (e) { message = e.message; }
+  expect(message).toBe("登録済みのメールアドレスです");
+});`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "TDD",
+          titleHtml: "テスト駆動開発（TDD） — 先にテストを書き、赤 → 緑 → リファクタリング",
+          leadHtml: "TDD は、①まだ無い機能の<strong>失敗するテストを先に書く</strong>（赤）、②それを通す<strong>最小限のコード</strong>を書く（緑）、③テストが通ったまま<strong>コードを整える</strong>（リファクタリング）、の短いサイクルを繰り返す開発の進め方です。先にテストを書くことで「何ができれば完成か」がはっきりし、テストしやすい設計に自然となります。下のプリセットを順に実行して、サイクルを体験してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "slug.test.js",
+              lang: "js",
+              runLabel: "▶ テスト実行",
+              autoRunInitial: true,
+              run: (code) => runTests(code),
+              presets: [
+                {
+                  id: "red",
+                  label: "① 赤: テストを先に",
+                  code: `// 記事タイトルから URL 用の slug を作る関数を、テストから書き始める
+function slugify(title) {
+  return "";   // まだ何も実装していない
+}
+
+test("小文字にしてスペースをハイフンに", () => expect(slugify("Hello World")).toBe("hello-world"));
+test("前後の空白は消す", () => expect(slugify("  Make  ")).toBe("make"));
+test("記号は取り除く", () => expect(slugify("What's new?")).toBe("whats-new"));`
+                },
+                {
+                  id: "green",
+                  label: "② 緑: 最小限で通す",
+                  code: `function slugify(title) {
+  let s = title.trim().toLowerCase();
+  s = s.split("'").join("").split("?").join("");
+  s = s.split(" ").filter((w) => w !== "").join("-");
+  return s;
+}
+
+test("小文字にしてスペースをハイフンに", () => expect(slugify("Hello World")).toBe("hello-world"));
+test("前後の空白は消す", () => expect(slugify("  Make  ")).toBe("make"));
+test("記号は取り除く", () => expect(slugify("What's new?")).toBe("whats-new"));`
+                },
+                {
+                  id: "refactor",
+                  label: "③ リファクタリング + 追加",
+                  code: `// テストが通ったまま、記号の扱いを一般化する。新しいテストも足す
+function slugify(title) {
+  return title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\\s-]/g, "")   // 英数字・空白・ハイフン以外を消す
+    .split(/\\s+/)
+    .filter(Boolean)
+    .join("-");
+}
+
+test("小文字にしてスペースをハイフンに", () => expect(slugify("Hello World")).toBe("hello-world"));
+test("前後の空白は消す", () => expect(slugify("  Make  ")).toBe("make"));
+test("記号は取り除く", () => expect(slugify("What's new?")).toBe("whats-new"));
+test("どんな記号でも取り除く（新しい要求）", () => expect(slugify("C++ & Rust!")).toBe("c-rust"));`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "プロパティベーステスト",
+          titleHtml: "プロパティベーステスト — 例ではなく「性質」をランダムな入力で確かめる",
+          leadHtml: "普通のテストは「この入力ならこの出力」という<strong>例</strong>を人が選びます。プロパティベーステストは「<strong>どんな入力でも成り立つ性質</strong>」を書き、ランダムな入力を何百通りも自動で試します。失敗する入力が見つかると、それを<strong>できるだけ小さな反例</strong>に縮めて（shrink）報告してくれます。人が思いつかない入力で見つかるバグが多く、Python の Hypothesis、JavaScript の fast-check、Haskell の QuickCheck などがあります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "property.js",
+              lang: "js",
+              runLabel: "▶ 1000 通り試す",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "discount",
+                  label: "割引計算のバグを探す",
+                  code: `// 割引後の価格（円未満切り捨て）。一見正しそうに見える
+const discount = (price, percent) => Math.floor(price * (1 - percent / 100));
+
+// 性質: 整数だけで計算した正解と一致するはず
+const exact = (price, percent) => Math.floor(price * (100 - percent) / 100);
+
+let seed = 2026;
+const rand = (n) => (seed = (seed * 16807) % 2147483647) % n;
+let found = null;
+for (let i = 0; i < 1000 && !found; i++) {
+  const price = rand(100000), percent = rand(100);
+  if (discount(price, percent) !== exact(price, percent)) found = [price, percent];
+}
+if (!found) { console.log("1000 通りで反例なし"); }
+else {
+  console.log("反例を発見:", found, "→", discount(...found), "（正解", exact(...found) + "）");
+  // 縮小（shrink）: 価格を小さくしても失敗し続けるか試し、できるだけ小さな反例にする
+  let [p, q] = found;
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const cand of [[Math.floor(p / 2), q], [p - 1, q], [p, q - 1]]) {
+      if (cand[0] >= 0 && cand[1] >= 0 && discount(...cand) !== exact(...cand)) { [p, q] = cand; changed = true; break; }
+    }
+  }
+  console.log("縮小した反例:", [p, q], "→", discount(p, q), "（正解", exact(p, q) + "）");
+  console.log("原因:", p + " * (1 - " + q + "/100) =", p * (1 - q / 100), "← 浮動小数点の誤差で切り捨てが 1 ずれる");
+}`
+                },
+                {
+                  id: "roundtrip",
+                  label: "往復の性質",
+                  code: `// 性質: エンコードしてデコードしたら元に戻る（往復性）
+const encode = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const decode = (s) => s.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");   // ← 順番のバグ
+
+const alphabet = ["a", "&", "<", ">", "lt;", "gt;", "amp;"];
+let seed = 7;
+const rand = (n) => (seed = (seed * 16807) % 2147483647) % n;
+for (let i = 0; i < 1000; i++) {
+  const s = Array.from({ length: 1 + rand(6) }, () => alphabet[rand(alphabet.length)]).join("");
+  if (decode(encode(s)) !== s) {
+    console.log("反例:", JSON.stringify(s), "→ encode →", JSON.stringify(encode(s)), "→ decode →", JSON.stringify(decode(encode(s))));
+    console.log("&amp; を先に戻すと、元の文字列にあった &gt; や &lt; という文字の並びまで記号に戻りすぎる。&amp; は最後に戻す必要がある");
+    break;
+  }
+  if (i === 999) console.log("1000 通りで反例なし");
+}`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使われる「性質」",
+              tag: { text: "表", kind: "" },
+              highlightCol: 0,
+              headers: ["性質", "意味", "例"],
+              rows: [
+                ["<strong>往復</strong>", "変換して戻すと元に戻る", "JSON の stringify → parse、圧縮 → 展開、エンコード → デコード"],
+                ["<strong>別解との一致</strong>", "遅いが確実な実装と結果が同じ", "自作ソートと標準の sort、最適化版と素朴版"],
+                ["<strong>不変条件</strong>", "操作の前後で変わらない性質", "ソートしても要素の数と中身は同じ、送金しても合計金額は同じ"],
+                ["<strong>冪等性</strong>", "2 回やっても 1 回と同じ", "正規化、フォーマッタ、重複除去"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "実務: pytest と CI",
+          titleHtml: "実務 — pytest で失敗を読み、CI で毎回走らせる",
+          leadHtml: "Python の定番テストツール pytest で、割引計算をテストしてみます。<strong>ターミナルの出力はサンプル出力</strong>で、pytest 9.1 で実際に実行した結果です。テストが失敗したとき、悪いのは<strong>コードとは限らず、テストの期待値の方</strong>ということもあります。失敗の表示から何が起きたかを読み取る練習をしましょう。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "pytest-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "python3 -m pytest -q",
+              welcomeButtonLabel: "▶ python3 -m pytest -q を実行",
+              initialFiles: {
+                "calc.py": "def discount(price: int, rate: float) -> int:\n    if rate < 0 or rate > 1:\n        raise ValueError(\"rate must be between 0 and 1\")\n    return int(price * (1 - rate))\n",
+                "test_calc.py": "import pytest\nfrom calc import discount\n\ndef test_ten_percent():\n    assert discount(1000, 0.1) == 900\n\ndef test_no_discount():\n    assert discount(1000, 0) == 1000\n\ndef test_invalid_rate():\n    with pytest.raises(ValueError):\n        discount(1000, 1.5)\n\ndef test_rounding():\n    assert discount(999, 0.3) == 700\n"
+              },
+              commands: [
+                {
+                  cmd: "python3 -m pytest -q",
+                  step: "STEP 1",
+                  stepLabel: "実行",
+                  desc: "4 件中 1 件失敗。期待 700 に対して実際は 699",
+                  openFile: "test_calc.py",
+                  output: (files) => files.get("test_calc.py").includes("== 700") ? PYTEST_FAIL : ["....                                                                     [100%]", "<span style=\"color:#34d399;\">4 passed in 0.00s</span>"]
+                },
+                {
+                  cmd: "python3 -c \"print(999 * (1 - 0.3))\"",
+                  step: "STEP 2",
+                  stepLabel: "調べる",
+                  desc: "999 円の 30% 引きは 699.3 円。切り捨てなら 699 が正しく、テストの期待値の方が間違っていた",
+                  output: ["699.3"]
+                },
+                {
+                  cmd: "sed -i '' 's/== 700/== 699/' test_calc.py",
+                  step: "STEP 3",
+                  stepLabel: "テストを直す",
+                  desc: "仕様（円未満切り捨て）に合わせて期待値を直す（macOS の sed。GNU sed なら -i の後の '' は不要）",
+                  openFile: "test_calc.py",
+                  output: [`<span class="tok-com"># 何も表示されない</span>`],
+                  mutate: (files) => { files.set("test_calc.py", files.get("test_calc.py").replace("== 700", "== 699")); }
+                },
+                {
+                  cmd: "python3 -m pytest -q -k rounding",
+                  step: "STEP 4",
+                  stepLabel: "絞って再実行",
+                  desc: "-k で名前に rounding を含むテストだけ実行する",
+                  output: (files) => files.get("test_calc.py").includes("== 700")
+                    ? ["<span style=\"color:#f87171;\">1 failed, 3 deselected in 0.01s</span>"]
+                    : ["<span style=\"color:#34d399;\">1 passed, 3 deselected in 0.00s</span>"]
+                },
+                {
+                  cmd: "python3 -m pytest -v",
+                  step: "STEP 5",
+                  stepLabel: "詳しく",
+                  desc: "-v で 1 件ずつ結果を表示",
+                  output: (files) => {
+                    const ok = !files.get("test_calc.py").includes("== 700");
+                    return [
+                      "collecting ... collected 4 items",
+                      "",
+                      "test_calc.py::test_ten_percent <span style=\"color:#34d399;\">PASSED</span>                                    [ 25%]",
+                      "test_calc.py::test_no_discount <span style=\"color:#34d399;\">PASSED</span>                                    [ 50%]",
+                      "test_calc.py::test_invalid_rate <span style=\"color:#34d399;\">PASSED</span>                                   [ 75%]",
+                      "test_calc.py::test_rounding " + (ok ? "<span style=\"color:#34d399;\">PASSED</span>" : "<span style=\"color:#f87171;\">FAILED</span>") + "                                       [100%]"
+                    ];
+                  }
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "テストを長く役立てるために",
+              cards: [
+                {
+                  title: "不安定なテスト（flaky）を作らない",
+                  items: [
+                    "現在時刻・乱数・実行順・ネットワークに依存しない（固定の時計や種を渡す）",
+                    "<code>sleep</code> で待たずに、条件が満たされるのを待つ",
+                    "テストごとにデータを作って片付ける（前のテストの残りに依存しない）",
+                    "たまに落ちるテストは放置しない。信頼されないテストは誰も見なくなる"
+                  ]
+                },
+                {
+                  title: "カバレッジとの付き合い方",
+                  items: [
+                    "カバレッジは「実行された行の割合」で、正しさの保証ではない（アサーションの無いテストでも上がる）",
+                    "<strong>通っていない所を見つける道具</strong>として使い、数字そのものを目標にしすぎない",
+                    "測り方: Jest / Vitest は <code>--coverage</code>、Python は pytest-cov の <code>--cov</code>、Go は <code>go test -cover</code>"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; テストコマンドチートシート",
+          leadHtml: "ここまでの振り返りと、言語ごとのテストの書き方・走らせ方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ソフトウェアテスト 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. テストピラミッドで、最も数を多くするのが良いとされるのは？",
+                  options: ["E2E テスト", "結合テスト", "単体テスト", "手動テスト"],
+                  ans: 2,
+                  exp: "単体テストは速く安定しているので土台として多く書き、遅い E2E テストは重要な流れに絞ります。"
+                },
+                {
+                  q: "Q2. 「6〜12 歳は 500 円」の仕様で、境界値として必ず試したい年齢の組は？",
+                  options: ["7 と 10", "5・6・12・13", "0 と 100", "6 だけ"],
+                  ans: 1,
+                  exp: "境目の両側（5 と 6、12 と 13）を試すと、<code>&lt;</code> と <code>&lt;=</code> の取り違えを見つけられます。"
+                },
+                {
+                  q: "Q3. JavaScript のテストで、中身が同じ 2 つのオブジェクトを比べるのに適したマッチャーは？",
+                  options: ["toBe", "toEqual", "toThrow", "toBeCloseTo"],
+                  ans: 1,
+                  exp: "toBe は同じオブジェクト（参照）かを比べます。中身の比較は toEqual です。"
+                },
+                {
+                  q: "Q4. 外部 API を呼ぶ関数を、ネットワークなしで確実にテストする方法は？",
+                  options: ["本番 API を呼ぶ", "HTTP クライアントを引数で受け取れるようにし、テストではスタブを渡す", "テストを書かない", "sleep で待つ"],
+                  ans: 1,
+                  exp: "依存を外から渡せる形にすると、テストでは決まった応答を返す偽物に差し替えられます。"
+                },
+                {
+                  q: "Q5. TDD のサイクルの順番は？",
+                  options: ["実装 → テスト → リリース", "失敗するテストを書く → 通す最小限の実装 → リファクタリング", "リファクタリング → テスト → 実装", "テストは最後にまとめて書く"],
+                  ans: 1,
+                  exp: "赤（失敗するテスト）→ 緑（通す）→ リファクタリング、の短いサイクルを繰り返します。"
+                },
+                {
+                  q: "Q6. プロパティベーステストの特徴は？",
+                  options: ["決まった 1 つの例だけを試す", "どんな入力でも成り立つ性質を書き、ランダムな入力を大量に試して反例を小さく縮める", "UI の見た目を比べる", "テストの実行速度を測る"],
+                  ans: 1,
+                  exp: "人が思いつかない入力（浮動小数点の誤差など）でのバグを見つけやすい方法です。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "テストコマンドチートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "コマンド / コード（クリックでコピー）",
+              rows: [
+                ["全テスト実行（Python）", "pytest", "python3 -m pytest"],
+                ["名前で絞る（Python）", "-k", "python3 -m pytest -k rounding"],
+                ["最初の失敗で止める（Python）", "-x", "python3 -m pytest -x"],
+                ["表形式のテスト（Python）", "parametrize", "@pytest.mark.parametrize(\"age, fee\", [(5, 0), (6, 500)])"],
+                ["例外を確かめる（Python）", "raises", "with pytest.raises(ValueError):"],
+                ["全テスト実行（JS）", "Vitest / Jest", "npx vitest run"],
+                ["表形式のテスト（JS）", "test.each", "test.each([[5, 0], [6, 500]])('%i 歳', (age, fee) => expect(calcFee(age)).toBe(fee))"],
+                ["関数をモックにする（JS）", "Vitest", "const fn = vi.fn().mockResolvedValue({ name: 'Taro' })"],
+                ["カバレッジ（JS）", "Vitest", "npx vitest run --coverage"],
+                ["全テスト実行（Go）", "標準", "go test ./..."],
+                ["データ競合も検出（Go）", "-race", "go test -race ./..."],
+                ["全テスト実行（Rust）", "標準", "cargo test"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
