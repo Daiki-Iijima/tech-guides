@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>推薦システムの仕組み（類似度・協調フィルタリング・行列分解）</title>
+  <meta name="description" content="コンテンツベースと協調フィルタリング・コサイン類似度とピアソン相関・評価の予測・行列分解の学習・Precision@k と nDCG を、小さなデータで実際に計算して体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "推薦システムの仕組み 実践ガイド",
+    badge: "Computer · Recommender",
+    storageKey: "tg_hw_recommend_v1",
+    defaultTheme: "dark",
+    accent: "#a855f7",
+    accentWarm: "#f43f5e",
+    sidebarNote: "コサイン類似度・協調フィルタリング・行列分解・評価指標は、ページ内の小さなデータで実際に計算します。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#grc)"/>
+      <path d="M16 7.5l2.5 5.2 5.7.8-4.1 4 1 5.6L16 20.4l-5.1 2.7 1-5.6-4.1-4 5.7-.8z" stroke="#0b0d12" stroke-width="2" stroke-linejoin="round"/>
+      <defs><linearGradient id="grc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a855f7"/><stop offset="1" stop-color="#f43f5e"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "推薦の考え方",
+      titleHtml: "推薦 — 「あなたへのおすすめ」はどう決まるか",
+      leadHtml: "EC サイトの「この商品を買った人はこんな商品も」、動画サービスの「おすすめ」、SNS のタイムライン。どれも、膨大な候補の中から <strong>その人が好みそうなもの</strong>を選ぶ <strong>推薦システム</strong>です。考え方は大きく 3 つあります。誰にでも人気のものを出す <strong>人気順</strong>、見たものと <strong>似た特徴</strong>のものを出す <strong>コンテンツベース</strong>、そして <strong>好みが似た他の人</strong>の行動を使う <strong>協調フィルタリング</strong>です。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "推薦の方式",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["方式", "使う情報", "長所", "短所"],
+          rows: [
+            ["<strong>人気順</strong>", "全体の閲覧数・購入数", "簡単・新しい利用者にも出せる", "誰にでも同じ。個人の好みを反映しない"],
+            ["<strong>コンテンツベース</strong>", "アイテムの特徴（ジャンル・タグ・本文）", "新しいアイテムも推薦できる", "似たものばかりになりやすい"],
+            ["<strong>協調フィルタリング</strong>", "利用者 × アイテムの行動（評価・購入・視聴）", "意外だけど好みに合うものが見つかる", "行動が少ない新規の利用者・アイテムに弱い（コールドスタート）"],
+            ["<strong>機械学習モデル</strong>", "上の全部＋文脈（時刻・端末など）", "精度が高い", "仕組みが複雑・データと計算が大量に必要"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "コンテンツベースの推薦",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "content-based.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "tags",
+              label: "タグの重なりで似た映画",
+              code: `const movies = {
+  "宇宙の果て": ["SF", "宇宙", "冒険"], "ロボットの心": ["SF", "AI", "ドラマ"], "星間戦争": ["SF", "宇宙", "アクション"],
+  "海辺の恋": ["恋愛", "ドラマ"], "古城の謎": ["ミステリー", "歴史"], "機械仕掛けの街": ["SF", "AI", "アクション"],
+};
+// ジャカード係数: 共通のタグの数 ÷ どちらかにあるタグの数
+const jaccard = (a, b) => a.filter((t) => b.includes(t)).length / new Set([...a, ...b]).size;
+const watched = "宇宙の果て";
+const ranked = Object.entries(movies).filter(([m]) => m !== watched)
+  .map(([m, tags]) => [m, jaccard(movies[watched], tags)]).sort((a, b) => b[1] - a[1]);
+console.log(\`「\${watched}」を見た人へのおすすめ:\`);
+ranked.forEach(([m, s]) => console.log(\`  \${m.padEnd(8, "　")} 類似度 \${s.toFixed(2)} \${"▮".repeat(Math.round(s * 10))}\`));
+console.log("\\nタグの代わりに、あらすじの文章から作った埋め込みベクトル（意味を表す数の並び）を使うことも多い");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "類似度",
+      titleHtml: "類似度 — 好みをベクトルとして比べる",
+      leadHtml: "利用者ごとに、各アイテムへの評価を並べると <strong>ベクトル</strong>になります。2 人のベクトルの向きが近ければ好みが似ている、と考えて <strong>コサイン類似度</strong>（2 つのベクトルのなす角のコサイン）で測ります。評価を甘くつける人・辛くつける人がいるので、各自の平均を引いてから比べる（<strong>ピアソン相関</strong>）と、より公平になります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "利用者どうしの類似度",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "similarity.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cosine",
+              label: "コサインとピアソン",
+              code: `// 評価（1〜5）。全員が同じ 4 作品を評価しているとする
+const items = ["SF-A", "SF-B", "恋愛-A", "恋愛-B"];
+const ratings = {
+  alice: [5, 4, 1, 2],
+  bob:   [4, 5, 2, 1],     // alice と好みが似ている
+  carol: [1, 2, 5, 4],     // 正反対
+  dave:  [3, 2.5, 1, 1.5], // alice と同じ傾向だが、全体に辛口
+};
+const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+const norm = (a) => Math.sqrt(dot(a, a));
+const cosine = (a, b) => dot(a, b) / (norm(a) * norm(b));
+const center = (a) => { const m = a.reduce((x, y) => x + y) / a.length; return a.map((v) => v - m); };
+const pearson = (a, b) => cosine(center(a), center(b));
+
+for (const other of ["bob", "carol", "dave"]) {
+  console.log(\`alice と \${other.padEnd(5)}: コサイン \${cosine(ratings.alice, ratings[other]).toFixed(3)}  ピアソン \${pearson(ratings.alice, ratings[other]).toFixed(3).padStart(6)}\`);
+}
+console.log("\\n評価が全部正の数なので、コサインは正反対の carol でも 0.6 程度になる。平均を引くピアソンなら -1〜1 で好みの向きがはっきり出る");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "協調フィルタリング",
+      titleHtml: "協調フィルタリング — 似た人が好きなもの、一緒に買われるもの",
+      leadHtml: "<strong>ユーザーベース</strong>の協調フィルタリングは、自分と好みが似た人たちの評価を、類似度で重み付けして平均し、まだ見ていないアイテムの評価を予測します。<strong>アイテムベース</strong>は、「同じ人に一緒に高く評価されるアイテム」どうしを似ていると考え、自分が高く評価したアイテムに似たものを出します。アイテムどうしの関係は利用者どうしより変わりにくく、事前に計算しておけるので、大規模な EC サイトで広く使われてきました（Amazon が 2003 年に論文で紹介した方式が有名です）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "まだ見ていない作品の評価を予測する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "user-based.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "userbased",
+              label: "ユーザーベース",
+              code: `// null = まだ評価していない
+const items = ["A", "B", "C", "D", "E"];
+const R = {
+  you:   [5, 4, null, 1, null],
+  bob:   [5, 5, 4, 1, 2],
+  carol: [1, 2, 2, 5, 5],
+  dave:  [4, 4, 5, 2, 1],
+};
+const mean = (u) => { const v = R[u].filter((x) => x !== null); return v.reduce((a, b) => a + b) / v.length; };
+function pearson(u, v) {   // 両方が評価したアイテムだけで計算
+  const idx = items.map((_, i) => i).filter((i) => R[u][i] !== null && R[v][i] !== null);
+  const mu = mean(u), mv = mean(v);
+  const num = idx.reduce((s, i) => s + (R[u][i] - mu) * (R[v][i] - mv), 0);
+  const den = Math.sqrt(idx.reduce((s, i) => s + (R[u][i] - mu) ** 2, 0) * idx.reduce((s, i) => s + (R[v][i] - mv) ** 2, 0));
+  return den ? num / den : 0;
+}
+const others = ["bob", "carol", "dave"];
+others.forEach((o) => console.log(\`you と \${o} の類似度: \${pearson("you", o).toFixed(2)}\`));
+
+// 予測 = 自分の平均 + Σ 類似度 × (その人の評価 − その人の平均) ÷ Σ |類似度|
+for (const [i, item] of items.entries()) {
+  if (R.you[i] !== null) continue;
+  let num = 0, den = 0;
+  for (const o of others) { const s = pearson("you", o); num += s * (R[o][i] - mean(o)); den += Math.abs(s); }
+  console.log(\`作品 \${item} の予測評価: \${(mean("you") + num / den).toFixed(2)}\`);
+}
+console.log("\\n好みが正反対の carol が E を高く評価していることは、予測を下げる方向に効く");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "行列分解",
+      titleHtml: "行列分解 — 好みの「隠れた軸」を学習する",
+      leadHtml: "利用者 × アイテムの評価表は、ほとんどが空欄の巨大な行列です。<strong>行列分解</strong>は、この行列を「利用者の好みベクトル」と「アイテムの特徴ベクトル」（それぞれ数次元〜数百次元）の掛け算で近似し、空欄はその掛け算で埋めます。ベクトルの各次元は「SF っぽさ」「恋愛っぽさ」のような <strong>隠れた軸（潜在因子）</strong>として自動的に学習されます。2006〜2009 年の Netflix Prize（評価予測の精度を競う賞金 100 万ドルのコンテスト）で広く知られるようになりました。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "確率的勾配降下法で行列分解",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "matrix-factorization.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "mf",
+              label: "2 次元の潜在因子",
+              code: `// 0 = 未評価。利用者 4 人 × 作品 5 本
+const R = [
+  [5, 4, 0, 1, 0],
+  [5, 5, 4, 1, 2],
+  [1, 2, 2, 5, 5],
+  [4, 0, 5, 2, 1],
+];
+const K = 2, lr = 0.02, reg = 0.02;
+let seed = 3;
+const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 0.5;
+const P = R.map(() => Array.from({ length: K }, rand));       // 利用者の好みベクトル
+const Q = R[0].map(() => Array.from({ length: K }, rand));    // 作品の特徴ベクトル
+const predict = (u, i) => P[u].reduce((s, v, k) => s + v * Q[i][k], 0);
+
+for (let epoch = 1; epoch <= 3000; epoch++) {
+  let loss = 0;
+  R.forEach((row, u) => row.forEach((r, i) => {
+    if (!r) return;                                           // 評価がある所だけで学習
+    const err = r - predict(u, i);
+    loss += err * err;
+    for (let k = 0; k < K; k++) {
+      const pu = P[u][k], qi = Q[i][k];
+      P[u][k] += lr * (err * qi - reg * pu);
+      Q[i][k] += lr * (err * pu - reg * qi);
+    }
+  }));
+  if ([1, 100, 3000].includes(epoch)) console.log(\`学習 \${String(epoch).padStart(4)} 回目: 二乗誤差の合計 \${loss.toFixed(3)}\`);
+}
+console.log("\\n予測した評価表（[ ] は元々空欄だった所）:");
+R.forEach((row, u) => console.log("  " + row.map((r, i) => (r ? \` \${predict(u, i).toFixed(1)} \` : \`[\${predict(u, i).toFixed(1)}]\`)).join(" ")));`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "評価と課題",
+      titleHtml: "評価と課題 — 当てるだけが良い推薦ではない",
+      leadHtml: "推薦の良さは、まず過去のデータで <strong>オフライン評価</strong>します（上位 k 件に実際に好まれたものが何件入ったか、など）。しかし本当の目的は利用者の満足なので、最終的には <strong>A/B テスト</strong>でクリック率や継続率を比べます。また、推薦には特有の課題があります。行動履歴の無い新規の利用者・アイテムを扱えない <strong>コールドスタート</strong>、人気のものばかり出る <strong>人気バイアス</strong>、似たものしか見なくなる <strong>フィルターバブル</strong>などです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "上位 k 件の評価指標",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "metrics.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "metrics",
+              label: "Precision@k・Recall@k・nDCG",
+              code: `// 推薦した順のリストと、その人が実際に気に入ったもの（テスト用に取っておいた正解）
+const recommended = ["E", "B", "G", "A", "H", "C"];
+const liked = new Set(["A", "B", "C", "D"]);
+
+for (const k of [3, 6]) {
+  const top = recommended.slice(0, k);
+  const hits = top.filter((x) => liked.has(x)).length;
+  // nDCG: 上の方で当てるほど高い点（log で割り引く）を、理想の並びの点で割る
+  const dcg = top.reduce((s, x, i) => s + (liked.has(x) ? 1 / Math.log2(i + 2) : 0), 0);
+  const idcg = [...Array(Math.min(k, liked.size))].reduce((s, _, i) => s + 1 / Math.log2(i + 2), 0);
+  console.log(\`k=\${k}: Precision \${(hits / k).toFixed(2)}（推薦のうち当たり）  Recall \${(hits / liked.size).toFixed(2)}（正解のうち推薦できた）  nDCG \${(dcg / idcg).toFixed(2)}\`);
+}
+console.log("\\n人気バイアスの確認: 推薦の何割が上位 1% の人気作品か・推薦に出てくる作品の種類の数（カバレッジ）も一緒に見る");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "実際の推薦で気をつけること",
+          cards: [
+            { title: "課題と対策", items: [
+              "<strong>コールドスタート</strong>: 新規の利用者には人気順や登録時に選んでもらった好み、新しいアイテムにはコンテンツの特徴を使う",
+              "<strong>人気バイアス</strong>: 人気の高さで割り引く・あまり知られていない作品も混ぜる",
+              "<strong>フィルターバブル</strong>: 多様性や意外性（セレンディピティ）も評価に入れる",
+              "<strong>暗黙のフィードバック</strong>: 星の評価より、クリック・視聴時間・購入の方がずっと多い。ただし「見なかった」は「嫌い」とは限らない"
+            ] },
+            { title: "大規模にするには", items: [
+              "候補の絞り込み（数百万 → 数百）と、精密な並べ替えの 2 段階に分ける",
+              "ベクトルの近さで候補を探すには近似最近傍探索（ANN: HNSW など）を使う",
+              "推薦の理由（「〇〇を見たので」）を示すと、利用者の納得感が上がる",
+              "利用履歴は個人情報。何に使うかを示し、履歴の削除や推薦の調整をできるようにする"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "推薦の方式・類似度・協調フィルタリング・行列分解・評価の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "推薦システム 理解度クイズ",
+          questions: [
+            { q: "Q1. 「この商品を買った人はこんな商品も買っています」に近い方式は？", options: ["人気順", "アイテムベースの協調フィルタリング", "ランダム", "検索エンジン"], ans: 1, exp: "同じ人に一緒に買われるアイテムを似ていると考えて推薦します。" },
+            { q: "Q2. 協調フィルタリングが苦手なのは？", options: ["利用者が多いサービス", "行動履歴の無い新しい利用者やアイテム（コールドスタート）", "人気のアイテム", "評価が多いアイテム"], ans: 1, exp: "他の人の行動を使う方式なので、履歴が無いと似た人も似たアイテムも分かりません。" },
+            { q: "Q3. 評価の平均を引いてから類似度を測る（ピアソン相関）理由は？", options: ["計算を速くするため", "甘口・辛口といった評価の付け方の癖をならし、好みの向きだけを比べるため", "評価を増やすため", "理由は無い"], ans: 1, exp: "全体に低めにつける人でも、好みの傾向が同じなら似ていると判定できます。" },
+            { q: "Q4. 行列分解で学習される「潜在因子」とは？", options: ["利用者の名前", "評価をうまく説明する隠れた軸（ジャンルっぽさなど）", "アイテムの価格", "乱数"], ans: 1, exp: "人が名前を付けたわけではありませんが、学習の結果ジャンルのような意味を持つことが多いです。" },
+            { q: "Q5. Recall@k が表すものは？", options: ["推薦した k 件のうちの当たりの割合", "実際に気に入ったもののうち、上位 k 件で推薦できた割合", "推薦の速さ", "k の大きさ"], ans: 1, exp: "推薦の中の当たりの割合は Precision@k です。" },
+            { q: "Q6. オフライン評価の後、本番で推薦方式の良し悪しを確かめる方法は？", options: ["何もしない", "A/B テストで、利用者を分けてクリック率や継続率を比べる", "開発者の感想", "過去のデータだけで判断"], ans: 1, exp: "過去のデータでの精度と、実際の満足度は一致しないことがあります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語（クリックでコピー）",
+          rows: [
+            ["アイテムの特徴の近さで推薦", "", "コンテンツベース"],
+            ["他の利用者の行動を使う", "", "協調フィルタリング"],
+            ["ベクトルの向きの近さ", "", "コサイン類似度"],
+            ["平均を引いた相関", "", "ピアソン相関係数"],
+            ["評価行列を 2 つの行列の積で近似", "", "行列分解（Matrix Factorization）"],
+            ["履歴が無い利用者・アイテム", "", "コールドスタート"],
+            ["推薦の上位 k 件の当たりの割合", "", "Precision@k"],
+            ["順位も考慮した指標", "", "nDCG"],
+            ["ベクトルの近いものを高速に探す", "HNSW など", "近似最近傍探索（ANN）"],
+            ["Python で行列分解などを試す", "ライブラリの例", "pip install scikit-learn implicit"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
