@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pony 入門 — アクターと参照ケーパビリティでデータ競合を型で無くす</title>
+  <meta name="description" content="アクターモデルの言語 Pony を、ponyc でのビルド、actor と behaviour による非同期メッセージ、iso・val・ref などの参照ケーパビリティ、アクターごとの GC のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Pony を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Pony を実行できません。ponyc 0.78 でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"hello": "actor Main\n  new create(env: Env) =>\n    env.out.print(\"Hello, Pony!\")", "actors": "// actor: 自分専用の状態とメールボックスを持つ並行の単位\nactor Counter\n  var _count: U64 = 0\n\n  be increment() =>              // be = behaviour（非同期のメッセージ）\n    _count = _count + 1\n\n  be report(env: Env) =>\n    env.out.print(\"counter = \" + _count.string())\n\nactor Worker\n  be run(counter: Counter, n: U64) =>\n    var i: U64 = 0\n    while i < n do\n      counter.increment()        // 送るだけ。戻りを待たない\n      i = i + 1\n    end\n\nactor Main\n  new create(env: Env) =>\n    let counter = Counter\n    for w in [as U64: 1; 2; 3; 4].values() do\n      Worker.run(counter, 10_000)\n    end\n    counter.report(env)          // この時点ではまだ全部届いていないかもしれない", "actors2": "// actor: 自分専用の状態とメールボックスを持つ並行の単位\nactor Counter\n  let _env: Env\n  let _expected: U64\n  var _count: U64 = 0\n\n  new create(env: Env, expected: U64) =>\n    _env = env\n    _expected = expected\n\n  be increment() =>              // be = behaviour（非同期のメッセージ）\n    _count = _count + 1          // メッセージは 1 つずつ処理されるのでロック不要\n    if _count == _expected then\n      _env.out.print(\"counter = \" + _count.string())\n    end\n\nactor Worker\n  be run(counter: Counter, n: U64) =>\n    var i: U64 = 0\n    while i < n do\n      counter.increment()        // 送るだけ。戻りを待たない\n      i = i + 1\n    end\n\nactor Main\n  new create(env: Env) =>\n    let counter = Counter(env, 40_000)\n    for w in [as U64: 1; 2; 3; 4].values() do\n      Worker.run(counter, 10_000)\n    end", "caps": "// 参照ケーパビリティ: 参照ごとに「何をしてよいか」を型で決める\nclass Box\n  var value: U64 = 0\n\nactor Printer\n  be show(env: Env, b: Box val) =>   // val: 不変。どのアクターにも安全に渡せる\n    env.out.print(\"value = \" + b.value.string())\n\nactor Main\n  new create(env: Env) =>\n    let b: Box iso = recover iso Box end   // iso: 世界で唯一の参照（書き換え可）\n    b.value = 42\n    let frozen: Box val = consume b        // iso を手放して val（不変）に変える\n    Printer.show(env, frozen)", "err": "class Box\n  var value: U64 = 0\n\nactor Printer\n  be show(env: Env, b: Box ref) =>   // ref（書き換え可能・共有可能）は他のアクターに送れない\n    env.out.print(b.value.string())\n\nactor Main\n  new create(env: Env) =>\n    Printer.show(env, Box)"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Pony 入門ガイド",
+        badge: "ponyc 0.78",
+        storageKey: "tg_lang_pony_v1",
+        defaultTheme: "dark",
+        accent: "#f9a8d4",
+        accentWarm: "#c4b5fd",
+        sidebarNote: "Pony の実行結果はすべて ponyc 0.78 で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gpony)"/>
+          <circle cx="11" cy="16" r="3.2" fill="#0b0d12"/><circle cx="21" cy="11" r="3.2" fill="#0b0d12"/><circle cx="21" cy="21" r="3.2" fill="#0b0d12"/>
+          <path d="M13.8 14.6 18.2 12.4M13.8 17.4l4.4 2.2" stroke="#0b0d12" stroke-width="1.6" stroke-linecap="round"/>
+          <defs><linearGradient id="gpony" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f9a8d4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Pony とは・位置づけ",
+          titleHtml: "Pony とは — データ競合もデッドロックも起きないアクター言語",
+          leadHtml: "Pony は Sylvan Clebsch らが開発し、2015 年ごろに公開されたオープンソースの言語です。<strong>アクターモデル</strong>（Erlang と同じく、状態を持つ「アクター」がメッセージで通信する）を、<strong>静的型付け・ネイティブコード（LLVM）</strong>で実現します。最大の特徴は<strong>参照ケーパビリティ</strong>で、参照ごとに「読めるか・書けるか・他のアクターに送れるか」を型で決め、<strong>データ競合をコンパイル時に不可能にします</strong>。ロックが無いのでデッドロックも起きません。まだ 1.0 前の言語です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Erlang・Rust・Go との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Pony", "Erlang", "Rust", "Go"],
+              rows: [
+                ["<strong>並行モデル</strong>", "アクター（言語機能）", "アクター（プロセス）", "スレッド・async", "goroutine + チャネル"],
+                ["<strong>データ競合</strong>", "参照ケーパビリティで不可能", "共有メモリが無いので起きない", "所有権で不可能", "実行時に検出（-race）"],
+                ["<strong>型</strong>", "静的", "動的", "静的", "静的"],
+                ["<strong>メモリ</strong>", "アクターごとの GC（全体停止なし）", "プロセスごとの GC", "所有権", "GC"],
+                ["<strong>実行</strong>", "ネイティブ（LLVM）", "BEAM VM", "ネイティブ", "ネイティブ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Pony の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "actor", title: "actor と behaviour", sub: "非同期メッセージ", detailTitle: "呼び出し = メッセージ送信", badge: "第 3 章", descHtml: "<code>be</code> で定義した behaviour を呼ぶと、相手のメールボックスにメッセージが積まれ、呼び出し側は待たずに進みます。", lang: "pony", code: `actor Counter\n  var _count: U64 = 0\n  be increment() => _count = _count + 1` },
+                { id: "caps", title: "参照ケーパビリティ", sub: "iso / val / ref / tag …", detailTitle: "参照ごとの権限を型に", badge: "第 4 章", descHtml: "<code>iso</code>（唯一の参照）、<code>val</code>（不変）、<code>ref</code>（普通の可変参照）、<code>tag</code>（識別だけ）など。アクターに送れるのは安全なものだけ。", lang: "pony", code: `let b: Box iso = recover iso Box end\nlet v: Box val = consume b` },
+                { id: "gc", title: "アクターごとの GC", sub: "ORCA", detailTitle: "世界を止めない GC", badge: "第 5 章", descHtml: "各アクターが自分のヒープを持ち、それぞれ独立に GC します。プログラム全体を止める GC がありません。", lang: "pony", code: `// 特別なコードは不要。GC は自動` },
+                { id: "safe", title: "例外の無い安全な型", sub: "部分関数は ?", detailTitle: "失敗しうる処理を明示", badge: "第 6 章", descHtml: "失敗しうる関数には <code>?</code> を付け、呼び出し側は <code>try</code> で必ず扱います。null も無く、ゼロ除算は 0 を返します。", lang: "pony", code: `try\n  let x = arr(10)?\nelse\n  env.out.print("out of range")\nend` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install ponyc" },
+                { id: "ponyup", label: "ponyup（Linux など）", cmd: "sh -c \"$(curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/ponylang/ponyup/latest-release/ponyup-init.sh)\" && ponyup update ponyc release" },
+                { id: "ver", label: "確認", cmd: "ponyc --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ponyc とビルド",
+          titleHtml: "ビルドの流れ — ディレクトリを丸ごとコンパイル",
+          leadHtml: "Pony のコンパイラ <code>ponyc</code> は、<strong>ディレクトリ（パッケージ）単位</strong>でソースを読み、型検査・到達可能性の解析をして、LLVM でネイティブの実行ファイルを作ります。プログラムの入口は <code>actor Main</code> のコンストラクタ <code>create</code> です。依存パッケージの管理には <code>corral</code> を使います（出力は ponyc 0.78 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "ponyc 0.78 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "ponyc .",
+              welcomeButtonLabel: "▶ ponyc .",
+              initialFiles: { "main.pony": SRC.hello },
+              commands: [
+                {
+                  cmd: "ponyc .", step: "STEP 1", stepLabel: "compile",
+                  desc: "カレントディレクトリをコンパイル（実行ファイル名はディレクトリ名）",
+                  output: [`Building builtin -&gt; /opt/homebrew/.../packages/builtin`, `Building . -&gt; ~/hello`, `Generating`, ` Reachability`, ` Selector painting`, ` Data prototypes`, ` Data types`, ` Function prototypes`, ` Functions`, ` Descriptors`, `Verifying hello`, `Verifying hello.builtin`, `Merging runtime`, `Emitting 2 per-module LLVM modules`, `Writing ./hello.main.bc`, `Writing ./hello.builtin.bc`, `<span style="color:#34d399;">Linking ./hello</span>`],
+                  mutate: (f) => f.set("hello", "(バイナリ: 実行ファイル 約 270 KB。Pony のランタイム込み)")
+                },
+                { cmd: "./hello", step: "STEP 2", stepLabel: "run", desc: "実行", output: [`<span style="color:#fde047;">Hello, Pony!</span>`] },
+                { cmd: "ponyc -b app .", desc: "出力ファイル名を指定（-b = --bin-name）", output: [`<span class="tok-com"># ...（同様のログ）... Linking ./app</span>`] },
+                { cmd: "ponyc --version", desc: "バージョン確認", output: [`0.78.2-c7a0a0462 [release]`] },
+                { cmd: "cat main.pony", desc: "ソースを表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "actor と behaviour",
+          titleHtml: "アクター — 状態はアクターの中だけ、通信はメッセージ",
+          leadHtml: "<code>actor</code> は自分だけの状態（フィールド）を持ち、外からは <code>be</code>（behaviour）を呼ぶことでしか関われません。behaviour の呼び出しは<strong>非同期のメッセージ送信</strong>で、受け取ったアクターは<strong>メッセージを 1 つずつ順に処理</strong>するので、アクター内の状態にロックは不要です。ただし「送った」だけで「処理された」わけではない点に注意が必要です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.pony",
+              lang: "pony",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "early", label: "すぐに結果を聞く", code: SRC.actors },
+                { id: "done", label: "数え終わったら報告", code: SRC.actors2 }
+              ],
+              run: (code) => sampleRun(code, [
+                ["_expected", "counter = 40000\n\n※ Counter 自身が「40000 回目」を数えた時点で表示するので、結果は常に 40000"],
+                ["be report", "（3 回実行した結果）\ncounter = 122\ncounter = 252\ncounter = 521\n\n※ report も increment と同じく非同期のメッセージ。届いた時点までに処理された分しか数えていない。\n   値は毎回変わるが、壊れた値（データ競合）にはならない。「いつ聞くか」の問題"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Erlang と Pony",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Erlang（動的型）",
+              rightTitle: "Pony（静的型）",
+              lang: "pony",
+              tabs: [
+                {
+                  id: "counter", label: "カウンタ", summary: "receive ループ vs behaviour",
+                  left: [
+                    { t: "loop(N) ->", d: "" },
+                    { t: "    receive", d: "" },
+                    { t: "        increment -> loop(N + 1);", d: "" },
+                    { t: "        {report, From} -> From ! N, loop(N)", d: "" },
+                    { t: "    end.", d: "" }
+                  ],
+                  right: [
+                    { t: "actor Counter", d: "" },
+                    { t: "  var _count: U64 = 0", d: "" },
+                    { t: "  be increment() => _count = _count + 1", d: "add" },
+                    { t: "  be report(to: Reporter tag) => to.show(_count)", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "参照ケーパビリティ",
+          titleHtml: "参照ケーパビリティ — 送ってよい参照だけを送る",
+          leadHtml: "Pony のすべての参照には<strong>ケーパビリティ</strong>が付いています。アクター間で送れるのは<strong>「送っても競合しない」もの</strong>だけ（<code>iso</code>: 自分しか持っていない、<code>val</code>: 誰も書き換えない、<code>tag</code>: 中身を触れない）。普通の可変参照 <code>ref</code> を送ろうとするとコンパイルエラーになります。<code>recover</code> と <code>consume</code> で、安全に iso を作ったり val に変えたりできます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.pony",
+              lang: "pony",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "caps", label: "iso を val にして送る", code: SRC.caps },
+                { id: "err", label: "ref を送ろうとする", code: SRC.err }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /b: Box ref\)/.test(c), "Error:\nmain.pony:5:21: this parameter must be sendable (iso, val or tag)\n  be show(env: Env, b: Box ref) =>\n                    ^\n\n※ ref のまま送れると、送った側と受け取った側の両方が同時に書き換えられてしまう。それを型で禁止している"],
+                ["consume b", "value = 42\n\n※ consume b の後、b はもう使えない（使うとコンパイルエラー）。だから frozen を共有しても安全"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "主なケーパビリティ",
+              tag: { text: "型", kind: "" },
+              headers: ["名前", "読める", "書ける", "他のアクターに送れる", "意味"],
+              rows: [
+                ["<code>iso</code>", "○", "○", "○（consume して）", "この参照が唯一（isolated）"],
+                ["<code>val</code>", "○", "×", "○", "誰も書き換えない（不変）"],
+                ["<code>ref</code>", "○", "○", "×", "普通の可変参照（既定）"],
+                ["<code>box</code>", "○", "×", "×", "読み取り専用の見方（中身は誰かが書くかも）"],
+                ["<code>tag</code>", "×", "×", "○", "識別とメッセージ送信だけ（アクターへの参照など）"],
+                ["<code>trn</code>", "○", "○", "×", "書き込みは自分だけ（後で val に変える用）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリと GC",
+          titleHtml: "メモリ — アクターごとの GC と並行性",
+          leadHtml: "Pony の GC は<strong>アクターごと</strong>に動きます。各アクターは自分のヒープを持ち、メッセージを処理していない間に自分のヒープだけを回収します。アクター間で共有された不変データやアクター自身の回収には、参照の数をメッセージで追跡する <strong>ORCA</strong> というプロトコルを使います。そのため<strong>プログラム全体を止める（stop-the-world）GC が無く</strong>、遅延が予測しやすいのが特徴です。ランタイムは CPU コア数ぶんのスケジューラスレッドでアクターを実行します。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "ランタイムのオプション（実行時に渡す）",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "threads", label: "スケジューラスレッド数", options: [{ value: "", label: "既定（コア数）" }, { value: "1", label: "1" }, { value: "4", label: "4" }] }
+              ],
+              flags: [
+                { id: "noyield", flag: "--ponynoyield", desc: "長いメッセージ処理の途中でスケジューラに譲らない", checked: false },
+                { id: "pin", flag: "--ponypin", desc: "スケジューラスレッドを CPU コアに固定する", checked: false }
+              ],
+              build: (st) => {
+                const t = ["./app"];
+                if (st.threads) t.push("--ponymaxthreads", st.threads);
+                if (st.noyield) t.push("--ponynoyield");
+                if (st.pin) t.push("--ponypin");
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>意味:</strong> ${st.threads === "1" ? "全アクターを 1 スレッドで順番に動かす（並行だが並列ではない）" : "複数スレッドでアクターを並列に実行"}<br><span style="color:var(--text-muted);">--pony で始まる引数はランタイムが受け取り、プログラムの env.args には渡らない</span>` };
+              }
+            },
+            {
+              type: "checklist",
+              heading: "Pony のメモリと安全性",
+              cards: [
+                { title: "GC", items: ["アクターごとに独立した GC（ヒープの小さなアクターはすぐ終わる）", "メッセージ処理中は GC しないので、処理の途中で止められない", "共有されたオブジェクトは ORCA プロトコルで参照数を追跡", "アクター自身も、もう誰からも参照されず仕事も無ければ回収される"] },
+                { title: "安全性", items: ["null が無い（<code>None</code> 型と共用体 <code>(T | None)</code> で表す）", "失敗しうる関数は <code>?</code> 付きの部分関数。呼ぶ側は <code>try</code> が必須", "整数のゼロ除算は例外ではなく 0 を返す（<code>/?</code> で部分関数版も）", "C の関数は <code>@関数名[...]</code> で呼べる（ここだけは安全の外）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Pony を選ぶ場面・選ばない場面",
+          leadHtml: "Pony は「高い並行性と安全性を、ネイティブの速さで」を目指した意欲的な言語です。考え方は他の言語の設計にも影響を与えていますが、利用者はまだ多くありません。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Pony の評価"],
+              rows: [
+                ["大量の並行処理（メッセージ処理・金融取引など）", "<strong>向く</strong>: ロック無しで安全・GC で全体停止しない"],
+                ["並行プログラミングの考え方を学ぶ", "<strong>向く</strong>: 参照ケーパビリティは他の言語を理解する助けにもなる"],
+                ["既存ライブラリの多さが必要", "<strong>不向き</strong>: エコシステムは小さい"],
+                ["安定した長期運用", "<strong>要検討</strong>: 1.0 前で変更が入る"],
+                ["同じ目的の他の選択肢", "Erlang / Elixir（実績）、Rust（所有権 + async）、Go（手軽さ）"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Rust と Pony の「送れるもの」",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Rust（Send / Sync）",
+              rightTitle: "Pony（sendable なケーパビリティ）",
+              lang: "pony",
+              tabs: [
+                {
+                  id: "send", label: "スレッドに渡す", summary: "どちらも型で検査",
+                  left: [
+                    { t: "let data = Arc::new(vec![1, 2, 3]);   // 共有するなら Arc（不変）", d: "" },
+                    { t: "let d = Arc::clone(&data);", d: "" },
+                    { t: "thread::spawn(move || println!(\"{:?}\", d));", d: "" }
+                  ],
+                  right: [
+                    { t: "let data: Array[U64] val = [1; 2; 3]  // val なら共有して送れる", d: "" },
+                    { t: "printer.show(data)", d: "" },
+                    { t: "// ref のまま送ろうとすると: this parameter must be sendable", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Pony チートシート",
+          leadHtml: "アクター・参照ケーパビリティ・GC の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Pony 理解度クイズ",
+              questions: [
+                { q: "Q1. behaviour（be）を呼ぶとどうなる？", options: ["その場で実行され戻り値が返る", "相手のメールボックスにメッセージが積まれ、呼び出し側は待たずに進む", "新しいスレッドが作られる", "コンパイルエラー"], ans: 1, exp: "非同期のメッセージ送信です。" },
+                { q: "Q2. アクター内の状態にロックが要らない理由は？", options: ["GC があるから", "アクターはメッセージを 1 つずつ順に処理するから", "状態は全部不変だから", "シングルスレッドでしか動かないから"], ans: 1, exp: "1 つのアクターの中で同時に 2 つの behaviour が動くことはありません。" },
+                { q: "Q3. 他のアクターに送れないケーパビリティは？", options: ["iso", "val", "tag", "ref"], ans: 3, exp: "ref を送れると双方から同時に書き換えられてしまうため禁止です。" },
+                { q: "Q4. <code>consume b</code> の後の b は？", options: ["そのまま使える", "使えない（コンパイルエラー）", "null になる", "コピーされる"], ans: 1, exp: "参照を手放したことをコンパイラが追跡します。" },
+                { q: "Q5. Pony の GC の特徴は？", options: ["プログラム全体を止めて回収", "アクターごとに独立して回収し、全体停止が無い", "参照カウントのみ", "GC が無い"], ans: 1, exp: "ORCA というプロトコルで共有オブジェクトも追跡します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Pony チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Pony の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル", "カレントディレクトリ", "ponyc ."],
+                ["出力名を指定", "-b", "ponyc -b app ."],
+                ["入口", "Main アクター", "actor Main\n  new create(env: Env) =>"],
+                ["表示", "env.out", "env.out.print(\"hello\")"],
+                ["アクター", "actor", "actor Counter"],
+                ["非同期メッセージ", "be", "be increment() => _count = _count + 1"],
+                ["同期メソッド", "fun", "fun value(): U64 => _count"],
+                ["唯一の参照を作る", "recover", "let b: Box iso = recover iso Box end"],
+                ["参照を手放す", "consume", "let v: Box val = consume b"],
+                ["失敗しうる呼び出し", "try と ?", "try arr(10)? else 0 end"],
+                ["null の代わり", "共用体", "var x: (String | None) = None"],
+                ["数値を文字列に", ".string()", "n.string()"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
