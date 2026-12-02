@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Polly 実践ガイド — .NET のリトライ・タイムアウト・サーキットブレーカー</title>
+  <meta name="description" content=".NET の回復性ライブラリ Polly（v8）を、ResiliencePipeline・リトライと指数バックオフ・タイムアウト・サーキットブレーカー・HttpClient への組み込みを実際の出力と動くシミュレーターで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Polly 実践ガイド",
+        badge: "C# · Polly v8",
+        storageKey: "tg_polly_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#f472b6",
+        sidebarNote: "C# のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（Polly.Core 8.9.1 / .NET 9 で取得。ms の値は実行ごとに多少変わります）。3 章・4 章の JS シミュレーターは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#plg1)"/>
+          <path d="M22 12a7 7 0 10.8 6" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M23 7v5h-5" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="plg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Polly の全体像",
+          titleHtml: "Polly とは — 失敗する前提で外部呼び出しを守る",
+          leadHtml: "Polly は .NET の<strong>回復性（resilience）ライブラリ</strong>。外部 API や DB の呼び出しを、<strong>リトライ・タイムアウト・サーキットブレーカー・フォールバック</strong>などの「戦略」で包みます。v8 からは戦略を組み合わせた <strong><code>ResiliencePipeline</code></strong> を作って <code>ExecuteAsync</code> で実行する形になり、ASP.NET Core の <code>HttpClient</code> 用には <code>Microsoft.Extensions.Http.Resilience</code> がこれを使っています。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "主な戦略",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "retry", title: "リトライ", sub: "AddRetry",
+                  detailTitle: "一時的な失敗をやり直す", badge: "指数バックオフ",
+                  descHtml: "<code>ShouldHandle</code> で「どの失敗をやり直すか」を決め、回数と待ち時間（固定・線形・指数、ジッター）を指定します。",
+                  lang: "cs",
+                  code: `.AddRetry(new RetryStrategyOptions\n{\n    ShouldHandle = new PredicateBuilder().Handle<HttpRequestException>(),\n    MaxRetryAttempts = 3,\n    Delay = TimeSpan.FromMilliseconds(100),\n    BackoffType = DelayBackoffType.Exponential,\n})`
+                },
+                {
+                  id: "timeout", title: "タイムアウト", sub: "AddTimeout",
+                  detailTitle: "待ちすぎない", badge: "TimeoutRejectedException",
+                  descHtml: "指定時間で <code>CancellationToken</code> をキャンセルします。中の処理は渡された <code>ct</code> を使う必要があります。",
+                  lang: "cs",
+                  code: `.AddTimeout(TimeSpan.FromMilliseconds(200))`
+                },
+                {
+                  id: "cb", title: "サーキットブレーカー", sub: "AddCircuitBreaker",
+                  detailTitle: "壊れた相手を叩き続けない", badge: "Closed → Open → HalfOpen",
+                  descHtml: "失敗率が閾値を超えると回路を「開き」、一定時間は呼ばずにすぐ失敗させます。相手の回復を待ち、こちらの資源も守ります。",
+                  lang: "cs",
+                  code: `.AddCircuitBreaker(new CircuitBreakerStrategyOptions\n{\n    FailureRatio = 0.5,\n    MinimumThroughput = 4,\n    SamplingDuration = TimeSpan.FromSeconds(10),\n    BreakDuration = TimeSpan.FromMilliseconds(500),\n})`
+                },
+                {
+                  id: "fallback", title: "フォールバック ほか", sub: "AddFallback / Hedging / RateLimiter",
+                  detailTitle: "失敗時の代わりの値など", badge: "組み合わせ自由",
+                  descHtml: "フォールバック（代わりの値を返す）、ヘッジング（遅い時に並行で再送）、レートリミッター（同時実行数の制限）もあります。",
+                  lang: "cs",
+                  code: `var pipeline = new ResiliencePipelineBuilder()\n    .AddRetry(…)\n    .AddCircuitBreaker(…)\n    .AddTimeout(…)\n    .Build();\nawait pipeline.ExecuteAsync(async ct => await CallApiAsync(ct));`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "v7 までと v8 の違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Polly v8", "Polly v7 まで"],
+              rows: [
+                ["<strong>中心の型</strong>", "<code>ResiliencePipeline</code>", "<code>Policy</code> / <code>PolicyWrap</code>"],
+                ["<strong>作り方</strong>", "<code>ResiliencePipelineBuilder().AddRetry(options)</code>", "<code>Policy.Handle&lt;T&gt;().WaitAndRetryAsync(…)</code>"],
+                ["<strong>パッケージ</strong>", "<code>Polly.Core</code>（<code>Polly</code> は v7 互換 API も含む）", "<code>Polly</code>"],
+                ["<strong>HttpClient</strong>", "<code>Microsoft.Extensions.Http.Resilience</code>", "<code>Microsoft.Extensions.Http.Polly</code>"],
+                ["<strong>テレメトリ</strong>", "組み込み（メトリクス・ログ）", "自前"]
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "core", label: "Polly.Core", cmd: "dotnet add package Polly.Core" },
+                { id: "http", label: "HttpClient 用", cmd: "dotnet add package Microsoft.Extensions.Http.Resilience" },
+                { id: "di", label: "DI 登録用", cmd: "dotnet add package Polly.Extensions" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "リトライ",
+          titleHtml: "リトライと指数バックオフ",
+          leadHtml: "2 回失敗して 3 回目に成功する処理を、最大 3 回・100ms から倍々で待つリトライで包みます。<strong>以下は実際の出力</strong>です（左の数字は開始からの経過時間）。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "リトライの実測",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "サンプル出力",
+              lang: "cs",
+              tabs: [
+                {
+                  id: "success", label: "3 回目で成功", summary: "100ms → 200ms 待ってから成功",
+                  left: [
+                    { t: "var retry = new ResiliencePipelineBuilder()", d: "" },
+                    { t: "    .AddRetry(new RetryStrategyOptions", d: "" },
+                    { t: "    {", d: "" },
+                    { t: "        ShouldHandle = new PredicateBuilder().Handle<HttpRequestException>(),", d: "add" },
+                    { t: "        MaxRetryAttempts = 3,", d: "add" },
+                    { t: "        Delay = TimeSpan.FromMilliseconds(100),", d: "add" },
+                    { t: "        BackoffType = DelayBackoffType.Exponential,", d: "add" },
+                    { t: "        UseJitter = false,  // 説明のため。本番は true 推奨", d: "" },
+                    { t: "        OnRetry = args => { /* ログ */ return default; }", d: "" },
+                    { t: "    }).Build();", d: "" },
+                    { t: "", d: "" },
+                    { t: "var result = await retry.ExecuteAsync(async ct =>", d: "" },
+                    { t: "{", d: "" },
+                    { t: "    calls++;", d: "" },
+                    { t: "    if (calls < 3) throw new HttpRequestException(\"503 Service Unavailable\");", d: "" },
+                    { t: "    return \"OK\";", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "   25ms call #1", d: "" },
+                    { t: "   30ms OnRetry attempt=0 delay=100ms ex=503 Service Unavailable", d: "del" },
+                    { t: "  146ms call #2", d: "" },
+                    { t: "  146ms OnRetry attempt=1 delay=200ms ex=503 Service Unavailable", d: "del" },
+                    { t: "  349ms call #3", d: "" },
+                    { t: "  350ms result=OK calls=3", d: "add" }
+                  ]
+                },
+                {
+                  id: "exhausted", label: "使い切る", summary: "4 回呼んで最後の例外が出る",
+                  left: [
+                    { t: "await retry.ExecuteAsync(async ct =>", d: "" },
+                    { t: "{", d: "" },
+                    { t: "    calls++;", d: "" },
+                    { t: "    throw new HttpRequestException(\"down\");", d: "del" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "   66ms OnRetry attempt=0 delay=100ms ex=down", d: "" },
+                    { t: "  179ms OnRetry attempt=1 delay=200ms ex=down", d: "" },
+                    { t: "  388ms OnRetry attempt=2 delay=400ms ex=down", d: "" },
+                    { t: "  793ms HttpRequestException: down calls=4", d: "del" },
+                    { t: "", d: "" },
+                    { t: "// 最初の 1 回 + リトライ 3 回 = 4 回。最後の例外がそのまま投げられる", d: "" }
+                  ]
+                },
+                {
+                  id: "nothandled", label: "対象外の例外", summary: "ShouldHandle に無ければ即失敗",
+                  left: [
+                    { t: "await retry.ExecuteAsync(async ct =>", d: "" },
+                    { t: "{", d: "" },
+                    { t: "    calls++;", d: "" },
+                    { t: "    throw new InvalidOperationException(\"bug\");", d: "del" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "InvalidOperationException calls=1", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// バグなど、やり直しても直らない失敗はリトライしない", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "バックオフ（実行可）",
+          titleHtml: "待ち時間の決め方をシミュレーションする",
+          leadHtml: "リトライの待ち時間は「固定」「線形」「指数」から選べ、<strong>ジッター（ゆらぎ）</strong>を加えると多数のクライアントが同時に再送する「再送の嵐」を避けられます。JS で<strong>実際に計算</strong>してみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "backoff-sim.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "types", label: "3 種類のバックオフ",
+                  code: `// Polly の DelayBackoffType と同じ考え方（ジッターなし）
+const base = 100, attempts = 5;
+const kinds = {
+  Constant:    (n) => base,
+  Linear:      (n) => base * (n + 1),
+  Exponential: (n) => base * 2 ** n,
+};
+for (const [k, f] of Object.entries(kinds)) {
+  const delays = Array.from({ length: attempts }, (_, n) => f(n));
+  const total = delays.reduce((a, b) => a + b, 0);
+  console.log(k.padEnd(12), delays.map(d => String(d).padStart(5)).join(" "), "ms  合計", total, "ms");
+}
+console.log("\\n実測（Exponential, 100ms）: 100 → 200 → 400 ms と一致");`
+                },
+                {
+                  id: "jitter", label: "ジッターの効果",
+                  code: `// 100 台のクライアントが同時に失敗し、1 回目のリトライをするタイミング
+const clients = 100, base = 1000;
+function histogram(delays) {
+  const buckets = new Array(10).fill(0);
+  for (const d of delays) buckets[Math.min(9, Math.floor(d / 200))]++;
+  return buckets.map((c, i) => (i * 200 + "ms").padStart(6) + " " + "#".repeat(Math.round(c / 2))).join("\\n");
+}
+const noJitter = Array.from({ length: clients }, () => base);
+const withJitter = Array.from({ length: clients }, () => base * (0.5 + Math.random()));
+console.log("ジッターなし（全員 1000ms 後に一斉に再送）:\\n" + histogram(noJitter));
+console.log("\\nジッターあり（ばらける）:\\n" + histogram(withJitter));`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "サーキットブレーカー",
+          titleHtml: "サーキットブレーカーの状態遷移",
+          leadHtml: "失敗率 50% 以上・最低 4 回・回路を開く時間 500ms の設定で、4 回失敗させた<strong>実際の出力</strong>と、同じ規則で動く<strong>シミュレーター</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "実測: Closed → Open → HalfOpen → Closed",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "やったこと",
+              rightTitle: "サンプル出力",
+              lang: "cs",
+              tabs: [
+                {
+                  id: "cb", label: "4 回失敗 → 待つ → 成功", summary: "Open 中はすぐ BrokenCircuitException",
+                  left: [
+                    { t: "for (int i = 1; i <= 7; i++)", d: "" },
+                    { t: "{", d: "" },
+                    { t: "    bool fail = i <= 4;  // 最初の 4 回は失敗させる", d: "" },
+                    { t: "    await cb.ExecuteAsync(async ct => { if (fail) throw new HttpRequestException(\"500\"); });", d: "" },
+                    { t: "}", d: "" },
+                    { t: "await Task.Delay(600);  // BreakDuration(500ms) より長く待つ", d: "add" },
+                    { t: "await cb.ExecuteAsync(async ct => { });  // #8", d: "" }
+                  ],
+                  right: [
+                    { t: "    3ms #1 failed (HttpRequestException)", d: "" },
+                    { t: "    3ms #2 failed (HttpRequestException)", d: "" },
+                    { t: "    3ms #3 failed (HttpRequestException)", d: "" },
+                    { t: "    8ms OnOpened break=500ms", d: "del" },
+                    { t: "    8ms #4 failed (HttpRequestException)", d: "" },
+                    { t: "    9ms #5 BrokenCircuitException: The circuit is now open and is not allowing calls.", d: "del" },
+                    { t: "   10ms #6 BrokenCircuitException: …", d: "del" },
+                    { t: "   10ms #7 BrokenCircuitException: …", d: "del" },
+                    { t: "  613ms OnHalfOpened", d: "" },
+                    { t: "  615ms OnClosed", d: "add" },
+                    { t: "  616ms #8 success (after break)", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "circuit-breaker-sim.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: false,
+              presets: [
+                {
+                  id: "sim", label: "状態遷移のシミュレーター",
+                  code: `// Polly の設定と同じ規則: FailureRatio 0.5, MinimumThroughput 4, BreakDuration 500ms
+const opt = { ratio: 0.5, min: 4, breakMs: 500 };
+let state = "Closed", ok = 0, ng = 0, openedAt = 0;
+const now = () => performance.now();
+const t0 = now();
+const log = (m) => console.log(String(Math.round(now() - t0)).padStart(5) + "ms [" + state.padEnd(8) + "] " + m);
+
+async function call(i, fail) {
+  if (state === "Open") {
+    if (now() - openedAt < opt.breakMs) return log("#" + i + " 拒否（呼ばずに即失敗）");
+    state = "HalfOpen"; log("試しに 1 回だけ通す");
+  }
+  if (fail) {
+    ng++;
+    if (state === "HalfOpen" || (ok + ng >= opt.min && ng / (ok + ng) >= opt.ratio)) {
+      state = "Open"; openedAt = now(); ok = ng = 0; return log("#" + i + " 失敗 → 回路を開く");
+    }
+    return log("#" + i + " 失敗");
+  }
+  if (state === "HalfOpen") { state = "Closed"; ok = ng = 0; }
+  ok++; log("#" + i + " 成功");
+}
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+for (let i = 1; i <= 7; i++) await call(i, i <= 4);
+await sleep(600);
+await call(8, false);
+await call(9, false);`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "HttpClient に組み込む",
+          titleHtml: "ASP.NET Core の HttpClient に付ける",
+          leadHtml: "Web アプリで外部 API を呼ぶなら、<code>Microsoft.Extensions.Http.Resilience</code> で <code>HttpClient</code> にパイプラインを付けるのが定番です。標準の組み合わせを 1 行で付けることもできます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "標準ハンドラーとカスタム",
+              tag: { text: "パターン", kind: "" },
+              leftTitle: "標準（おすすめの初期値）",
+              rightTitle: "自分で組み立てる",
+              lang: "cs",
+              tabs: [
+                {
+                  id: "std", label: "AddStandardResilienceHandler", summary: "レート制限・全体タイムアウト・リトライ・CB・試行タイムアウト",
+                  left: [
+                    { t: "builder.Services.AddHttpClient<WeatherClient>(c =>", d: "" },
+                    { t: "        c.BaseAddress = new Uri(\"https://api.example.com\"))", d: "" },
+                    { t: "    .AddStandardResilienceHandler();", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// 5 つの戦略が適切な順で組まれる", d: "" },
+                    { t: "// 一時的な HTTP エラー（5xx・408・429）や通信例外をリトライ", d: "" }
+                  ],
+                  right: [
+                    { t: "builder.Services.AddHttpClient<WeatherClient>()", d: "" },
+                    { t: "    .AddResilienceHandler(\"weather\", p =>", d: "add" },
+                    { t: "    {", d: "" },
+                    { t: "        p.AddRetry(new HttpRetryStrategyOptions", d: "add" },
+                    { t: "        {", d: "" },
+                    { t: "            MaxRetryAttempts = 3,", d: "" },
+                    { t: "            BackoffType = DelayBackoffType.Exponential,", d: "" },
+                    { t: "            UseJitter = true,", d: "" },
+                    { t: "        });", d: "" },
+                    { t: "        p.AddTimeout(TimeSpan.FromSeconds(2));", d: "add" },
+                    { t: "    });", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "設計のポイント",
+              cards: [
+                {
+                  title: "リトライしてよいか",
+                  items: [
+                    "GET など<strong>何度実行しても結果が同じ（冪等）</strong>な操作が基本",
+                    "POST の注文確定などは、冪等キーなしでリトライすると二重実行の危険",
+                    "400 系（入力の誤り）はリトライしても直らない（429 は例外的に待てば直る）"
+                  ]
+                },
+                {
+                  title: "組み合わせ方",
+                  items: [
+                    "「試行ごとのタイムアウト」と「全体のタイムアウト」を分けて考える",
+                    "タイムアウト（実測: 200ms で <code>TimeoutRejectedException</code>）は中の処理が ct を見ていないと効かない",
+                    "テレメトリ（OnRetry などのログ・メトリクス）で発動状況を見えるように"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Polly チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Polly 理解度クイズ",
+              questions: [
+                { q: "Q1. Polly v8 で戦略を組み合わせて実行する型は？", options: ["Policy", "ResiliencePipeline", "HttpClient", "Task"], ans: 1, exp: "ResiliencePipelineBuilder で作り、ExecuteAsync で実行します。" },
+                { q: "Q2. MaxRetryAttempts = 3 で失敗し続けると、処理は何回呼ばれた（実測）？", options: ["3 回", "4 回", "1 回", "無限"], ans: 1, exp: "最初の 1 回 + リトライ 3 回 = 4 回でした。" },
+                { q: "Q3. 100ms・Exponential の待ち時間は（実測）？", options: ["100, 100, 100", "100, 200, 300", "100, 200, 400", "ランダム"], ans: 2, exp: "UseJitter = false なので倍々になりました。本番はジッター推奨。" },
+                { q: "Q4. 回路が Open の間に呼ぶと（実測）？", options: ["処理が実行される", "呼ばずにすぐ BrokenCircuitException", "待たされる", "リトライされる"], ans: 1, exp: "相手を叩かずにすぐ失敗させ、BreakDuration 後に HalfOpen で試します。" },
+                { q: "Q5. リトライを付けるときに特に注意すべき操作は？", options: ["GET", "冪等でない POST（注文確定など）", "HEAD", "ヘルスチェック"], ans: 1, exp: "二重実行の危険があります。冪等キーなどの工夫が必要です。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Polly v8 チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "", "dotnet add package Polly.Core"],
+                ["パイプライン", "", "var p = new ResiliencePipelineBuilder().AddRetry(new()).AddTimeout(TimeSpan.FromSeconds(1)).Build();"],
+                ["実行", "", "await p.ExecuteAsync(async ct => await CallAsync(ct), cancellationToken);"],
+                ["対象の例外", "", "ShouldHandle = new PredicateBuilder().Handle<HttpRequestException>()"],
+                ["指数バックオフ", "", "BackoffType = DelayBackoffType.Exponential, UseJitter = true"],
+                ["リトライ時のログ", "", "OnRetry = args => { logger.LogWarning(\"retry {N}\", args.AttemptNumber); return default; }"],
+                ["タイムアウト", "", ".AddTimeout(TimeSpan.FromMilliseconds(200))"],
+                ["サーキットブレーカー", "", ".AddCircuitBreaker(new CircuitBreakerStrategyOptions { FailureRatio = 0.5 })"],
+                ["フォールバック", "", ".AddFallback(new FallbackStrategyOptions<string> { FallbackAction = _ => Outcome.FromResultAsValueTask(\"cached\") })"],
+                ["HttpClient 標準", "", "services.AddHttpClient<MyClient>().AddStandardResilienceHandler();"],
+                ["HttpClient 自作", "", "services.AddHttpClient<MyClient>().AddResilienceHandler(\"name\", p => p.AddRetry(new HttpRetryStrategyOptions()));"],
+                ["例外", "", "TimeoutRejectedException / BrokenCircuitException"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
