@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CUE 入門 — 型と値をひとつにした設定・検証言語</title>
+  <meta name="description" content="定義と制約・統合（unification）・パターン制約と内包表記・既存 YAML の cue vet・閉じた定義や既定値の落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // CUE はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    const CU = {"basic": "// 型と値が同じ世界にある: 型も「値の集合」\n#Service: {\n\tname:     string\n\tport:     int & >=1024 & <=65535\n\treplicas: int | *1 // 既定値は 1\n\tenv:      \"dev\" | \"stg\" | \"prod\"\n}\n\napi: #Service & {\n\tname: \"api\"\n\tport: 8080\n\tenv:  \"prod\"\n\treplicas: 3\n}\n\nworker: #Service & {\n\tname: \"worker\"\n\tport: 9000\n\tenv:  \"dev\"\n}", "bad": "#Service: {\n\tname:     string\n\tport:     int & >=1024 & <=65535\n\treplicas: int | *1\n\tenv:      \"dev\" | \"stg\" | \"prod\"\n}\n\nadmin: #Service & {\n\tname: \"admin\"\n\tport: 80\n\tenv:  \"production\"\n}", "unify": "// 同じフィールドを何度書いてもよい。すべてが「統合（unify）」される\nconfig: replicas: int\nconfig: replicas: >0\nconfig: replicas: 3\n\n// 上書きはできない: 値が衝突するとエラー\n// config: replicas: 5   ← これを書くと conflicting values 3 and 5\n\n// 順序に関係なく結果は同じ\nx: y + 1\ny: 41\n\n// 構造体の統合\na: {name: \"shop\"}\na: {port: 8080}", "conflict": "config: replicas: 3\nconfig: replicas: 5", "tmpl": "// パターン制約: services の下のすべてのフィールドに同じ制約とひな形を適用（~(Name, _) でキー名を Name として受け取る）\nservices: [string]~(Name, _): {\n\tname:     Name\n\timage:    \"registry.example.com/\\(Name):\\(version)\"\n\treplicas: int | *1\n\tport:     int & >=1024\n}\n\nversion: \"1.4.2\"\n\nservices: api: {port: 8080, replicas: 3}\nservices: worker: port: 9000\n\n// 内包表記で別の形を作る\nurls: [for k, s in services {\"http://\\(k):\\(s.port)\"}]\ntotal: len([for s in services if s.replicas > 1 {s}])", "schema": "#Service: {\n\tname:     string & =~\"^[a-z][a-z0-9-]*$\"\n\tport:     int & >=1024 & <=65535\n\treplicas: int & >=1 | *1\n}", "pit": "#Service: {\n\tname: string\n\tport: int\n}\n\n// ① 定義（#）は閉じている: 知らないフィールドはエラー\na: #Service & {name: \"a\", port: 8080, prot: 8081}", "pit2": "// ② 型だけで値が決まっていないと export できない\nb: {name: string, port: 8080}", "pit3": "// ③ int と float は別の型\nc: int\nc: 1.0", "pit4": "// ④ 既定値は「他に何も決まらなかった時」だけ使われる\nd: int | *1\nd: 2\ne: int | *1", "yaml": "name: shop-api\nport: 8080\nreplicas: 3\n---\nname: Shop_Worker\nport: 9000\nreplicas: 0"};
+    const CO = {"basic": "{\n    \"api\": {\n        \"name\": \"api\",\n        \"port\": 8080,\n        \"env\": \"prod\",\n        \"replicas\": 3\n    },\n    \"worker\": {\n        \"name\": \"worker\",\n        \"port\": 9000,\n        \"replicas\": 1,\n        \"env\": \"dev\"\n    }\n}", "bad": "admin.env: 3 errors in empty disjunction:\nadmin.env: conflicting values \"dev\" and \"production\":\n    ./bad.cue:5:12\n    ./bad.cue:8:8\n    ./bad.cue:11:8\nadmin.env: conflicting values \"prod\" and \"production\":\n    ./bad.cue:5:28\n    ./bad.cue:8:8\n    ./bad.cue:11:8\nadmin.env: conflicting values \"stg\" and \"production\":\n    ./bad.cue:5:20\n    ./bad.cue:8:8\n    ./bad.cue:11:8\nadmin.port: invalid value 80 (out of bound >=1024):\n    ./bad.cue:3:18\n    ./bad.cue:10:8", "unify": "{\n    \"config\": {\n        \"replicas\": 3\n    },\n    \"x\": 42,\n    \"y\": 41,\n    \"a\": {\n        \"name\": \"shop\",\n        \"port\": 8080\n    }\n}", "conflict": "config.replicas: conflicting values 5 and 3:\n    ./conflict.cue:1:19\n    ./conflict.cue:2:19", "tmpl": "{\n    \"services\": {\n        \"api\": {\n            \"name\": \"api\",\n            \"image\": \"registry.example.com/api:1.4.2\",\n            \"replicas\": 3,\n            \"port\": 8080\n        },\n        \"worker\": {\n            \"name\": \"worker\",\n            \"image\": \"registry.example.com/worker:1.4.2\",\n            \"replicas\": 1,\n            \"port\": 9000\n        }\n    },\n    \"version\": \"1.4.2\",\n    \"urls\": [\n        \"http://api:8080\",\n        \"http://worker:9000\"\n    ],\n    \"total\": 1\n}", "tmpl_yaml": "name: api\nimage: registry.example.com/api:1.4.2\nreplicas: 3\nport: 8080", "vet": "replicas: 2 errors in empty disjunction:\nreplicas: conflicting values 1 and 0:\n    ./schema.cue:4:25\n    ./services.yaml:7:11\nname: invalid value \"Shop_Worker\" (out of bound =~\"^[a-z][a-z0-9-]*$\"):\n    ./schema.cue:2:21\n    ./schema.cue:2:12\n    ./services.yaml:5:7\nreplicas: invalid value 0 (out of bound >=1):\n    ./schema.cue:4:18\n    ./services.yaml:7:11", "pit": "a.prot: field not allowed:\n    ./pit.cue:7:39", "pit2": "b.name: incomplete value string:\n    ./pit2.cue:2:11", "pit3": "c: conflicting values int and 1.0 (mismatched types int and float):\n    ./pit3.cue:2:4\n    ./pit3.cue:3:4", "pit4": "{\n    \"d\": 2,\n    \"e\": 1\n}"};
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const CU_NOTE = "// サンプル出力（ブラウザでは動きません。CUE v0.18.0 の cue コマンドで実際に実行した結果です）\n\n";
+    const VET_CODE = CU.schema + "\n\n// --- services.yaml（検査するデータ。2 つ目のドキュメントがおかしい）---\n" + CU.yaml.split("\n").map(l => "// " + l).join("\n");
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "CUE 入門 — 型と値をひとつにした設定・検証言語",
+        badge: "Language",
+        storageKey: "tg_lang_cue_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#a3e635",
+        sidebarNote: "CUE のコード実行はサンプル出力です（CUE v0.18.0 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="url(#gcue)"/>
+          <path d="M14 10a6 6 0 100 12M18 10v8a4 4 0 008 0" stroke="#0b0d12" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+          <defs><linearGradient id="gcue" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#a3e635"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "CUE とは",
+          titleHtml: "CUE とは — 「型」も「値」も同じ制約として扱う",
+          leadHtml: "CUE（Configure Unify Execute）は、設定データの<strong>定義・検証・生成</strong>のための言語です。最大の特徴は、<code>int</code> のような型、<code>&gt;=1024</code> のような範囲、<code>8080</code> のような具体的な値を、<strong>すべて「値の集合（制約）」として同列に扱い、<code>&amp;</code> で重ね合わせる（統合する）</strong>ことです。統合は順序に依存せず、上書きもできないので、「どこで値が変わったのか」で迷いません。JSON / YAML の検証、Kubernetes の設定、CI 設定の生成などに使われます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Jsonnet・JSON Schema との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "CUE", "Jsonnet", "JSON Schema"],
+              rows: [
+                ["<strong>得意なこと</strong>", "検証と生成の両方", "生成（テンプレート化）", "検証"],
+                ["<strong>値の決め方</strong>", "統合（矛盾したらエラー）", "継承と上書き", "-"],
+                ["<strong>型・制約</strong>", "言語の中心（<code>int &amp; &gt;0</code>）", "無い（<code>error</code> で自作）", "JSON で記述"],
+                ["<strong>順序依存</strong>", "無い", "上書きの順に依存", "-"],
+                ["<strong>入出力</strong>", "CUE / JSON / YAML / JSON Schema / Protobuf など", "JSON（YAML 文字列）", "JSON"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "CUE の 4 つの考え方",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "lattice", title: "型 = 値の集合", sub: "int, >=1, \"a\" | \"b\"",
+                  detailTitle: "型も値も同じ制約", badge: "&（統合）",
+                  descHtml: "<code>int &amp; &gt;=1024 &amp; &lt;=65535</code> は「1024〜65535 の整数」という集合です。具体的な値 <code>8080</code> と統合すると 8080 に決まり、範囲外なら矛盾（エラー）になります。",
+                  lang: "javascript", code: `port: int & >=1024 & <=65535\nport: 8080` },
+                { id: "unify", title: "上書きしない", sub: "順序に依存しない",
+                  detailTitle: "書いた制約はすべて成り立つ", badge: "conflicting values",
+                  descHtml: "同じフィールドを何度書いてもよく、すべてが同時に成り立つ値になります。<code>3</code> と <code>5</code> を書けば矛盾としてエラーです。",
+                  lang: "javascript", code: `replicas: >0\nreplicas: 3` },
+                { id: "def", title: "定義（#）", sub: "スキーマ",
+                  detailTitle: "# で始まる名前はスキーマ", badge: "閉じた構造体",
+                  descHtml: "<code>#Service</code> のような定義は出力されず、知らないフィールドを拒否します（タイプミスに強い）。",
+                  lang: "javascript", code: `#Service: { name: string, port: int }\napi: #Service & { name: "api", port: 8080 }` },
+                { id: "default", title: "既定値", sub: "*1",
+                  detailTitle: "決まらなかった時だけ使う値", badge: "int | *1",
+                  descHtml: "<code>int | *1</code> は「整数。何も指定が無ければ 1」です。",
+                  lang: "javascript", code: `replicas: int | *1` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install cue-lang/tap/cue" },
+                { id: "go", label: "go install", cmd: "go install cuelang.org/go/cmd/cue@latest" },
+                { id: "run", label: "評価して JSON に", cmd: "cue export config.cue" },
+                { id: "vet", label: "YAML を検証", cmd: "cue vet schema.cue data.yaml -d '#Service'" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "定義と検証",
+          titleHtml: "定義（スキーマ）と値を書く",
+          leadHtml: "<code>#Service</code> にフィールドの型と制約を書き、<code>api: #Service &amp; {...}</code> で具体的な値と統合します。制約を満たさない値を書くと、<code>cue vet</code> や <code>cue export</code> が<strong>どの制約と矛盾したか</strong>を行番号付きで示します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "services.cue",
+              lang: "javascript",
+              runLabel: "▶ cue export / cue vet（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(CU_NOTE),
+              presets: [
+                { id: "basic", label: "正しい値（export）", code: CU.basic, out: `$ cue export basic.cue\n` + CO.basic + `\n\n// worker は replicas を書いていないので既定値 1 になった` },
+                { id: "bad", label: "間違った値（vet）", code: CU.bad, out: `$ cue vet bad.cue\n` + CO.bad + `\n\n// env は "dev" | "stg" | "prod" のどれとも一致しない（empty disjunction = 選択肢が全部消えた）\n// port: 80 は >=1024 の範囲外` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "制約の書き方",
+              tag: { text: "一覧", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>string</code> / <code>int</code> / <code>float</code> / <code>number</code> / <code>bool</code>", "基本の型（number は int と float の両方）"],
+                ["<code>&gt;=1 &amp; &lt;=10</code>", "範囲"],
+                ["<code>\"a\" | \"b\"</code>", "どれか（列挙）"],
+                ["<code>int | *1</code>", "既定値付き"],
+                ["<code>=~\"^[a-z]+$\"</code> / <code>!~</code>", "正規表現に一致する / しない"],
+                ["<code>[...string]</code>", "文字列のリスト"],
+                ["<code>field?: int</code> / <code>field!: int</code>", "省略可 / 必須（値を必ず書かせる）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "統合（unification）",
+          titleHtml: "統合 — 書いた制約がすべて成り立つ",
+          leadHtml: "CUE では同じフィールドを何度書いても、<strong>すべてを同時に満たす値</strong>になります。順序にも依存しません。そのかわり、<strong>上書きはできません</strong>。環境ごとに違う値にしたいときは、共通部分に「範囲」や「既定値」を書き、具体的な値は環境ごとのファイルで 1 回だけ決めます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "unify.cue",
+              lang: "javascript",
+              runLabel: "▶ cue export（サンプル出力）",
+              run: sampleRun(CU_NOTE),
+              presets: [
+                { id: "unify", label: "統合", code: CU.unify, out: CO.unify + `\n\n// replicas は int・>0・3 の 3 つを統合して 3。x は y の後に定義されていても 42 になる` },
+                { id: "conflict", label: "衝突", code: CU.conflict, out: CO.conflict + `\n\n// 後から書いたほうが勝つ、ということはない。矛盾はエラー` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "テンプレートと内包表記",
+          titleHtml: "パターン制約で「全部に同じひな形」",
+          leadHtml: "<code>services: [string]: {...}</code> は「services の下の<strong>すべての</strong>フィールドにこの制約を適用する」という意味です。キー名を値の中で使うには、CUE v0.18 の書き方では <code>[string]~(Name, _)</code> とします（以前の言語バージョンでは <code>[Name=string]</code>）。<code>\\(式)</code> は文字列への埋め込み、<code>[for k, v in x {...}]</code> は内包表記です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "tmpl.cue",
+              lang: "javascript",
+              runLabel: "▶ cue export tmpl.cue（サンプル出力）",
+              run: sampleRun(CU_NOTE),
+              presets: [
+                { id: "tmpl", label: "パターン制約", code: CU.tmpl, out: `$ cue export tmpl.cue\n` + CO.tmpl + `\n\n$ cue export tmpl.cue --out yaml -e services.api\n` + CO.tmpl_yaml + `\n\n// name と image はキー名から自動で入り、worker の replicas は既定値 1。-e で一部だけ取り出せる` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "既存の YAML を検証",
+          titleHtml: "既存の YAML / JSON を検証する",
+          leadHtml: "設定を CUE で書き直さなくても、<strong>スキーマだけ CUE で書いて既存の YAML / JSON を検査</strong>できます。<code>-d '#Service'</code> で「各ドキュメントを #Service として検査する」と指定します。CI に入れれば、壊れた設定がマージされるのを防げます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "schema.cue",
+              lang: "javascript",
+              runLabel: "▶ cue vet schema.cue services.yaml -d '#Service'（サンプル出力）",
+              run: sampleRun(CU_NOTE),
+              presets: [
+                { id: "vet", label: "YAML を検証", code: VET_CODE, out: `$ cue vet schema.cue services.yaml -d '#Service'\n` + CO.vet + `\n\n// 2 つ目のドキュメントの name（大文字と _ を含む）と replicas: 0 が制約違反。終了コードは 1` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "CUE の落とし穴",
+          leadHtml: "統合という考え方に慣れるまで戸惑いやすい点です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pit.cue",
+              lang: "javascript",
+              runLabel: "▶ cue export（サンプル出力）",
+              run: sampleRun(CU_NOTE),
+              presets: [
+                { id: "pit", label: "① 定義は閉じている", code: CU.pit, out: CO.pit + `\n\n// prot（port のタイプミス）が拒否された。# の定義に無いフィールドは書けない\n// 追加を許すなら定義の中に ... を書く` },
+                { id: "pit2", label: "② 値が決まっていない", code: CU.pit2, out: CO.pit2 + `\n\n// 型（string）だけでは JSON にできない。cue vet は通るが、export には具体的な値が必要` },
+                { id: "pit3", label: "③ int と float", code: CU.pit3, out: CO.pit3 + `\n\n// 1.0 は float。int のフィールドには 1 と書く（両方許すなら number）` },
+                { id: "pit4", label: "④ 既定値", code: CU.pit4, out: CO.pit4 + `\n\n// d は 2 が書かれているので既定値は使われず、e は何も無いので既定値の 1` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "CUE を導入するときのコツ",
+              cards: [
+                { title: "始め方", items: [
+                  "まずは既存の YAML / JSON を <code>cue vet</code> で検証するところから",
+                  "<code>cue import</code> で既存の JSON / YAML を CUE に変換できる",
+                  "<code>cue mod init</code> でモジュールを作るとパッケージを分けられる",
+                  "<code>cue fmt</code> で整形"
+                ] },
+                { title: "設計", items: [
+                  "共通部分には範囲と既定値、具体値は環境ごとに 1 回だけ",
+                  "スキーマは <code>#</code> 付きの定義にする（出力されず、閉じている）",
+                  "上書きしたくなったら、共通側の制約が強すぎないか見直す",
+                  "言語バージョンで構文が変わることがある（<code>cue.mod/module.cue</code> の language.version）"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; CUE チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方・コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "CUE 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>replicas: 3</code> と <code>replicas: 5</code> を両方書くと？", options: ["5 になる（後勝ち）", "3 になる（先勝ち）", "矛盾としてエラー", "[3, 5] になる"], ans: 2,
+                  exp: "CUE は上書きせず統合します。両立しない値はエラーです。" },
+                { q: "Q2. <code>int | *1</code> の意味は？", options: ["1 以外の整数", "整数で、指定が無ければ 1", "1 との掛け算", "ポインタ"], ans: 1,
+                  exp: "<code>*</code> は既定値の印です。" },
+                { q: "Q3. <code>#Service</code> のような # 付きの定義の特徴は？", options: ["出力され、何でも追加できる", "出力されず、知らないフィールドを拒否する", "コメント扱い", "必ず 1 つだけ"], ans: 1,
+                  exp: "定義はスキーマ用で、閉じた構造体として扱われます。" },
+                { q: "Q4. 既存の YAML を CUE のスキーマで検査するコマンドは？", options: ["cue export", "cue vet", "cue fmt", "cue import"], ans: 1,
+                  exp: "<code>cue vet schema.cue data.yaml -d '#Service'</code> のように使います。" },
+                { q: "Q5. <code>name: string</code> だけのフィールドを cue export すると？", options: ["空文字が出る", "null が出る", "incomplete value としてエラー", "フィールドが省略される"], ans: 2,
+                  exp: "型だけでは具体的な値が無いので、JSON にできません。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "CUE チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方 / コマンド（クリックでコピー）",
+              rows: [
+                ["JSON に出力", "export", "cue export config.cue"],
+                ["YAML に出力", "--out", "cue export config.cue --out yaml"],
+                ["一部だけ出力", "-e", "cue export config.cue -e services.api"],
+                ["検証", "vet", "cue vet schema.cue data.yaml -d '#Service'"],
+                ["既存データを取り込む", "import", "cue import data.yaml"],
+                ["整形", "fmt", "cue fmt ./..."],
+                ["定義", "スキーマ", "#Service: {name: string, port: int & >=1024}"],
+                ["統合", "&", "api: #Service & {name: \"api\", port: 8080}"],
+                ["列挙と既定値", "| と *", "env: \"dev\" | \"stg\" | *\"prod\""],
+                ["パターン制約", "v0.18 の書き方", "services: [string]~(Name, _): {name: Name}"],
+                ["文字列埋め込み", "\\(式)", "image: \"shop/\\(name):\\(version)\""],
+                ["内包表記", "for", "urls: [for k, s in services {\"http://\\(k):\\(s.port)\"}]"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
