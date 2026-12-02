@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ioredis 実践ガイド — Node.js から Redis を使う</title>
+  <meta name="description" content="キャッシュ・セッション・レート制限・Pub/Sub など Node.js バックエンドでの Redis の定番の使い方を、ioredis 6 と Redis 7 の実際の戻り値で学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ioredis 実践ガイド",
+        badge: "ioredis 6",
+        storageKey: "tg_ioredis_v1",
+        defaultTheme: "dark",
+        accent: "#ef4444",
+        accentWarm: "#f97316",
+        sidebarNote: "戻り値とエラーは ioredis 6.1.0 + Redis 7.4（Docker）で実際に取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gio)"/>
+          <path d="M7 13l9-4 9 4-9 4z" fill="#0b0d12"/>
+          <path d="M7 17.5l9 4 9-4M7 21.5l9 4 9-4" stroke="#0b0d12" stroke-width="2" stroke-linejoin="round"/>
+          <defs><linearGradient id="gio" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#ef4444"/><stop offset="1" stop-color="#f97316"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "Redis と ioredis",
+          titleHtml: "Redis と ioredis — メモリ上の速いデータ置き場",
+          leadHtml: "Redis はデータをメモリに置く <strong>キー・バリュー型のデータベース</strong> で、読み書きがとても速く、<strong>有効期限（TTL）・カウンター・リスト・ハッシュ・Pub/Sub</strong> などを持っています。Node.js のバックエンドでは、キャッシュ・ログインセッション・レート制限・ジョブキュー（BullMQ など）の置き場所として定番です。<code>ioredis</code> は Node.js 用の Redis クライアントで、すべてのコマンドが Promise を返し、自動再接続・パイプライン・クラスタ／Sentinel に対応しています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Redis の使いどころ",
+              tag: { text: "早見表", kind: "" },
+              headers: ["用途", "使うコマンド", "ポイント"],
+              rows: [
+                ["<strong>キャッシュ</strong>", "<code>GET</code> / <code>SET … EX 秒</code>", "期限付きで置き、切れたら DB から取り直す"],
+                ["<strong>セッション</strong>", "<code>SET session:ID … EX</code>", "サーバーが何台でも共有できる"],
+                ["<strong>カウンター・レート制限</strong>", "<code>INCR</code> / <code>EXPIRE</code>", "INCR は同時に呼ばれても数え間違えない"],
+                ["<strong>ロック</strong>", "<code>SET … NX EX</code>", "無いときだけ置ける＝1 人だけ取れる"],
+                ["<strong>通知</strong>", "<code>PUBLISH</code> / <code>SUBSCRIBE</code>", "複数サーバーの WebSocket に配る"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "ioredis の 4 つの基本",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "connect", title: "接続", sub: "new Redis()",
+                  detailTitle: "URL かオプションで接続", badge: "自動再接続",
+                  descHtml: "引数なしなら <code>localhost:6379</code>。切れても自動で再接続し、その間のコマンドはためておいて再送します。",
+                  lang: "js",
+                  code: `import Redis from "ioredis";\nconst redis = new Redis(process.env.REDIS_URL ?? "redis://localhost:6379");`
+                },
+                {
+                  id: "cmd", title: "コマンド", sub: "redis.<コマンド名>()",
+                  detailTitle: "Redis のコマンドがそのままメソッドに", badge: "Promise",
+                  descHtml: "<code>SET key value EX 60</code> は <code>redis.set(\"key\", \"value\", \"EX\", 60)</code>。値は基本的に <strong>文字列</strong> で返ります。",
+                  lang: "js",
+                  code: `await redis.set("greeting", "hello");   // "OK"\nawait redis.get("greeting");            // "hello"\nawait redis.get("missing");             // null`
+                },
+                {
+                  id: "pipeline", title: "pipeline / multi", sub: "まとめて送る",
+                  detailTitle: "往復を減らす・まとめて実行", badge: "[err, result] の配列",
+                  descHtml: "<code>pipeline()</code> は複数のコマンドを 1 回の往復で送ります。<code>multi()</code> はさらにトランザクション（間に他の処理が入らない）にします。",
+                  lang: "js",
+                  code: `await redis.pipeline().set("a", 1).incr("a").get("a").exec();\n// [[null,"OK"],[null,2],[null,"2"]]`
+                },
+                {
+                  id: "pubsub", title: "Pub/Sub", sub: "publish / subscribe",
+                  detailTitle: "購読用の接続を分ける", badge: "duplicate()",
+                  descHtml: "メッセージを待ち続ける購読用の接続と、普通のコマンド用の接続は <strong>分けるのが定番</strong> です（<code>duplicate()</code> で同じ設定の接続を作れます）。",
+                  lang: "js",
+                  code: `const sub = redis.duplicate();\nawait sub.subscribe("news");\nsub.on("message", (channel, msg) => { … });\nawait redis.publish("news", "hello");`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install ioredis" },
+                { id: "docker", label: "Redis を起動（Docker）", cmd: "docker run -d --name redis -p 6379:6379 redis:7-alpine" },
+                { id: "cli", label: "redis-cli で確認", cmd: "docker exec -it redis redis-cli" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "基本のコマンド",
+          titleHtml: "基本のコマンドと戻り値",
+          leadHtml: "よく使うコマンドを実行して、<strong>何が返ってくるか</strong> を確かめます。<code>TTL</code> の <code>-1</code>（期限なし）と <code>-2</code>（キーが無い）、<code>NX</code> の 2 回目が <code>null</code>、<strong>ハッシュの数値が文字列 <code>\"20\"</code> で返る</strong> 点に注目してください。出力は実際のものです。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "redis-demo",
+              runtimeLabel: "ioredis 6 + Redis 7",
+              welcomeCommand: "docker run -d --name redis -p 6379:6379 redis:7-alpine",
+              welcomeButtonLabel: "▶ Redis を起動",
+              initialFiles: { "package.json": JSON.stringify({ name: "redis-demo", type: "module" }, null, 2) },
+              commands: [
+                {
+                  cmd: "docker run -d --name redis -p 6379:6379 redis:7-alpine", step: "STEP 1", stepLabel: "Redis",
+                  desc: "Redis 7 をコンテナで起動",
+                  output: [`<span class="tok-com">（コンテナ ID が表示される）</span>`]
+                },
+                {
+                  cmd: "npm install ioredis", step: "STEP 2", stepLabel: "install",
+                  desc: "ioredis を入れる",
+                  openFile: "package.json",
+                  output: [``, `added 7 packages in 2s`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"redis-demo","type":"module"}');
+                    p.dependencies = { ioredis: "^6.1.0" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code basics.js", step: "STEP 3", stepLabel: "basics.js",
+                  desc: "コマンドを試すコード（自動で書き込まれます）",
+                  openFile: "basics.js",
+                  output: [`<span class="tok-com">basics.js を作成しました</span>`],
+                  mutate: (files) => files.set("basics.js", `import Redis from "ioredis";\nconst redis = new Redis();\n\nconsole.log("set", await redis.set("greeting", "hello"));\nconsole.log("get", await redis.get("greeting"), await redis.get("missing"));\n\n// 有効期限付き\nawait redis.set("session:abc", JSON.stringify({ userId: 1 }), "EX", 60);\nconsole.log("ttl", await redis.ttl("session:abc"), await redis.ttl("greeting"), await redis.ttl("missing"));\n\n// 無いときだけ置く（ロック）\nconsole.log("NX", await redis.set("lock:job", "1", "EX", 10, "NX"), await redis.set("lock:job", "1", "EX", 10, "NX"));\n\n// カウンター\nconsole.log("incr", await redis.incr("views"), await redis.incr("views"), await redis.incrby("views", 10));\n\n// ハッシュ\nawait redis.hset("user:1", { name: "Aiko", age: 20 });\nconsole.log("hgetall", await redis.hgetall("user:1"));\n\n// リスト\nawait redis.lpush("jobs", "a", "b");\nconsole.log("rpop", await redis.rpop("jobs"));\n\n// 数値でない値に INCR\ntry { await redis.incr("greeting"); } catch (e) { console.log(e.name, e.message); }\n\nredis.disconnect();`)
+                },
+                {
+                  cmd: "node basics.js", step: "STEP 4", stepLabel: "実行",
+                  desc: "戻り値を見る",
+                  openFile: "basics.js",
+                  output: [
+                    `set OK`,
+                    `get hello null`,
+                    `ttl 60 -1 -2   <span class="tok-com">← 残り秒数 / 期限なし / キーが無い</span>`,
+                    `NX OK null      <span class="tok-com">← 2 回目は置けない</span>`,
+                    `incr 1 2 12`,
+                    `hgetall { name: 'Aiko', age: '20' }   <span class="tok-com">← 数値も文字列で返る</span>`,
+                    `rpop a`,
+                    `<span style="color:#f87171;">ReplyError ERR value is not an integer or out of range</span>`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "キャッシュ",
+          titleHtml: "キャッシュ — 遅い処理の結果を取っておく",
+          leadHtml: "「まず Redis を見て、無ければ DB から取って Redis に置く」のが <strong>キャッシュアサイド</strong> という定番の形です。下は、DB の読み込みに 120ms、Redis に 1ms かかると仮定したシミュレーター（ブラウザで実行）です。<code>TTL</code> を変えると、期限切れで DB に行く回数が変わります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cache-sim.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "aside",
+                  label: "キャッシュアサイド",
+                  code: `const TTL = 60;                 // 秒。0 にするとキャッシュしない
+    const store = new Map();         // Redis の代わり: key → { value, expiresAt }
+    let now = 0, dbHits = 0;
+
+    async function getProduct(id) {
+      const key = "product:" + id;
+      const hit = store.get(key);
+      if (hit && hit.expiresAt > now) return { ...JSON.parse(hit.value), from: "Redis", ms: 1 };
+      dbHits++;
+      const product = { id, name: "Keyboard", price: 9800 };         // ← 本当は DB から（120ms）
+      if (TTL > 0) store.set(key, { value: JSON.stringify(product), expiresAt: now + TTL });   // SET key value EX TTL
+      return { ...product, from: "DB", ms: 120 };
+    }
+
+    let total = 0;
+    for (const t of [0, 5, 10, 30, 59, 61, 90, 125]) {
+      now = t;
+      const r = await getProduct(1);
+      total += r.ms;
+      console.log(\`t=\${String(t).padStart(3)}s  \${r.from.padEnd(5)} \${String(r.ms).padStart(3)}ms\`);
+    }
+    console.log(\`\\nDB に行った回数: \${dbHits} / 8   合計 \${total}ms\`);`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "ioredis で書くと",
+              tag: { text: "パターン", kind: "diff" },
+              leftTitle: "キャッシュなし",
+              rightTitle: "キャッシュアサイド",
+              lang: "js",
+              tabs: [
+                {
+                  id: "aside",
+                  label: "読み込み",
+                  summary: "GET → 無ければ DB → SET EX",
+                  left: [
+                    { t: "async function getProduct(id) {", d: "" },
+                    { t: "  return db.product.findUnique({ where: { id } });   // 毎回 DB", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "async function getProduct(id) {", d: "" },
+                    { t: "  const cached = await redis.get(`product:${id}`);", d: "add" },
+                    { t: "  if (cached) return JSON.parse(cached);", d: "add" },
+                    { t: "  const product = await db.product.findUnique({ where: { id } });", d: "" },
+                    { t: '  await redis.set(`product:${id}`, JSON.stringify(product), "EX", 60);', d: "add" },
+                    { t: "  return product;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "invalidate",
+                  label: "更新時",
+                  summary: "古いキャッシュを消す",
+                  left: [
+                    { t: "await db.product.update({ where: { id }, data });", d: "" },
+                    { t: "// キャッシュが残り、最大 60 秒古い値が返る", d: "del" }
+                  ],
+                  right: [
+                    { t: "await db.product.update({ where: { id }, data });", d: "" },
+                    { t: "await redis.del(`product:${id}`);   // 次の読み込みで最新を取る", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "レート制限",
+          titleHtml: "レート制限を作って叩く",
+          leadHtml: "「1 分に 5 回まで」の制限を、<code>INCR</code> と <code>EXPIRE</code> で作ります。キーに「分」を入れておけば、分が変わると自動で新しいキーになります。右から <code>GET /api/search</code> を何度も送ってみましょう（6 回目から 429）。ラベルに Redis へのコマンドと戻り値を表示します。",
+          blocks: (() => {
+            let count = 0;
+            const J = "application/json; charset=utf-8";
+            return [
+              {
+                type: "api-tester",
+                filename: "server.js",
+                lang: "js",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "limit", code: `async function rateLimit(req, res, next) {\n  const minute = Math.floor(Date.now() / 60000);\n  const key = \`rate:\${req.ip}:\${minute}\`;\n  const [[, count]] = await redis.multi().incr(key).expire(key, 60).exec();\n  res.set("X-RateLimit-Remaining", String(Math.max(0, 5 - count)));\n  if (count > 5) return res.status(429).json({ error: "too many requests" });\n  next();\n}\n` },
+                  { id: "search", code: `app.get("/api/search", rateLimit, (req, res) => {\n  res.json({ results: ["redis", "ioredis"] });\n});\n` },
+                  { id: "reset", code: `// 学習用: カウンターを消す（実際のアプリには作らない）\napp.post("/_reset", async (req, res) => { await redis.del(key); res.json({ ok: true }); });` }
+                ],
+                presets: [
+                  { method: "GET", path: "/api/search", label: "GET /api/search" },
+                  { method: "POST", path: "/_reset", label: "リセット" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const p = path.split("?")[0];
+                  if (method === "POST" && p === "/_reset") { count = 0; return { routeId: "reset", routeLabel: "DEL rate:::1:29936388 → 1", status: 200, contentType: J, body: JSON.stringify({ ok: true }, null, 2), isJson: true }; }
+                  if (method === "GET" && p === "/api/search") {
+                    count++;
+                    const label = `MULTI → INCR rate:::1:29936388 = ${count}, EXPIRE = 1 → EXEC  ｜ X-RateLimit-Remaining: ${Math.max(0, 5 - count)}`;
+                    if (count > 5) return { routeId: "limit", routeLabel: label, status: 429, contentType: J, body: JSON.stringify({ error: "too many requests" }, null, 2), isJson: true };
+                    return { routeId: "search", routeLabel: label, status: 200, contentType: J, body: JSON.stringify({ results: ["redis", "ioredis"] }, null, 2), isJson: true };
+                  }
+                  return { routeId: "search", routeLabel: "ルートなし", status: 404, contentType: "text/html; charset=utf-8", body: "Cannot " + method + " " + p, isJson: false };
+                }
+              }
+            ];
+          })()
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "pipeline と Pub/Sub",
+          titleHtml: "まとめて送る・別サーバーに知らせる",
+          leadHtml: "<code>pipeline</code> と <code>multi</code> の戻り値は <code>[エラー, 結果]</code> の配列の配列です。Pub/Sub では購読用の接続を分けるのが定番です。下で接続の設定を選ぶと、<code>new Redis()</code> の書き方が組み上がります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "実際の戻り値",
+              tag: { text: "実測", kind: "diff" },
+              leftTitle: "コード",
+              rightTitle: "結果",
+              lang: "js",
+              tabs: [
+                {
+                  id: "pipe",
+                  label: "pipeline",
+                  summary: "1 往復で 3 コマンド",
+                  left: [
+                    { t: 'await redis.pipeline().set("a", 1).incr("a").get("a").exec();', d: "" }
+                  ],
+                  right: [
+                    { t: '[[null,"OK"],[null,2],[null,"2"]]', d: "add" },
+                    { t: "// INCR は数値、GET は文字列で返る", d: "" }
+                  ]
+                },
+                {
+                  id: "multi",
+                  label: "multi",
+                  summary: "トランザクション",
+                  left: [
+                    { t: 'await redis.multi().incr("x").incr("x").exec();', d: "" }
+                  ],
+                  right: [
+                    { t: "[[null,1],[null,2]]", d: "add" }
+                  ]
+                },
+                {
+                  id: "pubsub",
+                  label: "Pub/Sub",
+                  summary: "購読用の接続を分ける",
+                  left: [
+                    { t: "const sub = redis.duplicate();", d: "" },
+                    { t: 'await sub.subscribe("news");', d: "" },
+                    { t: 'sub.on("message", (ch, msg) => console.log("sub got", ch, msg));', d: "" },
+                    { t: 'console.log("publish", await redis.publish("news", "hello subscribers"));', d: "" }
+                  ],
+                  right: [
+                    { t: "sub got news hello subscribers", d: "add" },
+                    { t: "publish 1   // ← 受け取った購読者の数", d: "add" }
+                  ]
+                },
+                {
+                  id: "down",
+                  label: "つながらない",
+                  summary: "接続エラー",
+                  left: [
+                    { t: "const r = new Redis({ port: 6399, maxRetriesPerRequest: 1, retryStrategy: () => null });", d: "" },
+                    { t: 'r.on("error", (e) => console.log("conn error event:", e.code));', d: "" },
+                    { t: 'await r.get("x");', d: "" }
+                  ],
+                  right: [
+                    { t: "conn error event: ECONNREFUSED", d: "del" },
+                    { t: "Error: Connection is closed.", d: "del" },
+                    { t: '// "error" を listen しないと Unhandled error event の警告が出続ける', d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "接続設定ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "where", label: "接続先", options: [{ value: "url", label: "URL（環境変数）" }, { value: "local", label: "localhost:6379" }, { value: "tls", label: "マネージド（TLS: rediss://）" }] }
+              ],
+              flags: [
+                { id: "prefix", flag: "keyPrefix", desc: "全キーに \"myapp:\" を付ける", checked: false },
+                { id: "lazy", flag: "lazyConnect", desc: "最初のコマンドまで接続しない", checked: false },
+                { id: "err", flag: "on(\"error\")", desc: "接続エラーをログに出す", checked: true },
+                { id: "bullmq", flag: "maxRetriesPerRequest: null", desc: "BullMQ で使う接続", checked: false }
+              ],
+              build: (st) => {
+                const target = { url: "process.env.REDIS_URL", local: "", tls: '"rediss://default:PASSWORD@xxx.example.com:6380"' }[st.where];
+                const o = [];
+                if (st.prefix) o.push('keyPrefix: "myapp:"');
+                if (st.lazy) o.push("lazyConnect: true");
+                if (st.bullmq) o.push("maxRetriesPerRequest: null");
+                const args = [target, o.length ? `{ ${o.join(", ")} }` : ""].filter(Boolean).join(", ");
+                let code = `import Redis from "ioredis";\n\nconst redis = new Redis(${args});`;
+                if (st.err) code += `\nredis.on("error", (err) => console.error("redis error:", err.message));`;
+                if (st.lazy) code += `\nawait redis.connect();`;
+                const notes = [];
+                if (st.where === "tls") notes.push("rediss://（s が 2 つ）で TLS 接続になる");
+                if (st.prefix) notes.push('redis.get("user:1") は実際には myapp:user:1 を読む');
+                if (st.bullmq) notes.push("BullMQ の Worker は maxRetriesPerRequest: null の接続が必要");
+                if (!st.err) notes.push(`<span style="color:var(--accent-warm);">⚠ error を listen しないと、接続できないとき警告が出続ける</span>`);
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return { tokens: o.concat(st.err ? ['on("error")'] : []), plain: code, previewHtml: `<pre style="margin:0 0 6px; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code)}</pre>${notes.join("<br>")}` };
+              }
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "Redis と ioredis の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ioredis 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 存在しないキーに <code>redis.get()</code> すると？",
+                  options: ["\"\"", "null", "undefined", "例外"],
+                  ans: 1,
+                  exp: "キーが無ければ <code>null</code> が返ります。"
+                },
+                {
+                  q: "Q2. <code>TTL</code> が <code>-1</code> を返すのは？",
+                  options: ["キーが無い", "期限が設定されていない", "期限切れ", "エラー"],
+                  ans: 1,
+                  exp: "-1 は期限なし、-2 はキーが無いことを表します。"
+                },
+                {
+                  q: "Q3. <code>hset(\"user:1\", { age: 20 })</code> の後の <code>hget(\"user:1\", \"age\")</code> の型は？",
+                  options: ["number", "string", "boolean", "object"],
+                  ans: 1,
+                  exp: "Redis は値を文字列で保存するので <code>\"20\"</code> が返ります。数値に戻すのはアプリ側で。"
+                },
+                {
+                  q: "Q4. 「無いときだけ置く」ロックで、2 人目の <code>set(key, v, \"EX\", 10, \"NX\")</code> の結果は？",
+                  options: ["\"OK\"", "null", "例外", "0"],
+                  ans: 1,
+                  exp: "既にあれば置かれず <code>null</code> が返るので、取れたかどうかを判定できます。"
+                },
+                {
+                  q: "Q5. <code>redis.publish(\"news\", \"hi\")</code> の戻り値は？",
+                  options: ["\"OK\"", "メッセージを受け取った購読者の数", "メッセージの ID", "true"],
+                  ans: 1,
+                  exp: "購読者が 1 人なら <code>1</code>、誰も購読していなければ <code>0</code> です（届いたかどうかの保証ではありません）。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ioredis チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["接続", "", "const redis = new Redis(process.env.REDIS_URL);"],
+                ["置く / 読む", "", "await redis.set(\"k\", \"v\"); await redis.get(\"k\");"],
+                ["期限付き", "", "await redis.set(\"k\", \"v\", \"EX\", 60);"],
+                ["無いときだけ", "", "await redis.set(\"lock\", \"1\", \"EX\", 10, \"NX\");"],
+                ["残り時間", "", "await redis.ttl(\"k\");"],
+                ["カウンター", "", "await redis.incr(\"views\");"],
+                ["ハッシュ", "", "await redis.hset(\"user:1\", { name: \"Aiko\" }); await redis.hgetall(\"user:1\");"],
+                ["リスト", "", "await redis.lpush(\"jobs\", \"a\"); await redis.rpop(\"jobs\");"],
+                ["削除", "", "await redis.del(\"k\");"],
+                ["まとめて", "", "await redis.pipeline().incr(\"a\").get(\"a\").exec();"],
+                ["Pub/Sub", "", "const sub = redis.duplicate(); await sub.subscribe(\"news\"); await redis.publish(\"news\", \"hi\");"],
+                ["切断", "", "await redis.quit();"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
