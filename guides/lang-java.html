@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Java 入門 — JVM・GC・record・仮想スレッドを触って理解</title>
+  <meta name="description" content="企業システムと Android を支える Java を、javac とバイトコード、参照と GC、record と sealed、仮想スレッドのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Java を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Java を実行できません。JDK 21 でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Java 入門ガイド",
+        badge: "JDK 21 LTS",
+        storageKey: "tg_lang_java_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#fb923c",
+        sidebarNote: "Java の実行結果はすべて JDK 21 で実際に実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gjv)"/>
+          <path d="M9 19h12v2.5a3.5 3.5 0 0 1-3.5 3.5h-5A3.5 3.5 0 0 1 9 21.5V19zM21 20h1.5a1.8 1.8 0 0 1 0 3.6H21" stroke="#0b0d12" stroke-width="1.8" fill="none"/>
+          <path d="M13 16c-1.5-2 1.5-3 0-5.5M17 16c-1.5-2 1.5-3 0-5.5" stroke="#0b0d12" stroke-width="1.8" stroke-linecap="round"/>
+          <defs><linearGradient id="gjv" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Java とは・位置づけ",
+          titleHtml: "Java とは — JVM の上で動く「一度書けばどこでも」",
+          leadHtml: "Java は 1995 年に Sun Microsystems が公開した言語です（現在は Oracle と OpenJDK コミュニティが開発）。ソースを <strong>JVM 用のバイトコード</strong>にコンパイルし、実行時に JIT コンパイラが機械語へ変換します。<strong>GC・強い静的型・巨大なライブラリ群</strong>で、銀行・EC などの業務システム、Android、Kafka や Elasticsearch のようなミドルウェアを支えています。2018 年から 6 か月ごとに新版が出て、2 年ごとに長期サポート版（LTS: 17・21・25…）が出ます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他の言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Java", "C#", "Go", "Kotlin"],
+              rows: [
+                ["<strong>実行</strong>", "JVM（バイトコード + JIT）", ".NET CLR（IL + JIT）", "ネイティブ", "JVM（Java と同じ）"],
+                ["<strong>メモリ</strong>", "GC（G1 が既定、ZGC なども選べる）", "GC", "GC", "GC（JVM のもの）"],
+                ["<strong>null 安全</strong>", "無し（<code>Optional</code> で補う）", "nullable 参照型で警告", "nil あり", "型で区別（<code>String?</code>）"],
+                ["<strong>並行処理</strong>", "スレッド + 仮想スレッド（21〜）", "async / await", "goroutine", "コルーチン"],
+                ["<strong>ビルド</strong>", "Maven / Gradle", "dotnet CLI", "go コマンド", "Gradle"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Java の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "jvm", title: "JVM", sub: "バイトコード + JIT", detailTitle: "同じ .class がどの OS でも動く", badge: "第 2 章", descHtml: "javac が作る .class はどの OS の JVM でも動きます。よく実行される部分は JIT が機械語にして高速化。", lang: "bash", code: `javac Hello.java   # → Hello.class\njava Hello         # JVM が実行` },
+                { id: "gc", title: "GC", sub: "世代別ガベージコレクション", detailTitle: "解放は JVM の仕事", badge: "第 3 章", descHtml: "<code>new</code> したオブジェクトは参照されなくなれば GC が回収。<code>free</code> も <code>delete</code> もありません。", lang: "java", code: `var list = new ArrayList<String>();\nlist = null;  // 以前のリストは GC 対象に` },
+                { id: "modern", title: "モダンな型", sub: "record / sealed / switch", detailTitle: "Java 16〜21 で大きく進化", badge: "第 4 章", descHtml: "データ専用の <code>record</code>、継承先を限る <code>sealed</code>、型で分岐する <code>switch</code> パターン。", lang: "java", code: `record Point(int x, int y) {}` },
+                { id: "vt", title: "仮想スレッド", sub: "Java 21 で正式機能", detailTitle: "スレッドを何万本でも", badge: "第 5 章", descHtml: "JVM が管理する軽量スレッド。従来の「1 リクエスト 1 スレッド」の書き方のまま大量の同時接続をさばけます。", lang: "java", code: `Thread.startVirtualThread(() -> handle(req));` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "JDK を入れる",
+              tabs: [
+                { id: "mac", label: "macOS", cmd: "brew install openjdk@21" },
+                { id: "sdk", label: "SDKMAN (mac/Linux)", cmd: "sdk install java 21-tem   # 複数バージョンの切り替えに便利" },
+                { id: "deb", label: "Ubuntu", cmd: "sudo apt install openjdk-21-jdk" },
+                { id: "win", label: "Windows", cmd: "winget install EclipseAdoptium.Temurin.21.JDK" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "javac と JVM",
+          titleHtml: "ビルドの流れ — javac → バイトコード → JVM",
+          leadHtml: "Java のコンパイルは 2 段です。<strong>javac がバイトコード（.class）を作り、実行時に JVM の JIT が機械語にする</strong>。<code>javap -c</code> でバイトコードを覗けます。Java 11 からは <code>java Hello.java</code> でソース 1 枚を直接実行することもできます（出力は JDK 21 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-java",
+              runtimeLabel: "JDK 21 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "javac Hello.java",
+              welcomeButtonLabel: "▶ javac でコンパイル",
+              initialFiles: {
+                "Hello.java": `public class Hello {\n    public static void main(String[] args) {\n        String name = args.length > 0 ? args[0] : "Java";\n        System.out.println("Hello, " + name + "!");\n    }\n}`
+              },
+              commands: [
+                { cmd: "javac Hello.java", step: "STEP 1", stepLabel: "javac", desc: "バイトコード Hello.class を生成", output: [`<span class="tok-com"># 出力なし。Hello.class ができた</span>`], mutate: (f) => f.set("Hello.class", "(バイナリ: Java クラスファイル。javap -c で中身を読める)") },
+                {
+                  cmd: "javap -c Hello", step: "STEP 2", stepLabel: "javap",
+                  desc: "バイトコードを逆アセンブルして見る",
+                  output: [
+                    `Compiled from "Hello.java"`, `public class Hello {`, `  ...`,
+                    `  public static void main(java.lang.String[]);`, `    Code:`,
+                    `       0: aload_0`, `       1: arraylength`, `       2: ifle          11`,
+                    `       5: aload_0`, `       6: iconst_0`, `       7: aaload`, `       8: goto          13`,
+                    `      11: ldc           #7                  <span class="tok-com">// String Java</span>`,
+                    `      13: astore_1`,
+                    `      14: getstatic     #9                  <span class="tok-com">// Field java/lang/System.out:Ljava/io/PrintStream;</span>`,
+                    `      17: aload_1`,
+                    `      18: invokedynamic #15,  0             <span class="tok-com">// InvokeDynamic #0:makeConcatWithConstants:(Ljava/lang/String;)Ljava/lang/String;</span>`,
+                    `      23: invokevirtual #19                 <span class="tok-com">// Method java/io/PrintStream.println:(Ljava/lang/String;)V</span>`,
+                    `      26: return`, `}`,
+                    `<span class="tok-com"># CPU ではなく JVM のスタックマシン向けの命令。どの OS でも同じ</span>`
+                  ]
+                },
+                { cmd: "java Hello", step: "STEP 3", stepLabel: "java", desc: "JVM を起動して Hello.class の main を実行", output: [`<span style="color:#fde047;">Hello, Java!</span>`] },
+                { cmd: "java Hello.java Duke", step: "STEP 4", stepLabel: "source", desc: "javac なしでソースを直接実行（引数 Duke 付き）", output: [`<span style="color:#fde047;">Hello, Duke!</span>`] },
+                {
+                  cmd: "jar --create --file app.jar --main-class Hello Hello.class", step: "STEP 5", stepLabel: "jar",
+                  desc: "配布用の jar（zip 形式）にまとめる",
+                  output: [`<span class="tok-com"># 出力なし。app.jar（975 バイト）ができた</span>`],
+                  mutate: (f) => f.set("app.jar", "(zip アーカイブ: Hello.class + META-INF/MANIFEST.MF)")
+                },
+                { cmd: "java -jar app.jar", desc: "jar を実行（JVM が入っている環境ならどこでも）", output: [`<span style="color:#fde047;">Hello, Java!</span>`] },
+                { cmd: "java -version", desc: "JDK のバージョン確認", output: [`openjdk version "21.0.11" 2026-04-21`] },
+                { cmd: "cat Hello.java", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "実際のプロジェクトでは",
+              cards: [
+                { title: "ビルドツール", items: ["<strong>Maven</strong>: <code>pom.xml</code>（XML）に依存とビルド手順。<code>mvn package</code>", "<strong>Gradle</strong>: <code>build.gradle.kts</code>（Kotlin DSL）。<code>./gradlew build</code>", "依存は Maven Central から取得（<code>グループ:名前:バージョン</code>）", "Spring Boot などは「実行可能 jar」1 つにまとめて配布"] },
+                { title: "JIT と起動時間", items: ["起動直後はインタプリタ、よく通る所から JIT（C1 → C2）で機械語に", "そのため<strong>起動は遅め・長く動くと速い</strong>（ウォームアップ）", "起動を速くする手段: GraalVM の native-image（事前コンパイル）、CDS など", "サーバー用途ではウォームアップ後の性能が重視される"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "参照と GC",
+          titleHtml: "メモリ — プリミティブ・参照・GC",
+          leadHtml: "Java の値は 2 種類。<code>int</code>・<code>double</code> などの<strong>プリミティブ</strong>は値そのもの、それ以外（オブジェクト）は<strong>参照</strong>（住所）で扱います。メソッドへの引数は常に「値渡し」で、オブジェクトの場合は参照の値がコピーされます。オブジェクトはヒープに置かれ、使われなくなると <strong>GC</strong> が回収します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Refs.java",
+              lang: "java",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "refs", label: "プリミティブと参照", code: `import java.util.ArrayList;\nimport java.util.List;\n\npublic class Refs {\n    static void addItem(List<String> list) { list.add("added"); }   // 参照の値を受け取る\n    static void reassign(List<String> list) { list = new ArrayList<>(); list.add("new"); }\n\n    public static void main(String[] args) {\n        int a = 1;\n        int b = a;        // プリミティブは値そのものをコピー\n        b = 2;\n        System.out.println("a = " + a + ", b = " + b);\n\n        List<String> x = new ArrayList<>();\n        List<String> y = x;   // 参照をコピー（同じオブジェクトを指す）\n        y.add("hello");\n        System.out.println("x = " + x);\n\n        addItem(x);\n        reassign(x);\n        System.out.println("x = " + x);\n\n        Integer i1 = 127, i2 = 127, i3 = 128, i4 = 128;\n        System.out.println((i1 == i2) + " " + (i3 == i4) + " " + i3.equals(i4));\n    }\n}` },
+                { id: "gc", label: "GC ログを見る", code: `// java -Xmx64m -Xlog:gc Gc.java\nimport java.util.ArrayList;\nimport java.util.List;\n\npublic class Gc {\n    public static void main(String[] args) {\n        List<byte[]> keep = new ArrayList<>();\n        for (int i = 0; i < 200_000; i++) {\n            byte[] buf = new byte[1024];      // 1 KB を確保\n            if (i % 100 == 0) keep.add(buf);  // 1% だけ保持、残りはすぐゴミになる\n        }\n        System.out.println("kept " + keep.size() + " buffers");\n    }\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["-Xlog:gc", "[0.142s][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 25M->3M(64M) 1.206ms\n[0.257s][info][gc] GC(1) Pause Young (Normal) (G1 Evacuation Pause) 39M->5M(64M) 1.758ms\n[0.260s][info][gc] GC(2) Pause Young (Normal) (G1 Evacuation Pause) 39M->5M(64M) 1.155ms\n[0.263s][info][gc] GC(3) Pause Young (Normal) (G1 Evacuation Pause) 40M->5M(64M) 0.606ms\n[0.265s][info][gc] GC(4) Pause Young (Normal) (G1 Evacuation Pause) 40M->6M(64M) 0.623ms\n[0.268s][info][gc] GC(5) Pause Young (Normal) (G1 Evacuation Pause) 41M->6M(64M) 0.719ms\n[0.270s][info][gc] GC(6) Pause Young (Normal) (G1 Evacuation Pause) 42M->6M(64M) 0.242ms\nkept 2000 buffers\n\n※ 「39M->5M」= GC 前 39MB が GC 後 5MB に。短命なゴミは若い世代（Young）の GC で 1ms 前後の停止でまとめて消える。\n   保持している 2000 個（約 2MB）だけが生き残って少しずつ増えている"],
+                ["class Refs", "a = 1, b = 2\nx = [hello]\nx = [hello, added]\ntrue false true\n\n※ reassign は引数の参照を付け替えただけなので x は変わらない。\n   Integer の == は参照の比較。-128〜127 はキャッシュされた同じオブジェクトなので true、128 は別物で false。値の比較は equals"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "JVM の主な GC",
+              tag: { text: "GC", kind: "" },
+              headers: ["GC", "フラグ", "特徴"],
+              rows: [
+                ["G1", "<code>-XX:+UseG1GC</code>（既定）", "ヒープを領域に分け、停止時間の目標（既定 200ms）を守りながら回収。汎用"],
+                ["ZGC", "<code>-XX:+UseZGC</code>", "停止をミリ秒未満に抑える低遅延 GC。大きなヒープ向け"],
+                ["Parallel", "<code>-XX:+UseParallelGC</code>", "スループット重視。バッチ処理向け"],
+                ["Serial", "<code>-XX:+UseSerialGC</code>", "シングルスレッド。小さなヒープ・コンテナ向け"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型: record・sealed",
+          titleHtml: "モダン Java の型 — record・sealed・パターンマッチ",
+          leadHtml: "「Java は冗長」という印象は古くなりつつあります。<code>var</code>（10）、データクラスを 1 行で書ける <code>record</code>（16）、継承先を限定する <code>sealed</code>（17）、型で分岐して分解できる <code>switch</code> パターン（21）で、関数型言語の代数的データ型に近い書き方ができます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Shapes.java",
+              lang: "java",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "sealed", label: "sealed + record + switch", code: `import java.util.List;\n\npublic class Shapes {\n    sealed interface Shape permits Circle, Rect {}\n    record Circle(double r) implements Shape {}\n    record Rect(double w, double h) implements Shape {}\n\n    static double area(Shape s) {\n        return switch (s) {               // sealed なので default 不要\n            case Circle c -> Math.PI * c.r() * c.r();\n            case Rect(double w, double h) -> w * h;   // レコードの分解\n        };\n    }\n\n    public static void main(String[] args) {\n        List<Shape> shapes = List.of(new Circle(1), new Rect(2, 3));\n        for (Shape s : shapes) {\n            System.out.printf("%s -> %.2f%n", s, area(s));\n        }\n        var c = new Circle(1);\n        System.out.println(c.equals(new Circle(1)));  // record は値で比較\n    }\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("sealed interface") && !c.includes("case Rect"), "Shapes.java:9: error: the switch expression does not cover all possible input values\n\n※ sealed で候補が決まっているので、case の取りこぼしをコンパイラが検出する"],
+                ["sealed interface", "Circle[r=1.0] -> 3.14\nRect[w=2.0, h=3.0] -> 6.00\ntrue\n\n※ record は toString・equals・hashCode・アクセサ（c.r()）を自動生成"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "昔の Java と今の Java",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Java 8 まで",
+              rightTitle: "Java 16 以降",
+              lang: "java",
+              tabs: [
+                {
+                  id: "record", label: "データクラス", summary: "record で 1 行",
+                  left: [
+                    { t: "public final class Point {", d: "del" },
+                    { t: "    private final int x, y;", d: "del" },
+                    { t: "    public Point(int x, int y) { this.x = x; this.y = y; }", d: "del" },
+                    { t: "    public int x() { return x; }", d: "del" },
+                    { t: "    public int y() { return y; }", d: "del" },
+                    { t: "    // equals / hashCode / toString も手書き…", d: "del" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "public record Point(int x, int y) {}", d: "add" }
+                  ]
+                },
+                {
+                  id: "instanceof", label: "型チェック", summary: "キャスト不要",
+                  left: [
+                    { t: "if (obj instanceof String) {", d: "" },
+                    { t: "    String s = (String) obj;", d: "del" },
+                    { t: "    System.out.println(s.length());", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "if (obj instanceof String s) {", d: "add" },
+                    { t: "    System.out.println(s.length());", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "text", label: "複数行文字列", summary: "テキストブロック",
+                  left: [
+                    { t: "String json = \"{\\n\" +", d: "del" },
+                    { t: "    \"  \\\"name\\\": \\\"duke\\\"\\n\" +", d: "del" },
+                    { t: "    \"}\";", d: "del" }
+                  ],
+                  right: [
+                    { t: "String json = \"\"\"", d: "add" },
+                    { t: "    {", d: "add" },
+                    { t: "      \"name\": \"duke\"", d: "add" },
+                    { t: "    }\"\"\";", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "並行処理",
+          titleHtml: "並行処理 — スレッドから仮想スレッドへ",
+          leadHtml: "Java は最初からスレッドを言語に持つ言語でした。ただ OS スレッドは 1 本あたりのメモリが大きく、数千本が限界。Java 21 の<strong>仮想スレッド</strong>は JVM が管理する軽量スレッドで、I/O 待ちの間は OS スレッドを手放すため、<strong>ブロッキングする素直なコードのまま</strong>大量の同時処理ができます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Vt.java",
+              lang: "java",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "vt", label: "仮想スレッド 1 万本", code: `import java.time.Duration;\nimport java.time.Instant;\nimport java.util.concurrent.Executors;\nimport java.util.concurrent.atomic.AtomicInteger;\n\npublic class Vt {\n    public static void main(String[] args) {\n        var done = new AtomicInteger();\n        Instant start = Instant.now();\n        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {\n            for (int i = 0; i < 10_000; i++) {\n                executor.submit(() -> {\n                    Thread.sleep(Duration.ofSeconds(1));   // I/O 待ちのつもり\n                    done.incrementAndGet();\n                    return null;\n                });\n            }\n        }   // close() で全タスクの完了を待つ\n        long ms = Duration.between(start, Instant.now()).toMillis();\n        System.out.println("done = " + done.get() + ", elapsed ≈ " + (ms / 100) / 10.0 + " s");\n    }\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["newVirtualThreadPerTaskExecutor", "done = 10000, elapsed ≈ 1.0 s\n\n※ 1 秒待つタスク 1 万個が、ほぼ 1 秒で全部終わる。\n   固定 200 スレッドのプール（newFixedThreadPool(200)）なら 1 万 ÷ 200 = 約 50 秒かかる計算"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "Java の並行処理の道具",
+              cards: [
+                { title: "java.util.concurrent", items: ["<code>ExecutorService</code>: スレッドプールにタスクを投げる", "<code>CompletableFuture</code>: 非同期処理をつなげる", "<code>ConcurrentHashMap</code> / <code>AtomicInteger</code>: スレッド安全なデータ構造", "<code>synchronized</code> / <code>ReentrantLock</code>: 排他制御"] },
+                { title: "注意点", items: ["データ競合はコンパイラが止めない（実行時にずれる）", "仮想スレッドは CPU を使い続ける計算には効かない（I/O 待ち向け）", "Spring Boot は <code>spring.threads.virtual.enabled=true</code> で仮想スレッドを使える（3.2〜）", "Java のメモリモデル: スレッド間の可視性は <code>volatile</code> やロックで保証"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Java を選ぶ場面・選ばない場面",
+          leadHtml: "Java の強みは言語そのものより、<strong>JVM と長年のエコシステム</strong>（Spring・各種ミドルウェア・監視ツール・人材）にあります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "同じデータクラスを Kotlin で",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Java",
+              rightTitle: "Kotlin（同じ JVM 上）",
+              lang: "java",
+              tabs: [
+                {
+                  id: "null", label: "null の扱い", summary: "型で null を区別",
+                  left: [
+                    { t: "String name = user.getName();   // null かもしれない", d: "" },
+                    { t: "int len = name != null ? name.length() : 0;", d: "del" }
+                  ],
+                  right: [
+                    { t: "val name: String? = user.name   // ? で null 許容を明示", d: "" },
+                    { t: "val len = name?.length ?: 0", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Java の評価"],
+              rows: [
+                ["大規模な業務システム", "<strong>向く</strong>: Spring Boot・Jakarta EE、型と IDE 支援で大人数開発"],
+                ["高スループットのミドルウェア", "<strong>向く</strong>: Kafka・Elasticsearch・Cassandra など"],
+                ["Android アプリ", "<strong>可</strong>: 書けるが、Google は Kotlin を推奨"],
+                ["サーバーレス・CLI", "<strong>要検討</strong>: JVM の起動時間とメモリが重い。native-image で緩和"],
+                ["低レベル・組み込み", "<strong>不向き</strong>: GC と JVM が前提"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Java チートシート",
+          leadHtml: "JVM・参照・GC・仮想スレッドの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Java 理解度クイズ",
+              questions: [
+                { q: "Q1. javac が出力するものは？", options: ["機械語の実行ファイル", "JVM 用のバイトコード（.class）", "C のソース", "アセンブリ"], ans: 1, exp: "バイトコードを JVM が実行し、よく使う部分を JIT が機械語にします。" },
+                { q: "Q2. メソッド内で引数のリストに <code>list = new ArrayList&lt;&gt;()</code> と代入すると、呼び出し元は？", options: ["新しいリストに変わる", "変わらない", "null になる", "コンパイルエラー"], ans: 1, exp: "Java は常に値渡し。参照の値のコピーを付け替えても呼び出し元の変数は変わりません。" },
+                { q: "Q3. <code>Integer a = 128, b = 128;</code> の <code>a == b</code> は？", options: ["true", "false", "コンパイルエラー", "例外"], ans: 1, exp: "== は参照の比較。-128〜127 だけキャッシュされます。値の比較は <code>equals</code>。" },
+                { q: "Q4. 仮想スレッドが特に効くのは？", options: ["CPU を使い続ける計算", "I/O 待ちが多い大量の処理", "GPU 計算", "起動時間の短縮"], ans: 1, exp: "待っている間 OS スレッドを手放すので、I/O 待ちの多いサーバー処理で効果が大きい。" },
+                { q: "Q5. <code>record Point(int x, int y) {}</code> で自動生成されないものは？", options: ["equals / hashCode", "toString", "x() / y() アクセサ", "setX() セッター"], ans: 3, exp: "record は不変（フィールドは final）なのでセッターはありません。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Java チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Java の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル", ".class を作る", "javac Hello.java"],
+                ["実行", "クラス名を指定", "java Hello"],
+                ["ソースを直接実行", "Java 11〜", "java Hello.java"],
+                ["バイトコードを見る", "逆アセンブル", "javap -c Hello"],
+                ["GC ログ", "統一ログ", "java -Xlog:gc -jar app.jar"],
+                ["ヒープ上限", "最大 512MB", "java -Xmx512m -jar app.jar"],
+                ["Maven ビルド", "jar を作る", "mvn package"],
+                ["Gradle ビルド", "ラッパー経由", "./gradlew build"],
+                ["データクラス", "record", "record User(String name, int age) {}"],
+                ["型推論", "ローカル変数", "var list = new ArrayList<String>();"],
+                ["null かもしれない値", "Optional", "Optional.ofNullable(v).orElse(\"default\")"],
+                ["仮想スレッド", "Java 21〜", "Thread.startVirtualThread(() -> work());"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
