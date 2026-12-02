@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>浮動小数点数入門 — 0.1 + 0.2 が 0.3 にならない理由</title>
+  <meta name="description" content="IEEE 754 の浮動小数点数を、ビットの中身・丸め誤差・NaN や -0・お金の計算の注意点まで、ブラウザで実際に計算しながら理解する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // 64 ビット浮動小数点数（double）のビットを分解して説明する（このページの第 3 章で使う）
+    function inspectDouble(src) {
+      const lines = src.split("\n").map((l) => l.replace(/\/\/.*$/, "").trim()).filter(Boolean);
+      if (!lines.length) return "数値を 1 行に 1 つ書いてください（例: 0.1）";
+      const view = new DataView(new ArrayBuffer(8));
+      return lines.map((line) => {
+        const x = Number(line);
+        if (line !== "NaN" && Number.isNaN(x)) return line + "\n  → 数値として読めません";
+        view.setFloat64(0, x);
+        const bits = [...Array(8).keys()].map((i) => view.getUint8(i).toString(2).padStart(8, "0")).join("");
+        const sign = bits[0], expBits = bits.slice(1, 12), frac = bits.slice(12);
+        const e = parseInt(expBits, 2);
+        let meaning;
+        if (e === 0x7FF) meaning = /1/.test(frac) ? "NaN（指数が全部 1、仮数が 0 以外）" : (sign === "1" ? "-" : "+") + "Infinity（指数が全部 1、仮数が 0）";
+        else if (e === 0) meaning = /1/.test(frac) ? "非正規化数: (-1)^" + sign + " × 0." + "f × 2^-1022" : (sign === "1" ? "-0" : "+0");
+        else meaning = "(-1)^" + sign + " × 1.f × 2^(" + e + " - 1023) = " + (sign === "1" ? "-" : "") + "1.f × 2^" + (e - 1023);
+        return line + "\n"
+          + "  符号 " + sign + " | 指数 " + expBits + " (" + e + ") | 仮数 " + frac + "\n"
+          + "  意味: " + meaning + "\n"
+          + "  実際に保存されている値: " + (Object.is(x, -0) ? "-0" : Number.isFinite(x) ? x.toPrecision(25).replace(/^([^e]*\.\d*?)0+$/, "$1").replace(/\.$/, "") : String(x));
+      }).join("\n\n");
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "浮動小数点数 — 0.1 + 0.2 の謎を解く",
+        badge: "Computer",
+        storageKey: "tg_hw_float_v1",
+        defaultTheme: "dark",
+        accent: "#fbbf24",
+        accentWarm: "#f472b6",
+        sidebarNote: "ラボはすべてブラウザの JavaScript で実際に計算しています。JavaScript の数値は IEEE 754 の 64 ビット浮動小数点数なので、他の言語の double / float64 と同じ結果になります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#fl1)"/>
+          <text x="16" y="21" text-anchor="middle" font-family="Menlo, monospace" font-weight="800" font-size="11" fill="#0b0d12">0.1</text>
+          <defs><linearGradient id="fl1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fbbf24"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "0.1 + 0.2 ≠ 0.3",
+          titleHtml: "0.1 + 0.2 は 0.30000000000000004 — バグではなく仕様",
+          leadHtml: "多くの言語で <code>0.1 + 0.2 == 0.3</code> は偽になります。これは言語のバグではなく、ほぼすべての CPU と言語が採用している <strong>IEEE 754</strong> という浮動小数点数の規格どおりの結果です。原因は「10 進数の 0.1 を 2 進数では有限の桁で表せない」こと。この章ではまず現象を確かめます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "surprise.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "basic",
+                  label: "定番の例",
+                  code: `// 書き換えて「▶ 実行」(Cmd/Ctrl + Enter)
+console.log(0.1 + 0.2);
+console.log(0.1 + 0.2 === 0.3);
+console.log(0.3 - 0.1);
+console.log(1.1 * 3);
+console.log(0.1 * 3 === 0.3);
+
+// 整数どうし・2 の累乗で割った値は誤差なく計算できる
+console.log(0.5 + 0.25 === 0.75, 1 / 4, 3 + 4);`
+                },
+                {
+                  id: "precision",
+                  label: "隠れた桁を見る",
+                  code: `// 普段は「最短で元の値に戻る桁数」だけ表示されている。桁を増やすと正体が見える
+for (const x of [0.1, 0.2, 0.3, 0.1 + 0.2, 0.5]) {
+  console.log(String(x).padEnd(20), "→", x.toPrecision(30));
+}`
+                },
+                {
+                  id: "loop",
+                  label: "0.1 を 10 回足す",
+                  code: `let sum = 0;
+for (let i = 0; i < 10; i++) {
+  sum += 0.1;
+  console.log(i + 1, sum);
+}
+console.log("sum === 1 ?", sum === 1);`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "どの言語でも同じことが起きる",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["言語", "64 ビット浮動小数点の型", "0.1 + 0.2 の表示", "10 進で正確に計算したいとき"],
+              rows: [
+                ["JavaScript", "<code>number</code>（数値は基本これだけ）", "<code>0.30000000000000004</code>", "整数（最小単位）で持つ、または decimal 系ライブラリ"],
+                ["Python", "<code>float</code>", "<code>0.30000000000000004</code>", "<code>decimal.Decimal</code> / <code>fractions.Fraction</code>"],
+                ["Java", "<code>double</code>", "<code>0.30000000000000004</code>", "<code>java.math.BigDecimal</code>"],
+                ["C / C++", "<code>double</code>", "<code>printf(\"%.17g\")</code> で <code>0.30000000000000004</code>", "整数で持つ（標準の 10 進小数型は無い）"],
+                ["Go / Rust", "<code>float64</code> / <code>f64</code>", "<code>0.30000000000000004</code>", "整数、または外部の decimal クレート / パッケージ"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "2 進数の小数",
+          titleHtml: "2 進数の小数 — 0.1 は「割り切れない数」",
+          leadHtml: "10 進数で <code>1/3 = 0.333…</code> が終わらないのと同じく、2 進数では <code>1/10</code> が <code>0.000110011001100…</code> と無限に続きます。2 進数で有限の桁になるのは、分母が 2 の累乗の分数（1/2, 1/4, 3/8 …）だけ。コンピュータは途中の桁で打ち切る（丸める）しかないので、0.1 は「0.1 にいちばん近い 2 進数」として保存されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "binary-fraction.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "convert",
+                  label: "小数を 2 進数に",
+                  code: `// 小数部分を 2 倍して、整数部に出た 0 / 1 を並べると 2 進数の小数になる
+function toBinaryFraction(num, den, maxDigits = 40) {
+  let digits = "";
+  let r = num;                   // 分数 num/den を整数のまま扱うので誤差は入らない
+  for (let i = 0; i < maxDigits && r !== 0; i++) {
+    r *= 2;
+    if (r >= den) { digits += "1"; r -= den; } else digits += "0";
+  }
+  return "0." + digits + (r !== 0 ? "…（続く）" : "（ここで終わり）");
+}
+
+console.log("1/2  =", toBinaryFraction(1, 2));
+console.log("3/8  =", toBinaryFraction(3, 8));
+console.log("1/10 =", toBinaryFraction(1, 10));
+console.log("1/5  =", toBinaryFraction(1, 5));
+console.log("1/3  =", toBinaryFraction(1, 3));`
+                },
+                {
+                  id: "tostring",
+                  label: "toString(2) で確認",
+                  code: `// JavaScript は 2 進数表記で数値を表示できる（保存されている値そのもの）
+console.log((0.5).toString(2));
+console.log((0.375).toString(2));
+console.log((0.1).toString(2));
+console.log((0.1).toString(2).length - 2, "桁で打ち切られている");`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ここまでのまとめ",
+              cards: [
+                {
+                  title: "誤差なく表せる数",
+                  items: [
+                    "絶対値が <code>2<sup>53</sup></code> 以下の整数（<code>9007199254740992</code> まで）",
+                    "<code>0.5</code> / <code>0.25</code> / <code>0.375</code> のように分母が 2 の累乗の小数",
+                    "それらの和や積で、桁が溢れないもの"
+                  ]
+                },
+                {
+                  title: "誤差が入る数",
+                  items: [
+                    "<code>0.1</code> / <code>0.2</code> / <code>0.3</code> など、ほとんどの 10 進小数",
+                    "<code>1/3</code> や <code>√2</code> のように、そもそも有限桁にならない数",
+                    "とても大きい整数（<code>2<sup>53</sup></code> を超えると奇数を表せなくなる）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "IEEE 754 のビット",
+          titleHtml: "IEEE 754 — 符号・指数・仮数の 3 つに分けて保存する",
+          leadHtml: "浮動小数点数は「<strong>±1.xxxx × 2<sup>指数</sup></strong>」という 2 進数の指数表記で保存されます。64 ビット（double / 倍精度）なら、符号 1 ビット・指数 11 ビット・仮数 52 ビット。先頭の <code>1.</code> は必ず 1 なので保存せず（暗黙の 1）、指数には 1023 を足した値（バイアス）を入れます。下のラボに数値を書くと、このブラウザのメモリ上での実際のビット列を表示します。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "主な浮動小数点形式",
+              tag: { text: "形式", kind: "" },
+              highlightCol: 1,
+              headers: ["形式", "ビット数（符号 / 指数 / 仮数）", "10 進での有効桁の目安", "主な用途"],
+              rows: [
+                ["<strong>binary64</strong>（double, 倍精度）", "64（1 / 11 / 52）", "約 15〜17 桁", "JS の number、Python の float、多くの言語の既定"],
+                ["<strong>binary32</strong>（float, 単精度）", "32（1 / 8 / 23）", "約 6〜9 桁", "3D グラフィックス、組み込み、機械学習"],
+                ["<strong>binary16</strong>（half, 半精度）", "16（1 / 5 / 10）", "約 3〜4 桁", "GPU・機械学習の推論"],
+                ["<strong>bfloat16</strong>", "16（1 / 8 / 7）", "約 2〜3 桁", "機械学習の学習（float32 と同じ指数の範囲を持つ）"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "bits.txt",
+              lang: "bash",
+              runLabel: "▶ ビットを見る",
+              autoRunInitial: true,
+              run: (code) => inspectDouble(code),
+              presets: [
+                { id: "basic", label: "0.1 と仲間", code: `// 1 行に 1 つ数値を書く\n1\n0.5\n0.1\n-2.75` },
+                { id: "special", label: "特殊な値", code: `0\n-0\nInfinity\nNaN\n5e-324` },
+                { id: "big", label: "大きな整数", code: `9007199254740992\n9007199254740993\n1e300` }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "精度と範囲",
+          titleHtml: "精度と範囲 — 有効桁は約 16 桁、整数は 2<sup>53</sup> まで",
+          leadHtml: "仮数が 52 ビット（暗黙の 1 を足して 53 ビット）なので、表せる精度は 10 進で約 15〜17 桁です。数が大きくなると隣の表せる数との間隔も広がり、<code>2<sup>53</sup></code> を超えると整数でさえ飛び飛びになります。JavaScript で大きな ID を扱うと末尾が変わってしまう事故はこれが原因です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "range.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "safe",
+                  label: "安全な整数の限界",
+                  code: `console.log("MAX_SAFE_INTEGER =", Number.MAX_SAFE_INTEGER);
+console.log("2 ** 53     =", 2 ** 53);
+console.log("2 ** 53 + 1 =", 2 ** 53 + 1, "← 1 足したのに変わらない");
+console.log("2 ** 53 + 1 === 2 ** 53 :", 2 ** 53 + 1 === 2 ** 53);
+
+// API から来た 64 ビット整数の ID を JSON.parse すると…
+const json = '{"id": 1234567890123456789}';
+console.log("JSON.parse:", JSON.parse(json).id);
+// 対策: ID は文字列で送る / BigInt を使う
+console.log("BigInt    :", BigInt("1234567890123456789").toString());`
+                },
+                {
+                  id: "gap",
+                  label: "数の間隔（ULP）",
+                  code: `// 隣の表せる数までの距離は、数の大きさに比例して広がる
+function nextUp(x) {
+  const v = new DataView(new ArrayBuffer(8));
+  v.setFloat64(0, x);
+  v.setBigUint64(0, v.getBigUint64(0) + 1n);   // ビット列を 1 つ進める
+  return v.getFloat64(0);
+}
+for (const x of [1, 1000, 1e6, 1e15, 2 ** 53, 1e20]) {
+  console.log(String(x).padEnd(22), "の次の数との差:", nextUp(x) - x);
+}
+console.log("Number.EPSILON（1 の次の数との差）=", Number.EPSILON);`
+                },
+                {
+                  id: "float32",
+                  label: "float32 だと",
+                  code: `// Math.fround は 32 ビット浮動小数点に丸めた値を返す
+for (const x of [0.1, 1 / 3, 16777217, 3.14159265358979]) {
+  console.log(String(x).padEnd(18), "float32 →", Math.fround(x));
+}
+// 16777217 (= 2^24 + 1) は float32 で表せない最小の正の整数`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "double の限界値（JavaScript の定数）",
+              tag: { text: "表", kind: "" },
+              highlightCol: 1,
+              headers: ["定数", "値", "意味"],
+              rows: [
+                ["<code>Number.MAX_SAFE_INTEGER</code>", "<code>9007199254740991</code>（2<sup>53</sup> − 1）", "この範囲の整数は全部正確に表せて、±1 も正確"],
+                ["<code>Number.EPSILON</code>", "<code>2.220446049250313e-16</code>（2<sup>−52</sup>）", "1 と、その次に大きい表せる数との差"],
+                ["<code>Number.MAX_VALUE</code>", "<code>1.7976931348623157e+308</code>", "これより大きいと <code>Infinity</code>"],
+                ["<code>Number.MIN_VALUE</code>", "<code>5e-324</code>", "0 より大きい最小の数（非正規化数）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "NaN・Infinity・-0",
+          titleHtml: "特殊な値 — NaN・Infinity・-0 のふるまい",
+          leadHtml: "IEEE 754 には普通の数のほかに、<strong>無限大</strong>（<code>1 / 0</code>）、<strong>非数 NaN</strong>（<code>0 / 0</code> や <code>√-1</code>）、そして<strong>負のゼロ</strong>があります。整数の 0 除算はエラーになる言語でも、浮動小数点の 0 除算はエラーにならず Infinity や NaN を返すのが規格の動作です（Python の float は例外を投げるなど、言語側で変えている場合もあります）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "special.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "nan",
+                  label: "NaN は自分と等しくない",
+                  code: `const x = 0 / 0;
+console.log("0 / 0 =", x);
+console.log("x === x :", x === x);            // NaN は何とも等しくない（自分とも）
+console.log("Number.isNaN(x) :", Number.isNaN(x));
+console.log("[NaN].includes(NaN) :", [NaN].includes(NaN));   // includes は特別扱い
+console.log("[NaN].indexOf(NaN)  :", [NaN].indexOf(NaN));
+
+// NaN は計算に混ざると伝染する
+console.log("NaN + 1 =", NaN + 1, "| Math.max(1, NaN) =", Math.max(1, NaN));`
+                },
+                {
+                  id: "inf",
+                  label: "Infinity",
+                  code: `console.log("1 / 0  =", 1 / 0);
+console.log("-1 / 0 =", -1 / 0);
+console.log("1e308 * 10 =", 1e308 * 10, "（オーバーフロー）");
+console.log("Infinity - Infinity =", Infinity - Infinity);
+console.log("1 / Infinity =", 1 / Infinity);`
+                },
+                {
+                  id: "negzero",
+                  label: "-0 の存在",
+                  code: `const nz = -0;
+console.log("-0 === 0 :", nz === 0);              // 比較では等しい
+console.log("Object.is(-0, 0) :", Object.is(nz, 0)); // でも別のビット列
+console.log("1 / -0 =", 1 / nz);                  // 割ると符号が出てくる
+console.log("-1e-400 は -0 になる:", Object.is(-1e-400, -0), "（小さすぎて 0 に丸められ、符号だけ残る）");
+console.log("JSON.stringify(-0) =", JSON.stringify(nz));`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "特殊な値で事故らないために",
+              cards: [
+                {
+                  title: "判定のしかた",
+                  items: [
+                    "NaN の判定は <code>x === NaN</code> ではなく <code>Number.isNaN(x)</code>（Python は <code>math.isnan</code>）",
+                    "有限の数かどうかは <code>Number.isFinite(x)</code>",
+                    "-0 を区別したいときだけ <code>Object.is</code>",
+                    "グローバルの <code>isNaN(\"abc\")</code> は文字列を数値変換してから判定するので true になる点に注意"
+                  ]
+                },
+                {
+                  title: "どこから紛れ込むか",
+                  items: [
+                    "<code>parseFloat(\"\")</code> や <code>Number(\"abc\")</code> → NaN",
+                    "0 件のときの平均 <code>sum / count</code> → NaN",
+                    "DB や JSON は NaN / Infinity を保存できないことが多い（JSON.stringify は <code>null</code> にする）",
+                    "ソートの比較関数に NaN が混ざると並び順が不定になる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "誤差の積み重なり",
+          titleHtml: "誤差の積み重なり — 計算の順番で結果が変わる",
+          leadHtml: "1 回の計算の誤差は小さくても、何百万回も足すと目に見える差になります。さらに浮動小数点の足し算は<strong>結合法則が成り立たない</strong>ので、<code>(a + b) + c</code> と <code>a + (b + c)</code> が違う値になりえます。並列計算で足す順番が変わると結果が微妙に揺れるのはこのためです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "accumulate.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "assoc",
+                  label: "結合法則が崩れる",
+                  code: `const a = 0.1, b = 0.2, c = 0.3;
+console.log("(a + b) + c =", (a + b) + c);
+console.log("a + (b + c) =", a + (b + c));
+
+// 大きな数に小さな数を足すと、小さな数が消える（情報落ち）
+console.log("1e16 + 1 - 1e16 =", 1e16 + 1 - 1e16);
+console.log("1e16 - 1e16 + 1 =", 1e16 - 1e16 + 1);`
+                },
+                {
+                  id: "kahan",
+                  label: "100 万回足す",
+                  code: `// 0.1 を 100 万回足す。正解は 100000
+const N = 1_000_000;
+let naive = 0;
+for (let i = 0; i < N; i++) naive += 0.1;
+
+// カハンの加算: 足し損ねた端数を覚えておいて次に足す
+let sum = 0, carry = 0;
+for (let i = 0; i < N; i++) {
+  const y = 0.1 - carry;
+  const t = sum + y;
+  carry = (t - sum) - y;
+  sum = t;
+}
+console.log("素朴に足す :", naive, " 誤差", Math.abs(naive - 100000));
+console.log("カハン加算 :", sum, " 誤差", Math.abs(sum - 100000));
+console.log("整数で数えて最後に割る:", (N * 1) / 10);`
+                },
+                {
+                  id: "cancel",
+                  label: "桁落ち",
+                  code: `// ほぼ同じ大きさの数どうしの引き算で、有効桁が一気に減る（桁落ち）
+const x = 1e-8;
+const bad = (1 - Math.cos(x)) / (x * x);         // 理論値は 0.5 に近い
+const good = 2 * Math.sin(x / 2) ** 2 / (x * x); // 式を変形して引き算を避ける
+console.log("そのまま:", bad);
+console.log("変形後  :", good);`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "実務: お金・比較・丸め",
+          titleHtml: "実務の作法 — お金は整数か 10 進型、比較は許容誤差、丸めは仕様を確認",
+          leadHtml: "浮動小数点数は科学技術計算やグラフィックスには十分ですが、<strong>1 円もずれてはいけない計算</strong>には向きません。金額は最小単位の整数（円・セント）で持つか、10 進数で計算する型（Python の <code>Decimal</code>、Java の <code>BigDecimal</code>、DB の <code>DECIMAL</code> / <code>NUMERIC</code>）を使います。また「四捨五入」の関数は言語ごとに挙動が違います。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "practice.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "money",
+                  label: "お金は整数で",
+                  code: `// ✗ ドルの小数をそのまま足す
+const prices = [1.10, 2.20];
+console.log("float で合計:", prices.reduce((a, b) => a + b, 0));
+
+// ✗ 小数のドルをセントに直すときにも誤差が出る
+console.log("4.35 * 100 =", 4.35 * 100, "→ 切り捨てると", Math.floor(4.35 * 100), "セント");
+
+// ○ 最初からセント（最小単位）の整数で持ち、表示のときだけ小数にする
+const cents = [110, 220, 435];
+const total = cents.reduce((a, b) => a + b, 0);
+console.log("整数で合計  :", total, "セント →", (total / 100).toFixed(2), "ドル");`
+                },
+                {
+                  id: "compare",
+                  label: "許容誤差で比較",
+                  code: `// 「ほぼ等しい」を判定する。絶対誤差と相対誤差の両方を見るのが定石
+function nearlyEqual(a, b, rel = 1e-9, abs = 1e-12) {
+  return Math.abs(a - b) <= Math.max(rel * Math.max(Math.abs(a), Math.abs(b)), abs);
+}
+console.log(0.1 + 0.2 === 0.3, nearlyEqual(0.1 + 0.2, 0.3));
+console.log(nearlyEqual(1e20 + 1e5, 1e20));   // 相対的にはほぼ同じ
+console.log(nearlyEqual(1e-15, 2e-15));      // 0 付近は絶対誤差で判定される`
+                },
+                {
+                  id: "round",
+                  label: "丸めの罠",
+                  code: `// 1.005 は実際には 1.00499999… として保存されている
+console.log((1.005).toFixed(2), "←「1.01」にならない");
+console.log((1.005).toPrecision(20));
+
+// Math.round は 0.5 を +∞ 方向へ丸める（-2.5 は -2）
+console.log(Math.round(2.5), Math.round(-2.5), Math.round(0.5));
+
+// 国際化 API で表示用に丸める（内部の値は変えない）
+console.log(new Intl.NumberFormat("ja-JP", { style: "currency", currency: "JPY" }).format(1234.5));`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "10 進数で正確に計算する型（Python / Java）",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "float / double（2 進数）",
+              rightTitle: "Decimal / BigDecimal（10 進数）",
+              lang: "py",
+              tabs: [
+                {
+                  id: "py",
+                  label: "Python",
+                  summary: "文字列から作るのがコツ",
+                  left: [
+                    { t: ">>> 0.1 + 0.2 == 0.3", d: "" },
+                    { t: "False", d: "del" },
+                    { t: ">>> round(2.5), round(3.5)   # 偶数丸め", d: "" },
+                    { t: "(2, 4)", d: "" }
+                  ],
+                  right: [
+                    { t: ">>> from decimal import Decimal", d: "" },
+                    { t: ">>> Decimal(\"0.1\") + Decimal(\"0.2\") == Decimal(\"0.3\")", d: "" },
+                    { t: "True", d: "add" },
+                    { t: ">>> Decimal(0.1)   # float から作ると誤差ごと写る", d: "" },
+                    { t: "Decimal('0.1000000000000000055511151231257827021181583404541015625')", d: "del" }
+                  ]
+                },
+                {
+                  id: "java",
+                  label: "Java",
+                  summary: "new BigDecimal(\"0.1\")",
+                  left: [
+                    { t: "double total = 0.1 + 0.2;", d: "" },
+                    { t: "System.out.println(total);", d: "" },
+                    { t: "// 0.30000000000000004", d: "del" }
+                  ],
+                  right: [
+                    { t: "var a = new BigDecimal(\"0.1\");", d: "" },
+                    { t: "var b = new BigDecimal(\"0.2\");", d: "" },
+                    { t: "System.out.println(a.add(b));", d: "" },
+                    { t: "// 0.3", d: "add" },
+                    { t: "// 丸めは RoundingMode を明示: x.setScale(0, RoundingMode.HALF_UP)", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 浮動小数点チートシート",
+          leadHtml: "ここまでの振り返りと、困ったときに引く対処法の一覧です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "浮動小数点数 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>0.1 + 0.2 === 0.3</code> が false になる根本の理由は？",
+                  options: ["JavaScript のバグ", "0.1 や 0.2 が 2 進数では有限の桁で表せず、近い値に丸めて保存されるから", "CPU の故障", "足し算の順番が決まっていないから"],
+                  ans: 1,
+                  exp: "10 進の 0.1 は 2 進数だと無限に続くので、64 ビットに収まる最も近い値として保存されます。その小さな差が足し算で表に出ます。"
+                },
+                {
+                  q: "Q2. 64 ビット浮動小数点数（double）のビットの内訳は？",
+                  options: ["符号 1 / 指数 8 / 仮数 23", "符号 1 / 指数 11 / 仮数 52", "整数部 32 / 小数部 32", "符号 1 / 指数 5 / 仮数 10"],
+                  ans: 1,
+                  exp: "double は 1 / 11 / 52。1 / 8 / 23 は float（単精度）、1 / 5 / 10 は half（半精度）です。"
+                },
+                {
+                  q: "Q3. JavaScript で 2<sup>53</sup> + 1 を計算すると？",
+                  options: ["9007199254740993", "9007199254740992（1 が消える）", "Infinity", "エラー"],
+                  ans: 1,
+                  exp: "仮数が 53 ビット分しかないので、2<sup>53</sup> を超えると奇数を表せません。大きな整数 ID は文字列か BigInt で扱います。"
+                },
+                {
+                  q: "Q4. 変数 <code>x</code> が NaN かどうかの正しい判定は？",
+                  options: ["<code>x === NaN</code>", "<code>Number.isNaN(x)</code>", "<code>x == null</code>", "<code>!x</code>"],
+                  ans: 1,
+                  exp: "NaN は自分自身とも等しくないので <code>===</code> では判定できません。"
+                },
+                {
+                  q: "Q5. 金額の計算で一番安全な方法は？",
+                  options: ["double で計算して最後に toFixed(2)", "最小単位の整数で持つか、10 進数型（Decimal / BigDecimal / DECIMAL）を使う", "float32 にする", "Math.round を毎回かける"],
+                  ans: 1,
+                  exp: "2 進の浮動小数点で計算すると端数の誤差が残ります。整数（円・セント）か 10 進数型で計算し、丸め方も仕様として決めます。"
+                },
+                {
+                  q: "Q6. 浮動小数点で <code>(a + b) + c</code> と <code>a + (b + c)</code> の結果が違うことがあるのはなぜ？",
+                  options: ["足し算ごとに丸めが入るので、結合法則が厳密には成り立たないから", "言語仕様で順番が逆になるから", "c が整数だから", "そんなことは起きない"],
+                  ans: 0,
+                  exp: "各演算の結果が毎回丸められるため、計算の順番で誤差のたまり方が変わります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "浮動小数点 対処法チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["NaN か調べる（JS）", "=== は使えない", "Number.isNaN(x)"],
+                ["有限の数か調べる（JS）", "NaN / ±Infinity を除外", "Number.isFinite(x)"],
+                ["ほぼ等しいか（JS）", "相対誤差", "Math.abs(a - b) <= 1e-9 * Math.max(Math.abs(a), Math.abs(b))"],
+                ["ほぼ等しいか（Python）", "標準ライブラリ", "math.isclose(a, b, rel_tol=1e-9)"],
+                ["隠れた桁を見る（JS）", "保存されている値", "x.toPrecision(20)"],
+                ["隠れた桁を見る（Python）", "正確な 10 進表記", "Decimal(0.1)"],
+                ["隠れた桁を見る（C）", "printf", "printf(\"%.17g\\n\", x);"],
+                ["10 進数で計算（Python）", "文字列から作る", "Decimal(\"0.1\") + Decimal(\"0.2\")"],
+                ["10 進数で計算（Java）", "BigDecimal", "new BigDecimal(\"0.1\").add(new BigDecimal(\"0.2\"))"],
+                ["大きな整数（JS）", "2^53 を超える ID", "BigInt(\"1234567890123456789\")"],
+                ["表示用に丸める（JS）", "値は変えずに整形", "new Intl.NumberFormat(\"ja-JP\", { maximumFractionDigits: 2 }).format(x)"],
+                ["DB で金額を持つ", "SQL", "price NUMERIC(12, 2)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
