@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>共同編集の仕組み（操作変換 OT・CRDT）</title>
+  <meta name="description" content="同時編集で位置がずれる問題・操作変換（OT）の transform・CRDT の可換で冪等な合流・ID で挿入位置を決めるテキスト CRDT・実際のシステムの設計を、小さな実装で動かして体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "共同編集の仕組み 実践ガイド",
+    badge: "Computer · Collaboration",
+    storageKey: "tg_hw_collab_v1",
+    defaultTheme: "dark",
+    accent: "#8b5cf6",
+    accentWarm: "#10b981",
+    sidebarNote: "同時編集の衝突・操作変換（OT）・CRDT のカウンタとテキストを、ページ内の小さな実装で動かして、全員の結果が一致するか確かめます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gcl)"/>
+      <circle cx="11" cy="12" r="3.2" stroke="#0b0d12" stroke-width="2"/><circle cx="21" cy="12" r="3.2" stroke="#0b0d12" stroke-width="2"/>
+      <path d="M5.5 24c.8-3.5 3-5.5 5.5-5.5s4.7 2 5.5 5.5M15.5 24c.8-3.5 3-5.5 5.5-5.5s4.7 2 5.5 5.5" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <defs><linearGradient id="gcl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#8b5cf6"/><stop offset="1" stop-color="#10b981"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "同時編集の問題",
+      titleHtml: "同時編集の問題 — 位置がずれる",
+      leadHtml: "Google ドキュメントや Figma、Notion のように、複数の人が同じ文書を同時に編集できるアプリでは、各人の画面で <strong>すぐに</strong>編集を反映し（待たせない）、後から他の人の編集を受け取って合わせます。ところが「5 文字目に挿入」という操作は、相手が先に前の方へ文字を入れていると、<strong>指している場所がずれて</strong>しまいます。届いた順番が人によって違うと、最終的な文書が人によって食い違う（<strong>収束しない</strong>）ことになります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "そのまま適用すると食い違う",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "naive.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "naive",
+              label: "2 人が同時に編集",
+              code: `const apply = (doc, op) => op.type === "ins" ? doc.slice(0, op.pos) + op.text + doc.slice(op.pos) : doc.slice(0, op.pos) + doc.slice(op.pos + op.len);
+const start = "abc";
+const alice = { type: "ins", pos: 0, text: "X" };   // 先頭に X
+const bob = { type: "ins", pos: 3, text: "Y" };     // 末尾（c の後）に Y
+
+// それぞれ、自分の操作を先に適用し、相手の操作を後から受け取る
+const aliceView = apply(apply(start, alice), bob);
+const bobView = apply(apply(start, bob), alice);
+console.log(\`alice の画面: \${aliceView}\`);
+console.log(\`bob の画面  : \${bobView}\`);
+console.log(aliceView === bobView ? "一致" : "← 食い違った！ bob の「3 文字目」は、alice の画面では X が入ったせいで 1 つ前を指している");
+
+const del = { type: "del", pos: 1, len: 1 };          // bob が b を消す
+console.log(\`\\n削除と挿入: alice → \${apply(apply(start, alice), del)} / bob → \${apply(apply(start, del), alice)}\`);`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "2 つの解決方法",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["方式", "考え方", "代表例"],
+          rows: [
+            ["<strong>操作変換（OT）</strong>", "届いた操作を、先に適用された操作に合わせて <strong>書き換えて</strong>から適用する。中央のサーバーが順番を決めることが多い", "Google ドキュメント・Etherpad"],
+            ["<strong>CRDT</strong>", "どの順番で合わせても同じ結果になるように <strong>データ構造そのもの</strong>を設計する。サーバーなし・オフラインでも合流できる", "Yjs・Automerge・Figma（独自の CRDT 風の方式）"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "操作変換（OT）",
+      titleHtml: "操作変換（OT） — 相手の操作をずらしてから適用する",
+      leadHtml: "<strong>OT</strong> では、自分の操作 A を適用済みの所に相手の操作 B が届いたら、B を <strong>transform(B, A)</strong> で書き換えます。たとえば A が B より前に 1 文字挿入していたら、B の位置を 1 つ後ろにずらします。同じ位置への挿入は、利用者 ID などで <strong>どちらを先にするか決めておく</strong>必要があります。挿入・削除の全部の組み合わせについて正しい変換を用意するのは難しく、OT の実装の多くは中央のサーバーで操作に通し番号を付け、変換の組み合わせを減らしています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "transform で収束させる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "ot.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "ot",
+              label: "挿入と削除の変換",
+              code: `const apply = (doc, op) => op.type === "ins" ? doc.slice(0, op.pos) + op.text + doc.slice(op.pos) : op.type === "del" ? doc.slice(0, op.pos) + doc.slice(op.pos + op.len) : doc;
+// op を「other が先に適用された文書」向けに書き換える（1 文字の削除だけを扱う単純版）
+function transform(op, other) {
+  if (other.type === "ins") {
+    const otherFirst = other.pos < op.pos || (other.pos === op.pos && other.site < op.site);   // 同じ位置なら site の小さい方が先
+    return otherFirst ? { ...op, pos: op.pos + other.text.length } : op;
+  }
+  if (other.type === "del") {
+    if (op.type === "del" && op.pos === other.pos) return { type: "noop" };   // 同じ文字を消した → 何もしない
+    return other.pos < op.pos ? { ...op, pos: op.pos - other.len } : op;
+  }
+  return op;
+}
+function check(start, a, b) {
+  const aliceView = apply(apply(start, a), transform(b, a));
+  const bobView = apply(apply(start, b), transform(a, b));
+  console.log(\`\${JSON.stringify(a)} と \${JSON.stringify(b)}\\n  alice: \${aliceView}  bob: \${bobView}  \${aliceView === bobView ? "一致" : "不一致"}\`);
+}
+check("abc", { type: "ins", pos: 0, text: "X", site: 1 }, { type: "ins", pos: 3, text: "Y", site: 2 });
+check("abc", { type: "ins", pos: 1, text: "X", site: 1 }, { type: "ins", pos: 1, text: "Y", site: 2 });
+check("abc", { type: "ins", pos: 0, text: "X", site: 1 }, { type: "del", pos: 1, len: 1, site: 2 });
+check("abc", { type: "del", pos: 1, len: 1, site: 1 }, { type: "del", pos: 1, len: 1, site: 2 });
+console.log("\\n複数文字の削除と挿入が重なる場合などを全部正しく扱うのが、OT の実装の難しい所");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CRDT の基本",
+      titleHtml: "CRDT — どの順番で合わせても同じになるデータ",
+      leadHtml: "<strong>CRDT</strong>（Conflict-free Replicated Data Type）は、各参加者が自分のコピーを自由に更新し、後で相手の状態を <strong>合流（merge）</strong>するだけで必ず同じ結果になるように作られたデータ型です。そのために merge は、<strong>順番を入れ替えても（可換）・まとめ方を変えても（結合的）・同じものを何度合流しても（冪等）</strong>結果が変わらないように設計します。まずはカウンタとレジスタで考え方を見てみましょう。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "カウンタとレジスタの CRDT",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "crdt-basic.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "counter",
+              label: "G-Counter と LWW レジスタ",
+              code: `// G-Counter（増えるだけのカウンタ）: 参加者ごとに自分の欄だけを増やし、merge は欄ごとの最大値
+const gInc = (c, site) => ({ ...c, [site]: (c[site] ?? 0) + 1 });
+const gMerge = (a, b) => Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((k) => [k, Math.max(a[k] ?? 0, b[k] ?? 0)]));
+const gValue = (c) => Object.values(c).reduce((s, v) => s + v, 0);
+
+let a = {}, b = {}, c = {};
+a = gInc(gInc(a, "A"), "A");    // A で 2 回「いいね」
+b = gInc(b, "B");               // B で 1 回
+c = gInc(c, "C");               // C で 1 回
+const m1 = gMerge(gMerge(a, b), c), m2 = gMerge(c, gMerge(b, a)), m3 = gMerge(m1, m1);
+console.log(\`いいねの数: 順番 1 → \${gValue(m1)} / 順番 2 → \${gValue(m2)} / 同じ物を 2 回合流 → \${gValue(m3)}\`);
+console.log("単純に「合計を送り合って足す」だと、同じ情報を 2 回受け取ったときに二重に数えてしまう");
+
+// LWW レジスタ（最後に書いた方が勝つ）: (時刻, 参加者 ID) の大きい方を残す
+const lwwMerge = (x, y) => (x.t > y.t || (x.t === y.t && x.site > y.site) ? x : y);
+const r1 = { value: "赤", t: 5, site: "A" }, r2 = { value: "青", t: 5, site: "B" }, r3 = { value: "緑", t: 3, site: "C" };
+console.log(\`\\nタイトルの色: \${lwwMerge(lwwMerge(r1, r2), r3).value} / 逆順: \${lwwMerge(r3, lwwMerge(r2, r1)).value}（同時刻は ID で決める）\`);
+console.log("時刻には、ずれる壁時計ではなく論理時計（ランポート時計など）を使うことが多い");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "テキストの CRDT",
+      titleHtml: "テキストの CRDT — 位置ではなく「ID の後ろ」に挿入する",
+      leadHtml: "テキストの CRDT では、各文字に <strong>世界で一意な ID</strong>（参加者 ID と、その参加者の通し番号の組）を付けます。挿入は「何文字目」ではなく「<strong>ID が ○○ の文字の後ろ</strong>」として記録するので、他の人の編集で位置がずれても意味が変わりません。同じ文字の後ろに同時に挿入されたら、ID の大小で並び順を決めます。削除した文字はすぐには消さず、<strong>削除済みの印（トゥームストーン）</strong>を付けて残します。Yjs や Automerge は、この考え方を大幅に効率化したものです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "小さなテキスト CRDT（RGA 風）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "text-crdt.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "rga",
+              label: "3 人がばらばらの順で受け取る",
+              code: `// 各文字: { id: [counter, site], after: 親の id, ch, deleted }
+const key = (id) => id.join("@");
+const cmp = (x, y) => x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0);   // id の大小（新しい物ほど大きい）
+class Doc {
+  constructor() { this.items = new Map(); }
+  apply(op) {
+    if (op.type === "ins") this.items.set(key(op.id), { ...op, deleted: false });
+    else if (op.type === "del" && this.items.has(key(op.target))) this.items.get(key(op.target)).deleted = true;
+    else if (op.type === "del") (this.pendingDel ??= []).push(op);           // まだ届いていない文字への削除は保留
+    for (const d of this.pendingDel?.splice(0) ?? []) this.apply(d);
+  }
+  text() {
+    // 木として並べる: 同じ親の子は id の大きい順（新しい挿入ほど親のすぐ後ろ）
+    const children = new Map();
+    for (const it of this.items.values()) { const k = it.after ? key(it.after) : "root"; (children.get(k) ?? children.set(k, []).get(k)).push(it); }
+    const out = [];
+    const walk = (k) => { for (const it of (children.get(k) ?? []).sort((a, b) => cmp(b.id, a.id))) { if (!it.deleted) out.push(it.ch); walk(key(it.id)); } };
+    walk("root");
+    return out.join("");
+  }
+}
+// 共通の初期状態 "cat"
+const base = [
+  { type: "ins", id: [1, "A"], after: null, ch: "c" },
+  { type: "ins", id: [2, "A"], after: [1, "A"], ch: "a" },
+  { type: "ins", id: [3, "A"], after: [2, "A"], ch: "t" },
+];
+// 同時に行われた編集
+const ops = [
+  { type: "ins", id: [4, "A"], after: [3, "A"], ch: "s" },      // A: 末尾に s
+  { type: "ins", id: [4, "B"], after: [1, "A"], ch: "h" },      // B: c の後ろに h（chat）
+  { type: "del", target: [2, "A"] },                            // C: a を削除
+  { type: "ins", id: [5, "C"], after: [2, "A"], ch: "u" },      // C: 消した a の後ろに u（トゥームストーンが目印になる）
+];
+const orders = [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2]];
+for (const order of orders) {
+  const d = new Doc();
+  base.forEach((op) => d.apply(op));
+  order.forEach((i) => d.apply(ops[i]));
+  console.log(\`受け取った順 \${order.join(",")} → "\${d.text()}"\`);
+}
+console.log("\\nどの順で受け取っても同じ結果。削除した a も目印として残っているので、その後ろへの挿入の位置が決まる");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "実際のシステム",
+      titleHtml: "実際のシステム — サーバー・オフライン・カーソル",
+      leadHtml: "本物の共同編集アプリは、収束の仕組みに加えて、<strong>通信</strong>（WebSocket などで操作を配る）、<strong>保存</strong>（操作の履歴かスナップショットか）、<strong>プレゼンス</strong>（他の人のカーソルや選択範囲・オンライン状態）、<strong>権限</strong>、<strong>オフライン</strong>での編集と再接続後の合流などを組み合わせています。OT はサーバーを中心にした構成と相性が良く、CRDT はサーバーなしの P2P やオフラインファーストのアプリにも使えます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "OT と CRDT の比較",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "OT", "CRDT"],
+          rows: [
+            ["<strong>中央のサーバー</strong>", "あることが多い（操作の順番を決める）", "無くてもよい（P2P・ローカルファースト）"],
+            ["<strong>オフライン編集</strong>", "長時間のオフラインからの合流は難しい", "得意（後で状態を合流するだけ）"],
+            ["<strong>データの大きさ</strong>", "文書そのもの＋操作の履歴", "ID やトゥームストーンの分だけ大きくなる（圧縮の工夫で小さくできる）"],
+            ["<strong>実装の難しさ</strong>", "変換の組み合わせの正しさの証明が難しい", "データ構造の設計と効率化が難しい"],
+            ["<strong>ライブラリの例</strong>", "ShareDB（ot.js 系）", "Yjs・Automerge"]
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "作るときに気をつけること",
+          cards: [
+            { title: "収束しても「意図」は守られないことがある", items: [
+              "2 人が同じ単語を同時に別の言葉に直すと、両方の文字が混ざる（収束はするが意味は壊れる）",
+              "リッチテキストの太字の範囲・表の行の移動など、文字列より複雑な構造は専用の設計が必要",
+              "大きな変更が衝突しそうな場面では、ロックや提案モード（変更の承認）を併用する"
+            ] },
+            { title: "運用", items: [
+              "履歴が増え続けるので、定期的にスナップショットを取って古い操作をまとめる",
+              "権限の確認はサーバー側で。クライアントから届いた操作をそのまま信用しない",
+              "他の人のカーソルは、操作と同じく位置がずれるので、CRDT の ID や OT の変換で追従させる",
+              "再接続時は、相手が持っていない操作だけを送る（ベクトル時計や状態ベクトルで差分を判定）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "同時編集の問題・OT・CRDT の性質・テキスト CRDT・実際のシステムの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "共同編集 理解度クイズ",
+          questions: [
+            { q: "Q1. 「3 文字目に挿入」という操作をそのまま相手に送ると問題になる理由は？", options: ["遅いから", "相手の画面では先に別の編集が入っていて、3 文字目が違う場所を指すことがあるから", "暗号化されないから", "文字化けするから"], ans: 1, exp: "届く順番が人によって違うと、最終的な文書が食い違います。" },
+            { q: "Q2. OT の transform がする仕事は？", options: ["文書を圧縮する", "先に適用された操作に合わせて、届いた操作の位置などを書き換える", "操作を削除する", "暗号化する"], ans: 1, exp: "相手が前に挿入していれば位置を後ろにずらす、などの変換をします。" },
+            { q: "Q3. CRDT の merge に必要な性質として正しい組み合わせは？", options: ["可換・結合的・冪等", "高速・小型・安全", "順序依存・一回限り", "暗号化・署名・圧縮"], ans: 0, exp: "どの順に、何度合流しても同じ結果になるための条件です。" },
+            { q: "Q4. G-Counter の merge が「合計を足す」ではなく「参加者ごとの最大値」なのはなぜ？", options: ["計算が速いから", "同じ情報を何度受け取っても二重に数えないようにするため（冪等）", "負の数を扱うため", "理由は無い"], ans: 1, exp: "最大値は何度取っても変わらないので、重複して届いても安全です。" },
+            { q: "Q5. テキスト CRDT で削除した文字をすぐ消さずにトゥームストーンとして残す理由は？", options: ["容量を増やすため", "他の人が、その文字の後ろを目印に挿入している可能性があるから", "Undo のためだけ", "表示するため"], ans: 1, exp: "目印が消えると、同時に行われた挿入の位置が決められなくなります。" },
+            { q: "Q6. オフラインで長時間編集してから合流するアプリに向くのは？", options: ["OT", "CRDT", "どちらも不可", "ロックだけ"], ans: 1, exp: "CRDT は状態を後から合流するだけで収束するので、オフラインファーストに向きます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コード チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コード（クリックでコピー）",
+          rows: [
+            ["届いた操作を書き換えて適用", "", "操作変換（OT）"],
+            ["どの順で合流しても同じになるデータ型", "", "CRDT"],
+            ["増えるだけのカウンタ", "", "G-Counter"],
+            ["増減できるカウンタ", "G-Counter を 2 つ", "PN-Counter"],
+            ["最後に書いた方が勝つ", "", "LWW レジスタ"],
+            ["削除済みの印", "", "トゥームストーン"],
+            ["Yjs の共有テキスト", "JavaScript", "const ydoc = new Y.Doc(); const ytext = ydoc.getText(\"body\");"],
+            ["Yjs の変更を送る", "JavaScript", "ydoc.on(\"update\", (update) => socket.send(update));"],
+            ["Yjs で受け取った変更を合流", "JavaScript", "Y.applyUpdate(ydoc, update);"],
+            ["Automerge で合流", "JavaScript", "doc = Automerge.merge(doc, otherDoc);"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
