@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spring WebFlux 実践ガイド — Spring のノンブロッキング Web スタック</title>
+  <meta name="description" content="Spring のリアクティブ Web フレームワーク WebFlux を、Mono / Flux・SSE・遅延評価・ブロッキング禁止・WebClient のデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Spring WebFlux 実践ガイド",
+        badge: "Java · Spring Boot 4.2 WebFlux",
+        storageKey: "tg_spring_webflux_v1",
+        defaultTheme: "dark",
+        accent: "#6db33f",
+        accentWarm: "#a78bfa",
+        sidebarNote: "Java のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（Spring Boot 4.2.0 / Java 21 で取得）。4 章の JS デモは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#wfg1)"/>
+          <path d="M7 18c3-6 6-6 9 0s6 6 9 0" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round"/>
+          <path d="M7 12c3-6 6-6 9 0s6 6 9 0" stroke="#0b0d12" stroke-width="2" stroke-linecap="round" opacity="0.5"/>
+          <defs><linearGradient id="wfg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#6db33f"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "WebFlux の全体像",
+          titleHtml: "Spring WebFlux とは — もう 1 つの Spring の Web",
+          leadHtml: "Spring WebFlux は、Spring MVC と並ぶ <strong>Spring のもう 1 つの Web フレームワーク</strong>。リクエストごとにスレッドを割り当てる MVC と違い、<strong>少数のイベントループ（Netty）でノンブロッキングに処理</strong>します。戻り値は Project Reactor の <strong><code>Mono</code>（0〜1 個）</strong>と <strong><code>Flux</code>（0〜N 個）</strong>。外部 API の待ちが多い・ストリーミングしたい場面に向きます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Spring MVC との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "Spring MVC", "Spring WebFlux"],
+              rows: [
+                ["<strong>スターター</strong>", "<code>spring-boot-starter-webmvc</code>", "<code>spring-boot-starter-webflux</code>"],
+                ["<strong>サーバー</strong>", "Tomcat（サーブレット）", "Netty（既定）"],
+                ["<strong>実行モデル</strong>", "1 リクエスト 1 スレッド（仮想スレッドも可）", "イベントループ + ノンブロッキング"],
+                ["<strong>戻り値</strong>", "<code>User</code>, <code>List&lt;User&gt;</code>", "<code>Mono&lt;User&gt;</code>, <code>Flux&lt;User&gt;</code>"],
+                ["<strong>HTTP クライアント</strong>", "<code>RestClient</code>", "<code>WebClient</code>"],
+                ["<strong>DB</strong>", "JDBC / JPA", "R2DBC（ノンブロッキング）"],
+                ["<strong>向いている所</strong>", "普通の業務 API・JPA", "外部 API の待ちが多い・SSE/ストリーミング・大量の同時接続"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "WebFlux の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "mono", title: "Mono / Flux", sub: "Project Reactor",
+                  detailTitle: "「これから届く値」を表す型", badge: "subscribe されるまで動かない",
+                  descHtml: "<code>Mono&lt;T&gt;</code> は 0〜1 個、<code>Flux&lt;T&gt;</code> は 0〜N 個の値が<strong>将来</strong>届くことを表します。<code>map</code> / <code>filter</code> / <code>flatMap</code> で加工し、実際の処理は購読（subscribe）された時に始まります（4 章で体験）。",
+                  lang: "java",
+                  code: `Flux.fromIterable(users)\n    .filter(u -> u.id() > 1)\n    .map(User::name)          // まだ何も起きていない\n    .subscribe(System.out::println); // ここで流れ始める`
+                },
+                {
+                  id: "anno", title: "アノテーション", sub: "@RestController",
+                  detailTitle: "MVC と同じ書き方で Mono / Flux を返す", badge: "移行しやすい",
+                  descHtml: "<code>@RestController</code> や <code>@GetMapping</code> は MVC と同じ。戻り値を <code>Mono</code> / <code>Flux</code> にするだけで、Spring が購読して応答を書きます。",
+                  lang: "java",
+                  code: `@GetMapping("/api/users/{id}")\nMono<User> get(@PathVariable long id) {\n    return repo.findById(id)\n        .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND)));\n}`
+                },
+                {
+                  id: "stream", title: "ストリーミング", sub: "SSE / NDJSON",
+                  detailTitle: "Flux をそのまま流す", badge: "text/event-stream",
+                  descHtml: "<code>produces = TEXT_EVENT_STREAM_VALUE</code> にすると Flux の各要素が Server-Sent Events として届きます。<code>Accept: application/x-ndjson</code> なら 1 行 1 JSON で流れます（3 章で実測）。",
+                  lang: "java",
+                  code: `@GetMapping(value = "/api/ticks", produces = MediaType.TEXT_EVENT_STREAM_VALUE)\nFlux<Long> ticks() {\n    return Flux.interval(Duration.ofMillis(300)).take(4);\n}`
+                },
+                {
+                  id: "webclient", title: "WebClient", sub: "ノンブロッキング HTTP",
+                  detailTitle: "外部 API を待っている間スレッドを使わない", badge: "retrieve().bodyToMono",
+                  descHtml: "外部サービスの呼び出しは <code>WebClient</code> で。結果は <code>Mono</code> で返るので、複数の呼び出しを <code>Mono.zip</code> で並行にできます。",
+                  lang: "java",
+                  code: `Mono<Profile> p = client.get().uri("/profile/{id}", id).retrieve().bodyToMono(Profile.class);\nMono<Stats> s = client.get().uri("/stats/{id}", id).retrieve().bodyToMono(Stats.class);\nreturn Mono.zip(p, s, Dashboard::new);`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "プロジェクトの作り方",
+              tabs: [
+                { id: "curl", label: "Initializr（curl）", cmd: "curl https://start.spring.io/starter.tgz -d dependencies=webflux -d type=maven-project -d javaVersion=21 -d artifactId=demo | tar -xzvf -" },
+                { id: "r2dbc", label: "DB も（R2DBC）", cmd: "curl https://start.spring.io/starter.tgz -d dependencies=webflux,data-r2dbc,postgresql -d artifactId=demo | tar -xzvf -" },
+                { id: "web", label: "ブラウザ", cmd: "https://start.spring.io で Spring Reactive Web を選ぶ" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "起動",
+          titleHtml: "Netty で起動する Spring Boot",
+          leadHtml: "Initializr で <code>webflux</code> を選ぶと、Tomcat ではなく <strong>Netty</strong> で起動します。<strong>ログは Spring Boot 4.2.0 / Java 21 で実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "demo",
+              runtimeLabel: "Spring Boot 4.2 WebFlux",
+              initialExpanded: ["src", "src/main", "src/main/java", "src/main/java/com", "src/main/java/com/example", "src/main/java/com/example/demo"],
+              welcomeCommand: "curl https://start.spring.io/starter.tgz -d dependencies=webflux -d type=maven-project -d javaVersion=21 -d artifactId=demo | tar -xzf -",
+              welcomeButtonLabel: "▶ 雛形を取得",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "curl https://start.spring.io/starter.tgz -d dependencies=webflux -d type=maven-project -d javaVersion=21 -d artifactId=demo | tar -xzf -",
+                  step: "STEP 1", stepLabel: "生成",
+                  desc: "Spring Reactive Web の雛形",
+                  openFile: "pom.xml",
+                  output: [`<span class="tok-com">（展開完了）</span>`],
+                  mutate: (f) => {
+                    f.set("pom.xml", `<project ...>\n  <parent>\n    <groupId>org.springframework.boot</groupId>\n    <artifactId>spring-boot-starter-parent</artifactId>\n    <version>4.2.0</version>\n  </parent>\n  <dependencies>\n    <dependency>\n      <groupId>org.springframework.boot</groupId>\n      <artifactId>spring-boot-starter-webflux</artifactId>\n    </dependency>\n    <dependency>\n      <groupId>org.springframework.boot</groupId>\n      <artifactId>spring-boot-starter-webflux-test</artifactId>\n      <scope>test</scope>\n    </dependency>\n  </dependencies>\n</project>\n`);
+                    f.set("src/main/java/com/example/demo/DemoApplication.java", `package com.example.demo;\n\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\n\n@SpringBootApplication\npublic class DemoApplication {\n\tpublic static void main(String[] args) {\n\t\tSpringApplication.run(DemoApplication.class, args);\n\t}\n}\n`);
+                  }
+                },
+                {
+                  cmd: "code src/main/java/com/example/demo/UserController.java",
+                  step: "STEP 2", stepLabel: "Controller",
+                  desc: "Mono / Flux を返すコントローラー",
+                  openFile: "src/main/java/com/example/demo/UserController.java",
+                  output: [`<span class="tok-com">UserController.java を作成しました</span>`],
+                  mutate: (f) => { f.set("src/main/java/com/example/demo/UserController.java", `@RestController\nclass UserController {\n    record User(long id, String name) {}\n    private final List<User> users = List.of(new User(1, "Aiko"), new User(2, "Ren"));\n\n    @GetMapping("/")\n    Mono<String> hello() { return Mono.just("Hello, WebFlux!"); }\n\n    @GetMapping("/api/users")\n    Flux<User> list() { return Flux.fromIterable(users); }\n\n    @GetMapping("/api/users/{id}")\n    Mono<User> get(@PathVariable long id) {\n        return Mono.justOrEmpty(users.stream().filter(u -> u.id() == id).findFirst())\n            .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "user not found")));\n    }\n\n    @GetMapping(value = "/api/ticks", produces = MediaType.TEXT_EVENT_STREAM_VALUE)\n    Flux<Long> ticks() { return Flux.interval(Duration.ofMillis(300)).take(4); }\n\n    @GetMapping("/api/slow")\n    Mono<String> slow() { return Mono.just("done").delayElement(Duration.ofSeconds(1)); }\n}\n`); }
+                },
+                {
+                  cmd: "./mvnw spring-boot:run",
+                  step: "STEP 3", stepLabel: "run",
+                  desc: "起動（Netty started に注目）",
+                  output: [
+                    ` :: Spring Boot ::                (v4.2.0)`,
+                    `... INFO 92271 --- [demo] [main] com.example.demo.DemoApplication : Starting DemoApplication using Java 21.0.11 with PID 92271`,
+                    `... INFO 92271 --- [demo] [main] o.s.boot.reactor.netty.NettyWebServer : <span style="color:#34d399;">Netty started on port 8080 (http)</span>`,
+                    `... INFO 92271 --- [demo] [main] com.example.demo.DemoApplication : Started DemoApplication in 0.714 seconds (process running for 0.888)`
+                  ]
+                },
+                {
+                  cmd: "curl -N localhost:8080/api/ticks",
+                  step: "STEP 4", stepLabel: "SSE",
+                  desc: "300ms ごとに 1 件ずつ流れてくる",
+                  output: [`data: 0`, ``, `data: 1`, ``, `data: 2`, ``, `data: 3`, ``]
+                },
+                { cmd: "cat pom.xml", desc: "pom.xml を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Mono / Flux を返す API",
+          titleHtml: "コントローラーは MVC と同じ、戻り値だけ違う",
+          leadHtml: "<code>Flux&lt;User&gt;</code> は通常の JSON 配列として、<code>Accept: application/x-ndjson</code> なら 1 行ずつ流れます。エラー応答の形には <code>requestId</code> が入るのが MVC との違いです。<strong>応答は実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "UserController.java",
+              lang: "java",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: "root", code: `@GetMapping("/")\nMono<String> hello() { return Mono.just("Hello, WebFlux!"); }` },
+                { id: "list", code: `@GetMapping("/api/users")\nFlux<User> list() { return Flux.fromIterable(users); }` },
+                { id: "get", code: `@GetMapping("/api/users/{id}")\nMono<User> get(@PathVariable long id) {\n    return Mono.justOrEmpty(find(id))\n        .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "user not found")));\n}` },
+                { id: "ticks", code: `@GetMapping(value = "/api/ticks", produces = MediaType.TEXT_EVENT_STREAM_VALUE)\nFlux<Long> ticks() { return Flux.interval(Duration.ofMillis(300)).take(4); }` },
+                { id: "slow", code: `@GetMapping("/api/slow")\nMono<String> slow() { return Mono.just("done").delayElement(Duration.ofSeconds(1)); }` }
+              ],
+              presets: [
+                { method: "GET", path: "/", label: "GET /" },
+                { method: "GET", path: "/api/users", label: "GET users" },
+                { method: "GET", path: "/api/users?ndjson", label: "GET users（NDJSON）" },
+                { method: "GET", path: "/api/users/2", label: "GET users/2" },
+                { method: "GET", path: "/api/users/abc", label: "GET users/abc" },
+                { method: "GET", path: "/api/users/9", label: "GET users/9" },
+                { method: "GET", path: "/api/ticks", label: "GET ticks（SSE）" },
+                { method: "GET", path: "/api/slow", label: "GET slow" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ren" }];
+                const [p, qs] = path.split("?");
+                const j = (routeId, routeLabel, status, obj) => ({ routeId, routeLabel, status, contentType: "application/json", body: JSON.stringify(obj), isJson: true });
+                const err = (status, error) => j("get", "エラー応答", status, { timestamp: "…", path: p, status, error, requestId: "a396853b-6" });
+                if (method !== "GET") return { routeId: null, routeLabel: "（該当なし）", status: 405, contentType: "-", body: "", isJson: false };
+                if (p === "/") return { routeId: "root", routeLabel: "hello()", status: 200, contentType: "text/plain;charset=UTF-8", body: "Hello, WebFlux!", isJson: false };
+                if (p === "/api/users") return qs === "ndjson" ? { routeId: "list", routeLabel: "list()（Accept: application/x-ndjson）", status: 200, contentType: "application/x-ndjson", body: users.map(u => JSON.stringify(u)).join("\n"), isJson: false } : j("list", "list()", 200, users);
+                const m = p.match(/^\/api\/users\/([^/]+)$/);
+                if (m) {
+                  if (!/^-?\d+$/.test(m[1])) return err(400, "Bad Request");
+                  const u = users.find(x => x.id === Number(m[1]));
+                  return u ? j("get", "get()", 200, u) : err(404, "Not Found");
+                }
+                if (p === "/api/ticks") return { routeId: "ticks", routeLabel: "ticks()", status: 200, contentType: "text/event-stream", body: "data: 0\n\ndata: 1\n\ndata: 2\n\ndata: 3\n\n（300ms 間隔で届く）", isJson: false };
+                if (p === "/api/slow") return { routeId: "slow", routeLabel: "slow()（1 秒後に応答）", status: 200, contentType: "text/plain;charset=UTF-8", body: "done", isJson: false };
+                return { routeId: null, routeLabel: "（該当なし）", status: 404, contentType: "application/json", body: "{\"status\":404,\"error\":\"Not Found\",…}", isJson: false };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "遅延評価を体験（実行可）",
+          titleHtml: "Flux は subscribe されるまで何もしない",
+          leadHtml: "Reactor の <code>Flux</code> は「処理の組み立て」と「実行」が分かれています。<code>map</code> を並べただけでは動かず、<code>subscribe</code>（WebFlux ではフレームワークが呼ぶ）で初めて流れます。最小の Flux を JS で作ったので<strong>実際に実行</strong>して確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mini-flux.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "lazy", label: "組み立てと実行",
+                  code: `// 最小の Flux（Reactor の考え方の再現）
+const Flux = (source) => ({
+  map: (f) => Flux((emit) => source((v) => emit(f(v)))),
+  filter: (p) => Flux((emit) => source((v) => p(v) && emit(v))),
+  subscribe: (onNext) => { console.log("--- subscribe ---"); source(onNext); },
+});
+const fromArray = (arr) => Flux((emit) => arr.forEach((v) => { console.log("  発行:", v); emit(v); }));
+
+const pipeline = fromArray([1, 2, 3, 4])
+  .filter((n) => n % 2 === 0)
+  .map((n) => n * 10);
+console.log("パイプラインを組み立てた（まだ何も発行されていない）");
+
+pipeline.subscribe((v) => console.log("  受信:", v));`
+                },
+                {
+                  id: "zip", label: "Mono.zip で並行",
+                  code: `const delay = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+// WebClient で 2 つの API を呼ぶ場面の再現
+const profile = () => delay(300, { name: "Aiko" });
+const stats = () => delay(200, { posts: 12 });
+
+let t = performance.now();
+const p1 = await profile(); const s1 = await stats();   // flatMap で順番に
+console.log("順番:", Math.round(performance.now() - t), "ms");
+
+t = performance.now();
+const [p2, s2] = await Promise.all([profile(), stats()]); // Mono.zip(p, s)
+console.log("Mono.zip 相当:", Math.round(performance.now() - t), "ms", JSON.stringify({ ...p2, ...s2 }));`
+                },
+                {
+                  id: "cold", label: "購読のたびに最初から",
+                  code: `let calls = 0;
+const Mono = (supplier) => ({ subscribe: (f) => f(supplier()) });
+// Mono.fromCallable(() -> repo.load()) のように「購読のたびに実行」される
+const load = Mono(() => { calls++; return "data#" + calls; });
+
+load.subscribe((v) => console.log("1 回目:", v));
+load.subscribe((v) => console.log("2 回目:", v));
+console.log("load は", calls, "回実行された → 共有したいなら cache() を使う");`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ブロッキング禁止",
+          titleHtml: "イベントループを止めない — 実測で確認",
+          leadHtml: "<code>delayElement(1 秒)</code> の API に <strong>10 件同時</strong>に送ったところ、全部の完了まで <strong>1.043 秒</strong>でした（実測）。待ちの間スレッドを占有しないためです。逆に <code>Thread.sleep</code> や JDBC をそのまま書くと、少ないイベントループが止まって全体が詰まります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "やってはいけない書き方と直し方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "ブロッキング（NG）",
+              rightTitle: "ノンブロッキング（OK）",
+              lang: "java",
+              tabs: [
+                {
+                  id: "sleep", label: "待ち", summary: "Thread.sleep → delayElement",
+                  left: [
+                    { t: "@GetMapping(\"/api/slow\")", d: "" },
+                    { t: "Mono<String> slow() throws Exception {", d: "" },
+                    { t: "    Thread.sleep(1000); // イベントループを止める", d: "del" },
+                    { t: "    return Mono.just(\"done\");", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "@GetMapping(\"/api/slow\")", d: "" },
+                    { t: "Mono<String> slow() {", d: "" },
+                    { t: "    return Mono.just(\"done\").delayElement(Duration.ofSeconds(1));", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "// 実測: 10 件同時でも合計 1.043 秒", d: "add" }
+                  ]
+                },
+                {
+                  id: "jdbc", label: "既存のブロッキング API", summary: "どうしても使うなら boundedElastic へ",
+                  left: [
+                    { t: "Mono<User> get(long id) {", d: "" },
+                    { t: "    return Mono.just(jdbcTemplate.queryForObject(SQL, mapper, id));", d: "del" },
+                    { t: "    // ↑ Mono.just の引数はその場で（イベントループ上で）実行される", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "Mono<User> get(long id) {", d: "" },
+                    { t: "    return Mono.fromCallable(() -> jdbcTemplate.queryForObject(SQL, mapper, id))", d: "add" },
+                    { t: "        .subscribeOn(Schedulers.boundedElastic()); // 別スレッドプールで", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "// 本命は R2DBC など最初からノンブロッキングな API", d: "" }
+                  ]
+                },
+                {
+                  id: "client", label: "HTTP 呼び出し", summary: "RestTemplate / RestClient → WebClient",
+                  left: [
+                    { t: "Profile p = restClient.get().uri(\"/profile/{id}\", id)", d: "del" },
+                    { t: "    .retrieve().body(Profile.class); // 応答が来るまで待つ", d: "del" }
+                  ],
+                  right: [
+                    { t: "Mono<Profile> p = webClient.get().uri(\"/profile/{id}\", id)", d: "add" },
+                    { t: "    .retrieve().bodyToMono(Profile.class);", d: "add" },
+                    { t: "// 待っている間スレッドは他の処理に使われる", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "MVC と WebFlux の選び方",
+              cards: [
+                {
+                  title: "MVC で十分（多くの場合）",
+                  items: [
+                    "JPA / JDBC を中心にした普通の業務 API",
+                    "チームが Reactor の書き方に慣れていない",
+                    "Java 21 以降なら MVC + 仮想スレッド（<code>spring.threads.virtual.enabled=true</code>）でも待ちに強くなる"
+                  ]
+                },
+                {
+                  title: "WebFlux が活きる",
+                  items: [
+                    "外部 API を多数並行に呼ぶゲートウェイ・BFF",
+                    "SSE / WebSocket / ストリーミング応答",
+                    "R2DBC などノンブロッキングなドライバで端から端までそろえられる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "関数型エンドポイント",
+          titleHtml: "アノテーションを使わない書き方 — RouterFunction",
+          leadHtml: "WebFlux には <code>@RestController</code> のほかに、ルートを関数で組み立てる <strong>Functional Endpoints</strong> があります。同じ API を 2 通りで比べ、テストの書き方も見ておきましょう。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "2 つのスタイル",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "アノテーション",
+              rightTitle: "RouterFunction",
+              lang: "java",
+              tabs: [
+                {
+                  id: "route", label: "ルート定義", summary: "@GetMapping → route().GET(...)",
+                  left: [
+                    { t: "@RestController", d: "" },
+                    { t: "class UserController {", d: "" },
+                    { t: "    @GetMapping(\"/api/users/{id}\")", d: "" },
+                    { t: "    Mono<User> get(@PathVariable long id) { return repo.findById(id); }", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "@Bean", d: "add" },
+                    { t: "RouterFunction<ServerResponse> routes(UserHandler h) {", d: "add" },
+                    { t: "    return route()", d: "add" },
+                    { t: "        .GET(\"/api/users/{id}\", h::get)", d: "add" },
+                    { t: "        .build();", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "// UserHandler: Mono<ServerResponse> get(ServerRequest req) {", d: "" },
+                    { t: "//   long id = Long.parseLong(req.pathVariable(\"id\"));", d: "" },
+                    { t: "//   return repo.findById(id).flatMap(u -> ok().bodyValue(u))", d: "" },
+                    { t: "//       .switchIfEmpty(notFound().build()); }", d: "" }
+                  ]
+                },
+                {
+                  id: "test", label: "テスト", summary: "WebTestClient",
+                  left: [
+                    { t: "@SpringBootTest", d: "" },
+                    { t: "@AutoConfigureWebTestClient", d: "" },
+                    { t: "class UserControllerTest {", d: "" },
+                    { t: "    @Autowired WebTestClient client;", d: "add" }
+                  ],
+                  right: [
+                    { t: "    @Test", d: "" },
+                    { t: "    void getUser() {", d: "" },
+                    { t: "        client.get().uri(\"/api/users/2\").exchange()", d: "add" },
+                    { t: "            .expectStatus().isOk()", d: "add" },
+                    { t: "            .expectBody().jsonPath(\"$.name\").isEqualTo(\"Ren\");", d: "add" },
+                    { t: "    }", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; WebFlux チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Spring WebFlux 理解度クイズ",
+              questions: [
+                { q: "Q1. 0〜N 個の値を表す Reactor の型は？", options: ["Mono", "Flux", "Optional", "CompletableFuture"], ans: 1, exp: "<code>Mono</code> は 0〜1 個、<code>Flux</code> は 0〜N 個です。" },
+                { q: "Q2. Flux に map を並べただけの時点で処理は？", options: ["すぐ実行される", "subscribe されるまで実行されない", "半分だけ実行される", "エラー"], ans: 1, exp: "組み立てと実行が分かれていて、購読で流れ始めます（WebFlux ではフレームワークが購読）。" },
+                { q: "Q3. WebFlux の既定のサーバー（実測ログ）は？", options: ["Tomcat", "Netty", "Jetty", "Undertow"], ans: 1, exp: "<code>Netty started on port 8080</code> と出ました。" },
+                { q: "Q4. WebFlux のハンドラで JDBC を直接呼ぶと？", options: ["問題ない", "イベントループを止めて全体が詰まる恐れ", "自動でノンブロッキングになる", "コンパイルエラー"], ans: 1, exp: "ブロッキング API は R2DBC に置き換えるか、<code>boundedElastic</code> スケジューラへ逃がします。" },
+                { q: "Q5. 2 つの外部 API を並行に呼んで結果をまとめるのは？", options: ["Mono.zip", "Thread.join", "Flux.block", "@Async"], ans: 0, exp: "<code>Mono.zip(a, b, …)</code> で両方を同時に購読し、そろったら合成します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "WebFlux / Reactor チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["値 1 個", "", "Mono.just(\"Hello\")"],
+                ["空なら", "", ".switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND)))"],
+                ["リストから", "", "Flux.fromIterable(users)"],
+                ["加工", "", ".map(User::name)"],
+                ["非同期をつなぐ", "", ".flatMap(u -> repo.save(u))"],
+                ["並行に合成", "", "Mono.zip(profile, stats, Dashboard::new)"],
+                ["遅延", "", "Mono.just(\"done\").delayElement(Duration.ofSeconds(1))"],
+                ["SSE", "", "@GetMapping(value = \"/ticks\", produces = MediaType.TEXT_EVENT_STREAM_VALUE)"],
+                ["ブロッキングを逃がす", "", "Mono.fromCallable(() -> blocking()).subscribeOn(Schedulers.boundedElastic())"],
+                ["HTTP クライアント", "", "webClient.get().uri(\"/x\").retrieve().bodyToMono(X.class)"],
+                ["テスト", "", "client.get().uri(\"/api/users/2\").exchange().expectStatus().isOk()"],
+                ["起動", "", "./mvnw spring-boot:run"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
