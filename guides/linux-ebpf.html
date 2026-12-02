@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>eBPF と bpftrace — カーネルの中を安全に覗く</title>
+  <meta name="description" content="eBPF の仕組みと用途、strace との違い、bpftrace のワンライナー（分解ツール付き）、BCC の既製ツール、使う前の注意" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- bpftrace のワンライナーを部品に分けて説明する（本当に分解する） ----
+    const PROBE_JA = {
+      tracepoint: "カーネルにあらかじめ用意された観測点（安定していて推奨）",
+      kprobe: "カーネルの関数の入口（どの関数にも付けられるが、カーネルの版で名前が変わることがある）",
+      kretprobe: "カーネルの関数の出口（戻り値が取れる）",
+      uprobe: "ユーザー空間のプログラム・ライブラリの関数の入口",
+      uretprobe: "ユーザー空間の関数の出口",
+      profile: "一定間隔でサンプリング（CPU を使っている場所を調べる）",
+      interval: "一定間隔で実行（集計結果の定期表示など）",
+      BEGIN: "開始時に 1 回", END: "終了時（Ctrl + C）に 1 回",
+      software: "ソフトウェアイベント（ページフォールトなど）", hardware: "CPU のハードウェアカウンタ"
+    };
+    const BUILTIN_JA = { pid: "プロセス ID", tid: "スレッド ID", comm: "プロセス名", uid: "ユーザー ID", nsecs: "時刻（ナノ秒）", cpu: "CPU 番号", retval: "戻り値（kretprobe / uretprobe）", kstack: "カーネルのスタック", ustack: "ユーザー空間のスタック", args: "tracepoint の引数" };
+    const FUNC_JA = { printf: "1 行表示", count: "回数を数える", sum: "合計", avg: "平均", hist: "2 のべき乗ごとのヒストグラム", lhist: "等間隔のヒストグラム", str: "文字列として読む", min: "最小", max: "最大", time: "時刻を表示", exit: "終了", print: "マップを今すぐ表示", clear: "マップを空にする", delete: "マップの要素を消す" };
+    const explainBpf = (code) => {
+      const out = [];
+      for (const raw of code.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const m = line.match(/-e\s+'([\s\S]*)'/) || line.match(/-e\s+"([\s\S]*)"/);
+        const prog = m ? m[1] : line;
+        out.push(`$ ${line}`);
+        const re = /([a-z]+(?::[\w*.-]+)*|BEGIN|END)\s*(\/[^/]*\/)?\s*\{([^}]*)\}/g;
+        let r, n = 0;
+        while ((r = re.exec(prog))) {
+          n++;
+          const [, probe, filter, action] = r;
+          const kind = probe.split(":")[0];
+          out.push(`  ■ プローブ ${n}: ${probe}`, `    いつ: ${PROBE_JA[kind] || "（不明な種類）"}${probe.includes("*") ? "（* で複数にまとめて付ける）" : ""}`);
+          if (filter) out.push(`    条件: ${filter.slice(1, -1).trim()} の時だけ`);
+          const funcs = [...new Set([...action.matchAll(/\b([a-z]+)\(/g)].map(x => x[1]).filter(f => FUNC_JA[f]))];
+          const vars = [...new Set([...action.matchAll(/\b(pid|tid|comm|uid|nsecs|cpu|retval|kstack|ustack|args)\b/g)].map(x => x[1]))];
+          const maps = [...new Set([...action.matchAll(/@(\w*)/g)].map(x => "@" + x[1]))];
+          if (funcs.length) out.push(`    すること: ${funcs.map(f => `${f}（${FUNC_JA[f]}）`).join("、")}`);
+          if (vars.length) out.push(`    使う値: ${vars.map(v => `${v}（${BUILTIN_JA[v]}）`).join("、")}`);
+          if (maps.length) out.push(`    集計先: ${maps.join(", ")}（マップ。終了時に中身が表示される）`);
+        }
+        if (!n) out.push("  （プローブ { 処理 } の形が見つかりませんでした）");
+        out.push("");
+      }
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "eBPF と bpftrace — カーネルの中を安全に覗く",
+        badge: "Linux · eBPF",
+        storageKey: "tg_linux_ebpf_v1",
+        defaultTheme: "dark",
+        accent: "#fb923c",
+        accentWarm: "#facc15",
+        sidebarNote: "bpftrace の出力は bpftrace v0.20.2（Ubuntu 24.04 のパッケージ）で実際に実行した結果を元にしたサンプル出力です。ワンライナーの分解はブラウザ内で行っています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgeb)"/>
+          <path d="M8 22c3-8 5-12 8-12s5 4 8 12" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <circle cx="16" cy="10" r="2.6" fill="#0b0d12"/>
+          <defs><linearGradient id="lxgeb" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#facc15"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "eBPF とは",
+          titleHtml: "eBPF — カーネルの中で小さなプログラムを安全に動かす",
+          leadHtml: "eBPF は、<strong>カーネルを作り直したりモジュールを入れたりせずに</strong>、カーネルの中の決まった場所（関数の呼び出し・システムコール・パケットの受信など）で小さなプログラムを動かす仕組みです。読み込む前に <strong>検証器（verifier）</strong> が「無限ループしない・変なメモリを触らない」ことを確かめるので、本番のサーバーでも比較的安全に使えます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "eBPF の使われ方",
+              tag: { text: "用途", kind: "" },
+              items: [
+                { id: "trace", title: "観測", sub: "bpftrace / BCC", detailTitle: "何が起きているかを数える・測る", badge: "この解説の中心", descHtml: "どのプロセスがどのファイルを開いたか、読み込みの大きさの分布、ディスクの待ち時間などを、止めずに測ります。strace より負荷がずっと小さいのが利点です。", lang: "bash", code: `sudo bpftrace -e 'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }'` },
+                { id: "net", title: "ネットワーク", sub: "XDP / tc", detailTitle: "パケットを高速に処理", badge: "Cilium", descHtml: "ネットワークカードの近くでパケットを捨てる・転送する。Kubernetes の Cilium は eBPF でネットワークとポリシーを実装しています。", lang: "bash", code: `# 例: XDP プログラムをインターフェースに付ける\nip link set dev eth0 xdp obj prog.o sec xdp` },
+                { id: "sec", title: "セキュリティ", sub: "Falco / Tetragon", detailTitle: "怪しい動きを検知", badge: "ランタイム検知", descHtml: "コンテナの中で shell が起動した、/etc/shadow が読まれた、などをカーネルの中で見張ります。", lang: "bash", code: `# Falco のルール例（概念）\n# コンテナ内でシェルが起動したら警告` },
+                { id: "prof", title: "プロファイル", sub: "perf / Parca", detailTitle: "CPU を使っている場所", badge: "フレームグラフ", descHtml: "一定間隔でスタックを集め、どの関数で時間を使っているかを調べます。", lang: "bash", code: `sudo bpftrace -e 'profile:hz:99 { @[kstack] = count(); }'` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "strace と eBPF",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "strace", "eBPF（bpftrace）"],
+              rows: [
+                ["<strong>仕組み</strong>", "ptrace でプロセスを止めながら 1 つずつ見る", "カーネルの中で処理し、結果だけを外に出す"],
+                ["<strong>負荷</strong>", "大きい（対象が何倍も遅くなる）", "小さい（集計はカーネルの中）"],
+                ["<strong>範囲</strong>", "1 つのプロセス（と子）", "システム全体・すべてのプロセス"],
+                ["<strong>見られる物</strong>", "システムコール", "システムコール・カーネル関数・ユーザー関数・ネットワーク・ディスク"],
+                ["<strong>必要な物</strong>", "strace だけ", "root、新しめのカーネル（BTF があると楽）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "bpftrace を動かす",
+          titleHtml: "統合ターミナルで bpftrace",
+          leadHtml: "<code>bpftrace</code> は awk に似た短い言語で eBPF のプログラムを書ける道具です。<code>sudo apt install bpftrace</code> で入ります。<strong>Ctrl + C で止めると、集計（@ で始まるマップ）の結果が表示されます</strong>。※ 出力は bpftrace v0.20.2 で実行した結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "bpf-lab",
+              runtimeLabel: "サンプル出力 · bpftrace v0.20.2",
+              initialFiles: {},
+              welcomeCommand: "sudo bpftrace --version",
+              welcomeButtonLabel: "▶ バージョン",
+              commands: [
+                { cmd: "sudo bpftrace --version", step: "STEP 1", stepLabel: "version", desc: "Ubuntu 24.04 のパッケージの版", output: lines("bpftrace v0.20.2") },
+                { cmd: "sudo bpftrace -l 'tracepoint:syscalls:sys_enter_open*'", step: "STEP 2", stepLabel: "-l", desc: "使える観測点を探す（* で絞り込み）", output: lines("tracepoint:syscalls:sys_enter_open\ntracepoint:syscalls:sys_enter_open_by_handle_at\ntracepoint:syscalls:sys_enter_open_tree\ntracepoint:syscalls:sys_enter_openat\ntracepoint:syscalls:sys_enter_openat2\n\n（1 行目の sys_enter_open は x86_64 の場合。arm64 には open のシステムコールが無い）") },
+                { cmd: "sudo bpftrace -e 'tracepoint:syscalls:sys_enter_execve { printf(\"%-6d %-8s %s\\n\", pid, comm, str(args->filename)); }'", step: "STEP 3", stepLabel: "execsnoop", desc: "起動されたプログラムを全部表示（別のターミナルで ls や date を打つ）", output: lines("Attaching 1 probe...\n71749  bash     /usr/bin/ls\n71750  bash     /usr/bin/date\n71751  bash     /usr/bin/ls\n71752  bash     /usr/bin/date\n^C") },
+                { cmd: "sudo bpftrace -e 'tracepoint:syscalls:sys_enter_openat /comm == \"cat\"/ { printf(\"%s %s\\n\", comm, str(args->filename)); }'", step: "STEP 4", stepLabel: "opensnoop", desc: "cat が開いたファイル（/ / で条件）", output: lines("Attaching 1 probe...\ncat /etc/ld.so.cache\ncat /lib/aarch64-linux-gnu/libc.so.6\ncat /etc/hostname\n^C") },
+                { cmd: "sudo bpftrace -e 'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }'", step: "STEP 5", stepLabel: "count", desc: "システムコールの回数をプロセス名ごとに数え、Ctrl + C で表示", output: lines("Attaching 1 probe...\n^C\n\n@[timeout]: 9\n@[dockerd]: 27\n@[containerd]: 58\n@[bpftrace]: 60") },
+                { cmd: "sudo bpftrace -e 'tracepoint:syscalls:sys_exit_read /comm == \"cat\"/ { @bytes = hist(args->ret); }'", step: "STEP 6", stepLabel: "hist", desc: "read が実際に読んだバイト数の分布（ヒストグラム）", output: lines("Attaching 1 probe...\n^C\n\n@bytes:\n[0]                    3 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|\n[1]                    0 |                                                    |\n…\n[512, 1K)              1 |@@@@@@@@@@@@@@@@@                                   |\n…\n[64K, 128K)            3 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|\n\n→ 0 バイト（ファイルの終わり）と、64〜128 KiB ずつの大きな読み込みに分かれている。") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ワンライナーを読む",
+          titleHtml: "bpftrace の 1 行を読み解く",
+          leadHtml: "bpftrace のプログラムは <code>プローブ /条件/ { 処理 }</code> の並びです（awk の <code>パターン { 処理 }</code> と同じ形）。下にワンライナーを貼って実行すると、部品ごとに日本語で分解します（ブラウザ内で解析）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "oneliners.txt",
+              lang: "bash",
+              runLabel: "▶ 分解する",
+              autoRunInitial: true,
+              presets: [
+                { id: "open", label: "ファイルを開く", code: "sudo bpftrace -e 'tracepoint:syscalls:sys_enter_openat { printf(\"%s %s\\n\", comm, str(args->filename)); }'" },
+                { id: "count", label: "数える", code: "sudo bpftrace -e 'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }'" },
+                { id: "lat", label: "時間を測る", code: "# vfs_read にかかった時間の分布（入口で時刻を覚え、出口で差を取る）\nsudo bpftrace -e 'kprobe:vfs_read { @start[tid] = nsecs; } kretprobe:vfs_read /@start[tid]/ { @ns = hist(nsecs - @start[tid]); delete(@start[tid]); }'" },
+                { id: "prof", label: "CPU プロファイル", code: "sudo bpftrace -e 'profile:hz:99 /pid == 2345/ { @[ustack] = count(); }'" },
+                { id: "interval", label: "1 秒ごと", code: "sudo bpftrace -e 'tracepoint:raw_syscalls:sys_enter { @n = count(); } interval:s:1 { print(@n); clear(@n); }'" }
+              ],
+              run: explainBpf
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う部品",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>@名前[キー] = count()</code>", "キーごとに数える（マップ）。終了時に表示"],
+                ["<code>hist(値)</code> / <code>lhist(値, 最小, 最大, 幅)</code>", "ヒストグラム"],
+                ["<code>/comm == \"nginx\"/</code>", "条件（フィルター）"],
+                ["<code>pid</code> <code>comm</code> <code>nsecs</code>", "プロセス ID・プロセス名・時刻"],
+                ["<code>args->名前</code>", "tracepoint の引数（<code>bpftrace -lv プローブ</code> で一覧）"],
+                ["<code>str(ポインタ)</code>", "カーネルやプロセスのメモリから文字列を読む"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "既製のツール",
+          titleHtml: "既製のツールを使う — BCC と bpftrace のツール集",
+          leadHtml: "よく使う調査は、すでにツールとして用意されています。Ubuntu では <code>bpfcc-tools</code> パッケージで <strong>名前の末尾に -bpfcc が付いた</strong> コマンドとして入ります（Fedora では <code>bcc-tools</code>、<code>/usr/share/bcc/tools/</code> の下）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "症状別のツール",
+              tag: { text: "対応表", kind: "" },
+              highlightCol: 1,
+              headers: ["知りたいこと", "BCC のツール（Ubuntu の名前）", "分かること"],
+              rows: [
+                ["何が起動されている？", "<code>execsnoop-bpfcc</code>", "短命なプロセスも含めて起動を全部表示"],
+                ["どのファイルを開いている？", "<code>opensnoop-bpfcc</code>", "開いたファイルと成否"],
+                ["ディスクが遅い？", "<code>biolatency-bpfcc</code>", "ディスク I/O の待ち時間の分布"],
+                ["どこに接続している？", "<code>tcpconnect-bpfcc</code> / <code>tcplife-bpfcc</code>", "TCP の接続先・接続の寿命と転送量"],
+                ["キャッシュは効いている？", "<code>cachestat-bpfcc</code>", "ページキャッシュのヒット率"],
+                ["CPU はどこで使われている？", "<code>profile-bpfcc</code>", "スタックのサンプリング"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "exec", label: "execsnoop", code: "sudo execsnoop-bpfcc" },
+                { id: "bio", label: "biolatency", code: "# 5 秒間のディスク I/O の待ち時間（マイクロ秒）\nsudo biolatency-bpfcc 5 1" },
+                { id: "tcp", label: "tcpconnect", code: "sudo tcpconnect-bpfcc" }
+              ],
+              run: sampleRun([
+                ["execsnoop", "PCOMM            PID     PPID    RET ARGS\nsh               8812    8801      0 /bin/sh -c /usr/lib/update-notifier/apt-check\napt-check        8813    8812      0 /usr/lib/update-notifier/apt-check\ncurl             8820    1532      0 /usr/bin/curl -s https://example.com\n\n→ cron などから一瞬だけ動くプロセスも捕まえられる（ps では見逃す）。"],
+                ["biolatency", "Tracing block device I/O... Hit Ctrl-C to end.\n\n     usecs               : count     distribution\n         0 -> 1          : 0        |                                        |\n         2 -> 3          : 0        |                                        |\n       …（0 の行は省略）\n        64 -> 127        : 211      |****************************************|\n       128 -> 255        : 98       |******************                      |\n       256 -> 511        : 12       |**                                      |\n       …\n      8192 -> 16383      : 4        |                                        |\n\n→ ほとんどは 64〜255 マイクロ秒。8 ミリ秒以上かかった物が 4 回ある。"],
+                ["tcpconnect", "PID     COMM         IP SADDR            DADDR            DPORT\n2345    node         4  10.0.1.20        10.0.0.5         5432\n8820    curl         4  10.0.1.20        104.20.23.154    443"]
+              ], "プリセットの例だけ出力を持っています（BCC のツールの出力の形の例）。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "使う前に",
+          titleHtml: "使う前に知っておくこと",
+          leadHtml: "eBPF は強力なぶん、権限とカーネルの版に注意が要ります。",
+          blocks: [
+            {
+              type: "checklist",
+              heading: "前提と注意",
+              cards: [
+                {
+                  title: "前提",
+                  items: [
+                    "root（または CAP_BPF・CAP_PERFMON などの権限）が必要",
+                    "新しめのカーネルほど使える機能が多い（5.x 以降が目安）",
+                    "<code>/sys/kernel/btf/vmlinux</code> があれば、カーネルの構造体の情報（BTF）を使える",
+                    "コンテナの中で使うなら特権と、ホストの /sys/kernel/debug などが必要"
+                  ]
+                },
+                {
+                  title: "注意",
+                  items: [
+                    "毎秒何百万回も起きるイベントに printf すると重くなる → 集計（count / hist）を使う",
+                    "kprobe の関数名はカーネルの版で変わることがある → できれば tracepoint を",
+                    "出力に他人のデータ（ファイル名・引数）が含まれる",
+                    "まず既製のツール（BCC）で足りないか確かめる"
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "同じ調査を 3 通りで",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "strace（1 プロセス・重い）",
+              rightTitle: "bpftrace / BCC（全体・軽い）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "open", label: "開いたファイル",
+                  summary: "本番では eBPF の方が安全",
+                  left: [
+                    { t: "sudo strace -f -e trace=openat -p 2345", d: "del" }
+                  ],
+                  right: [
+                    { t: "sudo bpftrace -e 'tracepoint:syscalls:sys_enter_openat /pid == 2345/ { printf(\"%s\\n\", str(args->filename)); }'", d: "add" },
+                    { t: "sudo opensnoop-bpfcc -p 2345", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; bpftrace チートシート",
+          leadHtml: "eBPF の考え方と bpftrace を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "eBPF クイズ",
+              questions: [
+                {
+                  q: "Q1. eBPF のプログラムが本番でも比較的安全に使える理由は？",
+                  options: ["ユーザー空間で動くから", "読み込む前に検証器が安全性を確かめるから", "root が要らないから", "カーネルを再起動するから"],
+                  ans: 1,
+                  exp: "無限ループや不正なメモリアクセスが無いことを verifier が確認してから動かします。"
+                },
+                {
+                  q: "Q2. <code>@[comm] = count()</code> の結果が表示されるのはいつ？",
+                  options: ["イベントのたび", "Ctrl + C で終了した時", "表示されない", "1 秒ごと"],
+                  ans: 1,
+                  exp: "マップは終了時に中身が表示されます。定期表示なら interval プローブで print。"
+                },
+                {
+                  q: "Q3. strace と比べた eBPF（bpftrace）の利点は？",
+                  options: ["root が不要", "負荷が小さく、システム全体を一度に見られる", "古いカーネルでも必ず動く", "出力が多い"],
+                  ans: 1,
+                  exp: "集計をカーネルの中で行うので、対象をほとんど遅くしません。"
+                },
+                {
+                  q: "Q4. カーネルの版が変わっても壊れにくいプローブは？",
+                  options: ["kprobe", "tracepoint", "uprobe", "どれも同じ"],
+                  ans: 1,
+                  exp: "tracepoint はカーネルが意図して提供する観測点で、名前が安定しています。"
+                },
+                {
+                  q: "Q5. Ubuntu で BCC の execsnoop を使うコマンド名は？",
+                  options: ["execsnoop", "execsnoop-bpfcc", "bcc-exec", "bpftrace exec"],
+                  ans: 1,
+                  exp: "bpfcc-tools パッケージのコマンドは -bpfcc が付きます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "bpftrace チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["インストール", "", "sudo apt install bpftrace bpfcc-tools"],
+                ["観測点を探す", "", "sudo bpftrace -l 'tracepoint:syscalls:*open*'"],
+                ["引数を調べる", "", "sudo bpftrace -lv tracepoint:syscalls:sys_enter_openat"],
+                ["起動されたプログラム", "", "sudo bpftrace -e 'tracepoint:syscalls:sys_enter_execve { printf(\"%d %s\\n\", pid, str(args->filename)); }'"],
+                ["開いたファイル", "", "sudo bpftrace -e 'tracepoint:syscalls:sys_enter_openat { printf(\"%s %s\\n\", comm, str(args->filename)); }'"],
+                ["システムコールの回数", "", "sudo bpftrace -e 'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }'"],
+                ["読み込みサイズの分布", "", "sudo bpftrace -e 'tracepoint:syscalls:sys_exit_read /args->ret > 0/ { @ = hist(args->ret); }'"],
+                ["CPU のスタック", "", "sudo bpftrace -e 'profile:hz:99 { @[kstack] = count(); }'"],
+                ["起動の一覧", "BCC", "sudo execsnoop-bpfcc"],
+                ["ディスクの待ち時間", "BCC", "sudo biolatency-bpfcc"],
+                ["TCP の接続", "BCC", "sudo tcpconnect-bpfcc"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
