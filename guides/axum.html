@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>axum 実践ガイド — Tokio 製の Rust Web フレームワーク</title>
+  <meta name="description" content="Rust の Web フレームワーク axum を、Router・エクストラクタ・State・tower ミドルウェアのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "axum 実践ガイド",
+        badge: "Rust · axum 0.8",
+        storageKey: "tg_axum_v1",
+        defaultTheme: "dark",
+        accent: "#fb923c",
+        accentWarm: "#f59e0b",
+        sidebarNote: "Rust のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ag1)"/>
+          <path d="M9 23l7-14 7 14M11.5 18h9" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="ag1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "axum の全体像",
+          titleHtml: "axum とは — Tokio チームの「マクロを使わない」Web フレームワーク",
+          leadHtml: "axum は非同期ランタイム <strong>Tokio</strong> の開発チームが作る Rust の Web フレームワーク。ハンドラは<strong>ただの async 関数</strong>で、引数の型（エクストラクタ）を書くだけでパスやJSONを受け取れます。ミドルウェアは Rust で広く使われる <strong>tower</strong> の仕組みをそのまま使います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Rust の主要フレームワークとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "axum", "Actix Web", "Rocket"],
+              rows: [
+                ["<strong>開発元</strong>", "Tokio プロジェクト", "actix コミュニティ", "Rocket（rwf2）"],
+                ["<strong>ルート定義</strong>", "<code>Router::new().route(\"/\", get(h))</code>（マクロ無し）", "<code>#[get(\"/\")]</code> マクロ or <code>web::get()</code>", "<code>#[get(\"/\")]</code> マクロ必須"],
+                ["<strong>パス引数</strong>", "<code>/users/{id}</code> + <code>Path&lt;u32&gt;</code>", "<code>/users/{id}</code> + <code>web::Path&lt;u32&gt;</code>", "<code>/users/&lt;id&gt;</code> + 関数引数"],
+                ["<strong>ミドルウェア</strong>", "tower の <code>Layer</code> / <code>Service</code>", "独自の <code>Transform</code> / <code>wrap_fn</code>", "Fairing"],
+                ["<strong>ランタイム</strong>", "Tokio", "Tokio（actix-rt）", "Tokio"],
+                ["<strong>特徴</strong>", "tower / hyper 資産をそのまま使える", "実績が長い・高速", "型安全な宣言的 API・設定ファイル"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "axum の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "router", title: "Router", sub: "パス × メソッド",
+                  detailTitle: "ルートを値として組み立てる", badge: "マクロ不要",
+                  descHtml: "<code>Router::new().route(パス, メソッドルーター)</code> を連ねます。<code>.nest(\"/api\", api_router)</code> で入れ子に、<code>.merge()</code> で合体できます。0.8 からパスパラメータは <code>{id}</code>、残り全部は <code>{*rest}</code> と書きます。",
+                  lang: "rust",
+                  code: `let app = Router::new()\n    .route("/", get(root))\n    .route("/users/{id}", get(get_user).delete(delete_user))\n    .nest("/api", api_routes());`
+                },
+                {
+                  id: "extract", title: "エクストラクタ", sub: "引数の型 = 受け取り方",
+                  detailTitle: "型を書くだけで取り出しと検証", badge: "失敗時は自動で 4xx",
+                  descHtml: "<code>Path&lt;u32&gt;</code>, <code>Query&lt;T&gt;</code>, <code>Json&lt;T&gt;</code>, <code>State&lt;S&gt;</code>, <code>HeaderMap</code> などを引数に並べます。取り出しに失敗すると、ハンドラは呼ばれずに 400 / 415 / 422 が返ります。",
+                  lang: "rust",
+                  code: `async fn create_user(\n    State(db): State<Db>,\n    Json(input): Json<CreateUser>, // ボディを読むものは最後に\n) -> (StatusCode, Json<User>) { ... }`
+                },
+                {
+                  id: "resp", title: "IntoResponse", sub: "戻り値 = 応答",
+                  detailTitle: "返せる型が多い", badge: "タプルで組み合わせ",
+                  descHtml: "<code>&amp;str</code>, <code>String</code>, <code>Json&lt;T&gt;</code>, <code>StatusCode</code>, <code>(StatusCode, Json&lt;T&gt;)</code>, <code>Result&lt;T, E&gt;</code> など <code>IntoResponse</code> を実装した型なら何でも返せます。",
+                  lang: "rust",
+                  code: `async fn create() -> (StatusCode, Json<User>) {\n    (StatusCode::CREATED, Json(user))\n}`
+                },
+                {
+                  id: "tower", title: "tower", sub: "ミドルウェアの共通規格",
+                  detailTitle: ".layer() で包む", badge: "tower-http",
+                  descHtml: "ログ・CORS・圧縮・タイムアウトなどは <code>tower-http</code> クレートの Layer を <code>.layer()</code> で付けます。tonic（gRPC）など他の tower 製品とも部品を共有できます。",
+                  lang: "rust",
+                  code: `use tower_http::{trace::TraceLayer, cors::CorsLayer};\n\nlet app = app\n    .layer(TraceLayer::new_for_http())\n    .layer(CorsLayer::permissive());`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "依存の追加（Cargo）",
+              tabs: [
+                { id: "min", label: "最小", cmd: "cargo add axum && cargo add tokio --features full" },
+                { id: "json", label: "JSON も扱う", cmd: "cargo add axum && cargo add tokio --features full && cargo add serde --features derive && cargo add serde_json" },
+                { id: "mw", label: "ミドルウェア", cmd: "cargo add tower-http --features trace,cors && cargo add tracing-subscriber" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最小サーバー",
+          titleHtml: "cargo new から Hello, World! まで",
+          leadHtml: "ターミナルでコマンドを順に実行し、<code>Cargo.toml</code> と <code>src/main.rs</code> の変化を見てください。<strong>出力は実際に実行した時のサンプル</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-axum",
+              runtimeLabel: "Rust + axum 0.8",
+              initialExpanded: ["src"],
+              welcomeCommand: "cargo init",
+              welcomeButtonLabel: "▶ cargo init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "cargo init",
+                  step: "STEP 1", stepLabel: "init",
+                  desc: "バイナリクレートを作る（Cargo.toml と src/main.rs）",
+                  openFile: "Cargo.toml",
+                  output: [`    <span style="color:#34d399;">Creating</span> binary (application) package`],
+                  mutate: (f) => {
+                    f.set("Cargo.toml", `[package]\nname = "hello-axum"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\n`);
+                    f.set("src/main.rs", `fn main() {\n    println!("Hello, world!");\n}\n`);
+                    f.set(".gitignore", "/target\n");
+                  }
+                },
+                {
+                  cmd: "cargo add axum tokio --features tokio/full",
+                  step: "STEP 2", stepLabel: "cargo add",
+                  desc: "axum と Tokio（全機能）を追加",
+                  openFile: "Cargo.toml",
+                  output: [
+                    `    <span style="color:#34d399;">Updating</span> crates.io index`,
+                    `      <span style="color:#34d399;">Adding</span> axum v0.8.9 to dependencies`,
+                    `      <span style="color:#34d399;">Adding</span> tokio v1.54.1 to dependencies`,
+                    `             Features:`,
+                    `             + full`,
+                    `             <span class="tok-com">...（有効になる機能の一覧）</span>`
+                  ],
+                  mutate: (f) => {
+                    f.set("Cargo.toml", `[package]\nname = "hello-axum"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\naxum = "0.8.9"\ntokio = { version = "1.54.1", features = ["full"] }\n`);
+                  }
+                },
+                {
+                  cmd: "code src/main.rs",
+                  step: "STEP 3", stepLabel: "main.rs",
+                  desc: "最小のサーバーを書く",
+                  openFile: "src/main.rs",
+                  output: [`<span class="tok-com">src/main.rs を書き換えました</span>`],
+                  mutate: (f) => {
+                    f.set("src/main.rs", `use axum::{routing::get, Router};\n\n#[tokio::main]\nasync fn main() {\n    let app = Router::new().route("/", get(|| async { "Hello, World!" }));\n\n    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();\n    println!("listening on {}", listener.local_addr().unwrap());\n    axum::serve(listener, app).await.unwrap();\n}\n`);
+                  }
+                },
+                {
+                  cmd: "cargo run",
+                  step: "STEP 4", stepLabel: "run",
+                  desc: "ビルドして起動（初回は依存のコンパイルで時間がかかる）",
+                  openFile: "src/main.rs",
+                  output: [
+                    `   <span style="color:#34d399;">Compiling</span> proc-macro2 v1.x`,
+                    `   <span class="tok-com">...（依存クレートのコンパイルが続く）</span>`,
+                    `   <span style="color:#34d399;">Compiling</span> axum v0.8.9`,
+                    `   <span style="color:#34d399;">Compiling</span> hello-axum v0.1.0 (~/hello-axum)`,
+                    `    <span style="color:#34d399;">Finished</span> \`dev\` profile [unoptimized + debuginfo] target(s) in 24.31s`,
+                    `     <span style="color:#34d399;">Running</span> \`target/debug/hello-axum\``,
+                    `listening on 0.0.0.0:3000`
+                  ],
+                  mutate: (f) => { f.set("Cargo.lock", "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"axum\"\nversion = \"0.8.9\"\n# ...（依存がすべて固定される）"); }
+                },
+                {
+                  cmd: "curl localhost:3000",
+                  step: "STEP 5", stepLabel: "curl",
+                  desc: "別ターミナルから叩く",
+                  output: [`<span style="color:#34d399;">Hello, World!</span>`]
+                },
+                { cmd: "cat Cargo.toml", desc: "Cargo.toml を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "最小コードの読み方",
+              cards: [
+                {
+                  title: "各行の役割",
+                  items: [
+                    "<code>#[tokio::main]</code> … <code>main</code> を async にし、Tokio ランタイムを起動するマクロ",
+                    "<code>get(|| async { … })</code> … クロージャでもハンドラになる",
+                    "<code>axum::serve(listener, app)</code> … hyper を使って接続を受け付ける"
+                  ]
+                },
+                {
+                  title: "つまずきやすい点",
+                  items: [
+                    "<code>tokio</code> の features を付け忘れると <code>#[tokio::main]</code> が使えない（<code>full</code> か <code>macros</code> + <code>rt-multi-thread</code>）",
+                    "0.7 以前の記事の <code>/:id</code> は 0.8 では使えない（<code>/{id}</code> に書き換える）",
+                    "初回ビルドは遅い。2 回目以降は差分だけコンパイルされる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ルーティング & エクストラクタ",
+          titleHtml: "ルーティング — どのハンドラが、どう失敗するか",
+          leadHtml: "右のテスターでリクエストを送ると、該当するルートが光ります。<code>Path&lt;u32&gt;</code> に数字以外を渡すと、<strong>ハンドラが呼ばれる前に axum が 400 を返す</strong>点に注目してください。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "src/main.rs",
+              lang: "rust",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: `let app = Router::new()` },
+                { id: "root", code: `    .route("/", get(|| async { "Hello, World!" }))` },
+                { id: "list", code: `    .route("/users", get(list_users).post(create_user))` },
+                { id: "get", code: `    .route("/users/{id}", get(get_user))` },
+                { id: "files", code: `    .route("/files/{*path}", get(|Path(p): Path<String>| async move { format!("file: {p}") }))` },
+                { id: null, code: `    .with_state(state);\n\nasync fn list_users(Query(q): Query<Pagination>) -> Json<Vec<User>> { ... }\n` },
+                { id: "get2", code: `async fn get_user(Path(id): Path<u32>) -> Result<Json<User>, StatusCode> {\n    find(id).map(Json).ok_or(StatusCode::NOT_FOUND)\n}` },
+                { id: "create", code: `async fn create_user(Json(input): Json<CreateUser>) -> (StatusCode, Json<User>) {\n    (StatusCode::CREATED, Json(User { id: 3, name: input.name }))\n}` },
+                { id: "nf", code: `// 該当ルートなし → 404（本文は空）` }
+              ],
+              presets: [
+                { method: "GET", path: "/", label: "GET /" },
+                { method: "GET", path: "/users?page=2", label: "GET /users?page=2" },
+                { method: "GET", path: "/users/1", label: "GET /users/1" },
+                { method: "GET", path: "/users/abc", label: "GET /users/abc" },
+                { method: "GET", path: "/users/99", label: "GET /users/99" },
+                { method: "POST", path: "/users", label: "POST /users" },
+                { method: "DELETE", path: "/users", label: "DELETE /users" },
+                { method: "GET", path: "/files/img/logo.png", label: "GET /files/…" },
+                { method: "GET", path: "/nope", label: "GET /nope" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ren" }];
+                const [p, qs] = path.split("?");
+                const j = (routeId, routeLabel, status, obj) => ({ routeId, routeLabel, status, contentType: "application/json", body: JSON.stringify(obj, null, 2), isJson: true });
+                const t = (routeId, routeLabel, status, body) => ({ routeId, routeLabel, status, contentType: "text/plain; charset=utf-8", body, isJson: false });
+                if (p === "/" && method === "GET") return t("root", 'GET "/"', 200, "Hello, World!");
+                if (p === "/users") {
+                  if (method === "GET") {
+                    const page = new URLSearchParams(qs || "").get("page");
+                    if (page !== null && !/^\d+$/.test(page)) return t("list", 'GET "/users"', 400, "Failed to deserialize query string: page: invalid digit found in string");
+                    return j("list", 'GET "/users"', 200, users);
+                  }
+                  if (method === "POST") return j("create", 'POST "/users"', 201, { id: 3, name: "Kenji" });
+                  return t("list", "メソッド不一致", 405, "");
+                }
+                let m = p.match(/^\/users\/([^/]+)$/);
+                if (m && method === "GET") {
+                  if (!/^\d+$/.test(m[1])) return t("get", 'GET "/users/{id}" (Path 失敗)', 400, `Invalid URL: Cannot parse \`${m[1]}\` to a \`u32\``);
+                  const u = users.find(x => x.id === Number(m[1]));
+                  return u ? j("get2", 'get_user', 200, u) : t("get2", "get_user → Err(NOT_FOUND)", 404, "");
+                }
+                if ((m = p.match(/^\/files\/(.+)$/)) && method === "GET") return t("files", 'GET "/files/{*path}"', 200, `file: ${m[1]}`);
+                return t("nf", "fallback", 404, "");
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使うエクストラクタ",
+              tag: { text: "一覧", kind: "" },
+              headers: ["型", "取り出すもの", "失敗時"],
+              rows: [
+                ["<code>Path&lt;T&gt;</code>", "<code>{id}</code> などのパス引数（複数ならタプルか構造体）", "400 Invalid URL: …"],
+                ["<code>Query&lt;T&gt;</code>", "<code>?page=2</code>（serde の Deserialize 構造体へ）", "400 Failed to deserialize query string"],
+                ["<code>Json&lt;T&gt;</code>", "JSON ボディ", "415 / 400 / 422（次章で体験）"],
+                ["<code>State&lt;S&gt;</code>", "<code>.with_state()</code> で渡した共有データ", "（コンパイル時に型チェック）"],
+                ["<code>HeaderMap</code> / <code>Method</code> / <code>Uri</code>", "ヘッダ・メソッド・URI", "失敗しない"],
+                ["<code>Option&lt;T&gt;</code> / <code>Result&lt;T, T::Rejection&gt;</code>", "失敗を自分で扱いたいとき", "ハンドラに渡される"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Json エクストラクタ",
+          titleHtml: "<code>Json&lt;T&gt;</code> — serde で型に流し込む",
+          leadHtml: "<code>#[derive(Deserialize)]</code> した構造体を <code>Json&lt;CreateUser&gt;</code> で受け取ります。ボディを書き換えて送ると、<strong>axum が返すステータスと本文のサンプル</strong>が出ます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "request.json",
+              lang: "json",
+              runLabel: "▶ POST /users（Content-Type: application/json）",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "正しい入力", code: `{\n  "name": "Kenji",\n  "age": 30\n}` },
+                { id: "missing", label: "name 無し", code: `{\n  "age": 30\n}` },
+                { id: "type", label: "型違い", code: `{\n  "name": "Kenji",\n  "age": "thirty"\n}` },
+                { id: "neg", label: "u8 に負数", code: `{\n  "name": "Kenji",\n  "age": -1\n}` },
+                { id: "broken", label: "壊れた JSON", code: `{\n  "name": "Kenji",\n` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力\n// #[derive(Deserialize)] struct CreateUser { name: String, age: u8 }\n// async fn create_user(Json(input): Json<CreateUser>) -> (StatusCode, Json<User>)\n\n";
+                let v;
+                try { v = JSON.parse(code); } catch (e) { return h + "HTTP/1.1 400 Bad Request\nFailed to parse the request body as JSON: EOF while parsing an object at line …\n\n→ JSON として読めない（構文エラー）は 400"; }
+                const lines = code.split("\n");
+                const findCol = (key) => { const i = lines.findIndex(l => l.includes(`"${key}"`)); const l = lines[i] || ""; return `line ${i + 1} column ${l.replace(/,\s*$/, "").length}`; };
+                if (typeof v.name !== "string") {
+                  if (v.name === undefined) return h + `HTTP/1.1 422 Unprocessable Entity\nFailed to deserialize the JSON body into the target type: missing field \`name\` at line ${lines.length} column ${lines[lines.length - 1].length}\n\n→ JSON としては正しいが型に合わない場合は 422`;
+                  return h + `HTTP/1.1 422 Unprocessable Entity\nFailed to deserialize the JSON body into the target type: name: invalid type, expected a string at ${findCol("name")}`;
+                }
+                if (v.age === undefined) return h + `HTTP/1.1 422 Unprocessable Entity\nFailed to deserialize the JSON body into the target type: missing field \`age\` at line ${lines.length} column ${lines[lines.length - 1].length}`;
+                if (typeof v.age === "string") return h + `HTTP/1.1 422 Unprocessable Entity\nFailed to deserialize the JSON body into the target type: age: invalid type: string ${JSON.stringify(v.age)}, expected u8 at ${findCol("age")}\n\n→ どのフィールドで失敗したか（age:）まで出る`;
+                if (typeof v.age === "number" && (v.age < 0 || v.age > 255 || !Number.isInteger(v.age))) return h + `HTTP/1.1 422 Unprocessable Entity\nFailed to deserialize the JSON body into the target type: age: invalid value: integer \`${v.age}\`, expected u8 at ${findCol("age")}\n\n→ u8 は 0〜255。範囲チェックも型が担当する`;
+                return h + "HTTP/1.1 201 Created\ncontent-type: application/json\n\n" + JSON.stringify({ id: 3, name: v.name, age: v.age });
+              }
+            },
+            {
+              type: "checklist",
+              heading: "Json エクストラクタの 3 つの失敗",
+              cards: [
+                {
+                  title: "ステータスの使い分け",
+                  items: [
+                    "<strong>415</strong> … <code>Content-Type: application/json</code> が無い（curl なら <code>-H</code> を忘れがち）",
+                    "<strong>400</strong> … JSON の構文として壊れている",
+                    "<strong>422</strong> … JSON は正しいが、構造体の型に合わない（欠け・型違い・範囲外）"
+                  ]
+                },
+                {
+                  title: "書くときのルール",
+                  items: [
+                    "ボディを消費するエクストラクタ（<code>Json</code>, <code>String</code>, <code>Bytes</code>）は引数の<strong>最後</strong>に 1 つだけ",
+                    "メールアドレス形式などの検証は serde の外。<code>validator</code> クレートなどを併用する",
+                    "失敗時の本文を JSON にしたいなら、自作エクストラクタか <code>Result&lt;Json&lt;T&gt;, JsonRejection&gt;</code> で受ける"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "State & エラー型",
+          titleHtml: "共有状態とエラー処理の定番パターン",
+          leadHtml: "DB プールなどの共有データは <code>State</code> で渡し、失敗は自作のエラー型に <code>IntoResponse</code> を実装して <code>?</code> で返すのが定番です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よくある 2 つのパターン",
+              tag: { text: "パターン", kind: "" },
+              leftTitle: "素朴な書き方",
+              rightTitle: "axum らしい書き方",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "state", label: "State", summary: "グローバル変数ではなく with_state",
+                  left: [
+                    { t: "static USERS: Mutex<Vec<User>> = Mutex::new(Vec::new());", d: "del" },
+                    { t: "", d: "" },
+                    { t: "async fn list() -> Json<Vec<User>> {", d: "" },
+                    { t: "    Json(USERS.lock().unwrap().clone())", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "#[derive(Clone)]", d: "add" },
+                    { t: "struct AppState { users: Arc<Mutex<Vec<User>>> }", d: "add" },
+                    { t: "", d: "" },
+                    { t: "async fn list(State(s): State<AppState>) -> Json<Vec<User>> {", d: "add" },
+                    { t: "    Json(s.users.lock().unwrap().clone())", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "// Router::new().route(\"/users\", get(list)).with_state(state)", d: "add" }
+                  ]
+                },
+                {
+                  id: "err", label: "エラー型", summary: "unwrap ではなく ? と IntoResponse",
+                  left: [
+                    { t: "async fn get_user(Path(id): Path<u32>) -> Json<User> {", d: "" },
+                    { t: "    let u = db::find(id).await.unwrap(); // 失敗で panic", d: "del" },
+                    { t: "    Json(u.unwrap())", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "enum AppError { NotFound, Db(sqlx::Error) }", d: "add" },
+                    { t: "impl IntoResponse for AppError {", d: "add" },
+                    { t: "    fn into_response(self) -> Response {", d: "add" },
+                    { t: "        match self {", d: "add" },
+                    { t: "            AppError::NotFound => (StatusCode::NOT_FOUND, \"user not found\").into_response(),", d: "add" },
+                    { t: "            AppError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),", d: "add" },
+                    { t: "        }", d: "add" },
+                    { t: "    }", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "async fn get_user(Path(id): Path<u32>) -> Result<Json<User>, AppError> {", d: "" },
+                    { t: "    let u = db::find(id).await.map_err(AppError::Db)?;", d: "add" },
+                    { t: "    u.map(Json).ok_or(AppError::NotFound)", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "handler.rs",
+              lang: "rust",
+              runLabel: "▶ GET /users/{id} を送る",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "見つかる (id=1)", code: `// GET /users/1\nasync fn get_user(Path(id): Path<u32>) -> Result<Json<User>, AppError> {\n    let u = db::find(id).await.map_err(AppError::Db)?;\n    u.map(Json).ok_or(AppError::NotFound)\n}` },
+                { id: "nf", label: "見つからない (id=99)", code: `// GET /users/99\nasync fn get_user(Path(id): Path<u32>) -> Result<Json<User>, AppError> {\n    let u = db::find(id).await.map_err(AppError::Db)?;\n    u.map(Json).ok_or(AppError::NotFound)\n}` },
+                { id: "db", label: "DB が落ちている", code: `// GET /users/1 （DB 接続失敗）\nasync fn get_user(Path(id): Path<u32>) -> Result<Json<User>, AppError> {\n    let u = db::find(id).await.map_err(AppError::Db)?;\n    u.map(Json).ok_or(AppError::NotFound)\n}` },
+                { id: "panic", label: "unwrap 版で DB 落ち", code: `// GET /users/1 （DB 接続失敗・unwrap 版）\nasync fn get_user(Path(id): Path<u32>) -> Json<User> {\n    let u = db::find(id).await.unwrap();\n    Json(u.unwrap())\n}` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力\n";
+                if (code.includes("unwrap 版")) return h + "サーバー側: thread 'tokio-runtime-worker' panicked at src/main.rs:…: called `Result::unwrap()` on an `Err` value: …\nクライアント側: 応答が返らず接続が切られる（そのタスクだけが落ち、サーバーは動き続ける）\n\n→ panic を 500 にしたいなら tower-http の CatchPanicLayer を付ける";
+                if (code.includes("DB 接続失敗")) return h + "HTTP/1.1 500 Internal Server Error\ncontent-length: 0";
+                if (code.includes("/users/99")) return h + "HTTP/1.1 404 Not Found\ncontent-type: text/plain; charset=utf-8\n\nuser not found";
+                return h + "HTTP/1.1 200 OK\ncontent-type: application/json\n\n{\"id\":1,\"name\":\"Aiko\"}";
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "tower ミドルウェア",
+          titleHtml: "ミドルウェア — <code>.layer()</code> の順番",
+          leadHtml: "<code>.layer()</code> は<strong>後に書いたものほど外側</strong>に包みます。つまりリクエストは下に書いた Layer から順に通ります。プリセットで順番の違いを確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "layers.rs",
+              lang: "rust",
+              runLabel: "▶ GET / を送る",
+              autoRunInitial: true,
+              presets: [
+                { id: "order", label: "from_fn 2 つ", code: `async fn a(req: Request, next: Next) -> Response {\n    println!("A before");\n    let res = next.run(req).await;\n    println!("A after");\n    res\n}\nasync fn b(req: Request, next: Next) -> Response {\n    println!("B before");\n    let res = next.run(req).await;\n    println!("B after");\n    res\n}\n\nlet app = Router::new()\n    .route("/", get(|| async { println!("handler"); "ok" }))\n    .layer(middleware::from_fn(a))\n    .layer(middleware::from_fn(b));` },
+                { id: "builder", label: "ServiceBuilder", code: `use tower::ServiceBuilder;\n\nlet app = Router::new()\n    .route("/", get(|| async { println!("handler"); "ok" }))\n    .layer(\n        ServiceBuilder::new()\n            .layer(middleware::from_fn(a)) // 上から順に通る\n            .layer(middleware::from_fn(b)),\n    );` },
+                { id: "auth", label: "認証で止める", code: `async fn auth(req: Request, next: Next) -> Result<Response, StatusCode> {\n    match req.headers().get("authorization") {\n        Some(v) if v == "Bearer secret" => Ok(next.run(req).await),\n        _ => Err(StatusCode::UNAUTHORIZED), // next を呼ばない\n    }\n}\n\nlet app = Router::new()\n    .route("/admin", get(|| async { "admin" }))\n    .route_layer(middleware::from_fn(auth));` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（サーバーの標準出力 + 応答）\n";
+                if (code.includes("UNAUTHORIZED")) return h + "--- ヘッダ無し ---\nHTTP/1.1 401 Unauthorized\n\n--- authorization: Bearer secret ---\nHTTP/1.1 200 OK\nadmin\n\n→ route_layer はルートに当たった時だけ動く（存在しないパスは 401 ではなく 404 のまま）";
+                if (code.includes("ServiceBuilder")) return h + "A before\nB before\nhandler\nB after\nA after\n\n→ ServiceBuilder は「上に書いたものが外側」で読みやすい";
+                if (code.includes(".layer(middleware::from_fn(a))\n    .layer(middleware::from_fn(b))")) return h + "B before\nA before\nhandler\nA after\nB after\n\n→ 後から .layer() した b が外側。リクエストは b → a → handler の順";
+                return h + "（プリセットの形に沿って書き換えると出力が変わります）";
+              }
+            },
+            {
+              type: "cheatsheet",
+              heading: "tower-http の定番 Layer",
+              leftHeader: "用途",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["リクエストログ", "feature: trace（tracing-subscriber と併用）", ".layer(TraceLayer::new_for_http())"],
+                ["CORS", "feature: cors", ".layer(CorsLayer::permissive())"],
+                ["圧縮", "feature: compression-gzip 等", ".layer(CompressionLayer::new())"],
+                ["静的ファイル", "feature: fs", ".fallback_service(ServeDir::new(\"assets\"))"],
+                ["panic → 500", "feature: catch-panic", ".layer(CatchPanicLayer::new())"],
+                ["自作（関数）", "axum::middleware", ".layer(middleware::from_fn(my_mw))"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; axum チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "axum 理解度クイズ",
+              questions: [
+                { q: "Q1. axum 0.8 でパスパラメータ id を書くには？", options: ["/users/:id", "/users/{id}", "/users/<id>", "/users/$id"], ans: 1, exp: "0.8 から <code>{id}</code> 形式になりました（<code>:id</code> は 0.7 まで）。ワイルドカードは <code>{*rest}</code>。" },
+                { q: "Q2. Path<u32> に \"abc\" が来たら？", options: ["ハンドラ内で panic", "ハンドラは呼ばれず 400", "0 として渡される", "404"], ans: 1, exp: "エクストラクタが失敗すると、ハンドラの前で拒否（rejection）の応答が返ります。" },
+                { q: "Q3. JSON の構文は正しいが必須フィールドが欠けている。Json<T> の応答は？", options: ["400", "415", "422", "500"], ans: 2, exp: "構文エラーは 400、Content-Type 違いは 415、型に合わないのは 422 です。" },
+                { q: "Q4. Json<T> を引数のどこに置く？", options: ["最初", "最後", "どこでも良い", "2 番目"], ans: 1, exp: "ボディを消費するエクストラクタは最後の引数にする決まりです（違反するとハンドラとして認められずコンパイルエラー）。" },
+                { q: "Q5. .layer(a).layer(b) の時、リクエストが先に通るのは？", options: ["a", "b", "同時", "登録順は関係ない"], ans: 1, exp: "後から付けた Layer ほど外側なので b が先です。上から順に読みたいなら <code>ServiceBuilder</code> を使います。" },
+                { q: "Q6. DB プールをハンドラに渡す定番は？", options: ["static mut", "State<AppState> と .with_state()", "環境変数", "毎回接続する"], ans: 1, exp: "<code>Router::with_state</code> で渡し、ハンドラで <code>State</code> エクストラクタで受け取ります。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "axum チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["依存追加", "", "cargo add axum && cargo add tokio --features full"],
+                ["ルート", "メソッドを連結", ".route(\"/users/{id}\", get(show).delete(destroy))"],
+                ["入れ子", "接頭辞", ".nest(\"/api\", api_router)"],
+                ["パス引数", "", "Path(id): Path<u32>"],
+                ["複数のパス引数", "タプル", "Path((user_id, post_id)): Path<(u32, u32)>"],
+                ["クエリ", "Deserialize 構造体", "Query(q): Query<Pagination>"],
+                ["JSON 受け取り", "最後の引数", "Json(input): Json<CreateUser>"],
+                ["共有状態", "", ".with_state(state) / State(s): State<AppState>"],
+                ["ステータス付き応答", "タプル", "(StatusCode::CREATED, Json(user))"],
+                ["404 の既定応答", "", ".fallback(|| async { (StatusCode::NOT_FOUND, \"nothing here\") })"],
+                ["起動", "", "axum::serve(listener, app).await"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
