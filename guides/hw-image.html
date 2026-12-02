@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>デジタル画像の仕組み（画素・ガンマ・PNG・JPEG）</title>
+  <meta name="description" content="画素と色・Canvas での画素の読み書き・sRGB とガンマ・PNG の可逆圧縮・JPEG の DCT と量子化・形式の選び方と devicePixelRatio を、ブラウザで実際に動かして体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "デジタル画像の仕組み 実践ガイド",
+    badge: "Computer · Image",
+    storageKey: "tg_hw_image_v1",
+    defaultTheme: "dark",
+    accent: "#fb923c",
+    accentWarm: "#a78bfa",
+    sidebarNote: "画素の読み書き・PNG / JPEG のエンコードは、このブラウザの Canvas で実際に行っています。DCT とガンマの計算も実際に動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gim)"/>
+      <rect x="7" y="9" width="18" height="14" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+      <circle cx="12.5" cy="14" r="2" fill="#0b0d12"/>
+      <path d="M8 22l6-5 4 3 3-2 4 4" stroke="#0b0d12" stroke-width="2" stroke-linejoin="round"/>
+      <defs><linearGradient id="gim" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "画素と色",
+      titleHtml: "画素と色 — 画像は数の格子",
+      leadHtml: "デジタル画像は、<strong>画素（ピクセル）</strong>を縦横に並べた格子です。1 つの画素は普通 <strong>赤・緑・青（RGB）</strong>の明るさを 0〜255 の 8 bit ずつで持ち、透明度（<strong>アルファ</strong>）を加えた RGBA なら 1 画素 4 バイト。表示や GPU のメモリ上では圧縮されていないので、4K の画像 1 枚でも数十 MB になります。PNG や JPEG は、これを保存・転送用に小さくする形式です。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "画素の表し方",
+          tag: { text: "整理", kind: "" },
+          headers: ["形式", "1 画素のビット", "表せる色", "使われる所"],
+          rows: [
+            ["<strong>1 bit（白黒）</strong>", "1", "2 色", "FAX・一部のアイコン"],
+            ["<strong>グレースケール 8 bit</strong>", "8", "256 階調", "白黒写真・医療画像の一部"],
+            ["<strong>インデックスカラー</strong>", "8（パレット番号）", "パレットの 256 色", "GIF・PNG-8"],
+            ["<strong>RGB 24 bit / RGBA 32 bit</strong>", "24 / 32", "約 1677 万色（＋透明度）", "一般的な画像・画面"],
+            ["<strong>10 bit / 16 bit per channel</strong>", "30〜64", "より細かい階調", "HDR・写真の RAW 現像・印刷"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "画像はメモリ上で何バイト？",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "pixels.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "size",
+              label: "解像度とメモリ",
+              code: `// 展開後（表示用）の大きさ = 幅 × 高さ × 1 画素のバイト数
+const sizes = [["スマホの写真 12MP", 4032, 3024], ["フル HD", 1920, 1080], ["4K", 3840, 2160], ["8K", 7680, 4320]];
+for (const [name, w, h] of sizes) {
+  const bytes = w * h * 4;   // RGBA 8 bit
+  console.log(\`\${name}: \${w}×\${h} = \${(w * h / 1e6).toFixed(1)} MP → \${(bytes / 1e6).toFixed(1)} MB\`);
+}
+// 画素は 1 次元の配列に、左上から行ごとに RGBA の順で並ぶ（Canvas の ImageData と同じ）
+const W = 4;
+const index = (x, y) => (y * W + x) * 4;
+console.log(\`\\n幅 \${W} の画像で (x=2, y=1) の赤の位置は配列の \${index(2, 1)} 番目、緑は \${index(2, 1) + 1} 番目\`);
+console.log("JPEG で 3 MB の写真も、表示するときは展開されて 48 MB 前後のメモリを使う");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "画素を読み書きする",
+      titleHtml: "Canvas で画素を読み書きする",
+      leadHtml: "ブラウザの Canvas は、<code>getImageData</code> で画素の配列（RGBA の Uint8ClampedArray）を取り出し、書き換えて <code>putImageData</code> で戻せます。画像フィルタ（白黒化・反転・明るさ）は、この配列への単純な計算です。下のコードは、Canvas に文字を描いてから画素を読み、明るさに応じた文字で表示します（いわゆるアスキーアート）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "画素を読んで明るさを計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "canvas-pixels.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "ascii",
+              label: "文字を描いて読む",
+              code: `const W = 48, H = 16;
+const canvas = document.createElement("canvas");
+canvas.width = W; canvas.height = H;
+const ctx = canvas.getContext("2d");
+ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+ctx.fillStyle = "#fff"; ctx.font = "bold 15px sans-serif"; ctx.textBaseline = "middle";
+ctx.fillText("PIXEL", 1, H / 2 + 1);
+
+const { data } = ctx.getImageData(0, 0, W, H);      // [R, G, B, A, R, G, B, A, …]
+const shades = " .:-=+*#%@";
+for (let y = 0; y < H; y++) {
+  let line = "";
+  for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];   // 人の目の感度で重み付け
+    line += shades[Math.floor(luma / 256 * shades.length)];
+  }
+  console.log(line);
+}
+console.log(\`\\n\${W}×\${H} 画素 = 配列の長さ \${data.length}（4 × \${W * H}）。文字の縁が中間の明るさになっているのはアンチエイリアス\`);`
+            },
+            {
+              id: "filter",
+              label: "白黒化と反転",
+              code: `// グラデーションを描いて、画素ごとに計算で加工する
+const W = 8, H = 1;
+const canvas = document.createElement("canvas");
+canvas.width = W; canvas.height = H;
+const ctx = canvas.getContext("2d");
+const g = ctx.createLinearGradient(0, 0, W, 0);
+g.addColorStop(0, "rgb(255, 0, 0)"); g.addColorStop(1, "rgb(0, 0, 255)");
+ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+const img = ctx.getImageData(0, 0, W, H);
+const px = (d, x) => \`(\${d[x * 4]},\${d[x * 4 + 1]},\${d[x * 4 + 2]})\`;
+console.log("元       :", Array.from({ length: W }, (_, x) => px(img.data, x)).join(" "));
+const gray = new Uint8ClampedArray(img.data), inv = new Uint8ClampedArray(img.data);
+for (let i = 0; i < gray.length; i += 4) {
+  const y = Math.round(0.299 * gray[i] + 0.587 * gray[i + 1] + 0.114 * gray[i + 2]);
+  gray[i] = gray[i + 1] = gray[i + 2] = y;                       // 白黒化
+  inv[i] = 255 - inv[i]; inv[i + 1] = 255 - inv[i + 1]; inv[i + 2] = 255 - inv[i + 2];   // 反転
+}
+console.log("白黒化   :", Array.from({ length: W }, (_, x) => px(gray, x)).join(" "));
+console.log("反転     :", Array.from({ length: W }, (_, x) => px(inv, x)).join(" "));
+console.log("\\n赤 (255,0,0) は明るさ 76、青 (0,0,255) は 29。同じ最大値でも、目には青が暗く見えるため");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "色空間とガンマ",
+      titleHtml: "色空間とガンマ — 128 は「半分の明るさ」ではない",
+      leadHtml: "画像の 0〜255 の値は、光の強さに比例していません。人の目は暗い所の差に敏感なので、<strong>sRGB</strong> では暗い側に多くの段階を割り当てる <strong>ガンマ</strong>をかけて記録しています。そのため、値の 128 は物理的な光の量では約 22% にすぎません。色を混ぜる・縮小する・ぼかすといった計算は、本来は <strong>光の量（リニア）に戻してから</strong>行うのが正確です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "sRGB とリニアの変換",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "gamma.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "gamma",
+              label: "白と黒を混ぜる",
+              code: `// sRGB の値（0〜1）⇔ 光の量（リニア）。IEC 61966-2-1 の式
+const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const toSrgb = (l) => (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055);
+
+for (const v of [0, 64, 128, 192, 255]) {
+  console.log(\`sRGB \${String(v).padStart(3)} → 光の量 \${(toLinear(v / 255) * 100).toFixed(1).padStart(5)}%\`);
+}
+// 白と黒の画素を半々に混ぜた（縮小した）とき、正しい色は？
+const naive = (0 + 255) / 2;
+const correct = toSrgb((toLinear(0) + toLinear(1)) / 2) * 255;
+console.log(\`\\n値のまま平均: \${naive}  /  光の量で平均: \${correct.toFixed(0)}\`);
+console.log("白黒の細かい縞模様を縮小すると、値のまま平均するソフトでは本来より暗く見える");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "色空間",
+          tag: { text: "整理", kind: "" },
+          headers: ["色空間", "特徴", "使われる所"],
+          rows: [
+            ["<strong>sRGB</strong>", "Web と多くのモニターの標準。特に指定が無ければこれとして扱われる", "Web・一般的な画像"],
+            ["<strong>Display P3</strong>", "sRGB より広い範囲の色（特に赤・緑）", "iPhone・Mac の画面・CSS の color(display-p3 …)"],
+            ["<strong>Adobe RGB</strong>", "印刷向けに広い色域", "写真・印刷"],
+            ["<strong>YCbCr</strong>", "明るさ (Y) と色差 (Cb, Cr) に分ける", "JPEG・動画（色の情報を間引きやすい）"],
+            ["<strong>CMYK</strong>", "インクの 4 色（引き算の混色）", "印刷"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "PNG と可逆圧縮",
+      titleHtml: "PNG — 1 画素も変えずに小さくする",
+      leadHtml: "<strong>PNG</strong> は <strong>可逆圧縮</strong>で、元の画素を完全に復元できます。各行に「左や上の画素との差を取る」<strong>フィルタ</strong>をかけて値を 0 付近に集め、それを ZIP と同じ <strong>DEFLATE</strong> で圧縮します。だから、同じ色が続くイラスト・スクリーンショット・文字は非常に小さくなりますが、ノイズの多い写真はあまり小さくなりません。下のコードは、このブラウザの PNG エンコーダで実際に大きさを測ります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "絵柄によって PNG の大きさはどう変わるか",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "png-size.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "png",
+              label: "単色・グラデーション・ノイズ",
+              code: `const W = 256, H = 256;
+function draw(kind) {
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(W, H);
+  let seed = 1;
+  const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = (y * W + x) * 4;
+    const v = kind === "flat" ? 200 : kind === "gradient" ? x : Math.floor(rand() * 256);
+    img.data[i] = v; img.data[i + 1] = kind === "noise" ? Math.floor(rand() * 256) : v; img.data[i + 2] = 255 - v; img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return new Promise((resolve) => c.toBlob(resolve, "image/png"));
+}
+const raw = W * H * 4;
+for (const [kind, label] of [["flat", "単色"], ["gradient", "横グラデーション"], ["noise", "ランダムなノイズ"]]) {
+  const blob = await draw(kind);
+  console.log(\`\${label.padEnd(9, "　")} PNG \${String(blob.size).padStart(7)} バイト（非圧縮 \${raw} の \${(blob.size / raw * 100).toFixed(1)}%）\`);
+}
+console.log("\\nグラデーションは隣との差が一定なので、フィルタで差を取るとほぼ同じ値の並びになり、よく縮む");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "JPEG と DCT",
+      titleHtml: "JPEG — 目に見えにくい情報を捨てる",
+      leadHtml: "<strong>JPEG</strong> は写真向けの <strong>非可逆圧縮</strong>です。① RGB を明るさ (Y) と色 (Cb, Cr) に分け、目が鈍感な色の情報を縦横半分に間引く（<strong>4:2:0</strong>）、② 8×8 画素のブロックごとに <strong>DCT</strong> で「なだらかな成分〜細かい模様の成分」に分解する、③ 目立ちにくい細かい成分ほど粗く丸める（<strong>量子化</strong>、品質設定はここの粗さ）、④ 0 が多くなった値をハフマン符号で詰める、という手順です。品質を下げすぎると、ブロックの境目や輪郭のまわりにノイズ（ブロックノイズ・モスキートノイズ）が出ます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "DCT と量子化、ブラウザの JPEG エンコーダ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "jpeg.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "dct",
+              label: "8×8 の DCT",
+              code: `// なだらかな明るさの変化＋少しの細かい模様の 8×8 ブロック（値は 0〜255）
+const block = Array.from({ length: 8 }, (_, y) => Array.from({ length: 8 }, (_, x) => 120 + 8 * x + 4 * y + ((x + y) % 2 ? 3 : -3)));
+
+// 2 次元 DCT-II（JPEG と同じ定義）
+const C = (u) => (u === 0 ? Math.SQRT1_2 : 1);
+function dct(b) {
+  const out = Array.from({ length: 8 }, () => new Array(8).fill(0));
+  for (let v = 0; v < 8; v++) for (let u = 0; u < 8; u++) {
+    let s = 0;
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++)
+      s += (b[y][x] - 128) * Math.cos(((2 * x + 1) * u * Math.PI) / 16) * Math.cos(((2 * y + 1) * v * Math.PI) / 16);
+    out[v][u] = 0.25 * C(u) * C(v) * s;
+  }
+  return out;
+}
+const coef = dct(block);
+console.log("DCT 係数（左上 = 平均の明るさ、右下ほど細かい模様）:");
+coef.forEach((row) => console.log("  " + row.map((c) => String(Math.round(c)).padStart(5)).join("")));
+
+// 量子化: 細かい成分ほど大きな数で割って丸める（ここでは単純に 位置に比例した値で割る）
+const QUALITY_STEP = 6;
+const q = coef.map((row, v) => row.map((c, u) => Math.round(c / (QUALITY_STEP * (1 + u + v)))));
+const zeros = q.flat().filter((c) => c === 0).length;
+console.log(\`\\n量子化後に 0 になった係数: \${zeros} / 64 → この 0 の並びがハフマン符号でとても小さくなる\`);`
+            },
+            {
+              id: "quality",
+              label: "品質と大きさ（実測）",
+              code: `// 写真っぽい画像（グラデーション＋ノイズ）を、このブラウザの JPEG / PNG エンコーダで保存する
+const W = 320, H = 240;
+const c = document.createElement("canvas");
+c.width = W; c.height = H;
+const ctx = c.getContext("2d");
+const img = ctx.createImageData(W, H);
+let seed = 5;
+const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const i = (y * W + x) * 4, n = (rand() - 0.5) * 30;
+  img.data[i] = 80 + x * 0.5 + n; img.data[i + 1] = 120 + y * 0.4 + n; img.data[i + 2] = 200 - x * 0.3 + n; img.data[i + 3] = 255;
+}
+ctx.putImageData(img, 0, 0);
+const size = (type, q) => new Promise((r) => c.toBlob((b) => r(b.size), type, q));
+
+console.log(\`非圧縮: \${W * H * 3} バイト（RGB）\`);
+console.log(\`PNG   : \${await size("image/png")} バイト（可逆。ノイズがあると縮みにくい）\`);
+for (const q of [0.95, 0.8, 0.5, 0.2]) console.log(\`JPEG q=\${q}: \${String(await size("image/jpeg", q)).padStart(6)} バイト\`);
+const webpBlob = await new Promise((r) => c.toBlob(r, "image/webp", 0.8));
+console.log(webpBlob.type === "image/webp"
+  ? \`WebP q=0.8: \${webpBlob.size} バイト\`
+  : "WebP: このブラウザの Canvas は WebP の書き出しに対応していない（" + webpBlob.type + " になった）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "形式の選び方と解像度",
+      titleHtml: "形式の選び方と高解像度の画面",
+      leadHtml: "写真なら JPEG / WebP / AVIF、文字や図・透過が必要なら PNG / WebP、拡大縮小しても崩れてほしくないロゴやアイコンなら <strong>SVG</strong>（図形の式で表す <strong>ベクター形式</strong>）が基本です。また、スマホや Mac の画面は 1 CSS ピクセルを 2〜3 個の物理画素で表示する（<code>devicePixelRatio</code>）ので、くっきり見せるには表示サイズの 2〜3 倍の画素数が要ります。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "画像形式の比較",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["形式", "圧縮", "透過", "向いているもの"],
+          rows: [
+            ["<strong>JPEG</strong>", "非可逆", "×", "写真"],
+            ["<strong>PNG</strong>", "可逆", "○", "スクリーンショット・図・文字・透過画像"],
+            ["<strong>GIF</strong>", "可逆（256 色まで）", "○（1 色だけ）", "古い簡単なアニメーション"],
+            ["<strong>WebP</strong>", "可逆・非可逆の両方", "○", "写真も図も。主要ブラウザが対応"],
+            ["<strong>AVIF</strong>", "非可逆（可逆も可）", "○", "同じ画質で WebP よりさらに小さいことが多い。エンコードは重い"],
+            ["<strong>SVG</strong>", "ベクター（テキストの XML）", "○", "ロゴ・アイコン・図（拡大しても崩れない）"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "この画面の devicePixelRatio",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "dpr.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "dpr",
+              label: "必要な画素数",
+              code: `const dpr = window.devicePixelRatio;
+console.log(\`この画面の devicePixelRatio: \${dpr}（1 CSS ピクセルを \${dpr} × \${dpr} 個の物理画素で表示）\`);
+console.log(\`画面の大きさ: \${screen.width}×\${screen.height} CSS ピクセル ≒ \${Math.round(screen.width * dpr)}×\${Math.round(screen.height * dpr)} 物理画素\`);
+
+const cssWidth = 400;   // 画像を 400px 幅で表示したい
+console.log(\`\\n\${cssWidth}px 幅で表示する画像は、くっきり見せるには \${Math.round(cssWidth * dpr)}px 幅が要る\`);
+console.log("HTML では srcset で複数の大きさを用意し、ブラウザに選ばせる:");
+console.log('  <img src="photo-400.jpg" srcset="photo-400.jpg 1x, photo-800.jpg 2x, photo-1200.jpg 3x" width="400" height="300" alt="…">');
+console.log("width と height を書いておくと、読み込み前に場所が確保されてレイアウトがずれない（CLS 対策）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "画素・ガンマ・PNG・JPEG・形式の選び方の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "デジタル画像 理解度クイズ",
+          questions: [
+            { q: "Q1. 1920×1080 の RGBA（各 8 bit）画像は、展開するとおよそ何 MB？", options: ["約 0.8 MB", "約 2 MB", "約 8 MB", "約 80 MB"], ans: 2, exp: "1920 × 1080 × 4 = 8,294,400 バイト ≒ 8.3 MB です。" },
+            { q: "Q2. sRGB の値 128 の光の量は、255 のおよそ何 %？", options: ["50%", "約 22%", "約 75%", "約 5%"], ans: 1, exp: "sRGB はガンマをかけて記録しているので、値の半分は光の量の半分ではありません（約 21.6%）。" },
+            { q: "Q3. スクリーンショットや文字の多い画像に向いている形式は？", options: ["JPEG（品質 50）", "PNG（または可逆 WebP）", "GIF", "BMP"], ans: 1, exp: "可逆圧縮で文字の輪郭が崩れず、同じ色が続く画像はよく縮みます。JPEG は輪郭のまわりにノイズが出ます。" },
+            { q: "Q4. JPEG の品質設定で主に変わるのは？", options: ["画像の大きさ（縦横）", "DCT 係数の量子化の粗さ", "色空間", "透過の有無"], ans: 1, exp: "細かい成分をどれだけ粗く丸めるかで、大きさと画質のバランスが決まります。" },
+            { q: "Q5. JPEG が色差 (Cb, Cr) を間引く（4:2:0）理由は？", options: ["色が嫌いだから", "人の目は明るさの変化より色の細かい変化に鈍感だから", "計算が速いから", "透過のため"], ans: 1, exp: "明るさ (Y) は全画素、色の情報は縦横半分にしても、見た目の劣化は小さく済みます。" },
+            { q: "Q6. devicePixelRatio が 2 の画面で、300px 幅に表示する画像をくっきり見せるには？", options: ["150px 幅", "300px 幅", "600px 幅", "1200px 幅"], ans: 2, exp: "1 CSS ピクセルを 2×2 の物理画素で表示するので、幅 600 画素の画像が必要です。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "API & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "API / コマンド（クリックでコピー）",
+          rows: [
+            ["画素を取り出す", "Canvas", "ctx.getImageData(0, 0, w, h)"],
+            ["画素を書き戻す", "Canvas", "ctx.putImageData(img, 0, 0)"],
+            ["画像として保存", "Canvas", "canvas.toBlob(cb, \"image/jpeg\", 0.8)"],
+            ["明るさ（Rec. 601）", "", "0.299R + 0.587G + 0.114B"],
+            ["高解像度用の出し分け", "HTML", "<img srcset=\"a.jpg 1x, a@2x.jpg 2x\">"],
+            ["形式の出し分け", "HTML", "<picture><source type=\"image/avif\" srcset=\"a.avif\"><img src=\"a.jpg\"></picture>"],
+            ["画面外は後で読む", "HTML", "<img loading=\"lazy\">"],
+            ["WebP に変換", "libwebp", "cwebp -q 80 in.png -o out.webp"],
+            ["AVIF に変換", "libavif", "avifenc in.png out.avif"],
+            ["縮小・変換", "ImageMagick", "magick in.jpg -resize 800x out.jpg"],
+            ["画像の情報", "ImageMagick", "magick identify -verbose in.jpg"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
