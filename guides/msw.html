@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MSW（Mock Service Worker）実践ガイド</title>
+  <meta name="description" content="ネットワークの層で API をモックする MSW を、ハンドラーの照合・ブラウザでの有効化・テストでの上書き・v3 の変更点まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "MSW（Mock Service Worker）実践ガイド",
+        badge: "MSW 3",
+        storageKey: "tg_msw_v1",
+        defaultTheme: "dark",
+        accent: "#ff6a33",
+        accentWarm: "#fbbf24",
+        sidebarNote: "ネットワークの層で API をモックする MSW を、ハンドラーの照合・ブラウザとテストでの再利用を動かして学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="3" y="3" width="26" height="26" rx="7" fill="#ff6a33"/>
+          <path d="M9 22V11l7 7 7-7v11" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・他との違い",
+          titleHtml: "MSW とは — ネットワークの手前で API を差し替える",
+          leadHtml: "MSW（Mock Service Worker）は、アプリが送る HTTP リクエストを<strong>ネットワークの層で横取り</strong>して、用意した応答を返すモックライブラリです。ブラウザでは Service Worker、Node.js（テスト）ではリクエストの割り込みを使うので、<strong>アプリのコード（fetch / axios など）は一切変えずに</strong>モックできます。同じハンドラーを開発・テスト・Storybook で使い回せます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "API モックの方法の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 3,
+              headers: ["項目", "関数をモック（vi.mock 等）", "モックサーバー（json-server 等）", "MSW"],
+              rows: [
+                ["<strong>差し替える場所</strong>", "fetch / axios の関数", "別プロセスのサーバー", "ネットワークの層"],
+                ["<strong>アプリのコード</strong>", "モックに合わせた作りが必要なことも", "接続先 URL を切り替える", "変更なし"],
+                ["<strong>ブラウザで使う</strong>", "不可", "可（サーバーを起動）", "可（Service Worker）"],
+                ["<strong>テストで使う</strong>", "可", "起動が必要", "可（setupServer）"],
+                ["<strong>HTTP クライアントの変更</strong>", "モックの書き直し", "影響なし", "影響なし"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "MSW の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "handler", title: "ハンドラー", sub: "http.get など", detailTitle: "どのリクエストに何を返すか", badge: "Express 風", descHtml: "メソッドとパスの組に、応答を返す関数（resolver）を対応付けます。", lang: "ts", code: `import { http, HttpResponse } from 'msw';\n\nexport const handlers = [\n  http.get('/api/user/:id', ({ params }) => {\n    return HttpResponse.json({ id: params.id, name: 'Ada' });\n  }),\n];` },
+                { id: "browser", title: "ブラウザ", sub: "setupWorker", detailTitle: "Service Worker で横取り", badge: "開発時に", descHtml: "<code>npx msw init public/</code> で置いた Service Worker が、ページのリクエストを横取りします。DevTools の Network タブにも表示されます。", lang: "ts", code: `import { setupWorker } from 'msw/browser';\nimport { handlers } from './handlers';\n\nexport const worker = setupWorker(...handlers);\nawait worker.start();` },
+                { id: "node", title: "Node.js", sub: "setupServer", detailTitle: "テストやスクリプトで", badge: "Vitest / Jest", descHtml: "同じハンドラーを Node.js 側で使い、テスト中の fetch を横取りします。", lang: "ts", code: `import { setupServer } from 'msw/node';\nexport const server = setupServer(...handlers);\n\nbeforeAll(() => server.listen());\nafterEach(() => server.resetHandlers());\nafterAll(() => server.close());` },
+                { id: "override", title: "上書き", sub: "server.use", detailTitle: "テストごとに応答を変える", badge: "エラーも再現", descHtml: "特定のテストだけ、500 エラーや空の一覧を返すように上書きできます。", lang: "ts", code: `server.use(\n  http.get('/api/todos', () => new HttpResponse(null, { status: 500 })),\n);` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install msw@latest --save-dev" },
+                { id: "init", label: "Worker を配置", cmd: "npx msw init ./public --save" },
+                { id: "gql", label: "GraphQL も使う", cmd: "npm install graphql   # MSW 3 では msw/graphql から import" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ブラウザで動かす",
+          titleHtml: "開発中のアプリでモックを有効にする",
+          leadHtml: "バックエンドがまだ無くても、ハンドラーを書けば画面の開発を進められます。開発時だけ Worker を起動し、本番ビルドには含めないようにします。（出力はサンプルです）",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "web",
+              runtimeLabel: "MSW",
+              initialExpanded: ["src", "src/mocks", "public"],
+              welcomeCommand: "npm install msw@latest --save-dev",
+              welcomeButtonLabel: "▶ MSW を導入",
+              initialFiles: {
+                "package.json": JSON.stringify({ name: "web", type: "module", scripts: { dev: "vite" } }, null, 2),
+                "src/main.ts": "import { renderApp } from './app';\n\nrenderApp();",
+                "src/app.ts": "export async function renderApp() {\n  const res = await fetch('/api/user/1');\n  const user = await res.json();\n  document.body.textContent = `こんにちは ${user.name} さん`;\n}"
+              },
+              commands: [
+                { cmd: "npm install msw@latest --save-dev", step: "STEP 1", stepLabel: "install", desc: "MSW を導入", output: [`added 1x packages in 3s`] },
+                {
+                  cmd: "npx msw init ./public --save",
+                  step: "STEP 2", stepLabel: "init",
+                  desc: "Service Worker のファイルを public/ に置く",
+                  openFile: "package.json",
+                  output: [`Copying the worker script at "./public"...`, `<span style="color:#34d399;">✔</span> Worker script successfully copied!`, `  - public/mockServiceWorker.js`],
+                  mutate: (files) => {
+                    files.set("public/mockServiceWorker.js", "/* MSW が生成するファイル。編集しない */");
+                    const pkg = JSON.parse(files.get("package.json"));
+                    pkg.devDependencies = { msw: "^3.x" };
+                    pkg.msw = { workerDirectory: ["public"] };
+                    files.set("package.json", JSON.stringify(pkg, null, 2));
+                  }
+                },
+                {
+                  cmd: "touch src/mocks/handlers.ts src/mocks/browser.ts",
+                  step: "STEP 3", stepLabel: "handlers",
+                  desc: "ハンドラーと Worker の設定を書く",
+                  openFile: "src/mocks/handlers.ts",
+                  output: [`<span class="tok-com"># src/mocks/ を作成しました</span>`],
+                  mutate: (files) => {
+                    files.set("src/mocks/handlers.ts", `import { http, HttpResponse } from 'msw';\n\nexport const handlers = [\n  http.get('/api/user/:id', ({ params }) => {\n    return HttpResponse.json({ id: params.id, name: 'Ada' });\n  }),\n];`);
+                    files.set("src/mocks/browser.ts", `import { setupWorker } from 'msw/browser';\nimport { handlers } from './handlers';\n\nexport const worker = setupWorker(...handlers);`);
+                  }
+                },
+                {
+                  cmd: "touch src/main.ts",
+                  step: "STEP 4", stepLabel: "enable",
+                  desc: "開発時だけ Worker を起動してからアプリを描画",
+                  openFile: "src/main.ts",
+                  output: [`<span class="tok-com"># main.ts を更新しました</span>`],
+                  mutate: (files) => { files.set("src/main.ts", `import { renderApp } from './app';\n\nasync function enableMocking() {\n  if (!import.meta.env.DEV) return;           // 本番では読み込まない\n  const { worker } = await import('./mocks/browser');\n  return worker.start();                       // 起動完了を待ってからリクエストする\n}\n\nenableMocking().then(() => renderApp());`); }
+                },
+                { cmd: "npm run dev", step: "STEP 5", stepLabel: "dev", desc: "ブラウザのコンソールに MSW の起動ログが出る", output: [`  ➜  Local:   http://localhost:5173/`, ``, `<span class="tok-com"># ブラウザのコンソール:</span>`, `[MSW] Mocking enabled.`, `[MSW] 12:00:00 GET /api/user/1 (200 OK)`] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ハンドラーの照合",
+          titleHtml: "リクエスト → どのハンドラーが応答するか",
+          leadHtml: "ハンドラーは<strong>上から順に</strong>照合され、最初に一致したものの resolver が応答を返します。どれにも一致しないリクエストは実際のネットワークへ素通しされ、警告が表示されます（MSW 3 では設定名が <code>onUnhandledFrame</code>）。",
+          blocks: [
+            {
+              type: "api-tester",
+              heading: "handlers.ts",
+              filename: "src/mocks/handlers.ts",
+              lang: "ts",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: `import { http, HttpResponse, delay } from 'msw';\nconst todos = [{ id: 1, text: '牛乳' }];\n\nexport const handlers = [` },
+                { id: "list", code: `  http.get('/api/todos', async ({ request }) => {\n    const q = new URL(request.url).searchParams.get('q') ?? '';\n    await delay(300);   // 通信の遅さを再現\n    return HttpResponse.json(todos.filter(t => t.text.includes(q)));\n  }),` },
+                { id: "create", code: `  http.post('/api/todos', async ({ request }) => {\n    const body = await request.json();\n    return HttpResponse.json({ id: 2, ...body }, { status: 201 });\n  }),` },
+                { id: "one", code: `  http.get('/api/todos/:id', ({ params }) => {\n    const t = todos.find(t => t.id === Number(params.id));` },
+                { id: "nf", code: `    if (!t) return new HttpResponse(null, { status: 404 });` },
+                { id: "oneok", code: `    return HttpResponse.json(t);\n  }),` },
+                { id: "err", code: `  http.get('/api/broken', () => HttpResponse.error()),   // ネットワークエラー` },
+                { id: null, code: `];` }
+              ],
+              presets: [
+                { method: "GET", path: "/api/todos", label: "GET /api/todos" },
+                { method: "GET", path: "/api/todos?q=卵", label: "GET ?q=卵" },
+                { method: "POST", path: "/api/todos", label: "POST /api/todos" },
+                { method: "GET", path: "/api/todos/1", label: "GET /api/todos/1" },
+                { method: "GET", path: "/api/todos/9", label: "GET /api/todos/9" },
+                { method: "GET", path: "/api/broken", label: "GET /api/broken" },
+                { method: "GET", path: "/api/unknown", label: "GET /api/unknown" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const url = new URL(path, "http://localhost");
+                const todos = [{ id: 1, text: "牛乳" }];
+                if (method === "GET" && url.pathname === "/api/todos") {
+                  const q = url.searchParams.get("q") ?? "";
+                  return { routeId: "list", routeLabel: "http.get('/api/todos')", status: 200, contentType: "application/json", body: JSON.stringify(todos.filter((t) => t.text.includes(q)), null, 2), isJson: true };
+                }
+                if (method === "POST" && url.pathname === "/api/todos") return { routeId: "create", routeLabel: "http.post('/api/todos')", status: 201, contentType: "application/json", body: JSON.stringify({ id: 2, text: "（送った本文）" }, null, 2), isJson: true };
+                const m = url.pathname.match(/^\/api\/todos\/([^/]+)$/);
+                if (method === "GET" && m) {
+                  const t = todos.find((x) => x.id === Number(m[1]));
+                  return t ? { routeId: "oneok", routeLabel: "http.get('/api/todos/:id')", status: 200, contentType: "application/json", body: JSON.stringify(t, null, 2), isJson: true } : { routeId: "nf", routeLabel: ":id が見つからない", status: 404, contentType: "-", body: "(空の本文)", isJson: false };
+                }
+                if (url.pathname === "/api/broken") return { routeId: "err", routeLabel: "HttpResponse.error()", status: 0, contentType: "-", body: "TypeError: Failed to fetch（ネットワークエラーとして失敗）", isJson: false };
+                return { routeId: null, routeLabel: "一致なし → 本物のネットワークへ", status: 404, contentType: "text/html", body: "[MSW] Warning: intercepted a request without a matching request handler:\n  • GET /api/unknown\n（実サーバーの応答がそのまま返る。ここでは 404 の例）", isJson: false };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "resolver が受け取るもの・返すもの",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>({ request, params, cookies })</code>", "Fetch API の Request・パスのパラメータ・cookie"],
+                ["<code>HttpResponse.json(data, { status })</code>", "JSON の応答"],
+                ["<code>HttpResponse.text('ok')</code> / <code>.html()</code> / <code>.xml()</code>", "テキストなどの応答"],
+                ["<code>new HttpResponse(null, { status: 404 })</code>", "本文なしの応答"],
+                ["<code>HttpResponse.error()</code>", "ネットワークエラー（fetch が reject）"],
+                ["<code>await delay(ms)</code>", "応答を遅らせる"],
+                ["<code>passthrough()</code>", "このリクエストは本物のネットワークへ"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "テストで使う",
+          titleHtml: "テストで使う — setupServer と上書き",
+          leadHtml: "Node.js 用の <code>setupServer</code> を使うと、テスト中の <code>fetch</code> も同じハンドラーで応答します。成功のハンドラーを既定にしておき、エラーや空データのケースだけテストの中で <code>server.use</code> を使って上書きするのが定番です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Vitest でのセットアップ",
+              tag: { text: "例", kind: "" },
+              leftTitle: "セットアップ",
+              rightTitle: "テスト",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "setup", label: "基本", summary: "listen / resetHandlers / close",
+                  left: [
+                    { t: "// src/mocks/node.ts", d: "" },
+                    { t: "import { setupServer } from 'msw/node';", d: "add" },
+                    { t: "import { handlers } from './handlers';", d: "" },
+                    { t: "export const server = setupServer(...handlers);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// vitest.setup.ts（vitest.config の setupFiles に指定）", d: "" },
+                    { t: "beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));", d: "add" },
+                    { t: "afterEach(() => server.resetHandlers());", d: "add" },
+                    { t: "afterAll(() => server.close());", d: "add" }
+                  ],
+                  right: [
+                    { t: "test('ユーザー名を表示', async () => {", d: "" },
+                    { t: "  render(<Profile id=\"1\" />);", d: "" },
+                    { t: "  expect(await screen.findByText('Ada')).toBeInTheDocument();", d: "add" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "test('エラー時はメッセージ', async () => {", d: "" },
+                    { t: "  server.use(", d: "add" },
+                    { t: "    http.get('/api/user/:id', () => new HttpResponse(null, { status: 500 })),", d: "add" },
+                    { t: "  );", d: "add" },
+                    { t: "  render(<Profile id=\"1\" />);", d: "" },
+                    { t: "  expect(await screen.findByText('読み込みに失敗しました')).toBeInTheDocument();", d: "" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "assert", label: "送った内容を検証", summary: "resolver の中で確認",
+                  left: [
+                    { t: "let received;", d: "" },
+                    { t: "server.use(", d: "" },
+                    { t: "  http.post('/api/todos', async ({ request }) => {", d: "" },
+                    { t: "    received = await request.json();", d: "add" },
+                    { t: "    return HttpResponse.json({ id: 2 }, { status: 201 });", d: "" },
+                    { t: "  }),", d: "" },
+                    { t: ");", d: "" }
+                  ],
+                  right: [
+                    { t: "await user.type(input, '卵');", d: "" },
+                    { t: "await user.click(button);", d: "" },
+                    { t: "await waitFor(() => expect(received).toEqual({ text: '卵' }));", d: "add" },
+                    { t: "// 「どの関数が呼ばれたか」より「何が送られたか」を確かめる", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "うまく使うコツ",
+              cards: [
+                {
+                  title: "ハンドラーの置き方",
+                  items: [
+                    "<code>handlers.ts</code> は「正常系」の応答だけにして、開発・テスト・Storybook で共有",
+                    "エラーや境界のケースはテストの中で <code>server.use</code> による上書き",
+                    "<code>afterEach(() =&gt; server.resetHandlers())</code> で上書きを毎回元に戻す",
+                    "未定義のリクエストはテストでは <code>'error'</code> にして気付けるように"
+                  ]
+                },
+                {
+                  title: "注意点",
+                  items: [
+                    "ブラウザでは <code>worker.start()</code> の完了を待ってから最初のリクエストを送る",
+                    "<code>public/mockServiceWorker.js</code> は MSW のバージョンを上げたら再生成（<code>--save</code> で自動更新）",
+                    "相対 URL はページの origin を基準に照合される",
+                    "MSW 3 は ESM のみ・Node.js 22 以上・GraphQL は <code>msw/graphql</code> から import"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "移行とその他の機能",
+          titleHtml: "旧バージョンからの移行と、GraphQL・WebSocket",
+          leadHtml: "MSW 2 で書き方が Fetch API の標準（<code>Request</code> / <code>Response</code>）に合わせて大きく変わり、MSW 3 ではさらに ESM 化や名前の整理が行われました。GraphQL や WebSocket のモックにも対応しています。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "書き方の変遷",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "以前",
+              rightTitle: "今",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "v1", label: "v1 → v2+", summary: "rest/res(ctx) → http/HttpResponse",
+                  left: [
+                    { t: "import { rest } from 'msw';", d: "del" },
+                    { t: "rest.get('/api/user', (req, res, ctx) => {", d: "del" },
+                    { t: "  return res(ctx.status(200), ctx.json({ name: 'Ada' }));", d: "del" },
+                    { t: "});", d: "del" }
+                  ],
+                  right: [
+                    { t: "import { http, HttpResponse } from 'msw';", d: "add" },
+                    { t: "http.get('/api/user', () => {", d: "add" },
+                    { t: "  return HttpResponse.json({ name: 'Ada' });", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                },
+                {
+                  id: "v3", label: "v2 → v3", summary: "名前と import 先",
+                  left: [
+                    { t: "import { graphql } from 'msw';", d: "del" },
+                    { t: "server.listen({ onUnhandledRequest: 'error' });", d: "del" },
+                    { t: "worker.stop();", d: "del" }
+                  ],
+                  right: [
+                    { t: "import { graphql } from 'msw/graphql';", d: "add" },
+                    { t: "server.listen({ onUnhandledFrame: 'error' });", d: "add" },
+                    { t: "await worker.stop();   // Promise を返すように", d: "add" }
+                  ]
+                },
+                {
+                  id: "gql", label: "GraphQL", summary: "operation 名で照合",
+                  left: [
+                    { t: "import { HttpResponse } from 'msw';", d: "" },
+                    { t: "import { graphql } from 'msw/graphql';", d: "" },
+                    { t: "", d: "" },
+                    { t: "graphql.query('GetUser', ({ variables }) => {", d: "add" },
+                    { t: "  return HttpResponse.json({", d: "add" },
+                    { t: "    data: { user: { id: variables.id, name: 'Ada' } },", d: "add" },
+                    { t: "  });", d: "add" },
+                    { t: "});", d: "add" }
+                  ],
+                  right: [
+                    { t: "query GetUser($id: ID!) { user(id: $id) { name } } を横取り", d: "" },
+                    { t: "graphql.mutation(...) で更新系も", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; MSW 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "MSW 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. MSW がブラウザでリクエストを横取りする仕組みは？",
+                  options: ["fetch 関数を書き換える", "Service Worker", "プロキシサーバーを起動", "ブラウザ拡張"],
+                  ans: 1,
+                  exp: "ブラウザでは Service Worker（mockServiceWorker.js）がリクエストを受け取ります。"
+                },
+                {
+                  q: "Q2. 同じハンドラーを Vitest で使うには？",
+                  options: ["setupWorker", "setupServer（msw/node）", "msw.test()", "使えない"],
+                  ans: 1,
+                  exp: "Node.js では <code>setupServer</code> がリクエストを横取りします。"
+                },
+                {
+                  q: "Q3. 1 つのテストだけ 500 エラーを返したい時は？",
+                  options: ["handlers.ts を書き換える", "server.use(...) で上書き", "別のサーバーを起動", "fetch をモック"],
+                  ans: 1,
+                  exp: "<code>server.use</code> で一時的に上書きし、<code>resetHandlers</code> で元に戻します。"
+                },
+                {
+                  q: "Q4. どのハンドラーにも一致しないリクエストはどうなる？",
+                  options: ["必ずエラー", "実際のネットワークへ素通しされ、既定では警告が出る", "空の応答が返る", "無限に待つ"],
+                  ans: 1,
+                  exp: "既定は警告。テストでは <code>'error'</code> にして見落としを防ぐのがおすすめです。"
+                },
+                {
+                  q: "Q5. JSON の応答を返す書き方は？",
+                  options: ["res(ctx.json(data))", "HttpResponse.json(data)", "return data", "Response.send(data)"],
+                  ans: 1,
+                  exp: "MSW 2 以降は Fetch API 準拠の <code>HttpResponse</code> を返します（<code>res(ctx...)</code> は v1 の書き方）。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "MSW 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "MSW（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install msw@latest --save-dev"],
+                ["Worker を配置", "ブラウザ用", "npx msw init ./public --save"],
+                ["GET を返す", "-", "http.get('/api/user', () => HttpResponse.json({ name: 'Ada' }))"],
+                ["パスのパラメータ", "-", "http.get('/api/user/:id', ({ params }) => ...)"],
+                ["本文を読む", "-", "const body = await request.json()"],
+                ["状態コード", "-", "HttpResponse.json(data, { status: 201 })"],
+                ["本文なし", "-", "new HttpResponse(null, { status: 404 })"],
+                ["ネットワークエラー", "-", "HttpResponse.error()"],
+                ["遅延", "-", "await delay(500)"],
+                ["ブラウザで起動", "-", "await setupWorker(...handlers).start()"],
+                ["Node で起動", "テスト", "setupServer(...handlers).listen()"],
+                ["一時的に上書き", "テスト", "server.use(http.get(...))"],
+                ["上書きを戻す", "テスト", "server.resetHandlers()"],
+                ["GraphQL", "MSW 3", "import { graphql } from 'msw/graphql'"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
