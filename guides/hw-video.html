@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>動画の仕組み（フレーム間予測・コーデック・ビットレート・ストリーミング）</title>
+  <meta name="description" content="フレームと非圧縮のデータ量・動きベクトルと I / P / B フレーム・コーデックとコンテナ・CBR と CRF・HLS とアダプティブビットレートを、シミュレータと ffmpeg の実出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "動画の仕組み 実践ガイド",
+    badge: "Computer · Video",
+    storageKey: "tg_hw_video_v1",
+    defaultTheme: "dark",
+    accent: "#f43f5e",
+    accentWarm: "#fb923c",
+    sidebarNote: "フレーム間予測・ビットレート・アダプティブ配信はページ内のシミュレータで計算します。ffmpeg / ffprobe の出力は実出力です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gvd)"/>
+      <rect x="6" y="9" width="14" height="14" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+      <path d="M20 14l6-3.5v11L20 18" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+      <defs><linearGradient id="gvd" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f43f5e"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "動画はパラパラ漫画",
+      titleHtml: "動画はパラパラ漫画 — そのままでは巨大すぎる",
+      leadHtml: "動画は、静止画（<strong>フレーム</strong>）を 1 秒に 24・30・60 枚などの速さ（<strong>フレームレート</strong>）で切り替えたものです。圧縮しないと、フル HD・30 fps でも 1 秒に約 90 MB、1 時間で 300 GB 以上になります。実際の動画ファイルが数百分の 1 以下で済むのは、<strong>前のフレームとほとんど同じ</strong>という性質を徹底的に使って圧縮しているからです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "非圧縮の動画のデータ量",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "raw-size.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "raw",
+              label: "解像度とフレームレート",
+              code: `// 非圧縮: 幅 × 高さ × 1 画素のバイト数 × fps
+// YUV 4:2:0（色の情報を縦横半分に間引く、動画で標準的な形式）は 1 画素あたり平均 1.5 バイト
+const formats = [["フル HD 30fps", 1920, 1080, 30], ["フル HD 60fps", 1920, 1080, 60], ["4K 30fps", 3840, 2160, 30], ["4K 60fps", 3840, 2160, 60]];
+for (const [name, w, h, fps] of formats) {
+  const rgb = w * h * 3 * fps, yuv420 = w * h * 1.5 * fps;
+  console.log(\`\${name}: RGB \${(rgb / 1e6).toFixed(0)} MB/秒、YUV 4:2:0 \${(yuv420 / 1e6).toFixed(0)} MB/秒（1 時間 \${(yuv420 * 3600 / 1e9).toFixed(0)} GB）\`);
+}
+const streamed = 8e6 / 8;   // 配信でよくある 8 Mbps
+console.log(\`\\nフル HD 30fps を 8 Mbps で配信するなら \${(1920 * 1080 * 1.5 * 30 / streamed).toFixed(0)} 分の 1 に圧縮していることになる\`);`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "動画を表す数字",
+          tag: { text: "整理", kind: "" },
+          headers: ["用語", "意味", "例"],
+          rows: [
+            ["<strong>解像度</strong>", "1 フレームの画素数", "1280×720（HD）・1920×1080（フル HD）・3840×2160（4K）"],
+            ["<strong>フレームレート</strong>", "1 秒あたりのフレーム数", "24（映画）・30・60 fps"],
+            ["<strong>ビットレート</strong>", "1 秒あたりのデータ量", "数百 kbps（低画質）〜数十 Mbps（高画質の 4K）"],
+            ["<strong>色の間引き</strong>", "明るさに対して色の情報をどれだけ残すか", "4:2:0（配信・一般的）・4:2:2 / 4:4:4（編集・高品質）"],
+            ["<strong>GOP</strong>", "キーフレームから次のキーフレームまでのまとまり", "2 秒ごとにキーフレーム など"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "フレーム間予測",
+      titleHtml: "フレーム間予測 — 「前との差」だけを送る",
+      leadHtml: "動画の圧縮の中心は <strong>フレーム間予測</strong>です。画面を小さなブロックに分け、前のフレームの「どこから、どれだけずれた所」と似ているか（<strong>動きベクトル</strong>）と、その残りの差だけを記録します。フレームには 3 種類あり、単独で絵になる <strong>I フレーム</strong>（キーフレーム）、前のフレームから予測する <strong>P フレーム</strong>、前後両方から予測する <strong>B フレーム</strong>です。シークや途中からの再生は I フレームからしか始められません。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "動きベクトルで差を小さくする",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "motion.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "motion",
+              label: "右に動いたボール",
+              code: `// 1 行 16 画素の小さな「フレーム」。ボール（明るい画素）が右に 3 画素動いた
+const prev = [0,0,0,0,9,9,9,0,0,0,0,0,0,0,0,0];
+const curr = [0,0,0,0,0,0,0,9,9,9,0,0,0,0,0,0];
+
+// 1) そのまま差を取る
+const diff = curr.map((v, i) => v - prev[i]);
+const cost = (r) => r.reduce((s, v) => s + Math.abs(v), 0);     // 残差の大きさ（小さいほど少ないビットで済む）
+console.log("前のフレーム:", prev.join(""));
+console.log("今のフレーム:", curr.join(""));
+console.log(\`単純な差   : [\${diff.join(",")}]  残差 \${cost(diff)}\`);
+
+// 2) 動きベクトルを探す: 前のフレームを mv だけずらしたものと比べ、残差が最小になる mv を選ぶ
+let best = { mv: 0, residual: diff };
+for (let mv = -4; mv <= 4; mv++) {
+  const predicted = curr.map((_, i) => prev[i - mv] ?? 0);
+  const residual = curr.map((v, i) => v - predicted[i]);
+  if (cost(residual) < cost(best.residual)) best = { mv, residual };
+}
+console.log(\`動き補償   : 動きベクトル = \${best.mv > 0 ? "+" : ""}\${best.mv}、残差 \${cost(best.residual)}\`);
+console.log("\\n「右に 3 ずらしてコピー」という情報だけで済む。実際は 16×16 などのブロックごとに 2 次元で探す");`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "video-lab",
+          runtimeLabel: "ffmpeg 9.0（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -t 4 -c:v libx264 -g 60 -bf 2 -pix_fmt yuv420p test.mp4",
+          welcomeButtonLabel: "▶ テスト動画を作る",
+          initialFiles: { "README.md": "# video-lab\n\nmacOS（Homebrew）の ffmpeg / ffprobe 9.0 で実際に実行した出力です。\ntestsrc2 は ffmpeg が内蔵しているテスト用の動く映像です。" },
+          commands: [
+            {
+              cmd: "ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -t 4 -c:v libx264 -g 60 -bf 2 -pix_fmt yuv420p test.mp4",
+              step: "STEP 1", stepLabel: "エンコード", desc: "4 秒・720p・30fps のテスト映像を H.264 で（キーフレームは 60 フレームごと・B フレーム最大 2 枚）",
+              output: [`<span class="tok-com"># （-hide_banner -loglevel error 付きで実行。出力なし = 成功）</span>`],
+              mutate: (files) => files.set("test.mp4", "（バイナリ 1,590,551 バイト）")
+            },
+            {
+              cmd: "ffprobe -v error -show_entries stream=codec_name,profile,width,height,pix_fmt,r_frame_rate,bit_rate,nb_frames -of default=nw=1 test.mp4",
+              step: "STEP 2", stepLabel: "ffprobe", desc: "動画の情報",
+              output: ["codec_name=h264", "profile=High", "width=1280", "height=720", "pix_fmt=yuv420p", "r_frame_rate=30/1", "bit_rate=3176944", "nb_frames=120"]
+            },
+            {
+              cmd: "ffprobe -v error -select_streams v -show_entries frame=pict_type -of csv=p=0 test.mp4 | tr -d ',\\n'",
+              step: "STEP 3", stepLabel: "フレームの種類", desc: "各フレームが I / P / B のどれか（先頭 70 フレーム）",
+              output: ["IPPBPPBPBBPBPBBPBBPBPBPPBBPBPBPBPBPBBPPBBPBPBBPBBPBBPBBPBBPPIBBPBBPBBP…", `<span class="tok-com"># 61 フレーム目（2 秒の位置）に 2 つ目の I。-g 60 で指定したとおり</span>`]
+            },
+            {
+              cmd: "ffprobe -v error -select_streams v -show_entries frame=pict_type,pkt_size -of csv=p=0 test.mp4 | awk …（種類ごとに平均）",
+              step: "STEP 4", stepLabel: "大きさ", desc: "フレームの種類ごとの平均サイズ",
+              output: ["I 2 frames avg 27001 bytes", "P 50 frames avg 15736 bytes", "B 68 frames avg 10994 bytes", `<span class="tok-com"># 前後から予測できる B が一番小さい。テスト映像は全体が動き続けるので差は控えめ（普通の映像なら P・B はもっと小さい）</span>`]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "コーデックとコンテナ",
+      titleHtml: "コーデックとコンテナ — 中身の圧縮方式と、入れ物",
+      leadHtml: "<strong>コーデック</strong>は映像や音声を圧縮・復元する方式（H.264・H.265・VP9・AV1・AAC・Opus など）、<strong>コンテナ</strong>はそれらを時刻を合わせて 1 つのファイルにまとめる入れ物（MP4・WebM・MKV・MPEG-TS など）です。拡張子 .mp4 は入れ物の名前で、中身が H.264 とは限りません。新しいコーデックほど同じ画質で小さくできますが、エンコードの計算が重く、再生できる機器も限られます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "主な映像コーデック",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["コーデック", "策定", "特徴", "よく使われる所"],
+          rows: [
+            ["<strong>H.264 / AVC</strong>", "ITU-T と ISO/IEC（2003 年）", "ほぼ全ての機器で再生できる", "Web 動画・ビデオ会議・Blu-ray"],
+            ["<strong>H.265 / HEVC</strong>", "同上（2013 年）", "H.264 より高効率。特許の扱いが複雑", "4K 放送・iPhone の撮影"],
+            ["<strong>VP9</strong>", "Google", "ロイヤリティフリー", "YouTube・WebM"],
+            ["<strong>AV1</strong>", "AOMedia（2018 年）", "ロイヤリティフリーで高効率。エンコードは重い", "YouTube・Netflix・新しいブラウザ"]
+          ]
+        },
+        {
+          type: "flag-builder",
+          heading: "ffmpeg のエンコード設定を組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "codec", label: "コーデック", options: [
+              { value: "libx264", label: "H.264（libx264）" }, { value: "libx265", label: "H.265（libx265）" }, { value: "libsvtav1", label: "AV1（libsvtav1）" }, { value: "libvpx-vp9", label: "VP9（libvpx-vp9）" }
+            ] },
+            { id: "crf", label: "品質 (CRF)", options: [
+              { value: "23", label: "23（H.264 の既定）" }, { value: "18", label: "18（高画質・大きい）" }, { value: "28", label: "28（小さい・画質低め）" }
+            ] },
+            { id: "preset", label: "速さ", options: [
+              { value: "medium", label: "medium" }, { value: "veryfast", label: "veryfast" }, { value: "slow", label: "slow" }
+            ] }
+          ],
+          flags: [
+            { id: "scale", flag: "-vf scale=-2:720", desc: "高さ 720 に縮小（幅は比率を保って偶数に）", checked: true },
+            { id: "faststart", flag: "-movflags +faststart", desc: "MP4 の目次を先頭に置き、ダウンロードしながら再生を始められるように", checked: true },
+            { id: "audio", flag: "-c:a aac -b:a 128k", desc: "音声を AAC 128 kbps に", checked: true }
+          ],
+          build: (st) => {
+            const isAv1 = st.codec === "libsvtav1", isVp9 = st.codec === "libvpx-vp9";
+            const ext = isVp9 ? "webm" : "mp4";
+            const tokens = ["ffmpeg", "-i", "input.mov", "-c:v", st.codec, "-crf", st.crf];
+            if (isVp9) tokens.push("-b:v", "0");
+            if (!isAv1 && !isVp9) tokens.push("-preset", st.preset);
+            if (isAv1) tokens.push("-preset", st.preset === "slow" ? "4" : st.preset === "veryfast" ? "10" : "8");
+            if (st.scale) tokens.push("-vf", "scale=-2:720");
+            if (st.audio) tokens.push(...(isVp9 ? ["-c:a", "libopus", "-b:a", "128k"] : ["-c:a", "aac", "-b:a", "128k"]));
+            if (st.faststart && ext === "mp4") tokens.push("-movflags", "+faststart");
+            tokens.push(`./output.${ext}`);
+            const notes = [
+              "CRF は数字が小さいほど高画質・大きなファイル。コーデックごとに尺度が違う（H.265 の 28 ≒ H.264 の 23 が目安とされる）",
+              isAv1 ? "SVT-AV1 の preset は数字（0〜13）。小さいほど遅く・高効率" : isVp9 ? "VP9 で CRF を使うときは -b:v 0 を付ける。音声は WebM なので Opus に" : "preset を遅くすると、同じ画質でファイルが小さくなる（エンコード時間と引き換え）"
+            ];
+            return { tokens, plain: tokens.join(" "), previewHtml: notes.map((n) => "・" + n).join("<br>") };
+          }
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ビットレートの制御",
+      titleHtml: "ビットレートの制御 — 一定の量か、一定の画質か",
+      leadHtml: "動画の場面によって、圧縮のしやすさは大きく違います。静かな会話の場面は少ないデータで済み、紙吹雪や水しぶきのような細かく動く場面は大量のデータが要ります。<strong>CBR</strong>（固定ビットレート）は常に同じ量を使うので配信の帯域を読みやすい代わりに、難しい場面で画質が落ちます。<strong>CRF / 品質固定</strong>は画質を一定に保ち、量は場面に任せます。<strong>VBR</strong>（可変ビットレート）はその中間で、平均の量を守りつつ配分を変えます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "場面の難しさとビット配分",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "rate-control.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "rc",
+              label: "CBR と品質固定",
+              code: `// 10 秒分の場面の「難しさ」（同じ画質に必要なビット数, Mbps）。値は説明用
+const complexity = [2, 2, 3, 2, 12, 15, 10, 3, 2, 2];
+const CBR = 5;   // 固定 5 Mbps
+
+console.log("秒  必要量  CBR の画質         品質固定の量");
+complexity.forEach((need, t) => {
+  const quality = Math.min(100, Math.round((CBR / need) * 100));   // 必要量に足りない分だけ画質が落ちる（単純化）
+  console.log(\`\${String(t).padStart(2)}  \${String(need).padStart(4)}   \${String(quality).padStart(3)}% \${"█".repeat(Math.round(quality / 10)).padEnd(10)}   \${need} Mbps \${"▮".repeat(need)}\`);
+});
+const total = complexity.reduce((a, b) => a + b, 0);
+console.log(\`\\n合計: CBR \${CBR * complexity.length} Mb / 品質固定 \${total} Mb\`);
+console.log("CBR は簡単な場面で余らせ、難しい場面（4〜6 秒）で画質が落ちる。品質固定は画質一定だが、量の山がそのまま出る");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ストリーミング配信",
+      titleHtml: "ストリーミング — 小さく切って、回線に合わせて選ぶ",
+      leadHtml: "YouTube や Netflix のような配信は、動画を数秒ずつの <strong>セグメント</strong>に切り、さらに画質ごと（1080p・720p・480p…）に用意しておきます。プレイヤーは <strong>プレイリスト（マニフェスト）</strong>を読み、回線の速さとバッファの残りを見ながら、次のセグメントをどの画質で取るかを毎回選びます。これが <strong>アダプティブビットレート（ABR）</strong>で、方式としては Apple の <strong>HLS</strong>（.m3u8）と、国際標準の <strong>MPEG-DASH</strong>（.mpd）が主流です。普通の HTTP で配れるので CDN のキャッシュがそのまま効きます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ABR プレイヤーのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "abr.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "abr",
+              label: "回線が途中で遅くなる",
+              code: `// 用意された画質（ビットレート Mbps）。セグメントは 4 秒
+const ladder = [["240p", 0.4], ["480p", 1.2], ["720p", 3], ["1080p", 6]];
+const SEG = 4;
+const bandwidth = [10, 10, 10, 8, 2, 1.5, 1.5, 3, 8, 10, 10, 10];   // 各セグメントを取る時の回線速度（Mbps）
+
+let buffer = 0, stalls = 0, estimate = 3;
+for (const [i, bw] of bandwidth.entries()) {
+  // 回線の推定値の 8 割以内で、一番高い画質を選ぶ。バッファが少ないときは 1 段下げて安全に
+  let choice = ladder.filter(([, br]) => br <= estimate * 0.8).at(-1) ?? ladder[0];
+  if (buffer < 6 && choice !== ladder[0]) choice = ladder[ladder.indexOf(choice) - 1];
+  const downloadTime = (choice[1] * SEG) / bw;                       // そのセグメントのダウンロードにかかる秒数
+  buffer -= downloadTime;                                            // ダウンロード中も再生でバッファは減る
+  if (buffer < 0) { if (i > 0) stalls++; buffer = 0; }              // 足りなくなったら止まる（最初の 1 個は起動時の待ち）
+  buffer += SEG;
+  estimate = 0.7 * estimate + 0.3 * bw;                              // 回線速度の推定をなめらかに更新
+  console.log(\`#\${String(i + 1).padStart(2)} 回線 \${String(bw).padStart(4)} Mbps → \${choice[0].padEnd(5)}（DL \${downloadTime.toFixed(1)} 秒）バッファ \${buffer.toFixed(1).padStart(4)} 秒 \${"▮".repeat(Math.round(buffer))}\`);
+}
+console.log(\`\\n再生が止まった回数: \${stalls}（#5 で 1080p を選んだ直後に回線が落ちた）。その後は画質を下げて止まらないことを優先し、回線が戻ると少しずつ上げる\`);`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "HLS のプレイリスト（.m3u8）",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "マスタープレイリスト（画質の一覧）",
+          rightTitle: "メディアプレイリスト（セグメントの一覧）",
+          lang: "bash",
+          tabs: [
+            {
+              id: "hls", label: "m3u8", summary: "ただのテキスト",
+              left: [
+                { t: "#EXTM3U", d: "" },
+                { t: "#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080", d: "add" },
+                { t: "1080p/index.m3u8", d: "add" },
+                { t: "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720", d: "add" },
+                { t: "720p/index.m3u8", d: "add" },
+                { t: "#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480", d: "add" },
+                { t: "480p/index.m3u8", d: "add" }
+              ],
+              right: [
+                { t: "#EXTM3U", d: "" },
+                { t: "#EXT-X-VERSION:3", d: "" },
+                { t: "#EXT-X-TARGETDURATION:4", d: "" },
+                { t: "#EXT-X-MEDIA-SEQUENCE:0", d: "" },
+                { t: "#EXTINF:4.000,", d: "add" },
+                { t: "segment000.ts", d: "add" },
+                { t: "#EXTINF:4.000,", d: "add" },
+                { t: "segment001.ts", d: "add" },
+                { t: "#EXT-X-ENDLIST", d: "" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "フレーム・予測・コーデック・ビットレート・ストリーミングの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "動画 理解度クイズ",
+          questions: [
+            { q: "Q1. 単独で絵として復元でき、シークの起点になるフレームは？", options: ["I フレーム", "P フレーム", "B フレーム", "どれでも"], ans: 0, exp: "I フレーム（キーフレーム）は他のフレームを参照しないので、途中からの再生はここから始めます。" },
+            { q: "Q2. 動きベクトルが表すものは？", options: ["音量の変化", "ブロックが前のフレームのどこから移動してきたか", "色の変化", "ファイルの大きさ"], ans: 1, exp: "前のフレームのずらした位置からコピーすれば、残りの差だけを記録すれば済みます。" },
+            { q: "Q3. .mp4 ファイルについて正しいのは？", options: ["中身は必ず H.264", "MP4 はコンテナで、中身のコーデックは H.264・H.265・AV1 などがありうる", "音声は入れられない", "Web では再生できない"], ans: 1, exp: "拡張子は入れ物の形式を表し、中のコーデックとは別です。" },
+            { q: "Q4. CRF（品質固定）でエンコードしたときの特徴は？", options: ["ファイルサイズが常に一定", "画質がほぼ一定で、ビットレートは場面によって変わる", "音声が消える", "必ず小さくなる"], ans: 1, exp: "難しい場面には多く、簡単な場面には少なくビットを使います。配信の帯域を厳密に守りたいなら上限付きの VBR などを使います。" },
+            { q: "Q5. アダプティブビットレート配信で、回線が急に遅くなったときプレイヤーは？", options: ["再生を止めて待つ", "次のセグメントから低い画質に切り替える", "音声だけにする", "何もしない"], ans: 1, exp: "セグメントごとに画質を選べるので、止まらないことを優先して画質を下げます。" },
+            { q: "Q6. HLS や DASH の配信で CDN のキャッシュがそのまま効く理由は？", options: ["UDP を使うから", "セグメントとプレイリストを普通の HTTP のファイルとして配るから", "暗号化しないから", "動画が小さいから"], ans: 1, exp: "セグメントは静的なファイルなので、普通の Web のキャッシュの仕組みで配れます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "ffmpeg チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["動画の情報", "ffprobe", "ffprobe -hide_banner input.mp4"],
+            ["H.264 に変換", "ffmpeg", "ffmpeg -i in.mov -c:v libx264 -crf 23 -preset medium -c:a aac out.mp4"],
+            ["720p に縮小", "ffmpeg", "ffmpeg -i in.mp4 -vf scale=-2:720 out.mp4"],
+            ["再エンコードせずに切り出し", "キーフレーム単位", "ffmpeg -ss 00:01:00 -i in.mp4 -t 30 -c copy clip.mp4"],
+            ["音声だけ取り出す", "ffmpeg", "ffmpeg -i in.mp4 -vn -c:a copy audio.m4a"],
+            ["HLS に分割", "ffmpeg", "ffmpeg -i in.mp4 -c:v libx264 -c:a aac -f hls -hls_time 4 -hls_playlist_type vod index.m3u8"],
+            ["フレームの種類を見る", "ffprobe", "ffprobe -v error -select_streams v -show_entries frame=pict_type -of csv=p=0 in.mp4"],
+            ["キーフレームの間隔", "フレーム数で指定", "-g 60"],
+            ["前後から予測するフレーム", "", "B フレーム"],
+            ["回線に合わせて画質を選ぶ", "", "アダプティブビットレート"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
