@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Elixir 入門 — パターンマッチと軽量プロセス</title>
+  <meta name="description" content="パターンマッチとパイプ・不変データと型チェック・Mix と Hex・BEAM のプロセスとスーパーバイザ・落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // JS 以外の言語はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n").slice(0, 2).join("\n")));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const EX_NOTE = "# サンプル出力（ブラウザでは Elixir は動きません。Elixir 1.20.5 / Erlang/OTP 29 で実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Elixir 入門 — パターンマッチと軽量プロセス",
+        badge: "Language",
+        storageKey: "tg_lang_elixir_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#e879f9",
+        sidebarNote: "Elixir のコード実行はサンプル出力です（Elixir 1.20.5 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 2c5 6 11 12 11 19a11 11 0 0 1-22 0C5 13 12 8 16 2z" fill="url(#gex)"/>
+          <path d="M14 12c-3 4-4 8-2 12" stroke="#0b0d12" stroke-width="1.6" stroke-linecap="round" opacity=".5"/>
+          <defs><linearGradient id="gex" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#e879f9"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Elixir とは",
+          titleHtml: "Elixir とは — Erlang VM の上で動く関数型言語",
+          leadHtml: "Elixir は José Valim が作った言語で、電話交換機のために作られた <strong>Erlang の仮想マシン（BEAM）</strong>の上で動きます。<strong>データは不変</strong>、<strong>パターンマッチ</strong>が基本、そして<strong>何十万もの軽量プロセス</strong>を同時に動かし、落ちたら自動で再起動する「let it crash」の設計が特徴です。文法は Ruby に似ています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他の言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Elixir", "Erlang", "Ruby", "Go"],
+              rows: [
+                ["<strong>パラダイム</strong>", "関数型（不変データ）", "関数型", "オブジェクト指向", "手続き型"],
+                ["<strong>型付け</strong>", "動的・強い + 段階的な型チェック（1.17〜）", "動的（Dialyzer で解析）", "動的・強い", "静的"],
+                ["<strong>並行処理</strong>", "BEAM の軽量プロセス + メッセージ", "同じ（BEAM）", "Thread / Ractor", "goroutine + channel"],
+                ["<strong>障害への備え</strong>", "スーパーバイザが落ちたプロセスを再起動", "同じ（OTP）", "例外処理", "panic / recover"],
+                ["<strong>パッケージ</strong>", "Hex（mix）", "Hex（rebar3）", "RubyGems", "Go modules"],
+                ["<strong>代表的な用途</strong>", "リアルタイム Web（Phoenix）・チャット・IoT", "通信・メッセージング", "Web（Rails）", "サーバー・CLI"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Elixir のエコシステム",
+              tag: { text: "用途", kind: "" },
+              items: [
+                { id: "phx", title: "Phoenix", sub: "Web フレームワーク",
+                  detailTitle: "LiveView でリアルタイム UI", badge: "WebSocket が得意",
+                  descHtml: "サーバー側の状態変化を WebSocket でブラウザに送る LiveView により、JS をほとんど書かずに動的な画面を作れます。",
+                  lang: "bash", code: `mix archive.install hex phx_new\nmix phx.new my_app\ncd my_app && mix phx.server` },
+                { id: "otp", title: "OTP", sub: "GenServer / Supervisor",
+                  detailTitle: "Erlang 由来の並行処理の部品集", badge: "let it crash",
+                  descHtml: "状態を持つサーバープロセス（GenServer）、プロセスを監視して再起動する Supervisor などが標準で揃っています。",
+                  lang: "ex", code: `children = [MyApp.Cache, MyApp.Worker]\nSupervisor.start_link(children, strategy: :one_for_one)` },
+                { id: "nx", title: "Nx / Livebook", sub: "数値計算・ノートブック",
+                  detailTitle: "機械学習とインタラクティブなノート", badge: "Jupyter 的",
+                  descHtml: "Nx はテンソル計算ライブラリ、Livebook はブラウザで動く Elixir のノートブックです。",
+                  lang: "ex", code: `Nx.tensor([[1, 2], [3, 4]]) |> Nx.multiply(10)` },
+                { id: "nerves", title: "Nerves", sub: "組み込み・IoT",
+                  detailTitle: "Raspberry Pi などで動くファームウェア", badge: "BEAM ごと焼く",
+                  descHtml: "Linux カーネルと BEAM だけの小さなイメージを作り、組み込み機器を Elixir で動かします。",
+                  lang: "bash", code: `mix nerves.new blinky\nMIX_TARGET=rpi4 mix firmware` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install elixir" },
+                { id: "mise", label: "mise（バージョン管理）", cmd: "mise use -g erlang@latest elixir@latest" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it elixir:latest iex" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Mix と IEx",
+          titleHtml: "Mix — プロジェクト作成・テスト・依存管理",
+          leadHtml: "<strong>Mix</strong> は Elixir 付属のビルドツールで、プロジェクト作成・コンパイル・テスト・依存取得まで 1 つでこなします。パッケージは <strong>Hex</strong>（hex.pm）から取得し、<code>mix.lock</code> にバージョンを固定します。下のターミナルで試せます（出力はサンプル）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "Elixir 1.20 / OTP 29",
+              initialExpanded: ["lib", "test"],
+              welcomeCommand: "mix new hello",
+              welcomeButtonLabel: "▶ mix new hello を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "mix new hello", step: "STEP 1", stepLabel: "mix new",
+                  desc: "プロジェクトの雛形（mix.exs・lib・test）を作る", openFile: "lib/hello.ex",
+                  output: [
+                    `<span style="color:#34d399;">* creating</span> README.md`, `<span style="color:#34d399;">* creating</span> .formatter.exs`, `<span style="color:#34d399;">* creating</span> .gitignore`,
+                    `<span style="color:#34d399;">* creating</span> mix.exs`, `<span style="color:#34d399;">* creating</span> lib/hello.ex`, `<span style="color:#34d399;">* creating</span> test/test_helper.exs`, `<span style="color:#34d399;">* creating</span> test/hello_test.exs`,
+                    ``, `Your Mix project was created successfully.`
+                  ],
+                  mutate: (files) => {
+                    files.set("mix.exs", `defmodule Hello.MixProject do\n  use Mix.Project\n\n  def project do\n    [\n      app: :hello,\n      version: "0.1.0",\n      elixir: "~> 1.20",\n      start_permanent: Mix.env() == :prod,\n      deps: deps()\n    ]\n  end\n\n  # Run "mix help compile.app" to learn about applications.\n  def application do\n    [\n      extra_applications: [:logger]\n    ]\n  end\n\n  # Run "mix help deps" to learn about dependencies.\n  defp deps do\n    [\n      # {:dep_from_hexpm, "~> 0.3.0"},\n      # {:dep_from_git, git: "https://github.com/elixir-lang/my_dep.git", tag: "0.1.0"}\n    ]\n  end\nend`);
+                    files.set("lib/hello.ex", `defmodule Hello do\n  @moduledoc """\n  Documentation for \`Hello\`.\n  """\n\n  @doc """\n  Hello world.\n\n  ## Examples\n\n      iex> Hello.hello()\n      :world\n\n  """\n  def hello do\n    :world\n  end\nend`);
+                    files.set("test/hello_test.exs", `defmodule HelloTest do\n  use ExUnit.Case\n  doctest Hello\n\n  test "greets the world" do\n    assert Hello.hello() == :world\n  end\nend`);
+                    files.set("test/test_helper.exs", `ExUnit.start()`);
+                    files.set(".formatter.exs", `# Used by "mix format"\n[\n  inputs: ["{mix,.formatter}.exs", "{config,lib,test}/**/*.{ex,exs}"]\n]`);
+                  }
+                },
+                {
+                  cmd: "mix test", step: "STEP 2", stepLabel: "mix test",
+                  desc: "コンパイルしてテスト（@doc の iex> 例も doctest として実行）", openFile: "test/hello_test.exs",
+                  output: [`Running ExUnit with seed: 941407, max_cases: 20`, ``, `<span style="color:#34d399;">..</span>`, `Finished in 0.00 seconds (0.00s async, 0.00s sync)`, ``, `<span style="color:#34d399;">Result: 2 passed (1 doctest, 1 test)</span>`]
+                },
+                {
+                  cmd: "mix deps.get", step: "STEP 3", stepLabel: "deps.get",
+                  desc: "mix.exs に jason を書いて依存を取得（mix.lock を生成）", openFile: "mix.exs",
+                  output: [`Resolving Hex dependencies...`, `Resolution completed in 0.005s`, `New:`, `  <span style="color:#34d399;">jason 1.4.5</span>`, `* Getting jason (Hex package)`],
+                  mutate: (files) => {
+                    const cur = files.get("mix.exs") || "";
+                    files.set("mix.exs", cur.replace(`# {:dep_from_hexpm, "~> 0.3.0"},`, `{:jason, "~> 1.4"},`));
+                    files.set("mix.lock", `%{\n  "jason": {:hex, :jason, "1.4.5", "2e3a008590b0b8d7388c20293e9dcc9cf3e5d642fd2a114e4cbbb52e595d940a", [:mix], [{:decimal, "~> 1.0 or ~> 2.0 or ~> 3.0", [hex: :decimal, repo: "hexpm", optional: true]}], "hexpm", "b0c823996102bcd0239b3c2444eb00409b72f6a140c1950bc8b457d836b30684"},\n}`);
+                  }
+                },
+                {
+                  cmd: "iex -S mix", step: "STEP 4", stepLabel: "iex -S mix",
+                  desc: "プロジェクトを読み込んだ対話シェル（REPL）",
+                  output: [`Erlang/OTP 29 [erts-17.1.2] [source] [64-bit] [smp:10:10] [ds:10:10:10] [async-threads:1] [jit]`, ``, `Interactive Elixir (1.20.5) - press Ctrl+C to exit (type h() ENTER for help)`, `iex(1)&gt; Hello.hello()`, `:world`, `iex(2)&gt; Jason.encode!(%{ok: true})`, `"{\\"ok\\":true}"`]
+                },
+                { cmd: "mix format", desc: ".formatter.exs の設定でコードを整形", output: [] },
+                { cmd: "cat mix.exs", desc: "mix.exs を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "パターンマッチとパイプ",
+          titleHtml: "パターンマッチ・関数の節・パイプ",
+          leadHtml: "Elixir の <code>=</code> は代入ではなく<strong>マッチ演算子</strong>です。左辺の形に右辺を当てはめ、合えば変数に値が入ります。関数も引数のパターンとガード（<code>when</code>）で節を分けて書き、処理は <code>|&gt;</code>（パイプ）で左から右へつなぎます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.exs",
+              lang: "ex",
+              runLabel: "▶ elixir main.exs（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(EX_NOTE),
+              presets: [
+                {
+                  id: "match", label: "パターンマッチ",
+                  code: `# = は「代入」ではなく「パターンマッチ」
+{:ok, user} = {:ok, %{name: "Ann", age: 30}}
+IO.inspect(user)
+
+%{name: name} = user
+IO.puts("name = #{name}")
+
+[head | tail] = [1, 2, 3]
+IO.inspect({head, tail})
+
+result =
+  case File.read("missing.txt") do
+    {:ok, body} -> "読めた: #{byte_size(body)} bytes"
+    {:error, :enoent} -> "ファイルが無い"
+    {:error, reason} -> "その他のエラー: #{reason}"
+  end
+IO.puts(result)
+
+x = 1
+^x = 1          # ^（ピン）を付けると x の今の値と照合する
+IO.puts("pin ok")`,
+                  out: `%{name: "Ann", age: 30}\nname = Ann\n{1, [2, 3]}\nファイルが無い\npin ok\n\n# 成功は {:ok, 値}、失敗は {:error, 理由} のタプルで返すのが Elixir の慣習`
+                },
+                {
+                  id: "pipe", label: "関数の節とパイプ",
+                  code: `defmodule Fizz do
+  def say(n) when rem(n, 15) == 0, do: "FizzBuzz"
+  def say(n) when rem(n, 3) == 0, do: "Fizz"
+  def say(n) when rem(n, 5) == 0, do: "Buzz"
+  def say(n), do: Integer.to_string(n)
+end
+
+1..15
+|> Enum.map(&Fizz.say/1)
+|> Enum.join(" ")
+|> IO.puts()
+
+"  Hello Elixir  "
+|> String.trim()
+|> String.upcase()
+|> String.split(" ")
+|> IO.inspect()`,
+                  out: `1 2 Fizz 4 Buzz Fizz 7 8 Fizz Buzz 11 Fizz 13 14 FizzBuzz\n["HELLO", "ELIXIR"]\n\n# x |> f(y) は f(x, y) と同じ。上から順に一致した節が実行される`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Ruby / JavaScript と並べると",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "JavaScript",
+              rightTitle: "Elixir",
+              lang: "ex",
+              tabs: [
+                {
+                  id: "err", label: "エラー処理", summary: "try/catch → {:ok, _} / {:error, _} のマッチ",
+                  left: [
+                    { t: "try {", d: "del" },
+                    { t: "  const body = await readFile(\"a.txt\", \"utf8\");", d: "del" },
+                    { t: "  console.log(body.length);", d: "del" },
+                    { t: "} catch (e) {", d: "del" },
+                    { t: "  console.error(e.code);", d: "del" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "case File.read(\"a.txt\") do", d: "add" },
+                    { t: "  {:ok, body} -> IO.puts(byte_size(body))", d: "add" },
+                    { t: "  {:error, reason} -> IO.puts(:stderr, reason)", d: "add" },
+                    { t: "end", d: "add" }
+                  ]
+                },
+                {
+                  id: "with", label: "失敗しうる処理の連鎖", summary: "with で成功ルートだけを書く",
+                  left: [
+                    { t: "const user = await findUser(id);", d: "del" },
+                    { t: "if (!user) return { error: \"not_found\" };", d: "del" },
+                    { t: "const order = await createOrder(user);", d: "del" },
+                    { t: "if (!order) return { error: \"failed\" };", d: "del" },
+                    { t: "return { ok: order };", d: "del" }
+                  ],
+                  right: [
+                    { t: "with {:ok, user} <- find_user(id),", d: "add" },
+                    { t: "     {:ok, order} <- create_order(user) do", d: "add" },
+                    { t: "  {:ok, order}", d: "add" },
+                    { t: "end", d: "add" },
+                    { t: "# どこかで {:error, _} が返ればそれがそのまま結果になる", d: "" }
+                  ]
+                },
+                {
+                  id: "loop", label: "ループ", summary: "for 文 → Enum / 再帰",
+                  left: [
+                    { t: "let total = 0;", d: "del" },
+                    { t: "for (const p of prices) if (p > 100) total += p;", d: "del" }
+                  ],
+                  right: [
+                    { t: "total = prices |> Enum.filter(&(&1 > 100)) |> Enum.sum()", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型と不変データ",
+          titleHtml: "型 — 動的・強い型付けと、育ちつつある型システム",
+          leadHtml: "Elixir は動的・強い型付けで、<code>1 + \"1\"</code> はエラーになります。データ構造（リスト・タプル・マップ）は<strong>すべて不変</strong>で、「変更」は常に新しい値を返します。さらに 1.17 以降、<strong>コンパイラが型を推論して矛盾を警告</strong>する段階的な型システムが少しずつ入っています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.exs",
+              lang: "ex",
+              runLabel: "▶ elixir main.exs（サンプル出力）",
+              run: sampleRun(EX_NOTE),
+              presets: [
+                {
+                  id: "types", label: "基本の型",
+                  code: `IO.inspect([1, 2.0, "text", :atom, [1, 2], {1, 2}, %{a: 1}, fn x -> x end])
+IO.inspect(10 / 2)
+IO.inspect(div(10, 3))
+IO.inspect(rem(10, 3))
+IO.inspect(2 ** 100)
+IO.inspect("héllo" |> String.length())
+IO.inspect("héllo" |> byte_size())
+IO.inspect(~c"abc")
+IO.inspect([104, 105])
+
+try do
+  1 + "1"
+rescue
+  e -> IO.puts("#{inspect(e.__struct__)}: #{Exception.message(e)}")
+end`,
+                  out: `[\n  1,\n  2.0,\n  "text",\n  :atom,\n  [1, 2],\n  {1, 2},\n  %{a: 1},\n  #Function<0.84296899 in file:main.exs>\n]\n5.0\n3\n1\n1267650600228229401496703205376\n5\n6\n~c"abc"\n~c"hi"\nArithmeticError: bad argument in arithmetic expression\n\n# / は常に float、整数の割り算は div/rem。\n# 文字列は UTF-8 のバイナリ（文字数 5・バイト数 6）。\n# [104, 105] は「文字コードのリスト」と同じなので ~c"hi" と表示される`
+                },
+                {
+                  id: "typecheck", label: "コンパイラの型警告",
+                  code: `defmodule Price do
+  def label(price) when is_integer(price) do
+    "税込: " <> price
+  end
+end`,
+                  out: `$ elixirc price.ex\n    warning: incompatible types in binary construction:\n\n        <<..., price::binary>>\n\n    got type:\n\n        integer()\n\n    but expected type:\n\n        binary()\n\n    where "price" was given the types:\n\n        # type: integer()\n        # from: price.ex:2:13\n        price\n\n        # type: integer()\n        # from: price.ex:2:25\n        is_integer(price)\n\n    type warning found at:\n    │\n  3 │     "税込: " <> price\n    │     ~~~~~~~~~~~~~~~\n    │\n    └─ price.ex:3: Price.label/1\n\n# 型注釈を書かなくても、ガード is_integer から型を推論して警告してくれる`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "データ構造の使い分け",
+              tag: { text: "一覧", kind: "" },
+              headers: ["構造", "書き方", "向いている用途"],
+              rows: [
+                ["<strong>リスト</strong>", "<code>[1, 2, 3]</code>", "順に処理する列（連結リストなので先頭追加は速く、添字アクセスは遅い）"],
+                ["<strong>タプル</strong>", "<code>{:ok, value}</code>", "決まった個数の値の組・関数の戻り値"],
+                ["<strong>マップ</strong>", "<code>%{name: \"Ann\"}</code>", "キーで引くデータ"],
+                ["<strong>キーワードリスト</strong>", "<code>[timeout: 5000, retry: true]</code>", "関数のオプション（キーの重複・順序あり）"],
+                ["<strong>構造体</strong>", "<code>%User{name: \"Ann\"}</code>", "決まったフィールドを持つマップ（<code>defstruct</code>）"],
+                ["<strong>アトム</strong>", "<code>:ok</code> / <code>:error</code>", "名前そのものが値の定数（Ruby のシンボル）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "プロセスと OTP",
+          titleHtml: "実行モデル — BEAM の軽量プロセスとスーパーバイザ",
+          leadHtml: "BEAM の<strong>プロセス</strong>は OS のプロセスやスレッドではなく、VM が管理する非常に軽い実行単位です。メモリを共有せず、<strong>メッセージを送り合って</strong>協調します。VM が CPU コアごとにスケジューラを動かし、プロセスを公平に切り替えるので、1 つが重くても他が止まりません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.exs",
+              lang: "ex",
+              runLabel: "▶ elixir main.exs（サンプル出力）",
+              run: sampleRun(EX_NOTE),
+              presets: [
+                {
+                  id: "msg", label: "メッセージと Task",
+                  code: `parent = self()
+
+pid =
+  spawn(fn ->
+    receive do
+      {:ping, from} -> send(from, {:pong, self()})
+    end
+  end)
+
+send(pid, {:ping, parent})
+
+receive do
+  {:pong, ^pid} -> IO.puts("pong を受け取った")
+after
+  1000 -> IO.puts("タイムアウト")
+end
+
+{time, results} =
+  :timer.tc(fn ->
+    1..5
+    |> Task.async_stream(fn i -> Process.sleep(500); i * i end)
+    |> Enum.map(fn {:ok, v} -> v end)
+  end)
+
+IO.inspect(results)
+IO.puts("#{div(time, 100_000) * 100} ms くらい")`,
+                  out: `pong を受け取った\n[1, 4, 9, 16, 25]\n500 ms くらい\n\n# 500ms かかる処理 5 つを別プロセスで同時に動かしたので、合計 2500ms ではなく約 500ms`
+                },
+                {
+                  id: "sup", label: "スーパーバイザで自動復旧",
+                  code: `defmodule Counter do
+  use Agent
+  def start_link(_), do: Agent.start_link(fn -> 0 end, name: __MODULE__)
+  def inc, do: Agent.update(__MODULE__, &(&1 + 1))
+  def get, do: Agent.get(__MODULE__, & &1)
+end
+
+{:ok, _sup} = Supervisor.start_link([Counter], strategy: :one_for_one)
+
+Counter.inc()
+Counter.inc()
+IO.puts("before crash: #{Counter.get()}")
+
+Process.exit(Process.whereis(Counter), :kill)
+Process.sleep(50)
+
+IO.puts("after restart: #{Counter.get()}")`,
+                  out: `before crash: 2\nafter restart: 0\n\n# Counter プロセスを強制終了しても、スーパーバイザが初期状態で起動し直す（let it crash）`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "並行処理の単位の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "BEAM プロセス", "OS スレッド", "goroutine"],
+              rows: [
+                ["<strong>管理者</strong>", "BEAM VM", "OS", "Go ランタイム"],
+                ["<strong>メモリ共有</strong>", "しない（メッセージでコピー）", "する（ロックが必要）", "する（channel 推奨）"],
+                ["<strong>1 つが落ちたら</strong>", "そのプロセスだけ終了。リンク・監視で通知", "プロセス全体が落ちることも", "recover しない panic はプログラム全体が終了"],
+                ["<strong>切り替え</strong>", "VM が一定の処理量ごとに強制的に切り替え", "OS が切り替え", "ランタイムが切り替え"],
+                ["<strong>GC</strong>", "プロセスごとに独立（全体停止が起きにくい）", "-", "全体で 1 つ"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Elixir の落とし穴",
+          leadHtml: "不変データとパターンマッチに慣れるまでに出会う挙動です。コンパイラは 2 つ目のケースで警告も出してくれます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.exs",
+              lang: "ex",
+              runLabel: "▶ elixir main.exs（サンプル出力）",
+              run: sampleRun(EX_NOTE),
+              presets: [
+                {
+                  id: "pit", label: "4 つの落とし穴",
+                  code: `# ① 再束縛はできるが、データ自体は変わらない
+list = [1, 2, 3]
+List.delete(list, 2)
+IO.inspect(list)
+list = List.delete(list, 2)
+IO.inspect(list)
+
+# ② if の中での再束縛は外に漏れない
+count = 0
+if true do
+  count = count + 1
+end
+IO.inspect(count)
+
+# ③ = はマッチなので、合わないと MatchError
+try do
+  {:ok, value} = {:error, :timeout}
+  IO.inspect(value)
+rescue
+  e in MatchError -> IO.puts(Exception.message(e))
+end
+
+# ④ キーワードリストとマップ
+opts = [timeout: 5000, retry: true]
+IO.inspect(opts == [{:timeout, 5000}, {:retry, true}])
+IO.inspect(opts[:timeout])`,
+                  out: `    warning: variable "count" is unused (there is a variable with the same name in the context, use the pin operator (^) to match on it or prefix this variable with underscore if it is not meant to be used)\n    │\n 11 │   count = count + 1\n    │   ~\n    │\n    └─ main.exs:11:3\n\n[1, 2, 3]\n[1, 3]\n0\nno match of right hand side value:\n\n    {:error, :timeout}\n\ntrue\n5000\n\n# ② 正しくは count = if true, do: count + 1, else: count のように「式の結果」を受け取る\n# ④ キーワードリストは {アトム, 値} のタプルのリスト`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "覚えておくこと",
+              cards: [
+                { title: "書き方", items: [
+                  "関数は「新しい値を返す」。戻り値を受け取り忘れると何も変わらない",
+                  "<code>if</code> / <code>case</code> も式。結果を変数で受ける",
+                  "失敗しうる関数は <code>{:ok, v}</code> / <code>{:error, r}</code>、<code>!</code> 付き版（<code>File.read!</code>）は例外を投げる",
+                  "シングルクォート <code>'abc'</code> は文字列ではなく文字コードのリスト（今は <code>~c\"abc\"</code> と書く）"
+                ] },
+                { title: "設計", items: [
+                  "状態は GenServer / Agent プロセスに持たせる（グローバル変数は無い）",
+                  "防御的な try/rescue を書き込むより、スーパーバイザに再起動させる",
+                  "重い計算は BEAM が苦手 → Nx や Rust 製 NIF（Rustler）を検討",
+                  "アトムは GC されない。ユーザー入力を <code>String.to_atom</code> しない"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Elixir チートシート",
+          leadHtml: "ここまでの確認と、よく使うコマンド・書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Elixir 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>{:ok, x} = {:error, :timeout}</code> を実行すると？", options: ["x に :timeout が入る", "MatchError になる", "x が nil になる", "false が返る"], ans: 1,
+                  exp: "<code>=</code> はマッチ演算子です。左右の形（:ok と :error）が合わないので MatchError になります。" },
+                { q: "Q2. <code>\"abc\" |&gt; String.upcase()</code> と同じ意味は？", options: ["upcase(\"abc\").String", "String.upcase(\"abc\")", "\"abc\".upcase()", "String.upcase()"], ans: 1,
+                  exp: "パイプは左の値を右の関数の第 1 引数として渡します。" },
+                { q: "Q3. BEAM のプロセス同士はどうやってデータをやり取りする？", options: ["共有メモリとロック", "メッセージを送る（send / receive）", "グローバル変数", "ファイル"], ans: 1,
+                  exp: "プロセスはメモリを共有せず、メッセージ（値のコピー）でやり取りします。" },
+                { q: "Q4. スーパーバイザの役割は？", options: ["SQL を発行する", "子プロセスを監視し、落ちたら再起動する", "型チェックをする", "依存パッケージを取得する"], ans: 1,
+                  exp: "「let it crash」— 例外を握りつぶすより、壊れたプロセスを既知の初期状態から再起動させる設計です。" },
+                { q: "Q5. 依存パッケージを取得する Mix のコマンドは？", options: ["mix install", "mix deps.get", "mix add", "mix hex"], ans: 1,
+                  exp: "<code>mix.exs</code> の <code>deps</code> に書いてから <code>mix deps.get</code> で取得し、<code>mix.lock</code> に固定されます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Elixir チートシート",
+              leftHeader: "他言語 / 説明",
+              rightHeader: "Elixir（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "npm init / cargo new", "mix new hello"],
+                ["依存取得", "npm install", "mix deps.get"],
+                ["テスト", "npm test", "mix test"],
+                ["対話シェル", "node / irb", "iex -S mix"],
+                ["整形", "prettier --write .", "mix format"],
+                ["スクリプト実行", "node main.js", "elixir main.exs"],
+                ["Web アプリ作成", "rails new", "mix phx.new my_app"],
+                ["配列の加工", "xs.filter(f).map(g)", "xs |> Enum.filter(&f/1) |> Enum.map(&g/1)"],
+                ["文字列埋め込み", "`Hi ${name}`", "\"Hi #{name}\""],
+                ["null / nil", "x === null", "is_nil(x)"],
+                ["整数の割り算", "Math.floor(a / b)", "div(a, b)"],
+                ["ドキュメント", "-", "h Enum.map   # iex の中で"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
