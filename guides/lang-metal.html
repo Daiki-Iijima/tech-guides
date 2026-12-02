@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Metal Shading Language 入門 — Apple GPU で動くカーネルを C++ 風に書く</title>
+  <meta name="description" content="Apple の GPU 向け言語 Metal Shading Language（MSL）を、Swift から実行時コンパイルしてカーネルを動かす流れ、アドレス空間と threadgroup メモリ、アトミックとデータ競合、コンパイルエラーのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Metal を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Metal を実行できません。Apple M4 / macOS で Swift 6.4 から実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"add.metal": "#include <metal_stdlib>\nusing namespace metal;\n\nkernel void add_arrays(device const float* a [[buffer(0)]],\n                       device const float* b [[buffer(1)]],\n                       device float* out     [[buffer(2)]],\n                       uint id [[thread_position_in_grid]]) {\n    out[id] = a[id] + b[id];\n}", "main.swift": "import Metal\n\nlet source = try String(contentsOfFile: \"add.metal\", encoding: .utf8)\nlet device = MTLCreateSystemDefaultDevice()!\nprint(\"GPU:\", device.name)\n\n// MSL のソースを実行時にコンパイル（Metal のランタイムに組み込まれたコンパイラ）\nlet library = try device.makeLibrary(source: source, options: nil)\nlet fn = library.makeFunction(name: \"add_arrays\")!\nlet pipeline = try device.makeComputePipelineState(function: fn)\n\nlet n = 1_000_000\nlet a = (0..<n).map { Float($0) }\nlet b = (0..<n).map { Float($0) * 2 }\nlet bufA = device.makeBuffer(bytes: a, length: n * 4, options: .storageModeShared)!\nlet bufB = device.makeBuffer(bytes: b, length: n * 4, options: .storageModeShared)!\nlet bufOut = device.makeBuffer(length: n * 4, options: .storageModeShared)!\n\nlet queue = device.makeCommandQueue()!\nlet cmd = queue.makeCommandBuffer()!\nlet enc = cmd.makeComputeCommandEncoder()!\nenc.setComputePipelineState(pipeline)\nenc.setBuffer(bufA, offset: 0, index: 0)\nenc.setBuffer(bufB, offset: 0, index: 1)\nenc.setBuffer(bufOut, offset: 0, index: 2)\nenc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1),\n                    threadsPerThreadgroup: MTLSize(width: pipeline.maxTotalThreadsPerThreadgroup, height: 1, depth: 1))\nenc.endEncoding()\ncmd.commit()\ncmd.waitUntilCompleted()\n\nlet out = bufOut.contents().bindMemory(to: Float.self, capacity: n)\nprint(\"out[0..4] =\", (0..<5).map { out[$0] })\nprint(\"out[999999] =\", out[n - 1])\nprint(\"threads per threadgroup =\", pipeline.maxTotalThreadsPerThreadgroup, \", SIMD width =\", pipeline.threadExecutionWidth)", "count.metal": "#include <metal_stdlib>\nusing namespace metal;\n\n// 全スレッドが同じカウンタに +1 する（ふつうの読み書き）\nkernel void count_plain(device uint* counter [[buffer(0)]],\n                        uint id [[thread_position_in_grid]]) {\n    counter[0] = counter[0] + 1;\n}\n\n// アトミックに +1 する\nkernel void count_atomic(device atomic_uint* counter [[buffer(0)]],\n                         uint id [[thread_position_in_grid]]) {\n    atomic_fetch_add_explicit(counter, 1, memory_order_relaxed);\n}", "bad.metal": "#include <metal_stdlib>\nusing namespace metal;\n\nkernel void scale(device double* data [[buffer(0)]],\n                  uint id [[thread_position_in_grid]]) {\n    data[id] = data[id] * 2.0;\n}", "reduce.metal": "#include <metal_stdlib>\nusing namespace metal;\n\n// threadgroup メモリ（グループ内で共有する高速なメモリ）で部分和を作り、\n// グループごとに 1 回だけ device メモリにアトミックに足す\nkernel void sum(device const uint* data      [[buffer(0)]],\n                device atomic_uint* total    [[buffer(1)]],\n                threadgroup uint* shared     [[threadgroup(0)]],\n                uint id  [[thread_position_in_grid]],\n                uint lid [[thread_position_in_threadgroup]],\n                uint size [[threads_per_threadgroup]]) {\n    shared[lid] = data[id];\n    threadgroup_barrier(mem_flags::mem_threadgroup);   // グループ全員が書き終わるまで待つ\n    for (uint s = size / 2; s > 0; s /= 2) {\n        if (lid < s) shared[lid] += shared[lid + s];\n        threadgroup_barrier(mem_flags::mem_threadgroup);\n    }\n    if (lid == 0) atomic_fetch_add_explicit(total, shared[0], memory_order_relaxed);\n}", "reduce.swift": "import Metal\n\nlet device = MTLCreateSystemDefaultDevice()!\nlet library = try device.makeLibrary(source: String(contentsOfFile: \"reduce.metal\", encoding: .utf8), options: nil)\nlet pipeline = try device.makeComputePipelineState(function: library.makeFunction(name: \"sum\")!)\nlet n = 1 << 20                      // 1,048,576 個（値は i % 1000）\nlet data = (1...n).map { UInt32($0 % 1000) }\nlet bufData = device.makeBuffer(bytes: data, length: n * 4, options: .storageModeShared)!\nlet bufTotal = device.makeBuffer(length: 4, options: .storageModeShared)!\nbufTotal.contents().storeBytes(of: UInt32(0), as: UInt32.self)\n\nlet group = 256\nlet cmd = device.makeCommandQueue()!.makeCommandBuffer()!\nlet enc = cmd.makeComputeCommandEncoder()!\nenc.setComputePipelineState(pipeline)\nenc.setBuffer(bufData, offset: 0, index: 0)\nenc.setBuffer(bufTotal, offset: 0, index: 1)\nenc.setThreadgroupMemoryLength(group * 4, index: 0)\nenc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: group, height: 1, depth: 1))\nenc.endEncoding()\ncmd.commit()\ncmd.waitUntilCompleted()\n\nprint(\"GPU total =\", bufTotal.contents().load(as: UInt32.self))\nprint(\"CPU total =\", data.reduce(0) { $0 + Int($1) })\nprint(\"unified memory =\", device.hasUnifiedMemory)"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Metal Shading Language 入門ガイド",
+        badge: "MSL",
+        storageKey: "tg_lang_metal_v1",
+        defaultTheme: "dark",
+        accent: "#94a3b8",
+        accentWarm: "#22d3ee",
+        sidebarNote: "実行結果はすべて Apple M4（macOS）上で、Swift 6.4 から MSL を実行時コンパイルして実際に動かしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gmetal)"/>
+          <path d="M8 24V9l8 9 8-9v15" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <defs><linearGradient id="gmetal" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#94a3b8"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "MSL とは・位置づけ",
+          titleHtml: "Metal Shading Language とは — Apple GPU のための C++ 風言語",
+          leadHtml: "Metal は Apple の GPU API で、<strong>Metal Shading Language（MSL）</strong>はその GPU 側のプログラム（<strong>シェーダ・カーネル</strong>）を書く言語です。<strong>C++ をもとに</strong>、GPU 向けの型（<code>float4</code>・<code>half</code>）・<strong>アドレス空間</strong>（<code>device</code>・<code>threadgroup</code> など）・属性（<code>[[buffer(0)]]</code>）を加え、再帰や例外など GPU に向かない機能を外しています。描画（頂点・フラグメントシェーダ）だけでなく、<strong>計算（コンピュートカーネル）</strong>にも使われ、Core ML・MLX・PyTorch の MPS バックエンドなどの土台になっています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "CUDA・GLSL・WGSL との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "MSL", "CUDA C++", "GLSL", "WGSL"],
+              rows: [
+                ["<strong>対象</strong>", "Apple の GPU（Mac・iPhone・iPad）", "NVIDIA の GPU", "OpenGL / Vulkan", "WebGPU（ブラウザ）"],
+                ["<strong>もとの言語</strong>", "C++", "C++", "C 風", "Rust 風"],
+                ["<strong>CPU 側</strong>", "Swift / Objective-C / C++ の Metal API", "同じ .cu ファイルに書ける", "C / C++ など", "JavaScript / Rust など"],
+                ["<strong>コンパイル</strong>", "事前（metal コマンド）または実行時", "nvcc で事前", "ドライバ / SPIR-V", "ブラウザが実行時"],
+                ["<strong>倍精度</strong>", "非対応（<code>double</code> はエラー）", "対応", "拡張で対応", "非対応"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "MSL の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "kernel", title: "カーネル関数", sub: "kernel void", detailTitle: "1 スレッド分の処理を書く", badge: "第 3 章", descHtml: "GPU は同じ関数を大量のスレッドで同時に実行します。各スレッドは <code>thread_position_in_grid</code> で自分の番号を知ります。", lang: "cpp", code: `kernel void add_arrays(..., uint id [[thread_position_in_grid]])` },
+                { id: "addr", title: "アドレス空間", sub: "device・threadgroup・constant", detailTitle: "メモリの種類を型に書く", badge: "第 4 章", descHtml: "ポインタには「どのメモリか」を必ず書きます。<code>device</code> は GPU 全体、<code>threadgroup</code> はグループ内で共有する高速なメモリです。", lang: "cpp", code: `device const float* a [[buffer(0)]]` },
+                { id: "atomic", title: "アトミックと同期", sub: "atomic_uint・barrier", detailTitle: "大量のスレッドを協調させる", badge: "第 5 章", descHtml: "<code>atomic_fetch_add_explicit</code> で競合なく足し、<code>threadgroup_barrier</code> でグループ内の足並みをそろえます。", lang: "cpp", code: `atomic_fetch_add_explicit(counter, 1, memory_order_relaxed);` },
+                { id: "host", title: "ホスト側 API", sub: "Swift から呼ぶ", detailTitle: "バッファを渡して起動", badge: "第 2 章", descHtml: "CPU 側の Swift でライブラリを作り、パイプライン・バッファ・コマンドを組み立てて GPU に送ります。", lang: "swift", code: `enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), ...)` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "準備",
+              tabs: [
+                { id: "xcode", label: "Xcode", cmd: "xcode-select --install   # Swift と Metal フレームワーク" },
+                { id: "tc", label: "事前コンパイル用の metal コマンド", cmd: "xcodebuild -downloadComponent MetalToolchain   # Xcode 26 以降は別途ダウンロード" },
+                { id: "check", label: "確認", cmd: "swiftc --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "実行の流れ",
+          titleHtml: "実行の流れ — MSL をコンパイルし、Swift から GPU に送る",
+          leadHtml: "MSL のソースは、Xcode のビルドで <code>metal</code> コマンドが事前にコンパイルするのが普通ですが、<strong><code>device.makeLibrary(source:)</code> で実行時にコンパイル</strong>することもできます（このガイドのデモはすべてこの方法）。そのあと<strong>関数 → パイプライン → バッファ → コマンドバッファ → エンコーダ</strong>の順に組み立て、<code>dispatchThreads</code> でスレッド数を指定して GPU に送ります（出力は Apple M4 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "metal-demo",
+              runtimeLabel: "Apple M4 · Swift 6.4 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "swiftc -O main.swift -o runner",
+              welcomeButtonLabel: "▶ swiftc でビルド",
+              initialFiles: { "add.metal": SRC["add.metal"], "main.swift": SRC["main.swift"] },
+              commands: [
+                { cmd: "swiftc -O main.swift -o runner", step: "STEP 1", stepLabel: "host", desc: "CPU 側のプログラムをビルド（MSL はまだコンパイルしない）", output: [`<span class="tok-com"># 出力なし。runner ができた</span>`], mutate: (f) => f.set("runner", "(バイナリ: 実行ファイル)") },
+                { cmd: "./runner", step: "STEP 2", stepLabel: "GPU", desc: "add.metal を実行時コンパイルし、100 万要素の足し算を GPU で", openFile: "add.metal", output: [`GPU: Apple M4`, `out[0..4] = [0.0, 3.0, 6.0, 9.0, 12.0]`, `out[999999] = 2999997.0`, `threads per threadgroup = 1024 , SIMD width = 32`] },
+                { cmd: "xcrun -sdk macosx metal -c add.metal -o add.air", step: "STEP 3", stepLabel: "AOT", desc: "事前コンパイル（この環境では Metal Toolchain が未導入）", output: [`error: error: cannot execute tool 'metal' due to missing Metal Toolchain; use: xcodebuild -downloadComponent MetalToolchain`] },
+                { cmd: "swiftc --version", desc: "バージョン確認", output: [`swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)`] },
+                { cmd: "cat main.swift", desc: "ホスト側のソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "事前と実行時", items: ["事前: <code>metal</code> → <code>.air</code> → <code>metallib</code> → <code>.metallib</code>（Xcode が自動で行う）", "実行時: <code>makeLibrary(source:)</code>（起動が少し遅いが手軽）", "エラーは事前ならビルド時、実行時なら例外として出る", "Xcode の GPU デバッガでカーネルを調べられる"] },
+                { title: "SIMD グループ", items: ["Apple GPU は 32 スレッドを 1 組（SIMD グループ）で実行", "<code>threadExecutionWidth</code> で確認できる（M4 では 32）", "1 スレッドグループの上限は <code>maxTotalThreadsPerThreadgroup</code>（ここでは 1024）", "分岐で組の中のスレッドがばらけると遅くなる"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "カーネルと型",
+          titleHtml: "カーネルと型 — C++ に GPU 向けの型と属性を足した言語",
+          leadHtml: "カーネルは <code>kernel void</code> で始め、引数に<strong>属性</strong>を付けます。<code>[[buffer(0)]]</code> はホストが <code>setBuffer(..., index: 0)</code> で渡したバッファ、<code>[[thread_position_in_grid]]</code> はスレッドの番号です。ベクトル型 <code>float4</code> や半精度 <code>half</code> が使え、<strong><code>double</code> は使えません</strong>（コンパイルエラー）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "add.metal",
+              lang: "cpp",
+              runLabel: "▶ コンパイル（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "add", label: "配列の足し算", code: SRC["add.metal"] },
+                { id: "bad", label: "double を使う", code: SRC["bad.metal"] }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /device double\*/.test(c), "Error Domain=MTLLibraryErrorDomain Code=3 \"program_source:4:26: error: 'double' is not supported in Metal\nkernel void scale(device double* data [[buffer(0)]],\n                         ^\n\"\n\n※ makeLibrary(source:) が Swift の例外として返したエラー。float か half を使う"],
+                ["add_arrays", "OK: [\"add_arrays\"]\n\n$ ./runner\nGPU: Apple M4\nout[0..4] = [0.0, 3.0, 6.0, 9.0, 12.0]\nout[999999] = 2999997.0\n\n※ 100 万個のスレッドが、それぞれ自分の id の要素を 1 つずつ足した"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "CUDA と MSL",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "CUDA C++",
+              rightTitle: "Metal Shading Language",
+              lang: "cpp",
+              tabs: [
+                {
+                  id: "kernel", label: "カーネル", summary: "番号の取り方と引数",
+                  left: [
+                    { t: "__global__ void add(const float* a, const float* b, float* out) {", d: "" },
+                    { t: "    int id = blockIdx.x * blockDim.x + threadIdx.x;", d: "del" },
+                    { t: "    out[id] = a[id] + b[id];", d: "" },
+                    { t: "}", d: "" },
+                    { t: "// 呼び出し: add<<<blocks, threads>>>(a, b, out);", d: "" }
+                  ],
+                  right: [
+                    { t: "kernel void add(device const float* a [[buffer(0)]],", d: "" },
+                    { t: "                device const float* b [[buffer(1)]],", d: "" },
+                    { t: "                device float* out     [[buffer(2)]],", d: "" },
+                    { t: "                uint id [[thread_position_in_grid]]) {", d: "add" },
+                    { t: "    out[id] = a[id] + b[id];", d: "" },
+                    { t: "}", d: "" },
+                    { t: "// 呼び出し: Swift 側で setBuffer と dispatchThreads", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリ",
+          titleHtml: "メモリ — アドレス空間と threadgroup メモリ",
+          leadHtml: "MSL のポインタには<strong>アドレス空間</strong>を書きます。<code>device</code>（GPU 全体から読み書きできるバッファ）、<code>constant</code>（読み取り専用）、<code>threadgroup</code>（同じスレッドグループで共有する高速なメモリ）、<code>thread</code>（各スレッドのローカル変数）です。Apple Silicon は <strong>CPU と GPU がメモリを共有（ユニファイドメモリ）</strong>しているので、<code>storageModeShared</code> のバッファはコピーせずに両方から読めます。下の例では、threadgroup メモリで部分和を作ってから全体の合計を求めます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "reduce.metal",
+              lang: "cpp",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "reduce", label: "threadgroup で合計", code: SRC["reduce.metal"] },
+                { id: "host", label: "ホスト側（Swift）", code: SRC["reduce.swift"] }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("threadgroup_barrier") || c.includes("setThreadgroupMemoryLength"), "GPU total = 523642176\nCPU total = 523642176\nunified memory = true\n\n※ 256 スレッドのグループごとに threadgroup メモリで半分ずつ足し合わせ（256 → 128 → … → 1）、グループの代表だけが全体の合計にアトミックに足す。CPU で計算した値と一致"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "アドレス空間",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["アドレス空間", "見える範囲", "用途"],
+              rows: [
+                ["<code>device</code>", "すべてのスレッド", "入出力のバッファ（読み書き）"],
+                ["<code>constant</code>", "すべてのスレッド（読み取り専用）", "パラメータ・係数"],
+                ["<code>threadgroup</code>", "同じスレッドグループ", "部分和・タイル（高速な共有メモリ）"],
+                ["<code>thread</code>", "そのスレッドだけ", "ローカル変数（既定）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "アトミックと競合",
+          titleHtml: "並行処理 — 100 万スレッドが同じ場所に書くと",
+          leadHtml: "GPU では<strong>大量のスレッドが同時に動く</strong>ので、同じメモリへの読み書きはすぐに競合します。下の例では、100 万スレッドが同じカウンタに +1 しました。普通の読み書きでは<strong>ほとんどのスレッドが同じ「0」を読んで「1」を書いたため、結果は 1</strong>になりました。<code>atomic_uint</code> と <code>atomic_fetch_add_explicit</code> を使うと正しく 1000000 になります。グループ内の同期には <code>threadgroup_barrier</code> を使います。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "count.metal",
+              lang: "cpp",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "count", label: "普通の加算とアトミック", code: SRC["count.metal"] }
+              ],
+              run: (code) => sampleRun(code, [
+                ["count_atomic", "count_plain = 1\ncount_atomic = 1000000\n\n（2 回実行して 2 回とも同じ結果）\n\n※ count_plain の結果は GPU や実行ごとに変わりうる（データ競合）。アトミックは常に 1000000"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "GPU の同期の道具",
+              cards: [
+                { title: "道具", items: ["<code>atomic_uint</code> / <code>atomic_int</code> / <code>atomic_float</code>（新しい GPU）", "<code>atomic_fetch_add_explicit</code> などの操作（メモリ順序は relaxed が基本）", "<code>threadgroup_barrier(mem_flags::mem_threadgroup)</code>: グループ内の待ち合わせ", "<code>simd_sum</code> などの SIMD グループ関数: 32 スレッド内の高速な集約"] },
+                { title: "注意", items: ["グループをまたぐ待ち合わせはカーネル内ではできない（カーネルを分ける）", "アトミックが 1 か所に集中すると遅い（threadgroup で部分和を作ってから足す）", "範囲外アクセスは検査されない（スレッド数とデータ数を合わせる）", "CPU から結果を読むのは <code>waitUntilCompleted</code> の後"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "選択肢の比較",
+          titleHtml: "MSL を書く場面・書かない場面",
+          leadHtml: "多くのアプリでは MSL を直接書かず、Core ML・MPS（Metal Performance Shaders）・MLX などのライブラリ経由で GPU を使います。<strong>独自の計算や描画を最大限速くしたいとき</strong>に MSL を書きます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "MSL の評価"],
+              rows: [
+                ["iOS / macOS のゲーム・描画", "<strong>向く</strong>: Metal が Apple の標準 API"],
+                ["Apple Silicon 上の独自の数値計算", "<strong>向く</strong>: コンピュートカーネル"],
+                ["機械学習の推論・学習", "<strong>ライブラリ経由が普通</strong>: Core ML、MLX、PyTorch（MPS）"],
+                ["NVIDIA や他社 GPU も対象", "<strong>不向き</strong>: Apple 専用。Vulkan / WebGPU / CUDA を検討"],
+                ["ブラウザで GPU 計算", "<strong>不向き</strong>: WebGPU（WGSL）を使う"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "CPU のループと GPU のカーネル",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Swift（CPU）",
+              rightTitle: "MSL（GPU）",
+              lang: "cpp",
+              tabs: [
+                {
+                  id: "loop", label: "ループ vs スレッド", summary: "ループが消える",
+                  left: [
+                    { t: "for i in 0..<n {", d: "del" },
+                    { t: "    out[i] = a[i] + b[i]", d: "" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "// n 個のスレッドがそれぞれ 1 要素を担当", d: "add" },
+                    { t: "out[id] = a[id] + b[id];", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; MSL チートシート",
+          leadHtml: "カーネル・アドレス空間・アトミックの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "MSL 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>[[thread_position_in_grid]]</code> の値は？", options: ["GPU の番号", "そのスレッドの全体での番号", "スレッド数", "バッファの長さ"], ans: 1, exp: "各スレッドが自分の担当要素を決めるのに使います。" },
+                { q: "Q2. MSL で <code>double</code> を使うと？", options: ["倍精度で計算", "'double' is not supported in Metal のエラー", "float に自動変換", "警告だけ"], ans: 1, exp: "float か half を使います。" },
+                { q: "Q3. グループ内で共有する高速なメモリは？", options: ["device", "constant", "threadgroup", "thread"], ans: 2, exp: "部分和やタイルの計算に使います。" },
+                { q: "Q4. 100 万スレッドが普通の読み書きで +1 した結果は（この環境）？", options: ["1000000", "1", "0", "エラー"], ans: 1, exp: "データ競合で、ほとんどの更新が失われました。アトミックなら 1000000。" },
+                { q: "Q5. Apple Silicon で storageModeShared のバッファの特徴は？", options: ["GPU 専用", "CPU と GPU がコピーなしで同じメモリを読める", "ディスクに置かれる", "毎回コピーされる"], ans: 1, exp: "ユニファイドメモリです。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "MSL チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["ヘッダ", "標準ライブラリ", "#include <metal_stdlib>"],
+                ["カーネル", "kernel", "kernel void f(device float* d [[buffer(0)]], uint id [[thread_position_in_grid]])"],
+                ["読み取り専用", "const / constant", "device const float* a [[buffer(0)]]"],
+                ["グループ内の番号", "属性", "uint lid [[thread_position_in_threadgroup]]"],
+                ["共有メモリ", "threadgroup", "threadgroup float* tile [[threadgroup(0)]]"],
+                ["グループ内の同期", "barrier", "threadgroup_barrier(mem_flags::mem_threadgroup);"],
+                ["アトミック加算", "atomic", "atomic_fetch_add_explicit(c, 1, memory_order_relaxed);"],
+                ["ベクトル型", "float4", "float4 v = float4(1.0, 2.0, 3.0, 4.0);"],
+                ["実行時コンパイル（Swift）", "makeLibrary", "let lib = try device.makeLibrary(source: src, options: nil)"],
+                ["起動（Swift）", "dispatchThreads", "enc.dispatchThreads(grid, threadsPerThreadgroup: group)"],
+                ["事前コンパイル", "metal", "xcrun -sdk macosx metal -c k.metal -o k.air"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
