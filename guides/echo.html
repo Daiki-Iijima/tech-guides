@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Echo 実践ガイド — エラーを返す Go Web フレームワーク</title>
+  <meta name="description" content="Go の Web フレームワーク Echo（v5）を、error を返すハンドラ・集中エラー処理・ミドルウェアのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Echo 実践ガイド",
+        badge: "Go · Echo v5",
+        storageKey: "tg_echo_v1",
+        defaultTheme: "dark",
+        accent: "#00add8",
+        accentWarm: "#a78bfa",
+        sidebarNote: "Go のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#eg1)"/>
+          <path d="M9 10h14M9 16h10M9 22h14" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round"/>
+          <defs><linearGradient id="eg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#00add8"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Echo の全体像",
+          titleHtml: "Echo とは — 「エラーを return する」Go フレームワーク",
+          leadHtml: "Echo は LabStack が開発する <strong>Go 標準 <code>net/http</code> の上に作られた軽量フレームワーク</strong>。ハンドラが <code>error</code> を返し、エラーは 1 か所（HTTPErrorHandler）でまとめて JSON に変える、という設計が特徴です。2026 年 1 月に <strong>v5</strong> が出て、v4 は保守のみになりました。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Gin・標準ライブラリとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Echo v5", "Gin", "net/http（標準）"],
+              rows: [
+                ["<strong>ハンドラ</strong>", "<code>func(c *echo.Context) error</code>", "<code>func(c *gin.Context)</code>（戻り値なし）", "<code>func(w, r)</code>"],
+                ["<strong>エラー処理</strong>", "<code>return err</code> → 集中ハンドラが応答を作る", "その場で <code>c.JSON(400, …)</code> + <code>return</code>", "その場で <code>http.Error</code>"],
+                ["<strong>ログ</strong>", "標準 <code>log/slog</code>（JSON 出力）", "独自フォーマット", "自前"],
+                ["<strong>検証</strong>", "<code>e.Validator</code> に好きな実装を差す", "validator 内蔵（<code>binding</code> タグ）", "自前"],
+                ["<strong>型付きパラメータ</strong>", "<code>echo.PathParam[int](c, \"id\")</code>", "文字列を自分で変換", "文字列を自分で変換"],
+                ["<strong>テスト補助</strong>", "<code>echotest</code> パッケージ", "<code>httptest</code>", "<code>httptest</code>"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Echo の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "err", title: "error を返すハンドラ", sub: "早期 return が自然に書ける",
+                  detailTitle: "失敗したら return するだけ", badge: "Gin との一番の違い",
+                  descHtml: "ハンドラの戻り値が <code>error</code> なので、「失敗 → <code>return echo.NewHTTPError(404, \"…\")</code>」と書けます。レスポンスを書く責任は集中エラーハンドラに移ります。",
+                  lang: "go",
+                  code: `func getUser(c *echo.Context) error {\n    u, ok := users[c.Param("id")]\n    if !ok {\n        return echo.NewHTTPError(http.StatusNotFound, "user not found")\n    }\n    return c.JSON(http.StatusOK, u)\n}`
+                },
+                {
+                  id: "router", title: "ルーター", sub: "radix tree + Group",
+                  detailTitle: "メソッド別ルートとグループ", badge: ":id / * 対応",
+                  descHtml: "<code>e.GET</code> などで登録し、<code>e.Group(\"/api\", mw)</code> で接頭辞とミドルウェアを共有します。v5 では <code>echo.PathParam[int]</code> のような型付き取得の関数が加わりました。",
+                  lang: "go",
+                  code: `api := e.Group("/api")\napi.GET("/users/:id", getUser)\n\nid, err := echo.PathParam[int](c, "id")\npage, err := echo.QueryParamOr[int](c, "page", 1)`
+                },
+                {
+                  id: "bind", title: "Bind", sub: "パス・クエリ・ボディをまとめて",
+                  detailTitle: "構造体タグでどこから読むか指定", badge: "param / query / json",
+                  descHtml: "<code>c.Bind(&in)</code> はパス（<code>param</code> タグ）・クエリ（<code>query</code>）・ボディ（<code>json</code>）を構造体に流し込みます。検証は <code>e.Validator</code> に登録した実装を <code>c.Validate</code> で呼びます。",
+                  lang: "go",
+                  code: `type UpdateReq struct {\n    ID   int    \`param:"id"\`\n    Name string \`json:"name" validate:"required"\`\n}`
+                },
+                {
+                  id: "mw", title: "ミドルウェア", sub: "公式 middleware パッケージ",
+                  detailTitle: "関数を包む関数", badge: "RequestLogger / Recover / CORS ...",
+                  descHtml: "ミドルウェアは <code>func(next echo.HandlerFunc) echo.HandlerFunc</code>。<code>github.com/labstack/echo/v5/middleware</code> にログ・panic 復帰・CORS・レート制限などがそろっています。",
+                  lang: "go",
+                  code: `e.Use(middleware.RequestLogger()) // slog で JSON ログ\ne.Use(middleware.Recover())\ne.Use(middleware.CORS("https://example.com"))`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "v5", label: "v5（新規はこちら）", cmd: "go get github.com/labstack/echo/v5" },
+                { id: "v4", label: "v4（既存プロジェクト）", cmd: "go get github.com/labstack/echo/v4   # 保守のみ・新機能なし" },
+                { id: "init", label: "モジュール作成から", cmd: "go mod init example.com/hello-echo && go get github.com/labstack/echo/v5" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最小サーバー",
+          titleHtml: "Hello, World! までの 4 ステップ",
+          leadHtml: "コマンドを順に実行してファイルの変化を見てみましょう。<strong>出力は実際に実行した時のサンプル</strong>です。v5 のログは標準 <code>log/slog</code> の JSON 形式で出ます。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-echo",
+              runtimeLabel: "Go + Echo v5",
+              initialExpanded: [],
+              welcomeCommand: "go mod init example.com/hello-echo",
+              welcomeButtonLabel: "▶ go mod init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "go mod init example.com/hello-echo",
+                  step: "STEP 1", stepLabel: "mod init",
+                  desc: "Go モジュールを作る",
+                  openFile: "go.mod",
+                  output: [`go: creating new go.mod: module example.com/hello-echo`],
+                  mutate: (f) => { f.set("go.mod", "module example.com/hello-echo\n\ngo 1.26\n"); }
+                },
+                {
+                  cmd: "go get github.com/labstack/echo/v5",
+                  step: "STEP 2", stepLabel: "go get",
+                  desc: "Echo v5 を追加",
+                  openFile: "go.mod",
+                  output: [`go: downloading github.com/labstack/echo/v5 v5.4.7`, `go: added github.com/labstack/echo/v5 v5.4.7`],
+                  mutate: (f) => {
+                    f.set("go.mod", "module example.com/hello-echo\n\ngo 1.26\n\nrequire github.com/labstack/echo/v5 v5.4.7\n");
+                    f.set("go.sum", "github.com/labstack/echo/v5 v5.4.7 h1:...\ngithub.com/labstack/echo/v5 v5.4.7/go.mod h1:...");
+                  }
+                },
+                {
+                  cmd: "code main.go",
+                  step: "STEP 3", stepLabel: "main.go",
+                  desc: "公式 README と同じ形の最小サーバー",
+                  openFile: "main.go",
+                  output: [`<span class="tok-com">main.go を作成しました</span>`],
+                  mutate: (f) => {
+                    f.set("main.go", `package main\n\nimport (\n\t"log/slog"\n\t"net/http"\n\n\t"github.com/labstack/echo/v5"\n\t"github.com/labstack/echo/v5/middleware"\n)\n\nfunc main() {\n\te := echo.New()\n\n\te.Use(middleware.RequestLogger()) // リクエストを slog で記録\n\te.Use(middleware.Recover())       // panic を 500 に変える\n\n\te.GET("/", hello)\n\n\tif err := e.Start(":8080"); err != nil {\n\t\tslog.Error("failed to start server", "error", err)\n\t}\n}\n\nfunc hello(c *echo.Context) error {\n\treturn c.String(http.StatusOK, "Hello, World!")\n}\n`);
+                  }
+                },
+                {
+                  cmd: "go run .",
+                  step: "STEP 4", stepLabel: "run",
+                  desc: "起動（バナーと待受アドレスが JSON ログで出る）",
+                  openFile: "main.go",
+                  output: [
+                    `{"time":"2026-12-02T11:30:00.000+09:00","level":"INFO","msg":"Echo (v5.4.7). High performance, minimalist Go web framework https://echo.labstack.com","version":"5.4.7"}`,
+                    `<span style="color:#34d399;">{"time":"2026-12-02T11:30:00.001+09:00","level":"INFO","msg":"http(s) server started","address":"[::]:8080"}</span>`
+                  ]
+                },
+                {
+                  cmd: "curl localhost:8080/",
+                  step: "STEP 5", stepLabel: "curl",
+                  desc: "別ターミナルから叩く",
+                  output: [
+                    `<span style="color:#34d399;">Hello, World!</span>`,
+                    `<span class="tok-com"># サーバー側（RequestLogger）:</span>`,
+                    `{"time":"…","level":"INFO","msg":"REQUEST","method":"GET","uri":"/","status":200,"latency":41250,"host":"localhost:8080","bytes_in":"","bytes_out":13,"user_agent":"curl/8.7.1","remote_ip":"::1","request_id":""}`
+                  ]
+                },
+                { cmd: "cat main.go", desc: "main.go を表示" }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "v4 から v5 で変わった所（よく出会うもの）",
+              tag: { text: "移行", kind: "diff" },
+              leftTitle: "Echo v4",
+              rightTitle: "Echo v5",
+              lang: "go",
+              tabs: [
+                {
+                  id: "ctx", label: "Context", summary: "interface → 構造体のポインタ",
+                  left: [
+                    { t: "import \"github.com/labstack/echo/v4\"", d: "del" },
+                    { t: "func hello(c echo.Context) error {", d: "del" },
+                    { t: "    return c.String(200, \"hi\")", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "import \"github.com/labstack/echo/v5\"", d: "add" },
+                    { t: "func hello(c *echo.Context) error {", d: "add" },
+                    { t: "    return c.String(200, \"hi\")", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "log", label: "ロガー", summary: "独自 Logger → log/slog",
+                  left: [
+                    { t: "e.Use(middleware.Logger())", d: "del" },
+                    { t: "e.Logger.Fatal(e.Start(\":1323\"))", d: "del" }
+                  ],
+                  right: [
+                    { t: "e.Use(middleware.RequestLogger())", d: "add" },
+                    { t: "if err := e.Start(\":8080\"); err != nil {", d: "add" },
+                    { t: "    slog.Error(\"failed to start server\", \"error\", err)", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                },
+                {
+                  id: "httperr", label: "HTTPError", summary: "メッセージは string に",
+                  left: [
+                    { t: "echo.NewHTTPError(404, map[string]any{\"why\": \"x\"})", d: "del" }
+                  ],
+                  right: [
+                    { t: "echo.NewHTTPError(404, \"user not found\")", d: "add" },
+                    { t: "// 細かい形にしたいなら HTTPErrorHandler 側で整形する", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ルーティング & エラー",
+          titleHtml: "ルーティングと集中エラー処理",
+          leadHtml: "ハンドラが返した <code>error</code> は、既定のエラーハンドラが <code>{\"message\": …}</code> という JSON に変えます。右のテスターで<strong>成功と失敗の応答</strong>を見比べましょう。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "main.go",
+              lang: "go",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: `e := echo.New()\nusers := map[int]User{1: {1, "Aiko"}, 2: {2, "Ren"}}\n` },
+                { id: "root", code: `e.GET("/", func(c *echo.Context) error {\n    return c.String(http.StatusOK, "Hello, World!")\n})` },
+                { id: null, code: `api := e.Group("/api")` },
+                { id: "get", code: `api.GET("/users/:id", func(c *echo.Context) error {\n    id, err := echo.PathParam[int](c, "id")\n    if err != nil {\n        return echo.NewHTTPError(http.StatusBadRequest, "id must be int")\n    }\n    u, ok := users[id]\n    if !ok {\n        return echo.ErrNotFound\n    }\n    return c.JSON(http.StatusOK, u)\n})` },
+                { id: "create", code: `api.POST("/users", func(c *echo.Context) error {\n    var u User\n    if err := c.Bind(&u); err != nil {\n        return err // Bind の失敗は 400 の HTTPError\n    }\n    return c.JSON(http.StatusCreated, u)\n})` },
+                { id: "boom", code: `api.GET("/boom", func(c *echo.Context) error {\n    return errors.New("db connection refused")\n})` },
+                { id: "nf", code: `// どのルートにも当たらない → echo.ErrNotFound` }
+              ],
+              presets: [
+                { method: "GET", path: "/", label: "GET /" },
+                { method: "GET", path: "/api/users/1", label: "GET users/1" },
+                { method: "GET", path: "/api/users/abc", label: "GET users/abc" },
+                { method: "GET", path: "/api/users/7", label: "GET users/7" },
+                { method: "POST", path: "/api/users", label: "POST users" },
+                { method: "GET", path: "/api/boom", label: "GET /api/boom" },
+                { method: "GET", path: "/nope", label: "GET /nope" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const users = { 1: { id: 1, name: "Aiko" }, 2: { id: 2, name: "Ren" } };
+                const j = (routeId, routeLabel, status, obj) => ({ routeId, routeLabel, status, contentType: "application/json", body: JSON.stringify(obj, null, 2), isJson: true });
+                if (method === "GET" && path === "/") return { routeId: "root", routeLabel: 'GET "/"', status: 200, contentType: "text/plain; charset=UTF-8", body: "Hello, World!", isJson: false };
+                const m = path.match(/^\/api\/users\/([^/?]+)$/);
+                if (method === "GET" && m) {
+                  if (!/^-?\d+$/.test(m[1])) return j("get", 'GET "/api/users/:id"', 400, { message: "id must be int" });
+                  const u = users[Number(m[1])];
+                  return u ? j("get", 'GET "/api/users/:id"', 200, u) : j("get", 'GET "/api/users/:id"', 404, { message: "Not Found" });
+                }
+                if (method === "POST" && path === "/api/users") return j("create", 'POST "/api/users"', 201, { id: 3, name: "Kenji" });
+                if (method === "GET" && path === "/api/boom") return j("boom", 'GET "/api/boom"', 500, { message: "Internal Server Error" });
+                return j("nf", "ErrNotFound", 404, { message: "Not Found" });
+              }
+            },
+            {
+              type: "checklist",
+              heading: "既定のエラーハンドラがすること",
+              cards: [
+                {
+                  title: "error の種類 → 応答",
+                  items: [
+                    "<code>echo.NewHTTPError(400, \"id must be int\")</code> → 400 <code>{\"message\":\"id must be int\"}</code>",
+                    "<code>echo.ErrNotFound</code> など定義済みエラー → そのステータスと標準文言",
+                    "ただの <code>errors.New(…)</code> → 500 <code>{\"message\":\"Internal Server Error\"}</code>（中身は隠す）"
+                  ]
+                },
+                {
+                  title: "カスタマイズ",
+                  items: [
+                    "<code>e.HTTPErrorHandler = func(c *echo.Context, err error) { … }</code> で全体の形を変えられる",
+                    "開発中だけ原因を見たいなら <code>echo.DefaultHTTPErrorHandler(true)</code>（<code>error</code> 項目が付く）",
+                    "既にレスポンスを書き始めていたら、エラーハンドラは何もしない"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Bind & Validate",
+          titleHtml: "リクエストを構造体へ — <code>Bind</code> と <code>Validate</code>",
+          leadHtml: "Echo 本体は検証ライブラリを持たず、<code>e.Validator</code> に好きな実装を登録します（よく使われるのは go-playground/validator）。JSON を書き換えて送信し、<strong>サンプルの応答</strong>を確認しましょう。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Validator の登録",
+              tag: { text: "設定", kind: "" },
+              leftTitle: "validator.go",
+              rightTitle: "ハンドラ側",
+              lang: "go",
+              tabs: [
+                {
+                  id: "v", label: "go-playground/validator", summary: "Validate(i any) error を満たせば何でも良い",
+                  left: [
+                    { t: "type CustomValidator struct {", d: "" },
+                    { t: "    v *validator.Validate", d: "" },
+                    { t: "}", d: "" },
+                    { t: "func (cv *CustomValidator) Validate(i any) error {", d: "add" },
+                    { t: "    if err := cv.v.Struct(i); err != nil {", d: "add" },
+                    { t: "        return echo.NewHTTPError(400, err.Error())", d: "add" },
+                    { t: "    }", d: "add" },
+                    { t: "    return nil", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "// main で: e.Validator = &CustomValidator{v: validator.New()}", d: "" }
+                  ],
+                  right: [
+                    { t: "type SignUp struct {", d: "" },
+                    { t: "    Email string `json:\"email\" validate:\"required,email\"`", d: "" },
+                    { t: "    Age   int    `json:\"age\"   validate:\"gte=0,lte=130\"`", d: "" },
+                    { t: "}", d: "" },
+                    { t: "func signup(c *echo.Context) error {", d: "" },
+                    { t: "    var in SignUp", d: "" },
+                    { t: "    if err := c.Bind(&in); err != nil { return err }", d: "add" },
+                    { t: "    if err := c.Validate(&in); err != nil { return err }", d: "add" },
+                    { t: "    return c.JSON(http.StatusCreated, in)", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "request.json",
+              lang: "json",
+              runLabel: "▶ 送信 (POST /signup)",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "正しい入力", code: `{\n  "email": "ren@example.com",\n  "age": 31\n}` },
+                { id: "missing", label: "email 無し", code: `{\n  "age": 31\n}` },
+                { id: "bad", label: "email 形式違い", code: `{\n  "email": "ren",\n  "age": 31\n}` },
+                { id: "broken", label: "壊れた JSON", code: `{\n  "email": "ren@example.com",\n  "age": 31,\n` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（上の signup ハンドラ + CustomValidator の応答）\n\n";
+                let v;
+                try { v = JSON.parse(code); } catch (e) { return h + "HTTP/1.1 400 Bad Request\n" + JSON.stringify({ message: "Bad Request" }, null, 2) + "\n\n→ c.Bind が失敗 → 400 の HTTPError がそのまま return される"; }
+                if (v.age !== undefined && typeof v.age !== "number") return h + "HTTP/1.1 400 Bad Request\n" + JSON.stringify({ message: "Bad Request" }, null, 2);
+                if (!v.email) return h + "HTTP/1.1 400 Bad Request\n" + JSON.stringify({ message: "Key: 'SignUp.Email' Error:Field validation for 'Email' failed on the 'required' tag" }, null, 2);
+                if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.email)) return h + "HTTP/1.1 400 Bad Request\n" + JSON.stringify({ message: "Key: 'SignUp.Email' Error:Field validation for 'Email' failed on the 'email' tag" }, null, 2);
+                if (typeof v.age === "number" && (v.age < 0 || v.age > 130)) return h + "HTTP/1.1 400 Bad Request\n" + JSON.stringify({ message: "Key: 'SignUp.Age' Error:Field validation for 'Age' failed on the '" + (v.age < 0 ? "gte" : "lte") + "' tag" }, null, 2);
+                return h + "HTTP/1.1 201 Created\n" + JSON.stringify({ email: v.email, age: v.age ?? 0 }, null, 2);
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "ミドルウェア",
+          titleHtml: "ミドルウェア — 関数を包む関数",
+          leadHtml: "Echo のミドルウェアは <code>func(next echo.HandlerFunc) echo.HandlerFunc</code>。<code>next(c)</code> を呼べば先へ進み、呼ばずに <code>error</code> を返せばそこで終わります。プリセットで動きを比べましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "middleware.go",
+              lang: "go",
+              runLabel: "▶ GET /admin を送る",
+              autoRunInitial: true,
+              presets: [
+                { id: "order", label: "実行順", code: `mw := func(name string) echo.MiddlewareFunc {\n    return func(next echo.HandlerFunc) echo.HandlerFunc {\n        return func(c *echo.Context) error {\n            fmt.Println(name, "before")\n            err := next(c)\n            fmt.Println(name, "after")\n            return err\n        }\n    }\n}\ne.Use(mw("A"), mw("B"))\ne.GET("/admin", func(c *echo.Context) error {\n    fmt.Println("handler")\n    return c.String(200, "ok")\n})` },
+                { id: "auth", label: "認証で止める", code: `auth := func(next echo.HandlerFunc) echo.HandlerFunc {\n    return func(c *echo.Context) error {\n        if c.Request().Header.Get("Authorization") != "Bearer secret" {\n            return echo.ErrUnauthorized // next を呼ばない\n        }\n        c.Set("user", "admin")\n        return next(c)\n    }\n}\nadmin := e.Group("/admin", auth)\nadmin.GET("", func(c *echo.Context) error {\n    return c.String(200, "hello " + c.Get("user").(string))\n})` },
+                { id: "pre", label: "Pre（ルーティング前）", code: `// Pre はルートを探す前に動く。404 でも実行される\ne.Pre(middleware.RemoveTrailingSlash())\ne.GET("/admin", func(c *echo.Context) error {\n    return c.String(200, "admin page")\n})\n// GET /admin/ でも /admin に当たる` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力\n";
+                if (code.includes("RemoveTrailingSlash")) return h + "GET /admin/  →  HTTP/1.1 200 OK\nadmin page\n\n（Pre が無いと /admin/ は 404 {\"message\":\"Not Found\"}）";
+                if (code.includes("ErrUnauthorized")) return h + "--- ヘッダ無し ---\nHTTP/1.1 401 Unauthorized\n{\"message\":\"Unauthorized\"}\n\n--- Authorization: Bearer secret ---\nHTTP/1.1 200 OK\nhello admin";
+                if (code.includes('mw("A"), mw("B")')) return h + "A before\nB before\nhandler\nB after\nA after\n\nHTTP/1.1 200 OK\nok\n\n→ e.Use に渡した順に包まれる（A が一番外側）";
+                return h + "（プリセットの形に沿って書き換えると出力が変わります）";
+              }
+            },
+            {
+              type: "cheatsheet",
+              heading: "公式ミドルウェア（echo/v5/middleware）",
+              leftHeader: "用途",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["リクエストログ", "slog で JSON 出力", "e.Use(middleware.RequestLogger())"],
+                ["panic 復帰", "500 に変換", "e.Use(middleware.Recover())"],
+                ["CORS", "許可するオリジンを渡す", "e.Use(middleware.CORS(\"https://example.com\"))"],
+                ["静的ファイル", "ディレクトリを公開", "e.Static(\"/assets\", \"public\")"],
+                ["レート制限", "メモリストア（秒あたり件数）", "e.Use(middleware.RateLimiter(middleware.NewRateLimiterMemoryStore(20)))"],
+                ["末尾スラッシュ除去", "ルーティング前", "e.Pre(middleware.RemoveTrailingSlash())"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "テスト & 起動設定",
+          titleHtml: "テストと起動設定",
+          leadHtml: "<code>*echo.Echo</code> は <code>http.Handler</code> なので標準の <code>httptest</code> で試せます。起動の細かい設定は v5 から <code>echo.StartConfig</code> に集まりました。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "httptest でルートを叩く",
+              tag: { text: "テスト", kind: "" },
+              leftTitle: "main.go",
+              rightTitle: "main_test.go",
+              lang: "go",
+              tabs: [
+                {
+                  id: "t", label: "ServeHTTP", summary: "サーバーを立てずに 1 リクエスト",
+                  left: [
+                    { t: "func newServer() *echo.Echo {", d: "" },
+                    { t: "    e := echo.New()", d: "" },
+                    { t: "    e.GET(\"/\", hello)", d: "" },
+                    { t: "    return e", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "func TestHello(t *testing.T) {", d: "" },
+                    { t: "    e := newServer()", d: "add" },
+                    { t: "    req := httptest.NewRequest(http.MethodGet, \"/\", nil)", d: "add" },
+                    { t: "    rec := httptest.NewRecorder()", d: "add" },
+                    { t: "    e.ServeHTTP(rec, req)", d: "add" },
+                    { t: "    if rec.Code != 200 || rec.Body.String() != \"Hello, World!\" {", d: "" },
+                    { t: "        t.Fatal(rec.Code, rec.Body.String())", d: "" },
+                    { t: "    }", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "StartConfig ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "addr", label: "Address", options: [{ value: ":8080", label: ":8080" }, { value: "127.0.0.1:8080", label: "127.0.0.1:8080（ローカルのみ）" }, { value: ":0", label: ":0（空きポート・テスト向け）" }] }
+              ],
+              flags: [
+                { id: "banner", flag: "HideBanner: true", desc: "起動時の Echo バナー行を出さない", checked: false },
+                { id: "port", flag: "HidePort: true", desc: "\"http(s) server started\" 行を出さない", checked: false },
+                { id: "grace", flag: "GracefulTimeout", desc: "Ctrl+C 時に処理中のリクエストを待つ（signal.NotifyContext と組み合わせ）", checked: true }
+              ],
+              build: (st) => {
+                const lines = ["sc := echo.StartConfig{", `    Address: "${st.addr}",`];
+                if (st.banner) lines.push("    HideBanner: true,");
+                if (st.port) lines.push("    HidePort: true,");
+                if (st.grace) lines.push("    GracefulTimeout: 10 * time.Second,");
+                lines.push("}");
+                if (st.grace) lines.push("ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)", "defer stop()");
+                lines.push(`if err := sc.Start(${st.grace ? "ctx" : "context.Background()"}, e); err != nil { slog.Error("server", "error", err) }`);
+                const logs = [];
+                if (!st.banner) logs.push("Echo (v5.x) … バナー");
+                if (!st.port) logs.push(`http(s) server started address=${st.addr === ":0" ? "[::]:52731（毎回変わる）" : st.addr.startsWith(":") ? "[::]" + st.addr : st.addr}`);
+                return {
+                  tokens: lines,
+                  plain: lines.join("\n"),
+                  previewHtml: `<strong>起動ログ（サンプル）:</strong> ${logs.length ? logs.map(l => `<code>${l}</code>`).join(" / ") : "何も出ない"}`
+                };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Echo チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Echo 理解度クイズ",
+              questions: [
+                { q: "Q1. Echo v5 のハンドラの型は？", options: ["func(c echo.Context)", "func(c *echo.Context) error", "func(w http.ResponseWriter, r *http.Request)", "func(c *gin.Context)"], ans: 1, exp: "v5 で Context は interface から構造体になり、ハンドラは <code>*echo.Context</code> を受け取り <code>error</code> を返します。" },
+                { q: "Q2. ハンドラが errors.New(\"db down\") を返すと、既定ではクライアントに何が返る？", options: ["200 と \"db down\"", "500 と {\"message\":\"Internal Server Error\"}", "サーバーが落ちる", "404"], ans: 1, exp: "HTTPError でない普通のエラーは 500 になり、中身は隠されます（<code>DefaultHTTPErrorHandler(true)</code> なら error 項目が付きます）。" },
+                { q: "Q3. 404 を返したいとき自然な書き方は？", options: ["c.JSON(404, nil) の後 return nil", "return echo.ErrNotFound か echo.NewHTTPError(404, \"…\")", "panic(404)", "os.Exit(404)"], ans: 1, exp: "エラーを return すると集中エラーハンドラが応答を組み立てます。" },
+                { q: "Q4. Echo で構造体タグの検証をするには？", options: ["何もしなくても binding タグで検証される", "e.Validator に実装を登録し c.Validate を呼ぶ", "c.Bind が自動で validate タグを読む", "検証はできない"], ans: 1, exp: "Echo 本体は検証ライブラリを持ちません。<code>Validate(i any) error</code> を満たす実装を <code>e.Validator</code> に入れます。" },
+                { q: "Q5. ルートが見つからない時にも動かしたいミドルウェアは？", options: ["e.Use", "e.Pre", "e.Group", "e.Static"], ans: 1, exp: "<code>e.Pre</code> はルーティングの前に動くので、404 になるリクエストにも効きます。" },
+                { q: "Q6. v5 のログ出力に使われているのは？", options: ["Echo 独自の Logger", "標準ライブラリの log/slog", "zap", "fmt.Println"], ans: 1, exp: "v5 で独自 Logger は廃止され、<code>*slog.Logger</code> になりました（既定は JSON ハンドラ）。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Echo v5 チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "v5", "go get github.com/labstack/echo/v5"],
+                ["インスタンス", "", "e := echo.New()"],
+                ["ルート", "GET / POST / DELETE ...", "e.GET(\"/users/:id\", getUser)"],
+                ["グループ", "接頭辞 + ミドルウェア", "api := e.Group(\"/api\", auth)"],
+                ["パスパラメータ", "文字列", "c.Param(\"id\")"],
+                ["型付きパラメータ", "int に変換", "id, err := echo.PathParam[int](c, \"id\")"],
+                ["クエリ", "既定値付き", "page, err := echo.QueryParamOr[int](c, \"page\", 1)"],
+                ["ボディ", "構造体へ", "if err := c.Bind(&in); err != nil { return err }"],
+                ["JSON 返却", "", "return c.JSON(http.StatusOK, u)"],
+                ["エラー", "集中ハンドラへ", "return echo.NewHTTPError(http.StatusNotFound, \"user not found\")"],
+                ["起動", "", "e.Start(\":8080\")"],
+                ["エラー応答を変える", "", "e.HTTPErrorHandler = func(c *echo.Context, err error) { ... }"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
