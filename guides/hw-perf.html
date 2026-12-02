@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>パフォーマンス計測入門 — パーセンタイル・ベンチマーク・プロファイラ・アムダールの法則</title>
+  <meta name="description" content="「速くする」前に「正しく測る」ための考え方を、平均では見えない p99、ベンチマークの落とし穴、プロファイラでのボトルネック探し、アムダールの法則と待ち行列をブラウザで計算しながら学ぶ" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const PROFILE_SLOW = [
+      "20000 lines",
+      "         43068 function calls (42955 primitive calls) in 0.168 seconds",
+      "",
+      "   Ordered by: cumulative time",
+      "",
+      "   ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+      "      5/1    0.000    0.000    0.168    0.168 {built-in method builtins.exec}",
+      "        1    0.000    0.000    0.168    0.168 report.py:1(&lt;module&gt;)",
+      "        1    0.008    0.008    0.149    0.149 report.py:14(build_report)",
+      "<span style=\"color:#f87171;\">    20000    0.140    0.000    0.140    0.000 report.py:8(find_customer_name)</span>",
+      "      5/1    0.000    0.000    0.013    0.013 &lt;frozen importlib._bootstrap&gt;:1165(_find_and_load)",
+      "<span class=\"tok-com\"># find_customer_name が 20000 回呼ばれ、全体 0.168 秒のうち 0.140 秒を使っている</span>"
+    ];
+    const PROFILE_FAST = [
+      "20000 lines",
+      "         20012 function calls in 0.007 seconds",
+      "",
+      "   Ordered by: cumulative time",
+      "",
+      "   ncalls  tottime  percall  cumtime  percall filename:lineno(function)",
+      "        1    0.000    0.000    0.007    0.007 {built-in method builtins.exec}",
+      "        1    0.000    0.000    0.007    0.007 report.py:1(&lt;module&gt;)",
+      "<span style=\"color:#34d399;\">        1    0.003    0.003    0.004    0.004 report.py:5(build_report)</span>"
+    ];
+    const SLOW_PY = "import json\n\n\ndef load_orders(n):\n    return [{\"id\": i, \"customer\": f\"c{i % 500}\", \"total\": (i * 37) % 1000} for i in range(n)]\n\n\ndef find_customer_name(customers, cid):\n    for c in customers:  # 毎回リストを先頭から探す\n        if c[\"id\"] == cid:\n            return c[\"name\"]\n\n\ndef build_report(orders, customers):\n    lines = []\n    for o in orders:\n        name = find_customer_name(customers, o[\"customer\"])\n        lines.append(f\"{name},{o['total']}\")\n    return \"\\n\".join(lines)\n\n\ncustomers = [{\"id\": f\"c{i}\", \"name\": f\"Customer {i}\"} for i in range(500)]\norders = load_orders(20000)\nreport = build_report(orders, customers)\nprint(len(report.splitlines()), \"lines\")\n";
+    const FAST_PY = "def load_orders(n):\n    return [{\"id\": i, \"customer\": f\"c{i % 500}\", \"total\": (i * 37) % 1000} for i in range(n)]\n\n\ndef build_report(orders, customers):\n    name_by_id = {c[\"id\"]: c[\"name\"] for c in customers}  # 先に辞書を作る\n    lines = []\n    for o in orders:\n        lines.append(f\"{name_by_id[o['customer']]},{o['total']}\")\n    return \"\\n\".join(lines)\n\n\ncustomers = [{\"id\": f\"c{i}\", \"name\": f\"Customer {i}\"} for i in range(500)]\norders = load_orders(20000)\nreport = build_report(orders, customers)\nprint(len(report.splitlines()), \"lines\")\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "パフォーマンス計測 — 速くする前に、正しく測る",
+        badge: "Computer",
+        storageKey: "tg_hw_perf_v1",
+        defaultTheme: "dark",
+        accent: "#f43f5e",
+        accentWarm: "#fb923c",
+        sidebarNote: "ラボはブラウザの JavaScript で実際に計算・計測しています（時間の数字はこの PC での実測なので毎回変わります）。第 4 章のターミナルは Python の cProfile で実際に取ったサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#pf1)"/>
+          <path d="M8 21a8 8 0 1 1 16 0" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M16 21l4-6" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+          <defs><linearGradient id="pf1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f43f5e"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "測ってから直す",
+          titleHtml: "パフォーマンス改善の鉄則 — 推測するな、計測せよ",
+          leadHtml: "「ここが遅いはず」という勘は、驚くほど外れます。遅さの原因は、思いもよらないループの中の検索や、1 件ずつの DB 問い合わせ、ログの出しすぎであることが多いのです。改善はいつも、①<strong>目標を数字で決める</strong>（「p99 を 300 ms 以下に」）、②<strong>測る</strong>、③<strong>一番効く所を直す</strong>、④<strong>もう一度測る</strong>、の順で進めます。測り方を間違えると、効かない最適化に時間を使ったり、逆に遅くしたりします。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "性能を表す言葉",
+              tag: { text: "用語", kind: "" },
+              highlightCol: 0,
+              headers: ["言葉", "意味", "単位の例", "よくある取り違え"],
+              rows: [
+                ["<strong>レイテンシ</strong>", "1 つの処理にかかる時間", "ms（ミリ秒）", "平均だけ見て、遅い一部の利用者を見落とす"],
+                ["<strong>スループット</strong>", "単位時間あたりにこなせる量", "リクエスト / 秒", "スループットを上げてもレイテンシは良くならないことがある"],
+                ["<strong>パーセンタイル</strong>", "p99 = 遅い方から 1% を除いた中での最大", "p50 / p95 / p99", "p99 の平均は計算できない（集計し直しが要る）"],
+                ["<strong>使用率</strong>", "資源（CPU・ディスク）が忙しい時間の割合", "%", "使用率 100% 近くでは待ち時間が急に伸びる（第 6 章）"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "改善の進め方",
+              cards: [
+                {
+                  title: "やること",
+                  items: [
+                    "利用者から見た指標（画面の表示時間、API の p95 / p99）で目標を決める",
+                    "本番に近いデータ量・環境で測る（開発用の 10 件のデータでは問題が出ない）",
+                    "プロファイラで「時間を使っている場所」を特定してから直す",
+                    "1 回に 1 つだけ変えて、前後を同じ条件で比べる"
+                  ]
+                },
+                {
+                  title: "やらないこと",
+                  items: [
+                    "測らずに、勘で細かい書き方を最適化する",
+                    "全体の 1% しか使っていない所を 10 倍速くする（全体はほぼ変わらない → 第 5 章）",
+                    "1 回だけの計測結果を信じる",
+                    "読みにくさと引き換えの最適化を、効果を測らずに入れる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "平均と p99",
+          titleHtml: "平均では見えない — パーセンタイルとテールレイテンシ",
+          leadHtml: "API の平均応答時間が 50 ms でも、100 回に 1 回は 2 秒かかっているかもしれません。平均は少数の極端な値に引っ張られ、しかも多くの普通の値に埋もれて遅いケースを隠します。そこで「全体の 99% はこれ以下」を表す <strong>p99</strong> などのパーセンタイルを見ます。1 つの画面が裏で 10 個の API を呼ぶなら、どれか 1 つが遅い確率は意外に高く、<strong>遅い尾（テール）</strong>が利用者の体験を決めます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "percentile.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "tail",
+                  label: "平均と p99",
+                  code: `// 疑似的な応答時間 1 万件: ほとんどは 20〜60 ms、2% だけ GC やロック待ちで 500〜2000 ms
+let seed = 1;
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const samples = Array.from({ length: 10000 }, () => rand() < 0.02 ? 500 + rand() * 1500 : 20 + rand() * 40);
+
+const sorted = [...samples].sort((a, b) => a - b);
+const pct = (p) => sorted[Math.min(sorted.length - 1, Math.ceil(p / 100 * sorted.length) - 1)];
+const mean = samples.reduce((s, x) => s + x, 0) / samples.length;
+
+console.log("平均 :", mean.toFixed(1), "ms");
+for (const p of [50, 90, 95, 99, 99.9]) console.log(("p" + p).padEnd(6) + ":", pct(p).toFixed(1), "ms");
+console.log("最大 :", sorted[sorted.length - 1].toFixed(1), "ms");`
+                },
+                {
+                  id: "fanout",
+                  label: "10 個呼ぶと",
+                  code: `// 1 つの API が遅くなる確率が 1%（p99 を超える）でも、10 個を並列に呼んで全部を待つ画面では…
+for (const n of [1, 5, 10, 50, 100]) {
+  const pSlow = 1 - 0.99 ** n;
+  console.log(String(n).padStart(3), "個呼ぶ →", (pSlow * 100).toFixed(1) + "% のページ表示が、どれか 1 つの遅い呼び出しを待つ");
+}`
+                },
+                {
+                  id: "histogram",
+                  label: "ヒストグラム",
+                  code: `// 分布を見ると「山が 2 つ」あることが分かる。平均値はどちらの山にもいない
+let seed = 1;
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const samples = Array.from({ length: 10000 }, () => rand() < 0.02 ? 500 + rand() * 1500 : 20 + rand() * 40);
+const buckets = [10, 20, 40, 60, 100, 250, 500, 1000, 2000];
+let prev = 0;
+for (const b of buckets) {
+  const n = samples.filter((x) => x >= prev && x < b).length;
+  console.log((prev + "〜" + b + " ms").padEnd(14), String(n).padStart(5), "█".repeat(Math.ceil(n / 150)));
+  prev = b;
+}`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ベンチマークの落とし穴",
+          titleHtml: "ベンチマーク — 正しく比べるのは意外と難しい",
+          leadHtml: "2 つの書き方のどちらが速いかを測る<strong>マイクロベンチマーク</strong>には、落とし穴がたくさんあります。最初の数回は JIT コンパイルやキャッシュが温まっていないので遅く（ウォームアップ）、計測ごとのばらつきも大きく、結果を使わない計算はコンパイラに消されることもあります。下のラボで、1 回だけの計測と、ウォームアップ後に何度も測って中央値を取る方法を比べてみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "bench.js",
+              lang: "js",
+              runLabel: "▶ 計測",
+              presets: [
+                {
+                  id: "compare",
+                  label: "2 つの書き方を比べる",
+                  code: `// 文字列の連結: += と配列 join。どちらが速いかは、エンジンと条件で変わる（このブラウザで測る）
+const a = () => { let s = ""; for (let i = 0; i < 20000; i++) s += i; return s.length; };
+const b = () => { const parts = []; for (let i = 0; i < 20000; i++) parts.push(i); return parts.join("").length; };
+
+function bench(fn, rounds = 30) {
+  for (let i = 0; i < 5; i++) fn();                    // ウォームアップ（JIT とキャッシュを温める）
+  const times = [];
+  let sink = 0;                                        // 結果を使って、計算が消されないようにする
+  for (let i = 0; i < rounds; i++) { const t0 = performance.now(); sink += fn(); times.push(performance.now() - t0); }
+  times.sort((x, y) => x - y);
+  return { median: times[rounds >> 1], min: times[0], max: times[rounds - 1], sink };
+}
+const fmt = (r) => "中央値 " + r.median.toFixed(3) + " ms（最小 " + r.min.toFixed(3) + " / 最大 " + r.max.toFixed(3) + "）";
+console.log("+=    :", fmt(bench(a)));
+console.log("join  :", fmt(bench(b)));
+console.log("※ 何度か実行して、順位が入れ替わるかどうかも確かめる。差が小さければ「どちらでもよい」が答え");`
+                },
+                {
+                  id: "first",
+                  label: "1 回目だけ遅い",
+                  code: `// 同じ処理を 10 回測る。最初の数回は遅いことが多い（JIT・キャッシュのウォームアップ）
+const work = () => { let x = 0; for (let i = 0; i < 300000; i++) x += Math.sqrt(i) * Math.sin(i); return x; };
+const times = [];
+for (let i = 0; i < 10; i++) { const t0 = performance.now(); work(); times.push(performance.now() - t0); }
+times.forEach((t, i) => console.log((i + 1) + " 回目:", t.toFixed(3), "ms", "█".repeat(Math.ceil(t * 2))));`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ベンチマークの作法",
+              cards: [
+                {
+                  title: "測り方",
+                  items: [
+                    "ウォームアップしてから測り、何度も繰り返して<strong>中央値</strong>と<strong>ばらつき</strong>を見る",
+                    "結果を必ず使う（使わないと最適化で処理ごと消されることがある）",
+                    "時間の測定は単調時計で（JS は <code>performance.now()</code>、Python は <code>time.perf_counter()</code>）",
+                    "専用の道具を使う: Go の <code>go test -bench</code>、Rust の criterion、Python の <code>timeit</code> / pytest-benchmark、JS の Vitest bench など"
+                  ]
+                },
+                {
+                  title: "結果の読み方",
+                  items: [
+                    "マイクロベンチマークで 2 倍速くても、全体の中で使われる割合が小さければ意味がない",
+                    "ノート PC は温度や電源設定でクロックが変わる。比べる 2 つは同じ条件で続けて測る",
+                    "差がばらつきの範囲内なら「差は無い」と結論する"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "プロファイラ",
+          titleHtml: "プロファイラ — 「どこで時間を使っているか」を地図にする",
+          leadHtml: "プロファイラは、プログラムが<strong>どの関数でどれだけ時間を使ったか</strong>を記録する道具です。関数の出入りをすべて記録する方式（決定的プロファイラ。Python の cProfile など）と、一定間隔で「今どこを実行しているか」を覗く方式（サンプリング。perf、py-spy、ブラウザの開発者ツールなど）があります。結果を、呼び出しの階層を横幅で表す<strong>フレームグラフ</strong>で見ると、太い所がボトルネックです。ターミナルは<strong>サンプル出力</strong>（Python 3.11 の cProfile で実際に取った結果）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "profile-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "python3 -m cProfile -s cumtime report.py",
+              welcomeButtonLabel: "▶ cProfile で計測",
+              initialFiles: { "report.py": SLOW_PY },
+              commands: [
+                {
+                  cmd: "python3 -m cProfile -s cumtime report.py",
+                  step: "STEP 1",
+                  stepLabel: "プロファイル",
+                  desc: "関数ごとの呼び出し回数（ncalls）と時間（tottime: その関数自身、cumtime: 呼んだ先も含む）",
+                  openFile: "report.py",
+                  output: (files) => files.get("report.py").includes("name_by_id") ? PROFILE_FAST : PROFILE_SLOW
+                },
+                {
+                  cmd: "cp report_fast.py report.py",
+                  step: "STEP 2",
+                  stepLabel: "直す",
+                  desc: "毎回リストを先頭から探す（O(n)）のをやめ、先に辞書を作って O(1) で引く",
+                  openFile: "report.py",
+                  output: [`<span class="tok-com"># 何も表示されない</span>`],
+                  mutate: (files) => { files.set("report.py", FAST_PY); }
+                },
+                {
+                  cmd: "python3 -m cProfile -s cumtime report.py  # 修正後",
+                  step: "STEP 3",
+                  stepLabel: "測り直す",
+                  desc: "0.168 秒 → 0.007 秒。find_customer_name の 20000 回の呼び出しが消えた",
+                  output: (files) => files.get("report.py").includes("name_by_id") ? PROFILE_FAST : ["（先に STEP 2 で修正してください）"]
+                },
+                {
+                  cmd: "time -p python3 report.py",
+                  step: "STEP 4",
+                  stepLabel: "全体で比べる",
+                  desc: "プロファイラ無しでプロセス全体を測る（Python の起動時間を含む）。user は CPU を使った時間。修正前は 0.07 秒、修正後は 0.01〜0.02 秒だった（3 回ずつ測った代表値）",
+                  output: (files) => files.get("report.py").includes("name_by_id")
+                    ? ["20000 lines", "real 0.02", "user 0.01", "sys 0.01"]
+                    : ["20000 lines", "real 0.08", "user 0.07", "sys 0.01"]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "flamegraph.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "flame",
+                  label: "サンプリングとフレームグラフ",
+                  code: `// サンプリングプロファイラが集めた「その瞬間の呼び出し階層」（folded stacks 形式）を集計して、横棒で描く
+const samples = [
+  ...Array(62).fill("main;handleRequest;buildReport;findCustomer"),
+  ...Array(14).fill("main;handleRequest;buildReport;formatLine"),
+  ...Array(9).fill("main;handleRequest;queryDb"),
+  ...Array(8).fill("main;handleRequest;renderJson"),
+  ...Array(7).fill("main;gc")
+];
+const total = samples.length;
+const tree = {};
+for (const s of samples) {
+  let path = "";
+  for (const fn of s.split(";")) { path += (path ? ";" : "") + fn; tree[path] = (tree[path] || 0) + 1; }
+}
+for (const [path, n] of Object.entries(tree)) {
+  const depth = path.split(";").length - 1;
+  const name = path.split(";").pop();
+  console.log("  ".repeat(depth) + name.padEnd(16 - depth * 2) + String(Math.round(n / total * 100)).padStart(3) + "% " + "█".repeat(Math.round(n / total * 40)));
+}
+console.log("\\n→ findCustomer が全体の 62%。ここを直すのが一番効く");`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "アムダールの法則",
+          titleHtml: "アムダールの法則 — 一部を速くしても、全体はそこまで速くならない",
+          leadHtml: "処理全体のうち割合 <code>p</code> の部分を <code>s</code> 倍速くしたとき、全体の速さは <code>1 / ((1 − p) + p / s)</code> 倍になります。これが<strong>アムダールの法則</strong>です。全体の 10% しか占めない部分を無限に速くしても、全体は 1.11 倍にしかなりません。並列化も同じで、並列にできない部分が 5% あれば、コアを何個増やしても 20 倍が上限です。プロファイラで「割合の大きい所」を探すのはこのためです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "amdahl.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "amdahl",
+                  label: "どこを速くするか",
+                  code: `const speedup = (p, s) => 1 / ((1 - p) + p / s);
+
+console.log("■ 全体に占める割合 p の部分を s 倍速くしたとき、全体は何倍速くなるか");
+console.log("p \\\\ s".padEnd(8), [2, 10, 100, Infinity].map((s) => ("s=" + (s === Infinity ? "∞" : s)).padStart(10)).join(""));
+for (const p of [0.1, 0.5, 0.62, 0.9, 0.99]) {
+  console.log(("p=" + p).padEnd(8), [2, 10, 100, Infinity].map((s) => (speedup(p, s).toFixed(2) + "倍").padStart(10)).join(""));
+}`
+                },
+                {
+                  id: "parallel",
+                  label: "並列化の上限",
+                  code: `// 並列化できる割合 p の処理を、N コアで動かす
+const speedup = (p, n) => 1 / ((1 - p) + p / n);
+for (const p of [0.5, 0.9, 0.95, 0.99]) {
+  const row = [2, 8, 32, 128].map((n) => (n + " コア: " + speedup(p, n).toFixed(1) + "倍").padEnd(16)).join("");
+  console.log(("並列化できる " + p * 100 + "%").padEnd(14), row, "上限", (1 / (1 - p)).toFixed(0) + "倍");
+}`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "待ち行列と使用率",
+          titleHtml: "待ち行列 — 使用率 90% を超えると、待ち時間が急に伸びる",
+          leadHtml: "サーバーの CPU やデータベースは、仕事が来たら順番に処理する<strong>待ち行列</strong>です。到着がばらばら（ランダム）な場合、使用率が 50% なら待ちはわずかでも、80%、90%、95% と上がるにつれて<strong>待ち時間は急激に伸びます</strong>。代表的な待ち行列のモデル（M/M/1）では、平均の待ち時間は <code>ρ / (1 − ρ)</code>（ρ は使用率）に比例します。「CPU に余裕があるうちに増強する」根拠がこれです。また、平均の同時処理数 L、到着率 λ、平均滞在時間 W の間には <strong>L = λW</strong>（リトルの法則）が成り立ちます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "queue.js",
+              lang: "js",
+              runLabel: "▶ シミュレーション",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "mm1",
+                  label: "使用率と待ち時間",
+                  code: `// 1 台のサーバー。処理時間は平均 10 ms（指数分布）、到着もランダム（ポアソン到着）
+let seed = 42;
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const exp = (mean) => -Math.log(1 - rand()) * mean;
+
+function simulate(utilization, n = 50000) {
+  const service = 10, interArrival = service / utilization;
+  let t = 0, freeAt = 0, totalWait = 0;
+  for (let i = 0; i < n; i++) {
+    t += exp(interArrival);                 // 次の到着
+    const start = Math.max(t, freeAt);      // サーバーが空くまで待つ
+    totalWait += start - t;
+    freeAt = start + exp(service);
+  }
+  return totalWait / n;
+}
+for (const u of [0.5, 0.7, 0.8, 0.9, 0.95, 0.98]) {
+  const w = simulate(u);
+  console.log("使用率 " + String(u * 100).padStart(2) + "%: 平均待ち " + w.toFixed(1).padStart(6) + " ms（理論値 " + (10 * u / (1 - u)).toFixed(1) + "） " + "█".repeat(Math.min(60, Math.round(w / 8))));
+}
+console.log("※ 使用率が高いほど待ち時間の揺れが大きく、シミュレーションが理論値に近づくには、もっと多くの件数が必要");`
+                },
+                {
+                  id: "little",
+                  label: "リトルの法則",
+                  code: `// L = λW: 同時に処理中のリクエスト数 = 到着率 × 1 件あたりの滞在時間
+const cases = [
+  { name: "API サーバー", rps: 200, latencyMs: 50 },
+  { name: "遅くなった API", rps: 200, latencyMs: 500 },
+  { name: "DB への問い合わせ", rps: 1000, latencyMs: 5 }
+];
+for (const c of cases) {
+  const inflight = c.rps * c.latencyMs / 1000;
+  console.log(c.name.padEnd(10), c.rps + " 件/秒 × " + c.latencyMs + " ms = 同時 " + inflight + " 件");
+}
+console.log("→ 応答が 10 倍遅くなると、同時接続数やワーカー・DB 接続の必要数も 10 倍になる。プールが足りないと待ちがさらに伸びる");`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "よく効く改善",
+          titleHtml: "よく効く改善 — 速いコードより「やらない仕事」",
+          leadHtml: "プロファイラでボトルネックが見つかったら、まず<strong>仕事の量そのものを減らせないか</strong>を考えます。計算量を下げる（第 4 章の辞書化）、まとめて処理する（N+1 の解消、バッチ）、結果を覚えておく（キャッシュ）、後回しにする（非同期のキュー）、そもそもやらない（不要なログ・不要なデータの取得）。細かい書き方の最適化は、その後です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "改善の手段と効き方",
+              tag: { text: "早見表", kind: "" },
+              highlightCol: 0,
+              headers: ["手段", "効く症状", "注意点"],
+              rows: [
+                ["<strong>計算量を下げる</strong>", "データが増えると急に遅くなる（ループの中の検索など）", "まず O(n²) を探す"],
+                ["<strong>まとめる（バッチ）</strong>", "DB や API への小さな問い合わせが大量にある（N+1）", "1 回の量が大きすぎるとメモリやタイムアウトに注意"],
+                ["<strong>キャッシュ</strong>", "同じ計算・同じ問い合わせを何度もしている", "古いデータを返す期間と、無効化の方法を決める"],
+                ["<strong>インデックス</strong>", "DB の検索が全件走査になっている", "書き込みが少し遅くなる。実行計画（EXPLAIN）で確認"],
+                ["<strong>非同期・後回し</strong>", "利用者が待たなくてよい処理（メール送信、集計）", "失敗時の再実行と監視が必要"],
+                ["<strong>並列化</strong>", "互いに独立な処理が多い", "アムダールの法則と、共有資源の取り合いに注意"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "memo.js",
+              lang: "js",
+              runLabel: "▶ 計測",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "memo",
+                  label: "結果を覚える",
+                  code: `// 同じ引数での計算結果を覚えておく（メモ化）。素朴な再帰のフィボナッチで差を見る
+let calls = 0;
+const fib = (n) => { calls++; return n < 2 ? n : fib(n - 1) + fib(n - 2); };
+
+const memo = new Map();
+let memoCalls = 0;
+const fibMemo = (n) => { memoCalls++; if (n < 2) return n; if (!memo.has(n)) memo.set(n, fibMemo(n - 1) + fibMemo(n - 2)); return memo.get(n); };
+
+let t0 = performance.now();
+const a = fib(27);
+const t1 = performance.now() - t0;
+t0 = performance.now();
+const b = fibMemo(27);
+const t2 = performance.now() - t0;
+console.log("素朴な再帰:", a, "呼び出し", calls.toLocaleString(), "回", t1.toFixed(2), "ms");
+console.log("メモ化    :", b, "呼び出し", memoCalls, "回", t2.toFixed(3), "ms");`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 計測ツールチートシート",
+          leadHtml: "ここまでの振り返りと、言語ごとの計測・プロファイルの道具の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "パフォーマンス計測 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. API の応答時間の監視で、平均値だけでは不十分な理由は？",
+                  options: ["平均は計算が遅いから", "少数のとても遅いリクエストが、多数の速いリクエストに埋もれて見えなくなるから", "平均は必ず p99 より大きいから", "平均はミリ秒で表せないから"],
+                  ans: 1,
+                  exp: "遅い尾（テール）は利用者の体験を大きく左右します。p95 / p99 などのパーセンタイルで監視します。"
+                },
+                {
+                  q: "Q2. マイクロベンチマークで、最初の数回を捨てて（ウォームアップして）から測るのはなぜ？",
+                  options: ["最初は必ず速いから", "JIT コンパイルやキャッシュが温まる前で、普段より遅い値が混ざるから", "時計が合っていないから", "ブラウザの制限"],
+                  ans: 1,
+                  exp: "定常状態の性能を測りたいときは、ウォームアップ後に何度も測って中央値を見ます。"
+                },
+                {
+                  q: "Q3. 全体の 10% を占める処理を 100 倍速くした。全体はおよそ何倍速くなる？",
+                  options: ["100 倍", "10 倍", "約 1.1 倍", "2 倍"],
+                  ans: 2,
+                  exp: "1 / (0.9 + 0.1 / 100) ≈ 1.11 倍です（アムダールの法則）。割合の大きい所から直します。"
+                },
+                {
+                  q: "Q4. cProfile の結果で、ある関数の ncalls が 20000、cumtime が全体の 8 割だった。まず疑うのは？",
+                  options: ["Python のバグ", "その関数がループの中で何度も呼ばれ、毎回重い処理（線形探索など）をしていること", "ディスクが壊れている", "プロファイラが誤っている"],
+                  ans: 1,
+                  exp: "呼び出し回数と 1 回あたりの重さの両方を見ます。辞書やインデックスで 1 回を軽くするか、回数を減らします。"
+                },
+                {
+                  q: "Q5. ランダムに仕事が来るサーバーの使用率を 80% から 95% に上げると、平均の待ち時間はどうなる？",
+                  options: ["ほぼ変わらない", "少し増える（約 1.2 倍）", "大きく増える（M/M/1 なら約 4.75 倍）", "減る"],
+                  ans: 2,
+                  exp: "待ち時間は ρ / (1 − ρ) に比例し、0.8 → 4、0.95 → 19 です。高い使用率では待ちが急に伸びます。"
+                },
+                {
+                  q: "Q6. 応答時間が 50 ms から 500 ms に悪化し、到着は毎秒 200 件のまま。同時に処理中の件数は？",
+                  options: ["10 件 → 100 件", "200 件のまま", "10 件のまま", "1 件"],
+                  ans: 0,
+                  exp: "リトルの法則 L = λW で、200 × 0.05 = 10 件から 200 × 0.5 = 100 件に増えます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "計測ツールチートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "コマンド / コード（クリックでコピー）",
+              rows: [
+                ["関数ごとの時間（Python）", "cProfile", "python3 -m cProfile -s cumtime app.py"],
+                ["動いているプロセスを覗く（Python）", "py-spy（要インストール）", "py-spy top --pid 12345"],
+                ["小さなコードの時間（Python）", "timeit", "python3 -m timeit \"sum(range(1000))\""],
+                ["経過時間を測る（JS）", "単調時計", "const t0 = performance.now(); work(); console.log(performance.now() - t0)"],
+                ["CPU プロファイル（Node.js）", "--cpu-prof", "node --cpu-prof app.js"],
+                ["ベンチマーク（Go）", "go test", "go test -bench=. -benchmem"],
+                ["CPU プロファイル（Go）", "pprof", "go test -bench=. -cpuprofile cpu.out && go tool pprof -http=:8080 cpu.out"],
+                ["コマンド全体の時間（シェル）", "time", "time ./build.sh"],
+                ["HTTP の負荷試験", "hey（要インストール）", "hey -n 1000 -c 50 https://example.com/api"],
+                ["Linux の CPU プロファイル", "perf", "perf record -g ./app && perf report"],
+                ["SQL の実行計画（PostgreSQL）", "EXPLAIN", "EXPLAIN ANALYZE SELECT * FROM orders WHERE customer_id = 42;"],
+                ["ブラウザで測る", "開発者ツール", "Chrome DevTools の Performance パネルで記録"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
