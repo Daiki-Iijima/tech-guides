@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>コンテナの中身 — namespace・cgroup・Docker</title>
+  <meta name="description" content="コンテナは囲われたプロセス。unshare で namespace を体験、cgroup v2 の資源制限、イメージのレイヤーと overlayfs、dockerd・containerd・runc の流れ" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "コンテナの中身 — namespace・cgroup・Docker",
+        badge: "Linux 09",
+        storageKey: "tg_linux_container_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#818cf8",
+        sidebarNote: "出力は Ubuntu 24.04 と Docker で実際に実行した結果を元にしたサンプル出力です。cgroup ビルダーの値はブラウザ内で計算しています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxg9)"/>
+          <rect x="7" y="13" width="5" height="5" fill="#0b0d12"/><rect x="13" y="13" width="5" height="5" fill="#0b0d12"/><rect x="19" y="13" width="5" height="5" fill="#0b0d12"/>
+          <rect x="13" y="7" width="5" height="5" fill="#0b0d12"/><path d="M6 20h20c-1 4-5 6-10 6s-9-2-10-6z" fill="#0b0d12"/>
+          <defs><linearGradient id="lxg9" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "コンテナ = 特別なプロセス",
+          titleHtml: "コンテナは「小さな VM」ではなく「囲われたプロセス」",
+          leadHtml: "コンテナの正体は、ホストの Linux カーネル上で動く <strong>普通のプロセス</strong> です。カーネルの機能で <strong>見える範囲（namespace）</strong> と <strong>使える量（cgroup）</strong> を制限し、<strong>専用のファイルシステム（イメージ）</strong> をルートとして見せているだけです。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "VM とコンテナ",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "仮想マシン（VM）", "コンテナ"],
+              rows: [
+                ["<strong>カーネル</strong>", "VM ごとに別のカーネル", "ホストのカーネルを共有"],
+                ["<strong>分離の仕組み</strong>", "ハイパーバイザが仮想ハードウェアを作る", "カーネルの namespace と cgroup"],
+                ["<strong>起動</strong>", "OS の起動が必要", "プロセスを 1 つ起動するだけ"],
+                ["<strong>ホストから見ると</strong>", "VM のプロセス 1 つ（中は見えない）", "中のプロセスがそのまま <code>ps</code> に見える"],
+                ["<strong>macOS / Windows では</strong>", "—", "Docker Desktop が裏で <strong>Linux の VM</strong> を動かし、その中でコンテナを動かす"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "コンテナを作る 4 つの部品",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "ns", title: "namespace", sub: "見える範囲を分ける",
+                  detailTitle: "PID・ネットワーク・マウント…を別世界に", badge: "unshare / clone",
+                  descHtml: "プロセス番号・ネットワーク・マウント・ホスト名などを、そのプロセス専用の「別の一覧」にします。だからコンテナの中では自分が PID 1 に見え、ホストのプロセスは見えません。",
+                  lang: "bash",
+                  code: `ls -l /proc/self/ns\n# pid -> pid:[4026532397]  ← この番号が違えば別の世界`
+                },
+                {
+                  id: "cg", title: "cgroup", sub: "使える量を制限",
+                  detailTitle: "CPU・メモリ・プロセス数の上限", badge: "/sys/fs/cgroup",
+                  descHtml: "プロセスのグループごとに資源の上限と使用量を管理します。<code>docker run --memory=256m</code> は cgroup の <code>memory.max</code> に値を書いているだけです。",
+                  lang: "bash",
+                  code: `cat /sys/fs/cgroup/memory.max\n# 268435456   (= 256 MiB)`
+                },
+                {
+                  id: "fs", title: "overlayfs", sub: "イメージを重ねて見せる",
+                  detailTitle: "読み取り専用の層 + 書き込み用の層", badge: "レイヤー",
+                  descHtml: "イメージは読み取り専用の層の積み重ねで、コンテナごとに一番上へ書き込み用の層を足して 1 つのファイルシステムに見せます。同じイメージのコンテナは下の層を共有します。",
+                  lang: "bash",
+                  code: `mount | grep ' / '\n# overlay on / type overlay (rw,relatime,lowerdir=…,upperdir=…,workdir=…)`
+                },
+                {
+                  id: "sec", title: "権限の削減", sub: "capabilities / seccomp",
+                  detailTitle: "root でも全部はできない", badge: "最小権限",
+                  descHtml: "コンテナの root は、root の権限（capabilities）の一部を外され、seccomp で危険なシステムコールも塞がれています。<code>--privileged</code> はこれを全部外すので、必要な時以外は使いません。",
+                  lang: "bash",
+                  code: `grep CapEff /proc/1/status\n# CapEff:\t00000000a80425fb   ← 全権より少ない`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "namespace を体験",
+          titleHtml: "<code>unshare</code> で namespace を手で作る",
+          leadHtml: "Docker を使わなくても、<code>unshare</code> コマンドで namespace を作れます。Linux マシンの統合ターミナルで試す想定です（root 権限が要ります）。※ 出力はシミュレーション（実行結果を元にしたサンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "ns-lab",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: {},
+              welcomeCommand: "ls -l /proc/$$/ns",
+              welcomeButtonLabel: "▶ 今の namespace を見る",
+              commands: [
+                {
+                  cmd: "ls -l /proc/$$/ns", step: "STEP 1", stepLabel: "今の ns",
+                  desc: "今のシェルが属している namespace（番号が ID）",
+                  output: lines(`total 0
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 cgroup -> cgroup:[4026531835]
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 ipc -> ipc:[4026531839]
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 mnt -> mnt:[4026531841]
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 net -> net:[4026531840]
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 pid -> pid:[4026531836]
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 pid_for_children -> pid:[4026531836]
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 time -> time:[4026531834]
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 time_for_children -> time:[4026531834]
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 user -> user:[4026531837]
+lrwxrwxrwx 1 dev dev 0 Dec  2 12:00 uts -> uts:[4026531838]`)
+                },
+                {
+                  cmd: "sudo unshare --uts bash -c 'hostname sandbox; hostname'; hostname", step: "STEP 2", stepLabel: "UTS",
+                  desc: "UTS namespace の中でホスト名を変えても、外は変わらない",
+                  output: lines("sandbox\ndevbox")
+                },
+                {
+                  cmd: "sudo unshare --pid --fork --mount-proc ps aux", step: "STEP 3", stepLabel: "PID",
+                  desc: "新しい PID namespace では、最初のプロセスが PID 1 になり他は見えない",
+                  output: lines("USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\nroot           1  0.0  0.0   7640  3496 pts/0    R+   12:01   0:00 ps aux")
+                },
+                {
+                  cmd: "sudo unshare --net ip -br addr", step: "STEP 4", stepLabel: "net",
+                  desc: "新しい net namespace にはループバックしか無い（しかも DOWN）",
+                  output: lines("lo               DOWN           ")
+                },
+                {
+                  cmd: "sudo lsns -t net", step: "STEP 5", stepLabel: "lsns",
+                  desc: "ホスト上の net namespace 一覧（Docker のコンテナがあればここに並ぶ）",
+                  output: lines(`        NS TYPE NPROCS   PID USER     NETNSID NSFS                           COMMAND
+4026531840 net     187     1 root  unassigned                                /sbin/init
+4026532412 net       2  6121 root           0 /run/docker/netns/3c1f0a9e2b7d nginx: master process nginx -g daemon off;`)
+                },
+                {
+                  cmd: "unshare --user --map-root-user id",
+                  desc: "user namespace: 一般ユーザーのまま中では root に見せる（rootless コンテナの土台）。Ubuntu 24.04 は AppArmor で一般ユーザーの user namespace を制限しているため既定では失敗する",
+                  output: lines("unshare: write failed /proc/self/uid_map: Operation not permitted\n\n（制限の無いディストリでは: uid=0(root) gid=0(root) groups=0(root),65534(nogroup)）")
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "namespace の種類",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["種類", "分けるもの", "コンテナでの見え方"],
+              rows: [
+                ["<code>pid</code>", "プロセス番号", "中のアプリが PID 1。ホストのプロセスは見えない"],
+                ["<code>net</code>", "ネットワーク（インターフェース・ルート・ポート）", "専用の eth0 と IP。ポートはホストと別"],
+                ["<code>mnt</code>", "マウントの一覧", "イメージのファイルシステムが / に見える"],
+                ["<code>uts</code>", "ホスト名", "コンテナ ID がホスト名"],
+                ["<code>ipc</code>", "共有メモリなどのプロセス間通信", "他のコンテナと共有しない"],
+                ["<code>user</code>", "UID / GID の対応", "中の root を外の一般ユーザーに対応させる（rootless）"],
+                ["<code>cgroup</code>", "cgroup の見え方", "<code>/proc/self/cgroup</code> が <code>0::/</code> に見える"],
+                ["<code>time</code>", "起動からの時刻（monotonic など）", "通常は共有"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "cgroup で制限",
+          titleHtml: "cgroup v2 — <code>docker run</code> のフラグはファイルへの書き込み",
+          leadHtml: "今の主要ディストリは <strong>cgroup v2</strong> を使い、<code>/sys/fs/cgroup</code> の下に木の形でグループが並びます。Docker の資源制限フラグを選ぶと、コンテナの cgroup に書かれる値を計算して表示します。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "docker run → cgroup ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "mem", label: "--memory", options: [{ value: "", label: "指定なし" }, { value: "256m", label: "256m" }, { value: "1g", label: "1g" }] },
+                { id: "cpus", label: "--cpus", options: [{ value: "", label: "指定なし" }, { value: "0.5", label: "0.5" }, { value: "2", label: "2" }] }
+              ],
+              flags: [
+                { id: "pids", flag: "--pids-limit=100", desc: "プロセス数の上限（fork 爆弾対策）", checked: false }
+              ],
+              build: (st) => {
+                const tokens = ["docker", "run", "--rm"];
+                if (st.mem) tokens.push(`--memory=${st.mem}`);
+                if (st.cpus) tokens.push(`--cpus=${st.cpus}`);
+                if (st.pids) tokens.push("--pids-limit=100");
+                tokens.push("ubuntu:24.04", "cat", "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/pids.max");
+                const memBytes = st.mem === "256m" ? 256 * 1024 * 1024 : st.mem === "1g" ? 1024 * 1024 * 1024 : null;
+                const cpuMax = st.cpus ? `${Math.round(Number(st.cpus) * 100000)} 100000` : "max 100000";
+                const rows = [
+                  ["memory.max", memBytes ? String(memBytes) : "max", memBytes ? `${st.mem} = ${memBytes.toLocaleString()} バイト。超えると OOM killer がコンテナ内のプロセスを殺す` : "上限なし"],
+                  ["cpu.max", cpuMax, st.cpus ? `100ms（100000µs）ごとに ${Math.round(Number(st.cpus) * 100000).toLocaleString()}µs まで CPU を使える = CPU ${st.cpus} 個分` : "上限なし"],
+                  ["pids.max", st.pids ? "100" : "max", st.pids ? "101 個目の fork は失敗する" : "上限なし"]
+                ];
+                return {
+                  tokens,
+                  plain: tokens.join(" "),
+                  previewHtml: `<table style="width:100%; font-size:0.8rem;"><tr><th style="text-align:left;">ファイル</th><th style="text-align:left;">中身</th><th style="text-align:left;">意味</th></tr>${rows.map(r => `<tr><td><code>${r[0]}</code></td><td><code>${escH(r[1])}</code></td><td>${escH(r[2])}</td></tr>`).join("")}</table>`
+                };
+              }
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "inside", label: "中から見る", code: "docker run --rm --memory=256m --cpus=0.5 ubuntu:24.04 \\\n  sh -c 'cat /proc/self/cgroup /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max'" },
+                { id: "host", label: "ホストから見る", code: "# ホスト側ではコンテナごとに cgroup がある（systemd ドライバの場合）\nsystemd-cgls --no-pager -u system.slice | grep -A1 docker- | head -n 2" },
+                { id: "oom", label: "メモリ超過", code: "docker run --rm --memory=64m python:3.12-slim \\\n  python -c 'x = bytearray(200 * 1024 * 1024)'\necho \"exit: $?\"" },
+                { id: "stats", label: "docker stats", code: "docker stats --no-stream web" }
+              ],
+              run: sampleRun([
+                ["/proc/self/cgroup", "0::/\n268435456\n50000 100000\n\n→ cgroup namespace のおかげで、中からは自分の cgroup が「/」に見えます。"],
+                ["systemd-cgls", "├─docker-7453b0bf41fc….scope\n│ └─6121 nginx: master process nginx -g daemon off;"],
+                ["bytearray", "exit: 137\n\n→ 137 = 128 + 9（SIGKILL）。上限を超えたので OOM killer に殺されました。\n  docker inspect の State.OOMKilled が true になります。"],
+                ["docker stats", "CONTAINER ID   NAME   CPU %   MEM USAGE / LIMIT   MEM %   NET I/O         BLOCK I/O   PIDS\n7453b0bf41fc   web    0.00%   4.2MiB / 256MiB     1.64%   1.2kB / 0B      0B / 0B     3"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "イメージとレイヤー",
+          titleHtml: "イメージ = 読み取り専用のレイヤーの積み重ね",
+          leadHtml: "Dockerfile の命令（主に <code>RUN</code> <code>COPY</code> <code>ADD</code>）ごとに層ができ、overlayfs で重ねて 1 つの <code>/</code> に見せます。<strong>下の層を変えると上の層は全部作り直し</strong> になるので、変わりにくい物を上に書くのがコツです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "キャッシュが効く Dockerfile",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "コードを変えるたびに npm ci が走る",
+              rightTitle: "依存が変わった時だけ npm ci",
+              lang: "dockerfile",
+              tabs: [
+                {
+                  id: "order", label: "COPY の順番",
+                  summary: "変わりにくい物から先に",
+                  left: [
+                    { t: "FROM node:22-slim", d: "" },
+                    { t: "WORKDIR /app", d: "" },
+                    { t: "COPY . .", d: "del" },
+                    { t: "RUN npm ci", d: "del" },
+                    { t: "CMD [\"node\", \"server.js\"]", d: "" }
+                  ],
+                  right: [
+                    { t: "FROM node:22-slim", d: "" },
+                    { t: "WORKDIR /app", d: "" },
+                    { t: "COPY package.json package-lock.json ./", d: "add" },
+                    { t: "RUN npm ci", d: "add" },
+                    { t: "COPY . .", d: "add" },
+                    { t: "CMD [\"node\", \"server.js\"]", d: "" }
+                  ]
+                },
+                {
+                  id: "delete", label: "消しても小さくならない",
+                  summary: "下の層に残ったファイルは上の層で消しても容量に残る",
+                  left: [
+                    { t: "RUN curl -LO https://example.com/big.tar.gz", d: "del" },
+                    { t: "RUN tar xf big.tar.gz && make install", d: "del" },
+                    { t: "RUN rm big.tar.gz   # 前の層にまだある", d: "del" }
+                  ],
+                  right: [
+                    { t: "RUN curl -LO https://example.com/big.tar.gz \\", d: "add" },
+                    { t: " && tar xf big.tar.gz && make install \\", d: "add" },
+                    { t: " && rm big.tar.gz   # 同じ層の中で消す", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "history", label: "docker history", code: "docker history --format '{{.CreatedBy}}\\t{{.Size}}' myapp:latest | head -n 4" },
+                { id: "mount", label: "overlay を見る", code: "docker run --rm ubuntu:24.04 sh -c \"mount | grep ' / '\"" },
+                { id: "diff", label: "docker diff", code: "# コンテナが書き込み層に加えた変更（A 追加 / C 変更 / D 削除）\ndocker exec web touch /tmp/hello\ndocker diff web" }
+              ],
+              run: sampleRun([
+                ["history", "CMD [\"node\" \"server.js\"]\t0B\nCOPY . . # buildkit\t1.2MB\nRUN /bin/sh -c npm ci # buildkit\t48.3MB\nCOPY package.json package-lock.json ./ # buildkit\t412kB"],
+                ["mount", "overlay on / type overlay (rw,relatime,lowerdir=/var/lib/docker/…/snapshots/451/fs:/var/lib/docker/…/snapshots/318/fs,upperdir=/var/lib/docker/…/snapshots/452/fs,workdir=/var/lib/docker/…/snapshots/452/work)\n\n→ lowerdir（読み取り専用のイメージ層、: 区切りで複数）+ upperdir（このコンテナの書き込み層）。"],
+                ["docker diff", "C /tmp\nA /tmp/hello\nC /var\nC /var/cache\nC /var/cache/nginx\n\n→ 書き込み層はコンテナを消すと一緒に消えます。残したいデータはボリュームへ。"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Docker の中身",
+          titleHtml: "<code>docker run</code> の裏側 — dockerd・containerd・runc",
+          leadHtml: "<code>docker</code> コマンドは API を呼ぶだけで、実際にコンテナを作るのは複数の部品です。最後に <strong>runc</strong> が namespace と cgroup を設定してプロセスを起動し、自分は終了します。ホスト側からはコンテナのプロセスが普通に見えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "docker run の流れ",
+              tag: { text: "流れ", kind: "" },
+              highlightCol: 0,
+              headers: ["部品", "役割"],
+              rows: [
+                ["<code>docker</code>（CLI）", "<code>/var/run/docker.sock</code> 経由で dockerd に API リクエストを送る"],
+                ["<code>dockerd</code>", "イメージ・ネットワーク・ボリュームを管理し、containerd に作成を頼む"],
+                ["<code>containerd</code>", "コンテナのライフサイクル管理（Kubernetes もこれを直接使うことが多い）"],
+                ["<code>containerd-shim-runc-v2</code>", "コンテナ 1 つにつき 1 つ。runc が終わった後も親として残り、終了コードや入出力を受け持つ"],
+                ["<code>runc</code>", "OCI 仕様の設定に従って namespace・cgroup・マウント・capabilities を設定し、アプリを exec する"]
+              ]
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "host",
+              runtimeLabel: "サンプル出力 · Docker on Ubuntu",
+              initialFiles: {},
+              welcomeCommand: "docker run -d --name web -p 8080:80 nginx",
+              welcomeButtonLabel: "▶ nginx を起動",
+              commands: [
+                { cmd: "docker run -d --name web -p 8080:80 nginx", step: "STEP 1", stepLabel: "run", desc: "nginx コンテナを裏で起動（ホストの 8080 → コンテナの 80）", output: lines("7453b0bf41fc2d8e9a1b6c0f3e5d4a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f") },
+                {
+                  cmd: "ps -ef --forest | grep -A2 '[c]ontainerd-shim'", step: "STEP 2", stepLabel: "ホストの ps",
+                  desc: "ホストからはコンテナ内の nginx がただのプロセスとして見える",
+                  output: lines(`root        6098       1  0 12:05 ?        00:00:00 /usr/bin/containerd-shim-runc-v2 -namespace moby -id 7453b0bf41fc… -address /run/containerd/containerd.sock
+root        6121    6098  0 12:05 ?        00:00:00  \\_ nginx: master process nginx -g daemon off;
+systemd+    6170    6121  0 12:05 ?        00:00:00      \\_ nginx: worker process`)
+                },
+                { cmd: "docker exec web cat /proc/1/cmdline | tr '\\0' ' '; echo", step: "STEP 3", stepLabel: "中の PID 1", desc: "コンテナの中では同じ nginx が PID 1", output: lines("nginx: master process nginx -g daemon off; ") },
+                { cmd: "docker inspect -f '{{.State.Pid}}' web", step: "STEP 4", stepLabel: "inspect", desc: "ホストから見た PID", output: lines("6121") },
+                {
+                  cmd: "sudo nsenter -t 6121 -n ip -br addr", step: "STEP 5", stepLabel: "nsenter",
+                  desc: "そのプロセスの net namespace に入ってコマンドを実行（コンテナにツールが無くても調べられる）",
+                  output: lines("lo               UNKNOWN        127.0.0.1/8 ::1/128\neth0@if7         UP             172.17.0.2/16")
+                },
+                {
+                  cmd: "sudo iptables -t nat -S DOCKER | grep 8080",
+                  desc: "-p 8080:80 の正体: ホストの 8080 宛てをコンテナの IP の 80 へ書き換える NAT ルール",
+                  output: lines("-A DOCKER ! -i docker0 -p tcp -m tcp --dport 8080 -j DNAT --to-destination 172.17.0.2:80")
+                },
+                { cmd: "docker rm -f web", desc: "止めて削除（書き込み層も消える）", output: lines("web") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; コンテナ調査チートシート",
+          leadHtml: "コンテナを作っているカーネルの機能を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "コンテナの中身クイズ",
+              questions: [
+                {
+                  q: "Q1. コンテナの中で <code>ps</code> をすると自分が PID 1 に見える理由は？",
+                  options: ["専用のカーネルが動いているから", "PID namespace が分かれているから", "cgroup の制限", "overlayfs のため"],
+                  ans: 1,
+                  exp: "PID namespace の中では番号が 1 から振り直されます。ホストから見ると普通の PID です。"
+                },
+                {
+                  q: "Q2. <code>docker run --memory=256m</code> が実際にしていることは？",
+                  options: ["VM のメモリを 256MB にする", "cgroup の memory.max に 268435456 を書く", "swap を作る", "イメージを小さくする"],
+                  ans: 1,
+                  exp: "cgroup v2 の <code>memory.max</code> に上限を書いています。超えると OOM killer が働きます。"
+                },
+                {
+                  q: "Q3. 終了コード 137 で落ちたコンテナ。よくある原因は？",
+                  options: ["構文エラー", "メモリ上限を超えて SIGKILL された", "ネットワーク切断", "正常終了"],
+                  ans: 1,
+                  exp: "137 = 128 + 9（SIGKILL）。<code>docker inspect</code> の OOMKilled を確認します。"
+                },
+                {
+                  q: "Q4. Dockerfile で <code>RUN rm big.tar.gz</code> を別の行に書いてもイメージが小さくならない理由は？",
+                  options: ["rm が効かない", "前の層にファイルが残っているから", "Docker のバグ", "キャッシュのせい"],
+                  ans: 1,
+                  exp: "層は積み重ねなので、上の層で消しても下の層の容量は残ります。同じ RUN の中で消します。"
+                },
+                {
+                  q: "Q5. macOS の Docker Desktop でコンテナが動く仕組みは？",
+                  options: ["macOS のカーネルで直接動く", "裏で Linux の VM を動かし、その中で動かす", "Windows を経由する", "コンテナは Linux 以外でも同じ"],
+                  ans: 1,
+                  exp: "コンテナは Linux カーネルの機能なので、Linux 以外では Linux VM が必要です。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "コンテナ調査チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["namespace を見る", "今のプロセス", "ls -l /proc/$$/ns"],
+                ["namespace 一覧", "ホスト全体", "sudo lsns"],
+                ["PID namespace を作る", "", "sudo unshare --pid --fork --mount-proc bash"],
+                ["コンテナの PID", "ホスト側", "docker inspect -f '{{.State.Pid}}' web"],
+                ["net ns に入る", "ツールはホストの物", "sudo nsenter -t PID -n ss -tlnp"],
+                ["資源の使用量", "", "docker stats --no-stream"],
+                ["cgroup の木", "", "systemd-cgls"],
+                ["cgroup の上限", "コンテナ内から", "cat /sys/fs/cgroup/memory.max"],
+                ["OOM で死んだか", "", "docker inspect -f '{{.State.OOMKilled}}' web"],
+                ["レイヤー", "命令ごとのサイズ", "docker history myapp:latest"],
+                ["書き込み層の変更", "", "docker diff web"],
+                ["中で調べる", "", "docker exec -it web sh"],
+                ["ホストから見たプロセス", "", "ps -ef --forest"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
