@@ -1,24 +1,19 @@
 #!/usr/bin/env node
-// guides/*.html の <title>・description・guide-category から一覧ページ index.html を作る。
+// guides/*.html の <title>・description・guide-category と scripts/guide-meta.mjs の分類表から一覧ページ index.html を作る。
 // 使い方: node scripts/build-index.mjs [出力先ディレクトリ]
 //   省略時はリポジトリ直下に index.html だけを書く。指定時は assets/ と guides/ も一緒にコピーし（Pages 用）、
-//   各ガイドの head に manifest と service worker の登録を足し、全ファイルの一覧とビルド番号を埋めた sw.js を書く。
-// 必須 meta が欠けたガイドは一覧から外して警告する（終了コードは 0 のまま）。
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, cpSync } from "node:fs";
+//   各ガイドの head に manifest と service worker の登録と分類の JSON（#guide-meta）を足し、
+//   全ファイルの一覧とビルド番号を埋めた sw.js を書く。
+// 必須 meta が欠けたガイドは一覧から外して警告する。分類表に無いガイドは警告して仮の種類で出す（終了コードは 0 のまま）。
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, cpSync, existsSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { KINDS, CATEGORY_KIND, ROLES, roleOf, COURSES, LANGS, GUIDES } from "./guide-meta.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = resolve(process.argv[2] || ROOT);
-const CATEGORIES = [
-  ["web-framework", "Web フレームワーク"],
-  ["language", "プログラミング言語"],
-  ["computer", "コンピュータの仕組み"],
-  ["linux", "Linux"],
-  ["tool", "ツール"],
-];
-const CATEGORY_LABEL = Object.fromEntries(CATEGORIES);
+const CATEGORY_LABEL = { "web-framework": "Web フレームワーク", language: "プログラミング言語", computer: "コンピュータの仕組み", linux: "Linux", tool: "ツール" };
 // _template.html をそのまま複製しただけのページを弾くための既定値
 const PLACEHOLDERS = new Set(["技術解説インタラクティブ・テンプレート", "（一覧ページに出る 1 行の説明）"]);
 
@@ -28,6 +23,32 @@ const decode = (s) => s
   .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const warn = (file, msg) => console.log(`::warning file=guides/${file}::${msg}`);
+const hasIcon = (name) => existsSync(join(ROOT, "assets", "icons", `${name}.svg`));
+const words = (s) => (s || "").split(/\s+/).filter(Boolean);
+const langs = { ...LANGS };
+let unclassified = 0;
+
+function classify(g) {
+  let entry = GUIDES[g.slug];
+  if (!entry) {
+    unclassified++;
+    entry = [CATEGORY_KIND[g.category], "", "", ""];
+    warn(g.file, `scripts/guide-meta.mjs に分類が無いので、仮の種類「${KINDS[entry[0]][0]}」と汎用アイコンで出しました`);
+  }
+  const [kind, icon, langKeys, topics] = entry;
+  g.kind = KINDS[kind] ? kind : CATEGORY_KIND[g.category];
+  if (icon && !hasIcon(icon)) warn(g.file, `assets/icons/${icon}.svg が無いので汎用アイコンにしました`);
+  g.icon = icon && hasIcon(icon) ? icon : KINDS[g.kind][1];
+  g.langs = words(langKeys).filter((k) => langs[k] || warn(g.file, `言語タグ "${k}" は LANGS に無いので外しました`));
+  g.topics = words(topics);
+  // 言語ガイドで言語タグが無ければ、そのガイド自身を言語として登録する（例: lang-haskell → Haskell）
+  if (g.kind === "lang" && !g.langs.length && g.slug.startsWith("lang-")) {
+    const key = g.slug.slice(5);
+    langs[key] ||= [g.title.split(/\s*入門|\s+—\s|（/)[0].trim(), g.slug, g.icon];
+    g.langs = [key];
+  }
+  g.role = roleOf(g.slug, g.kind, g.topics);
+}
 
 function readGuide(file) {
   const html = readFileSync(join(ROOT, "guides", file), "utf8");
@@ -43,6 +64,8 @@ function readGuide(file) {
   if (missing.length) return warn(file, `必須 meta が欠けているので一覧から外しました: ${missing.join(", ")}`);
   if (!CATEGORY_LABEL[guide.category]) return warn(file, `guide-category "${guide.category}" は未知の値なので一覧から外しました（${Object.keys(CATEGORY_LABEL).join(" / ")}）`);
   guide.accent = (html.match(/\baccent"?\s*:\s*["'](#[\da-fA-F]{3,8})["']/) || html.match(/--accent:\s*(#[\da-fA-F]{3,8})/))?.[1] || "#f472b6";
+  guide.storageKey = html.match(/\bstorageKey"?\s*:\s*["']([^"']+)["']/)?.[1] || "";
+  classify(guide);
   return guide;
 }
 
@@ -51,27 +74,61 @@ const guides = readdirSync(join(ROOT, "guides"))
   .map(readGuide)
   .filter(Boolean)
   .sort((a, b) => a.title.localeCompare(b.title, "ja"));
+const bySlug = new Map(guides.map((g) => [g.slug, g]));
+const shortTitle = (g) => g.title.split(/\s+—\s|（/)[0].replace(/\s*(実践ガイド|入門ガイド|開発入門ガイド)$/, "").trim();
+// カードの題: 「〇〇 実践ガイド」の繰り返しと「 — 」以降の副題（説明と重なる）を省く
+const cardTitle = (g) => g.title.split(/\s+—\s/)[0].replace(/\s*(開発入門ガイド|入門ガイド|実践ガイド)/, "").trim();
+const count = (list) => list.reduce((m, k) => m.set(k, (m.get(k) || 0) + 1), new Map());
+const langCount = count(guides.flatMap((g) => g.langs));
+const topicCount = count(guides.flatMap((g) => g.topics));
+
+// ---- 一覧ページ -------------------------------------------------------------
+const tile = (icon, color, cls = "thumb") => `<span class="${cls}" style="--k:${color}" aria-hidden="true"><img src="assets/icons/${icon}.svg" alt="" width="24" height="24" loading="lazy" /></span>`;
+const langTag = (k) => `<button type="button" class="tag tag-lang" data-f="lang:${esc(k)}" title="${esc(langs[k][0])} で絞り込み"><img src="assets/icons/${langs[k][2]}.svg" alt="" aria-hidden="true" width="12" height="12" loading="lazy" />${esc(langs[k][0])}</button>`;
+const topicTag = (t) => `<button type="button" class="tag" data-f="topic:${esc(t)}" title="${esc(t)} で絞り込み">${esc(t)}</button>`;
+// 進み具合は各ガイドが localStorage（meta.storageKey）に保存したものを一覧の JS が読んで埋める
+const progress = (g) => g.storageKey ? `<span class="progress" data-key="${esc(g.storageKey)}"></span>` : "";
 
 const card = (g) => `
-        <a class="card" href="guides/${esc(g.file)}" style="--c:${g.accent}" data-search="${esc(`${g.title} ${g.description} ${g.slug}`.toLowerCase())}">
-          <span class="card-title">${esc(g.title)}</span>
-          <span class="card-desc">${esc(g.description)}</span>
-          <span class="card-slug">${esc(g.slug)}</span>
-        </a>`;
+        <article class="card" style="--c:${g.accent}" data-slug="${esc(g.slug)}" data-tags="${esc([`role:${g.role}`, `kind:${g.kind}`, ...g.langs.map((k) => `lang:${k}`), ...g.topics.map((t) => `topic:${t}`)].join(" "))}" data-search="${esc(`${g.title} ${g.description} ${g.slug} ${g.langs.map((k) => langs[k][0]).join(" ")} ${g.topics.join(" ")}`.toLowerCase())}">
+          ${tile(g.icon, KINDS[g.kind][2])}
+          <div class="card-body">
+            <div class="card-top"><span class="kind">${KINDS[g.kind][0]}</span>${progress(g)}</div>
+            <a class="card-link" href="guides/${esc(g.file)}" title="${esc(g.title)}">${esc(cardTitle(g))}</a>
+            <p class="card-desc">${esc(g.description)}</p>
+            <div class="tags">${g.langs.map(langTag).join("")}${g.topics.map(topicTag).join("")}</div>
+          </div>
+        </article>`;
 
-const sections = CATEGORIES.map(([key, label]) => {
-  const list = guides.filter((g) => g.category === key);
-  if (!list.length) return "";
-  return `
-    <section class="cat" data-cat="${key}">
-      <h2>${label} <span class="cat-count">${list.length}</span></h2>
-      <div class="grid">${list.map(card).join("")}
+// 区分は 2 通り: ふだんは役割別。言語を選ぶと、その言語の解説を先頭に種類別（言語 → フレームワーク → ライブラリ → ツール …）へ並べ替える。
+// カードは役割別の区分に 1 回だけ書き、並べ替えは一覧の JS がカードを動かして行う
+const section = (group, [label, icon, color], list) => `
+    <section class="cat" data-group="${group}"${list ? "" : " hidden"}>
+      <h2>${tile(icon, color, "thumb sm")}${label} <span class="cat-count"></span></h2>
+      <div class="grid">${(list || []).map(card).join("")}
       </div>
     </section>`;
-}).join("");
+const sections = Object.entries(ROLES).map(([key, role]) => section(`role:${key}`, role, guides.filter((g) => g.role === key))).join("")
+  + Object.entries(KINDS).map(([key, kind]) => section(`kind:${key}`, kind, null)).join("");
 
-const chips = CATEGORIES.map(([key, label]) => [key, label, guides.filter((g) => g.category === key).length]).filter(([, , n]) => n)
-  .map(([key, label, n]) => `<button type="button" class="chip" data-cat="${key}">${label} <span class="chip-n">${n}</span></button>`).join("");
+const chip = (f, label, n, icon = "") => `<button type="button" class="chip" data-f="${esc(f)}" aria-pressed="false">${icon}${esc(label)} <span class="chip-n">${n}</span></button>`;
+const roleChips = Object.entries(ROLES).map(([key, [label, icon, color]]) => chip(`role:${key}`, label, guides.filter((g) => g.role === key).length, tile(icon, color, "thumb xs"))).join("");
+const kindChips = Object.entries(KINDS).map(([key, [label, icon, color]]) => chip(`kind:${key}`, label, guides.filter((g) => g.kind === key).length, tile(icon, color, "thumb xs"))).join("");
+// 言語は 2 本以上あるもの、題材は 3 本以上あるものだけを絞り込みの列に出す（カードのタグからはどれでも絞れる）
+const langChips = [...langCount].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1])
+  .map(([k, n]) => chip(`lang:${k}`, langs[k][0], n, `<img src="assets/icons/${langs[k][2]}.svg" alt="" aria-hidden="true" width="14" height="14" />`)).join("");
+const topicChips = [...topicCount].filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).map(([t, n]) => chip(`topic:${t}`, t, n)).join("");
+const langGuides = Object.fromEntries(Object.entries(langs).filter(([, l]) => l[1] && bySlug.has(l[1])).map(([k, l]) => [k, l[1]]));
+
+const courses = COURSES.map(([title, lead, slugs]) => {
+  const steps = slugs.map((s) => bySlug.get(s) || warn(`${s}.html`, "COURSES の slug が一覧に無いので外しました")).filter(Boolean);
+  return `
+      <li class="course">
+        <h3>${esc(title)}</h3>
+        <p>${esc(lead)}</p>
+        <ol>${steps.map((g) => `<li><a href="guides/${esc(g.file)}">${tile(g.icon, KINDS[g.kind][2], "thumb xs")}<span>${esc(shortTitle(g))}</span></a>${progress(g)}</li>`).join("")}</ol>
+      </li>`;
+}).join("");
 
 const page = `<!DOCTYPE html>
 <html lang="ja">
@@ -79,7 +136,7 @@ const page = `<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>tech-guides — 触って分かる技術解説</title>
-  <meta name="description" content="Web フレームワーク・プログラミング言語・コンピュータの仕組み・Linux を、ブラウザ上で触りながら学べる日本語のインタラクティブ解説集" />
+  <meta name="description" content="プログラミング言語・フレームワーク・ライブラリ・ツール・コンピュータの仕組み・Linux を、ブラウザ上で触りながら学べる日本語のインタラクティブ解説集" />
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="theme-color" content="#0b0d12" />
   <link rel="icon" href="assets/icon-192.png" />
@@ -103,43 +160,85 @@ const page = `<!DOCTYPE html>
     h1 { margin: 6px 0 8px; font-size: clamp(1.8rem, 4vw, 2.6rem); letter-spacing: -0.03em; line-height: 1.2;
       background: linear-gradient(90deg, var(--text), color-mix(in srgb, var(--accent) 70%, var(--text))); -webkit-background-clip: text; background-clip: text; color: transparent; }
     .lead { color: var(--text-muted); margin: 0; max-width: 720px; }
-    .toolbar { position: sticky; top: 0; z-index: 10; padding: 14px 0; backdrop-filter: blur(12px);
-      background: color-mix(in srgb, var(--bg) 85%, transparent); border-bottom: 1px solid var(--border); }
-    .toolbar .wrap { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .toolbar { position: sticky; top: 0; z-index: 10; padding: 12px 0; backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg) 88%, transparent); border-bottom: 1px solid var(--border); }
+    .toolbar .wrap { display: flex; flex-direction: column; gap: 8px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     .search { flex: 1 1 280px; display: flex; align-items: center; gap: 8px; background: var(--bg-card);
       border: 1px solid var(--border-strong); border-radius: 10px; padding: 0 12px; }
     .search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
-    .search input { flex: 1; background: none; border: 0; outline: 0; color: var(--text); font: inherit; padding: 10px 0; }
+    .search svg { width: 16px; height: 16px; color: var(--text-subtle); flex-shrink: 0; }
+    .search input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--text); font: inherit; padding: 9px 0; }
     .search kbd { font-family: var(--mono); font-size: 0.72rem; color: var(--text-subtle); border: 1px solid var(--border-strong); border-radius: 4px; padding: 0 5px; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-    .chip { font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; color: var(--text-muted); background: var(--bg-card);
-      border: 1px solid var(--border); border-radius: 999px; padding: 5px 12px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .chips-label { font-size: 0.72rem; font-weight: 700; color: var(--text-subtle); margin-right: 2px; white-space: nowrap; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; color: var(--text-muted); background: var(--bg-card);
+      border: 1px solid var(--border); border-radius: 999px; padding: 4px 11px; white-space: nowrap; }
+    .chip img { width: 14px; height: 14px; }
     .chip:hover { color: var(--text); }
     .chip[aria-pressed="true"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent);
       background: color-mix(in srgb, var(--accent) 14%, transparent); }
+    .chip:focus-visible, .tag:focus-visible, .card-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    details.more summary { cursor: pointer; font-size: 0.78rem; font-weight: 700; color: var(--text-muted); width: fit-content; }
+    details.more .chips { margin-top: 6px; }
     .count { color: var(--text-subtle); font-size: 0.8rem; font-family: var(--mono); }
+    .clear { font: inherit; font-size: 0.78rem; color: var(--accent); background: none; border: 0; cursor: pointer; text-decoration: underline; padding: 0; }
     main { padding: 8px 0 64px; }
     .cat { margin-top: 32px; }
-    .cat h2 { font-size: 1.1rem; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; }
+    .cat h2 { font-size: 1.1rem; margin: 0 0 12px; display: flex; align-items: center; gap: 10px; }
     .cat-count { font-family: var(--mono); font-size: 0.75rem; color: var(--text-subtle); font-weight: 600; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
-    .card { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 16px 16px 14px; text-decoration: none; color: inherit;
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+    .thumb { --k: #64748b; display: grid; place-items: center; flex-shrink: 0; width: 52px; height: 52px; border-radius: 12px;
+      background: linear-gradient(140deg, var(--k), color-mix(in srgb, var(--k) 55%, #05060a)); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1); }
+    .thumb img { width: 28px; height: 28px; display: block; }
+    .thumb.sm { width: 30px; height: 30px; border-radius: 8px; } .thumb.sm img { width: 17px; height: 17px; }
+    .thumb.xs { width: 18px; height: 18px; border-radius: 5px; margin-left: -5px; } .thumb.xs img { width: 11px; height: 11px; }
+    .card { position: relative; display: flex; gap: 14px; align-items: flex-start; padding: 14px; color: inherit;
       background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
       transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease; }
     .card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--c); opacity: 0.85; }
-    .card:hover, .card:focus-visible { transform: translateY(-2px); border-color: color-mix(in srgb, var(--c) 60%, transparent); background: var(--bg-hover); outline: none; }
-    .card-title { font-weight: 750; letter-spacing: -0.01em; }
-    .card-desc { color: var(--text-muted); font-size: 0.86rem; flex: 1; }
-    .card-slug { font-family: var(--mono); font-size: 0.72rem; color: color-mix(in srgb, var(--c) 80%, var(--text)); }
+    .card:hover, .card:focus-within { transform: translateY(-2px); border-color: color-mix(in srgb, var(--c) 60%, transparent); background: var(--bg-hover); }
+    .card-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+    .card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; }
+    .kind { font-size: 0.68rem; font-weight: 700; color: var(--text-subtle); letter-spacing: 0.04em; }
+    .progress { font-family: var(--mono); font-size: 0.7rem; font-weight: 700; color: var(--accent-warm); white-space: nowrap; }
+    .progress.done { color: #34d399; }
+    .card-link { font-weight: 750; letter-spacing: -0.01em; color: inherit; text-decoration: none; line-height: 1.4; }
+    .card-link::after { content: ""; position: absolute; inset: 0; }
+    .card-desc { color: var(--text-muted); font-size: 0.84rem; margin: 0; line-height: 1.55;
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+    .courses { list-style: none; margin: 24px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+    .course { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .course h3 { margin: 0; font-size: 0.95rem; }
+    .course > p { margin: 2px 0 10px; font-size: 0.78rem; color: var(--text-muted); }
+    .course ol { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 6px; }
+    .course ol li { counter-increment: step; display: flex; align-items: center; gap: 8px; font-size: 0.84rem; }
+    .course ol li::before { content: counter(step); font-family: var(--mono); font-size: 0.7rem; color: var(--text-subtle); width: 1ch; }
+    .course a { display: inline-flex; align-items: center; gap: 8px; color: var(--text); text-decoration: none; min-width: 0; flex: 1; }
+    .course a span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .course a:hover span:last-child { color: var(--accent); text-decoration: underline; }
+    .course .thumb.xs { margin-left: 0; }
+    .section-title { font-size: 1.1rem; margin: 32px 0 0; display: flex; align-items: center; gap: 10px; }
+    .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+    .tag { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 0.7rem; font-weight: 600; line-height: 1.5; cursor: pointer;
+      color: var(--text-muted); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; }
+    .tag img { width: 12px; height: 12px; }
+    .tag-lang { color: var(--text); border-color: var(--border-strong); }
+    .tag:hover { color: var(--accent); border-color: var(--accent); }
+    .tag[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
     .empty { display: none; color: var(--text-muted); text-align: center; padding: 48px 0; }
     footer { border-top: 1px solid var(--border); color: var(--text-subtle); font-size: 0.8rem; padding: 20px 0 32px; }
     footer a { color: var(--text-muted); }
     .chip-n { font-family: var(--mono); font-size: 0.72rem; opacity: 0.7; }
     @media (max-width: 640px) {
-      .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: 100%; }
+      .wrap { padding: 0 14px; }
+      .toolbar { position: static; }
+      .chips.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: 100%; padding-bottom: 2px; }
       .chip { flex-shrink: 0; }
       .search kbd { display: none; }
       header.hero { padding-top: 36px; }
+      .grid { grid-template-columns: minmax(0, 1fr); }
+      .thumb { width: 44px; height: 44px; } .thumb img { width: 24px; height: 24px; }
     }
     .offline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 16px; }
     .offline .chip { color: var(--text); }
@@ -152,7 +251,7 @@ const page = `<!DOCTYPE html>
     <div class="wrap">
       <div class="logo">~/tech-guides</div>
       <h1>触って分かる技術解説</h1>
-      <p class="lead">名前は聞いたことがあるけれど触ったことがない技術を、ブラウザの中で動かしながら学ぶ日本語のインタラクティブ解説集です。全 ${guides.length} 本。</p>
+      <p class="lead">名前は聞いたことがあるけれど触ったことがない技術を、ブラウザの中で動かしながら学ぶ日本語のインタラクティブ解説集です。全 ${guides.length} 本。言語を選ぶと、その言語の解説と、その言語で使うフレームワーク・ライブラリ・ツールが種類別に並びます。</p>
       <div class="offline" id="offline" hidden>
         <button type="button" class="chip" id="saveAll">すべてオフライン保存</button>
         <span class="count" id="saveStatus" aria-live="polite"></span>
@@ -163,50 +262,117 @@ const page = `<!DOCTYPE html>
   </header>
   <div class="toolbar">
     <div class="wrap">
-      <label class="search"><span aria-hidden="true">🔍</span><input id="q" type="search" placeholder="検索（例: rust, メモリ, ssh）" aria-label="ガイドを検索" autocomplete="off" /><kbd>/</kbd></label>
-      <div class="chips" role="group" aria-label="カテゴリで絞り込み"><button type="button" class="chip" data-cat="" aria-pressed="true">すべて</button>${chips}</div>
-      <span class="count" id="count" aria-live="polite"></span>
+      <div class="row">
+        <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><input id="q" type="search" placeholder="検索（例: rust, メモリ, ssh）" aria-label="ガイドを検索" autocomplete="off" /><kbd>/</kbd></label>
+        <span class="count" id="count" aria-live="polite"></span>
+        <button type="button" class="clear" id="clear" hidden>条件をクリア</button>
+      </div>
+      <div class="chips scroll" role="group" aria-label="役割で絞り込み"><span class="chips-label">役割</span><button type="button" class="chip" data-clear="role" aria-pressed="true">すべて</button>${roleChips}</div>
+      <div class="chips scroll" role="group" aria-label="言語で絞り込み"><span class="chips-label">言語</span>${langChips}</div>
+      <details class="more"><summary>種類・題材で絞り込む</summary><div class="chips" role="group" aria-label="種類で絞り込み">${kindChips}</div><div class="chips" role="group" aria-label="題材で絞り込み">${topicChips}</div></details>
     </div>
   </div>
-  <main class="wrap">${sections}
+  <main class="wrap">
+    <section id="start" aria-labelledby="start-h">
+      <h2 class="section-title" id="start-h">まずはここから</h2>
+      <ol class="courses">${courses}
+      </ol>
+    </section>${sections}
     <p class="empty" id="empty">一致するガイドがありません。</p>
   </main>
-  <footer><div class="wrap">ソース: <a href="https://github.com/Daiki-Iijima/tech-guides">github.com/Daiki-Iijima/tech-guides</a></div></footer>
+  <footer><div class="wrap">ソース: <a href="https://github.com/Daiki-Iijima/tech-guides">github.com/Daiki-Iijima/tech-guides</a> ・ ロゴ: <a href="https://simpleicons.org/">Simple Icons</a>（CC0）・ アイコン: <a href="https://lucide.dev/">Lucide</a>（ISC）</div></footer>
   <script>
-    const q = document.getElementById("q"), countEl = document.getElementById("count"), emptyEl = document.getElementById("empty");
-    // オフライン欄のボタンも .chip なので、絞り込みの列（.chips）の中だけを拾う
-    const chips = [...document.querySelectorAll(".chips .chip")];
-    let cat = "";
+    // 絞り込み: 役割・種類（それぞれ 1 つ）× 言語・題材のタグ（複数なら全部を含むもの）× 検索語。
+    // 状態は URL のハッシュ（#role=front&lang=ts&topic=DB&q=…）に持つので、そのまま共有できる
+    const LANG_GUIDE = ${JSON.stringify(langGuides)};
+    const SINGLE = ["role", "kind"];
+    const q = document.getElementById("q"), countEl = document.getElementById("count"), emptyEl = document.getElementById("empty"), clearBtn = document.getElementById("clear");
+    const cards = [...document.querySelectorAll(".card")];
+    const grids = Object.fromEntries([...document.querySelectorAll(".cat")].map((s) => [s.dataset.group, s.querySelector(".grid")]));
+    let tags = new Set(), grouping = "role";
+    function readHash() {
+      const p = new URLSearchParams(location.hash.slice(1));
+      tags = new Set(["role", "kind", "lang", "topic"].flatMap((k) => p.getAll(k).map((v) => k + ":" + v)));
+      q.value = p.get("q") || "";
+    }
+    function writeHash() {
+      const p = new URLSearchParams();
+      for (const t of tags) { const i = t.indexOf(":"); p.append(t.slice(0, i), t.slice(i + 1)); }
+      if (q.value.trim()) p.set("q", q.value.trim());
+      const h = p.toString();
+      history.replaceState(null, "", h ? "#" + h : location.pathname + location.search);
+    }
     function apply() {
       const words = q.value.toLowerCase().split(/\\s+/).filter(Boolean);
+      const langs = [...tags].filter((t) => t.startsWith("lang:"));
+      // 言語を選んだら種類別に並べ替え、その言語のガイド（lang-xxx）を先頭に出す
+      const next = langs.length ? "kind" : "role";
+      if (next !== grouping) {
+        grouping = next;
+        for (const c of cards) grids[c.dataset.tags.split(" ").find((t) => t.startsWith(grouping + ":"))].appendChild(c);
+      }
+      const first = langs.map((t) => LANG_GUIDE[t.slice(5)]);
       let shown = 0;
       for (const sec of document.querySelectorAll(".cat")) {
         let n = 0;
         for (const c of sec.querySelectorAll(".card")) {
-          const ok = (!cat || sec.dataset.cat === cat) && words.every((w) => c.dataset.search.includes(w));
+          const own = c.dataset.tags.split(" ");
+          const ok = [...tags].every((t) => own.includes(t)) && words.every((w) => c.dataset.search.includes(w));
           c.hidden = !ok; if (ok) n++;
+          c.style.order = first.includes(c.dataset.slug) ? -1 : "";
         }
-        sec.hidden = n === 0; shown += n;
+        sec.hidden = n === 0 || !sec.dataset.group.startsWith(grouping + ":"); shown += n;
+        sec.querySelector(".cat-count").textContent = n;
       }
+      for (const b of document.querySelectorAll(".chips [data-f]")) b.setAttribute("aria-pressed", String(tags.has(b.dataset.f)));
+      for (const b of document.querySelectorAll(".tags [data-f]")) b.setAttribute("aria-pressed", String(tags.has(b.dataset.f)));
+      document.querySelector("[data-clear=role]").setAttribute("aria-pressed", String(![...tags].some((t) => t.startsWith("role:"))));
+      document.getElementById("start").hidden = tags.size > 0 || words.length > 0;
       countEl.textContent = shown + " 件";
       emptyEl.style.display = shown ? "none" : "block";
+      clearBtn.hidden = !tags.size && !q.value;
     }
-    q.addEventListener("input", apply);
-    for (const chip of chips) chip.addEventListener("click", () => {
-      cat = chip.dataset.cat;
-      for (const c of chips) c.setAttribute("aria-pressed", String(c === chip));
-      apply();
+    const update = () => { writeHash(); apply(); };
+    function toggle(f) {
+      const group = f.slice(0, f.indexOf(":"));
+      if (tags.has(f)) tags.delete(f);
+      else {
+        if (SINGLE.includes(group)) for (const t of tags) if (t.startsWith(group + ":")) tags.delete(t);
+        tags.add(f);
+      }
+    }
+    q.addEventListener("input", update);
+    // .chips と .tags の中のボタンだけを拾う（オフライン欄のボタンは対象外）
+    document.addEventListener("click", (e) => {
+      const f = e.target.closest(".chips [data-f], .tags [data-f]"), c = e.target.closest(".chips [data-clear]");
+      if (c) { for (const t of tags) if (t.startsWith(c.dataset.clear + ":")) tags.delete(t); update(); }
+      else if (f) { toggle(f.dataset.f); update(); if (f.closest(".tags")) document.querySelector(".toolbar").scrollIntoView({ behavior: "smooth" }); }
     });
+    clearBtn.addEventListener("click", () => { tags.clear(); q.value = ""; update(); });
+    addEventListener("hashchange", () => { readHash(); apply(); });
     addEventListener("keydown", (e) => {
       if (e.key === "/" && document.activeElement !== q) { e.preventDefault(); q.focus(); }
-      else if (e.key === "Escape" && document.activeElement === q) { q.value = ""; apply(); q.blur(); }
+      else if (e.key === "Escape" && document.activeElement === q) { q.value = ""; update(); q.blur(); }
     });
-    apply();
+    readHash(); apply();
+
+    // 進み具合: 各ガイドが localStorage に保存した完了チャプター数を出す
+    for (const el of document.querySelectorAll(".progress[data-key]")) {
+      try {
+        const done = JSON.parse(localStorage.getItem(el.dataset.key))?.done;
+        if (!Array.isArray(done) || !done.length) continue;
+        const n = done.filter(Boolean).length;
+        if (!n) continue;
+        el.textContent = n === done.length ? "✓ 完了" : n + "/" + done.length;
+        el.title = "完了した章 " + n + " / " + done.length;
+        el.classList.toggle("done", n === done.length);
+      } catch {}
+    }
 
     // オフライン保存: service worker が全ガイドをキャッシュする。ここでは保存済みの本数を数えて表示するだけ
     if ("serviceWorker" in navigator && location.protocol !== "file:") {
       const offline = document.getElementById("offline"), statusEl = document.getElementById("saveStatus");
-      const urls = [...document.querySelectorAll(".card")].map((a) => a.getAttribute("href"));
+      const urls = [...document.querySelectorAll(".card-link")].map((a) => a.getAttribute("href"));
       let timer;
       async function refresh() {
         const saved = (await Promise.all(urls.map((u) => caches.match(u)))).filter(Boolean).length;
@@ -232,6 +398,27 @@ const page = `<!DOCTYPE html>
 mkdirSync(OUT, { recursive: true });
 writeFileSync(join(OUT, "index.html"), page);
 console.log(`index.html: ${guides.length} guides -> ${join(OUT, "index.html")}`);
+const byKind = Object.keys(KINDS).map((k) => `${KINDS[k][0]} ${guides.filter((g) => g.kind === k).length}`).join(" / ");
+const byLang = [...langCount].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${langs[k][0]} ${n}`).join(" / ");
+const byRole = Object.keys(ROLES).map((k) => `${ROLES[k][0]} ${guides.filter((g) => g.role === k).length}`).join(" / ");
+console.log(`役割別: ${byRole}\n種類別: ${byKind}\n言語別（2 本以上）: ${byLang}\n未分類: ${unclassified} 本`);
+
+// ---- 各ガイド用の分類 JSON（engine がヘッダーのタグと関連リンクに使う） -------------
+function guideMeta(g) {
+  const lang = (k) => {
+    const guide = langs[k][1] && bySlug.has(langs[k][1]) && langs[k][1] !== g.slug ? langs[k][1] : null;
+    return { key: k, label: langs[k][0], icon: langs[k][2], href: guide ? `${guide}.html` : `../index.html#lang=${encodeURIComponent(k)}` };
+  };
+  // 関連: 同じ言語を共有するものを優先し、次に題材と種類が近いもの。言語の解説そのものはタグからリンクするので外す
+  const langSlugs = new Set(g.langs.map((k) => langs[k][1]));
+  const related = guides.filter((o) => o !== g && !langSlugs.has(o.slug)).map((o) => {
+    const sharedLang = o.langs.filter((k) => g.langs.includes(k)).length;
+    const sharedTopic = o.topics.filter((t) => g.topics.includes(t)).length;
+    return [o, sharedLang * 3 + sharedTopic * 2 + (o.kind === g.kind ? 1 : 0), sharedLang + sharedTopic];
+  }).filter(([, , shared]) => shared).sort((a, b) => b[1] - a[1]).slice(0, 4)
+    .map(([o]) => ({ title: shortTitle(o), href: `${o.slug}.html`, icon: o.icon, color: KINDS[o.kind][2] }));
+  return { icon: g.icon, kind: { key: g.kind, label: KINDS[g.kind][0], icon: KINDS[g.kind][1], color: KINDS[g.kind][2] }, langs: g.langs.map(lang), topics: g.topics, related };
+}
 
 if (OUT !== ROOT) {
   for (const dir of ["assets", "guides"]) cpSync(join(ROOT, dir), join(OUT, dir), { recursive: true });
@@ -240,11 +427,14 @@ if (OUT !== ROOT) {
     + `<script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("../sw.js");</script>`;
   const guideFiles = readdirSync(join(OUT, "guides")).filter((f) => f.endsWith(".html") && !f.startsWith("_"));
   for (const f of guideFiles) {
-    const p = join(OUT, "guides", f);
-    writeFileSync(p, readFileSync(p, "utf8").replace(/<\/head>/i, `${pwaHead}\n</head>`));
+    const p = join(OUT, "guides", f), g = bySlug.get(f.replace(/\.html$/, ""));
+    const metaJson = g ? `<script type="application/json" id="guide-meta">${JSON.stringify(guideMeta(g)).replace(/</g, "\\u003c")}</script>` : "";
+    writeFileSync(p, readFileSync(p, "utf8").replace(/<\/head>/i, `${pwaHead}${metaJson}\n</head>`));
   }
   // 中身が変わればビルド番号も変わり、service worker が更新されて古いキャッシュが消える
-  const files = ["./", "index.html", "manifest.webmanifest", ...readdirSync(join(OUT, "assets")).map((f) => `assets/${f}`), ...guideFiles.map((f) => `guides/${f}`)];
+  const assetDir = join(OUT, "assets");
+  const assets = readdirSync(assetDir, { recursive: true }).filter((f) => statSync(join(assetDir, f)).isFile()).sort().map((f) => `assets/${f.split("\\").join("/")}`);
+  const files = ["./", "index.html", "manifest.webmanifest", ...assets, ...guideFiles.map((f) => `guides/${f}`)];
   const hash = createHash("sha256");
   for (const f of files.slice(1)) hash.update(f).update(readFileSync(join(OUT, f)));
   const build = hash.digest("hex").slice(0, 12);
