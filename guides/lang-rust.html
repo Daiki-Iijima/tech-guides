@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rust 入門 — 所有権・借用・cargo・安全な並行処理を触って理解</title>
+  <meta name="description" content="GC 無しでメモリ安全を実現する Rust を、所有権と借用のコンパイルエラー、enum と Result、cargo、Arc と Mutex のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Rust を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Rust を実行できません。rustc (edition 2024) でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Rust 入門ガイド",
+        badge: "Edition 2024",
+        storageKey: "tg_lang_rust_v1",
+        defaultTheme: "dark",
+        accent: "#fb923c",
+        accentWarm: "#f59e0b",
+        sidebarNote: "Rust の実行結果・エラー文はすべて実機の rustc / cargo で出したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="13" fill="url(#grs)"/>
+          <circle cx="16" cy="16" r="8.5" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M12.5 20.5v-9h4.2a2.4 2.4 0 0 1 0 4.8h-4.2M16.5 16.3l3 4.2" stroke="#0b0d12" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="grs" x1="3" y1="3" x2="29" y2="29"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Rust とは・位置づけ",
+          titleHtml: "Rust とは — GC 無しでメモリ安全",
+          leadHtml: "Rust は Mozilla で育ち、2015 年に 1.0 が出たシステム言語です。<strong>C / C++ と同じくらい速く、GC も無いのに、解放後の使用やデータ競合をコンパイル時に防ぐ</strong>のが最大の特徴。仕組みは「所有権」と「借用」の規則で、コンパイラ（借用チェッカー）がそれを検査します。Linux カーネル、Android、ブラウザ、CLI ツール（ripgrep・uv など）で採用が広がっています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C++・Go との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 3,
+              headers: ["項目", "C++", "Go", "Rust"],
+              rows: [
+                ["<strong>メモリ管理</strong>", "RAII（守るかは人次第）", "GC", "所有権（コンパイラが強制）"],
+                ["<strong>null</strong>", "nullptr あり", "nil あり", "無い。<code>Option&lt;T&gt;</code> で表す"],
+                ["<strong>エラー処理</strong>", "例外", "多値返却 <code>(v, err)</code>", "<code>Result&lt;T, E&gt;</code> と <code>?</code>"],
+                ["<strong>データ競合</strong>", "実行時まで分からない", "実行時（<code>-race</code> で検出）", "コンパイルエラー"],
+                ["<strong>ビルド / 依存</strong>", "CMake + vcpkg / Conan など", "go コマンド", "cargo（標準で全部入り）"],
+                ["<strong>学習コスト</strong>", "高い", "低い", "高い（最初は借用チェッカーと戦う）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Rust の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "own", title: "所有権", sub: "値の持ち主は常に 1 人", detailTitle: "持ち主がスコープを抜けたら解放", badge: "第 3 章", descHtml: "代入や関数呼び出しで所有権が<strong>ムーブ</strong>し、元の変数は使えなくなります。解放は持ち主の寿命で自動。", lang: "rust", code: `let s = String::from("hi");\nlet t = s;       // ムーブ\n// println!("{s}"); ← コンパイルエラー` },
+                { id: "borrow", title: "借用", sub: "& と &mut", detailTitle: "共有するなら読むだけ、書くなら独占", badge: "第 3 章", descHtml: "<code>&amp;T</code>（不変）はいくつでも、<code>&amp;mut T</code>（可変）は同時に 1 つだけ。これでダングリングとデータ競合が消えます。", lang: "rust", code: `fn len(s: &String) -> usize { s.len() }\nlen(&s);  // 貸すだけ。s は使い続けられる` },
+                { id: "types", title: "enum と match", sub: "Option / Result", detailTitle: "取りこぼしをコンパイラが指摘", badge: "第 4 章", descHtml: "null の代わりに <code>Option</code>、例外の代わりに <code>Result</code>。<code>match</code> で全ケースを網羅しないとエラーになります。", lang: "rust", code: `match "42".parse::<i32>() {\n    Ok(n) => println!("{n}"),\n    Err(e) => println!("{e}"),\n}` },
+                { id: "cargo", title: "cargo", sub: "ビルド・依存・テスト", detailTitle: "1 コマンドで全部", badge: "第 2 章", descHtml: "プロジェクト作成・依存追加（crates.io）・ビルド・テスト・フォーマット・Lint まで公式ツールで揃います。", lang: "bash", code: `cargo new app && cd app\ncargo add serde\ncargo run` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（rustup）",
+              tabs: [
+                { id: "unix", label: "macOS / Linux", cmd: "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh" },
+                { id: "win", label: "Windows", cmd: "winget install Rustlang.Rustup   # その後 rustup-init が案内する MSVC ビルドツールも入れる" },
+                { id: "up", label: "更新", cmd: "rustup update   # 6 週間ごとに新しい stable が出る" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "cargo とビルド",
+          titleHtml: "cargo — 作成からテスト・リリースビルドまで",
+          leadHtml: "Rust のプロジェクトは <code>cargo</code> だけで回せます。<code>Cargo.toml</code> に依存を書き、<code>cargo build</code> で依存のダウンロードからコンパイル（LLVM で機械語へ）・リンクまで行います。下のターミナルで流れを追えます（出力は実機で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "cargo · サンプル出力",
+              initialExpanded: ["src"],
+              welcomeCommand: "cargo new hello",
+              welcomeButtonLabel: "▶ cargo new hello",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "cargo new hello", step: "STEP 1", stepLabel: "new",
+                  desc: "Cargo.toml と src/main.rs を生成（git リポジトリも初期化）",
+                  openFile: "Cargo.toml",
+                  output: [`    <span style="color:#34d399;">Creating</span> binary (application) \`hello\` package`, `<span class="tok-com">note: see more \`Cargo.toml\` keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html</span>`],
+                  mutate: (f) => {
+                    f.set("Cargo.toml", `[package]\nname = "hello"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]`);
+                    f.set("src/main.rs", `fn main() {\n    println!("Hello, world!");\n}`);
+                    f.set(".gitignore", `/target`);
+                  }
+                },
+                {
+                  cmd: "cargo run", step: "STEP 2", stepLabel: "run",
+                  desc: "デバッグビルドして実行（target/debug/hello）",
+                  openFile: "src/main.rs",
+                  output: (f) => [
+                    `   <span style="color:#34d399;">Compiling</span> hello v0.1.0 (~/hello)`,
+                    `    <span style="color:#34d399;">Finished</span> \`dev\` profile [unoptimized + debuginfo] target(s) in 0.26s`,
+                    `     <span style="color:#34d399;">Running</span> \`target/debug/hello\``,
+                    `<span style="color:#fde047;">${(f.get("src/main.rs") || "").includes("add(1, 2)") ? "1 + 2 = 3" : "Hello, world!"}</span>`
+                  ]
+                },
+                {
+                  cmd: "cargo add rand", step: "STEP 3", stepLabel: "add",
+                  desc: "crates.io の rand を依存に追加（Cargo.toml が書き換わる）",
+                  openFile: "Cargo.toml",
+                  output: [`      <span style="color:#34d399;">Adding</span> rand v0.10.3 to dependencies`, `<span class="tok-com"># バージョンはこのガイド作成時点の最新</span>`],
+                  mutate: (f) => f.set("Cargo.toml", (f.get("Cargo.toml") || `[package]\nname = "hello"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]`).replace(/\[dependencies\][\s\S]*$/, `[dependencies]\nrand = "0.10.3"`))
+                },
+                {
+                  cmd: "cargo test", step: "STEP 4", stepLabel: "test",
+                  desc: "テストを書いて実行（#[test] の関数を自動で探す）",
+                  openFile: "src/main.rs",
+                  output: [
+                    `   <span style="color:#34d399;">Compiling</span> rand v0.10.3`,
+                    `   <span style="color:#34d399;">Compiling</span> hello v0.1.0 (~/hello)`,
+                    `    <span style="color:#34d399;">Finished</span> \`test\` profile [unoptimized + debuginfo] target(s) in 1.38s`,
+                    `     <span style="color:#34d399;">Running</span> unittests src/main.rs`,
+                    ``, `running 1 test`, `test tests::adds ... <span style="color:#34d399;">ok</span>`, ``,
+                    `test result: <span style="color:#34d399;">ok</span>. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s`
+                  ],
+                  mutate: (f) => f.set("src/main.rs", `fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\nfn main() {\n    println!("1 + 2 = {}", add(1, 2));\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn adds() {\n        assert_eq!(add(1, 2), 3);\n    }\n}`)
+                },
+                {
+                  cmd: "cargo build --release", step: "STEP 5", stepLabel: "release",
+                  desc: "最適化ビルド（target/release/hello）",
+                  output: [`   <span style="color:#34d399;">Compiling</span> hello v0.1.0 (~/hello)`, `    <span style="color:#34d399;">Finished</span> \`release\` profile [optimized] target(s) in 0.08s`, `<span class="tok-com"># 配布するのはこちら。dev ビルドより大幅に速くなることが多い</span>`]
+                },
+                { cmd: "cargo clippy", desc: "公式の Lint（よくある書き方の改善点を指摘）", output: [`    <span style="color:#34d399;">Checking</span> hello v0.1.0 (~/hello)`, `    <span style="color:#34d399;">Finished</span> \`dev\` profile [unoptimized + debuginfo] target(s)`] },
+                { cmd: "cargo fmt", desc: "公式フォーマッタ rustfmt で整形（出力なし）", output: [] },
+                { cmd: "cat Cargo.toml", desc: "Cargo.toml を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "所有権と借用",
+          titleHtml: "所有権と借用 — コンパイラに叱られてみる",
+          leadHtml: "Rust の規則は 3 つだけです。<strong>① 値の持ち主（所有者）は 1 人 ② 所有者がスコープを抜けると値は解放 ③ 借用は「不変の参照を何個でも」か「可変の参照を 1 個だけ」</strong>。破るとコンパイルが通りません。下のプリセットは実際のエラー文です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.rs",
+              lang: "rust",
+              runLabel: "▶ コンパイル＆実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "move", label: "ムーブ後の使用", code: `fn main() {\n    let s = String::from("hello");\n    let t = s;            // 所有権が s から t へ移動（ムーブ）\n    println!("{t}");\n    println!("{s}");      // s はもう使えない\n}` },
+                { id: "borrow", label: "借用で直す", code: `fn len(s: &String) -> usize {   // & で「借りる」だけ\n    s.len()\n}\n\nfn push_world(s: &mut String) { // &mut で書き換え可能に借りる\n    s.push_str(", world");\n}\n\nfn main() {\n    let mut s = String::from("hello");\n    println!("len = {}", len(&s));\n    push_world(&mut s);\n    println!("{s}");\n    let t = s.clone();    // 明示的にコピーすれば両方使える\n    println!("{s} / {t}");\n}   // ここで s と t が drop（解放）される` },
+                { id: "alias", label: "借用中の変更", code: `fn main() {\n    let mut v = vec![1, 2, 3];\n    let first = &v[0];    // 不変の借用\n    v.push(4);            // 可変の借用（再確保で first が無効になりうる）\n    println!("{first}");\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /let t = s;/.test(c) && /println!\("\{s\}"\)/.test(c), "error[E0382]: borrow of moved value: `s`\n --> main.rs:5:16\n  |\n2 |     let s = String::from(\"hello\");\n  |         - move occurs because `s` has type `String`, which does not implement the `Copy` trait\n3 |     let t = s;\n  |             - value moved here\n4 |     println!(\"{t}\");\n5 |     println!(\"{s}\");\n  |                ^ value borrowed here after move\n  |\nhelp: consider cloning the value if the performance cost is acceptable\n  |\n3 |     let t = s.clone();\n  |              ++++++++\n\n※ let t = s.clone(); に直すか、5 行目を消すとコンパイルが通ります"],
+                ["let t = s.clone()", (c) => c.includes("push_world(&mut s)") ? "len = 5\nhello, world\nhello, world / hello, world" : "hello\nhello"],
+                ["let t = s", "hello"],
+                [(c) => c.includes("let first = &v[0]") && /v\.push\(4\);[\s\S]*println!\("\{first\}"\)/.test(c), "error[E0502]: cannot borrow `v` as mutable because it is also borrowed as immutable\n --> main.rs:4:5\n  |\n3 |     let first = &v[0];\n  |                  - immutable borrow occurs here\n4 |     v.push(4);\n  |     ^^^^^^^^^ mutable borrow occurs here\n5 |     println!(\"{first}\");\n  |                ----- immutable borrow later used here\n\n※ push で Vec が再確保されると first は解放済みメモリを指す。C++ なら実行時の未定義動作になるバグを、Rust はコンパイル時に止めます。\n   println! を push の前に移すと通ります"],
+                ["let first = &v[0]", "1"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C++ では通ってしまうコード",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C++（コンパイルが通り、実行時に壊れうる）",
+              rightTitle: "Rust（コンパイルエラーで止まる）",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "iter", label: "参照中の vector 変更", summary: "イテレータ無効化",
+                  left: [
+                    { t: "std::vector<int> v{1, 2, 3};", d: "" },
+                    { t: "int& first = v[0];", d: "" },
+                    { t: "v.push_back(4);       // 再確保の可能性", d: "del" },
+                    { t: "std::cout << first;   // 未定義動作", d: "del" }
+                  ],
+                  right: [
+                    { t: "let mut v = vec![1, 2, 3];", d: "" },
+                    { t: "let first = &v[0];", d: "" },
+                    { t: "v.push(4);            // error[E0502]", d: "add" },
+                    { t: "println!(\"{first}\");", d: "" }
+                  ]
+                },
+                {
+                  id: "dangle", label: "ダングリング参照", summary: "寿命の検査",
+                  left: [
+                    { t: "int& make() {", d: "" },
+                    { t: "    int x = 7;", d: "" },
+                    { t: "    return x;   // 警告のみ。消えた変数への参照", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "fn make() -> &i32 {", d: "" },
+                    { t: "    let x = 7;", d: "" },
+                    { t: "    &x  // error[E0106]: missing lifetime specifier", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型: enum・Result・trait",
+          titleHtml: "型システム — enum・Option・Result・trait",
+          leadHtml: "Rust の enum は「値を持てる列挙」です。null の代わりの <code>Option&lt;T&gt;</code>、例外の代わりの <code>Result&lt;T, E&gt;</code> もただの enum。<code>?</code> 演算子で Err を呼び出し元へ返せます。共通の振る舞いは <strong>trait</strong>（他言語のインターフェースに近い）で表します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.rs",
+              lang: "rust",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "result", label: "Result と ?", code: `use std::num::ParseIntError;\n\nfn parse_and_double(s: &str) -> Result<i32, ParseIntError> {\n    let n: i32 = s.trim().parse()?;   // 失敗ならここで Err を返す\n    Ok(n * 2)\n}\n\nfn main() {\n    for input in ["21", "abc", " 7 "] {\n        match parse_and_double(input) {\n            Ok(v) => println!("{input:?} -> {v}"),\n            Err(e) => println!("{input:?} -> error: {e}"),\n        }\n    }\n    let names = vec!["ferris", "corro"];\n    let found: Option<&&str> = names.iter().find(|n| n.starts_with('c'));\n    println!("{:?}", found);\n}` },
+                { id: "enum", label: "enum と match", code: `#[derive(Debug)]\nenum Command {\n    Move { x: i32, y: i32 },\n    Say(String),\n    Quit,\n}\n\nfn run(cmd: &Command) -> String {\n    match cmd {\n        Command::Move { x, y } => format!("move to ({x}, {y})"),\n        Command::Say(msg) => format!("say {msg:?}"),\n        Command::Quit => "quit".to_string(),\n    }\n}\n\nfn main() {\n    let cmds = [Command::Move { x: 1, y: 2 }, Command::Say("hi".into()), Command::Quit];\n    for c in &cmds {\n        println!("{:?} => {}", c, run(c));\n    }\n}` },
+                { id: "trait", label: "trait", code: `trait Shape {\n    fn area(&self) -> f64;\n    fn name(&self) -> String { String::from("shape") }  // デフォルト実装\n}\n\nstruct Circle { r: f64 }\nstruct Rect { w: f64, h: f64 }\n\nimpl Shape for Circle {\n    fn area(&self) -> f64 { 3.14159 * self.r * self.r }\n    fn name(&self) -> String { format!("circle(r={})", self.r) }\n}\nimpl Shape for Rect {\n    fn area(&self) -> f64 { self.w * self.h }\n}\n\nfn total_area(shapes: &[Box<dyn Shape>]) -> f64 {\n    shapes.iter().map(|s| s.area()).sum()\n}\n\nfn main() {\n    let shapes: Vec<Box<dyn Shape>> = vec![Box::new(Circle { r: 1.0 }), Box::new(Rect { w: 2.0, h: 3.0 })];\n    for s in &shapes {\n        println!("{} -> {:.2}", s.name(), s.area());\n    }\n    println!("total = {:.2}", total_area(&shapes));\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("enum Command") && !/Command::Quit\s*=>/.test(c), "error[E0004]: non-exhaustive patterns: `&Command::Quit` not covered\n\n※ match の腕を消すと、取りこぼしをコンパイラが指摘します"],
+                ["enum Command", "Move { x: 1, y: 2 } => move to (1, 2)\nSay(\"hi\") => say \"hi\"\nQuit => quit"],
+                ["parse_and_double", "\"21\" -> 42\n\"abc\" -> error: invalid digit found in string\n\" 7 \" -> 14\nSome(\"corro\")"],
+                ["trait Shape", "circle(r=1) -> 3.14\nshape -> 6.00\ntotal = 9.14"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う型",
+              tag: { text: "型", kind: "" },
+              headers: ["型", "意味", "近いもの"],
+              rows: [
+                ["<code>String</code> / <code>&amp;str</code>", "所有する文字列 / 借りた文字列（どちらも UTF-8）", "C++ の std::string / string_view"],
+                ["<code>Vec&lt;T&gt;</code> / <code>&amp;[T]</code>", "伸びる配列 / その一部を借りたスライス", "std::vector / std::span"],
+                ["<code>Box&lt;T&gt;</code>", "ヒープに置いた値（所有者 1 人）", "std::unique_ptr"],
+                ["<code>Rc&lt;T&gt;</code> / <code>Arc&lt;T&gt;</code>", "参照カウントで共有（Arc はスレッド間でも可）", "std::shared_ptr"],
+                ["<code>Option&lt;T&gt;</code>", "<code>Some(v)</code> か <code>None</code>", "null 許容型"],
+                ["<code>Result&lt;T, E&gt;</code>", "<code>Ok(v)</code> か <code>Err(e)</code>", "例外 / Go の (v, err)"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "並行処理",
+          titleHtml: "安全な並行処理 — Arc・Mutex・Send",
+          leadHtml: "所有権の規則はスレッドにもそのまま効きます。スレッドへ渡せる型は <code>Send</code>、共有できる型は <code>Sync</code> というマーカー trait で区別され、<strong>データ競合になるコードはコンパイルが通りません</strong>。共有したいなら <code>Arc</code>（参照カウント）と <code>Mutex</code> を組み合わせます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.rs",
+              lang: "rust",
+              runLabel: "▶ コンパイル＆実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "Arc<Mutex<T>>", code: `use std::sync::{Arc, Mutex};\nuse std::thread;\n\nfn main() {\n    let counter = Arc::new(Mutex::new(0));\n    let mut handles = vec![];\n    for _ in 0..4 {\n        let c = Arc::clone(&counter);\n        handles.push(thread::spawn(move || {\n            for _ in 0..100_000 {\n                *c.lock().unwrap() += 1;\n            }\n        }));\n    }\n    for h in handles {\n        h.join().unwrap();\n    }\n    println!("counter = {}", *counter.lock().unwrap());\n}` },
+                { id: "bad", label: "共有変数を直接書く", code: `use std::thread;\n\nfn main() {\n    let mut counter = 0;\n    let mut handles = vec![];\n    for _ in 0..4 {\n        handles.push(thread::spawn(|| {\n            counter += 1;\n        }));\n    }\n    for h in handles {\n        h.join().unwrap();\n    }\n    println!("{counter}");\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["Mutex::new", "counter = 400000\n\n※ lock() が返すガードがスコープを抜けると自動でアンロック（RAII）"],
+                ["counter += 1", "error[E0373]: closure may outlive the current function, but it borrows `counter`, which is owned by the current function\n --> main.rs:7:36\n  |\n7 |         handles.push(thread::spawn(|| {\n  |                                    ^^ may outlive borrowed value `counter`\n8 |             counter += 1;\n  |             ------- `counter` is borrowed here\n\nerror[E0499]: cannot borrow `counter` as mutable more than once at a time\n\n※ C / C++ なら黙ってコンパイルされ、実行するたびに結果が変わるコード。Rust はここで止めます"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "並行・非同期の道具",
+              cards: [
+                { title: "標準ライブラリ", items: ["<code>std::thread::spawn</code> / <code>thread::scope</code>（借用したままスレッドを使える）", "<code>Arc&lt;Mutex&lt;T&gt;&gt;</code> / <code>RwLock</code> / <code>atomic</code>", "<code>std::sync::mpsc</code>: スレッド間のチャネル", "データ並列なら crate の <strong>rayon</strong>（<code>.par_iter()</code>）が定番"] },
+                { title: "async / await", items: ["言語に <code>async fn</code> と <code>.await</code> はあるが、実行役（ランタイム）は標準に無い", "Web サーバーなどは <strong>tokio</strong> ランタイムが事実上の標準", "<code>#[tokio::main] async fn main()</code> のように書く", "Go の goroutine と違い、どのランタイムを使うか自分で選ぶ"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Rust を選ぶ場面・選ばない場面",
+          leadHtml: "Rust は「速さ」と「安全」を両方取る代わりに、コンパイル時間と学習コストを払う言語です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "エラー処理の書き方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Go",
+              rightTitle: "Rust",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "err", label: "ファイルを読んで数値に", summary: "if err != nil → ?",
+                  left: [
+                    { t: "func load(path string) (int, error) {", d: "" },
+                    { t: "    b, err := os.ReadFile(path)", d: "" },
+                    { t: "    if err != nil {", d: "del" },
+                    { t: "        return 0, err", d: "del" },
+                    { t: "    }", d: "del" },
+                    { t: "    n, err := strconv.Atoi(strings.TrimSpace(string(b)))", d: "" },
+                    { t: "    if err != nil {", d: "del" },
+                    { t: "        return 0, err", d: "del" },
+                    { t: "    }", d: "del" },
+                    { t: "    return n, nil", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "fn load(path: &str) -> Result<i32, Box<dyn Error>> {", d: "" },
+                    { t: "    let s = fs::read_to_string(path)?;", d: "add" },
+                    { t: "    let n = s.trim().parse()?;", d: "add" },
+                    { t: "    Ok(n)", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Rust の評価"],
+              rows: [
+                ["CLI ツール・開発ツール", "<strong>向く</strong>: 単一バイナリ・高速起動（ripgrep・uv・ruff など）"],
+                ["OS・ブラウザ・組み込み", "<strong>向く</strong>: GC 無しで安全。C との FFI も素直"],
+                ["WebAssembly", "<strong>向く</strong>: ランタイムが小さく、wasm-bindgen などの道具が揃う"],
+                ["Web バックエンド", "<strong>可</strong>: axum・actix-web など。ただし Go の方が速く書けることが多い"],
+                ["試作・スクリプト", "<strong>不向き</strong>: コンパイル時間と型の厳しさで Python / TS より遅い"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Rust チートシート",
+          leadHtml: "所有権・借用・Result の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Rust 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>let t = s;</code>（s は String）の後で s を使うと？", options: ["s と t が同じ文字列を指す", "s が空になる", "コンパイルエラー（E0382）", "実行時エラー"], ans: 2, exp: "String はムーブされ、s は使えなくなります。両方使いたいなら <code>s.clone()</code>。" },
+                { q: "Q2. 同時に存在できる借用の組み合わせは？", options: ["&amp;mut を何個でも", "&amp; を何個でも、または &amp;mut を 1 個だけ", "&amp; と &amp;mut を 1 個ずつ", "制限なし"], ans: 1, exp: "「共有するなら読むだけ、書くなら独占」。これでデータ競合を防ぎます。" },
+                { q: "Q3. <code>?</code> 演算子の働きは？", options: ["値を 2 倍にする", "Err なら関数から Err を返し、Ok なら中身を取り出す", "null チェックを省略する", "panic させる"], ans: 1, exp: "<code>Result</code> / <code>Option</code> に使え、エラー伝播を 1 文字で書けます。" },
+                { q: "Q4. Rust で null の代わりに使うのは？", options: ["nil", "Option&lt;T&gt;", "undefined", "0"], ans: 1, exp: "<code>Some(v)</code> か <code>None</code>。<code>match</code> で None の場合を必ず扱わされます。" },
+                { q: "Q5. 複数スレッドでカウンタを共有する定番は？", options: ["static mut", "Rc&lt;RefCell&lt;T&gt;&gt;", "Arc&lt;Mutex&lt;T&gt;&gt;", "Box&lt;T&gt;"], ans: 2, exp: "Rc はスレッド間に送れない（Send でない）ためコンパイルエラー。スレッド間は Arc を使います。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Rust / cargo チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Rust の書き方（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "バイナリ", "cargo new app"],
+                ["実行", "デバッグビルド", "cargo run"],
+                ["リリースビルド", "最適化", "cargo build --release"],
+                ["依存追加", "crates.io", "cargo add serde --features derive"],
+                ["テスト", "#[test] を実行", "cargo test"],
+                ["Lint / 整形", "clippy / rustfmt", "cargo clippy && cargo fmt"],
+                ["コンパイルだけ確認", "速い型チェック", "cargo check"],
+                ["借りる", "不変 / 可変", "&value / &mut value"],
+                ["複製", "明示的コピー", "let t = s.clone();"],
+                ["エラー伝播", "Result", "let n: i32 = s.parse()?;"],
+                ["ヒープに置く", "Box", "let b = Box::new(value);"],
+                ["スレッド間で共有", "Arc + Mutex", "let c = Arc::new(Mutex::new(0));"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
