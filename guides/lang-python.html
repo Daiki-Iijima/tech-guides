@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Python 入門 — 言語の特徴と落とし穴</title>
+  <meta name="description" content="動的型付け・型ヒント・uv・バイトコードと GIL・よくある落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // JS 以外の言語はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n")[0]));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const PY_NOTE = "# サンプル出力（ブラウザでは Python は動きません。python3.14 で実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Python 入門 — 言語の特徴と落とし穴",
+        badge: "Language",
+        storageKey: "tg_lang_python_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#facc15",
+        sidebarNote: "Python のコード実行はサンプル出力です（python3.14 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gpy)"/>
+          <text x="16" y="21" text-anchor="middle" font-family="monospace" font-weight="700" font-size="13" fill="#0b0d12">Py</text>
+          <defs><linearGradient id="gpy" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#facc15"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Python とは",
+          titleHtml: "Python とは — 読みやすさを最優先したスクリプト言語",
+          leadHtml: "<strong>インデントでブロックを書く・動的型付け・巨大な標準ライブラリ</strong>が特徴の汎用言語。データ分析・機械学習・Web・自動化と守備範囲が広く、標準の実装は C で書かれた <code>CPython</code> です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他のスクリプト系言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Python", "Ruby", "JavaScript (Node.js)", "Go"],
+              rows: [
+                ["<strong>型付け</strong>", "動的・強い型付け + 任意の型ヒント", "動的・強い型付け", "動的・弱い型付け（暗黙変換あり）", "静的型付け"],
+                ["<strong>実行方式</strong>", "バイトコードに変換して VM で実行", "バイトコード VM（YJIT あり）", "V8 で JIT コンパイル", "ネイティブバイナリにコンパイル"],
+                ["<strong>ブロックの書き方</strong>", "インデント（字下げが文法）", "<code>do ... end</code>", "<code>{ }</code>", "<code>{ }</code>"],
+                ["<strong>並行処理</strong>", "asyncio / スレッド（GIL あり）/ プロセス", "Thread / Ractor / Fiber", "イベントループ + Promise", "goroutine + channel"],
+                ["<strong>パッケージ</strong>", "PyPI（pip / uv / Poetry）", "RubyGems（bundler）", "npm", "Go modules"],
+                ["<strong>得意分野</strong>", "データ分析・機械学習・自動化・Web", "Web（Rails）", "Web フロント / サーバー", "サーバー・CLI・インフラ"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Python がよく使われる 4 つの場面",
+              tag: { text: "用途", kind: "" },
+              items: [
+                { id: "data", title: "データ・機械学習", sub: "NumPy / pandas / PyTorch",
+                  detailTitle: "数値計算は C 製ライブラリに任せる", badge: "AI の事実上の標準",
+                  descHtml: "Python 自体は遅めですが、重い計算は C/C++ や CUDA で書かれたライブラリが担当します。Python は「部品をつなぐ糊」の役です。",
+                  lang: "py", code: `import numpy as np\n\na = np.arange(1_000_000)\nprint(a.sum())          # ループは C の中で回る` },
+                { id: "web", title: "Web バックエンド", sub: "Django / Flask / FastAPI",
+                  detailTitle: "フレームワークが揃っている", badge: "API・管理画面",
+                  descHtml: "全部入りの Django、軽量な Flask、型ヒントを活かす FastAPI など。機械学習モデルをそのまま API にできるのも強みです。",
+                  lang: "py", code: `from fastapi import FastAPI\n\napp = FastAPI()\n\n@app.get("/hello")\ndef hello(name: str = "world"):\n    return {"message": f"Hello {name}"}` },
+                { id: "auto", title: "自動化・スクリプト", sub: "シェルスクリプトの置き換え",
+                  detailTitle: "標準ライブラリだけでかなり書ける", badge: "Batteries included",
+                  descHtml: "ファイル操作 <code>pathlib</code>、JSON <code>json</code>、HTTP <code>urllib</code>、CSV <code>csv</code>、引数解析 <code>argparse</code> が最初から入っています。",
+                  lang: "py", code: `from pathlib import Path\n\nfor p in Path(".").glob("*.log"):\n    print(p.name, p.stat().st_size)` },
+                { id: "edu", title: "教育・研究", sub: "Jupyter Notebook",
+                  detailTitle: "対話的に少しずつ試せる", badge: "REPL / Notebook",
+                  descHtml: "<code>python3</code> と打つだけで対話モード（REPL）が起動します。Jupyter ではコード・グラフ・メモを 1 つのノートにまとめられます。",
+                  lang: "bash", code: `python3                 # 対話モード\n>>> 2 ** 100\n1267650600228229401496703205376` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "uv", label: "uv（おすすめ）", cmd: "curl -LsSf https://astral.sh/uv/install.sh | sh && uv python install 3.14" },
+                { id: "brew", label: "Homebrew", cmd: "brew install python@3.14" },
+                { id: "win", label: "Windows (uv)", cmd: "powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\"; uv python install 3.14" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it python:3.14 python" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "uv とパッケージ管理",
+          titleHtml: "プロジェクト作成とパッケージ管理（uv）",
+          leadHtml: "Python の依存は <strong>PyPI</strong> から入れます。昔ながらの <code>venv</code> + <code>pip</code> の代わりに、仮想環境・ロックファイル・Python 本体の管理まで 1 つでこなす <code>uv</code> が広く使われるようになりました。下のターミナルで試せます（出力はサンプル）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "my-app",
+              runtimeLabel: "uv + CPython 3.14",
+              initialExpanded: [],
+              welcomeCommand: "uv init",
+              welcomeButtonLabel: "▶ uv init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "uv init", step: "STEP 1", stepLabel: "uv init",
+                  desc: "pyproject.toml・main.py・.python-version を生成",
+                  openFile: "pyproject.toml",
+                  output: [`Initialized project <span style="color:#34d399;">\`my-app\`</span>`],
+                  mutate: (files) => {
+                    files.set("pyproject.toml", `[project]\nname = "my-app"\nversion = "0.1.0"\ndescription = "Add your description here"\nreadme = "README.md"\nrequires-python = ">=3.14"\ndependencies = []`);
+                    files.set("main.py", `def main():\n    print("Hello from my-app!")\n\n\nif __name__ == "__main__":\n    main()`);
+                    files.set(".python-version", "3.14");
+                    files.set("README.md", "");
+                    files.set(".gitignore", `# Python-generated files\n__pycache__/\n*.py[oc]\nbuild/\ndist/\nwheels/\n*.egg-info\n\n# Virtual environments\n.venv`);
+                  }
+                },
+                {
+                  cmd: "uv add requests", step: "STEP 2", stepLabel: "uv add",
+                  desc: "依存を追加（.venv 作成・uv.lock 生成・pyproject.toml 更新）",
+                  openFile: "pyproject.toml",
+                  output: [
+                    `Using CPython 3.14.8`,
+                    `Creating virtual environment at: .venv`,
+                    `Resolved 6 packages in 211ms`,
+                    `Installed 5 packages in 7ms`,
+                    `<span style="color:#34d399;"> + certifi==2026.11.20</span>`,
+                    `<span style="color:#34d399;"> + charset-normalizer==3.5.3</span>`,
+                    `<span style="color:#34d399;"> + idna==3.20</span>`,
+                    `<span style="color:#34d399;"> + requests==2.34.2</span>`,
+                    `<span style="color:#34d399;"> + urllib3==2.8.0</span>`
+                  ],
+                  mutate: (files) => {
+                    const cur = files.get("pyproject.toml") || `[project]\nname = "my-app"\nversion = "0.1.0"\nrequires-python = ">=3.14"\ndependencies = []`;
+                    files.set("pyproject.toml", cur.replace("dependencies = []", `dependencies = [\n    "requests>=2.34.2",\n]`));
+                    files.set("uv.lock", `version = 1\nrevision = 3\nrequires-python = ">=3.14"\n\n[[package]]\nname = "certifi"\nversion = "2026.11.20"\nsource = { registry = "https://pypi.org/simple" }\n\n[[package]]\nname = "requests"\nversion = "2.34.2"\nsource = { registry = "https://pypi.org/simple" }\ndependencies = [\n    { name = "certifi" },\n    { name = "charset-normalizer" },\n    { name = "idna" },\n    { name = "urllib3" },\n]\n# ...（ハッシュ付きで全依存が固定される）`);
+                    files.set(".venv/pyvenv.cfg", `home = /opt/homebrew/bin\ninclude-system-site-packages = false\nversion_info = 3.14.8`);
+                  }
+                },
+                {
+                  cmd: "uv run main.py", step: "STEP 3", stepLabel: "uv run",
+                  desc: ".venv の Python で実行（必要なら自動で同期）",
+                  openFile: "main.py",
+                  output: [`<span style="color:#fde047;">Hello from my-app!</span>`]
+                },
+                {
+                  cmd: "uv sync --locked", step: "STEP 4", stepLabel: "uv sync",
+                  desc: "CI 向け: uv.lock と完全に同じ環境を再現",
+                  output: [`Resolved 6 packages in 5ms`, `Audited 5 packages in 0.4ms`]
+                },
+                { cmd: "uv tool run ruff check .", desc: "ツールを一時環境で実行（uvx ruff check . と同じ）", output: [`All checks passed!`] },
+                { cmd: "cat pyproject.toml", desc: "pyproject.toml を表示" }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "パッケージ管理ツールの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 3,
+              headers: ["項目", "venv + pip", "Poetry", "uv"],
+              rows: [
+                ["<strong>仮想環境</strong>", "<code>python -m venv .venv</code> を手で作り activate", "自動で作成", "自動で <code>.venv</code> を作成"],
+                ["<strong>依存の記録</strong>", "<code>requirements.txt</code>（手書き or freeze）", "<code>pyproject.toml</code> + <code>poetry.lock</code>", "<code>pyproject.toml</code> + <code>uv.lock</code>"],
+                ["<strong>Python 本体</strong>", "別途インストール", "別途（pyenv など）", "<code>uv python install</code> で取得"],
+                ["<strong>実装</strong>", "Python 製（標準付属）", "Python 製", "Rust 製（解決・展開が高速）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型: 動的型付けと型ヒント",
+          titleHtml: "動的型付け・強い型付け・型ヒント",
+          leadHtml: "Python は <strong>変数ではなく値が型を持つ</strong>（動的型付け）一方、<code>\"1\" + 1</code> のような暗黙変換はしません（強い型付け）。型ヒントは書けますが、<strong>実行時には検査されません</strong>。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.py",
+              lang: "py",
+              runLabel: "▶ python3 main.py（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(PY_NOTE),
+              presets: [
+                {
+                  id: "dyn", label: "動的 & 強い型付け",
+                  code: `# 動的型付け: 変数ではなく「値」が型を持つ
+x = 42
+print(type(x))
+x = "hello"
+print(type(x))
+
+# 強い型付け: 暗黙の型変換はしない
+try:
+    print("1" + 1)
+except TypeError as e:
+    print("TypeError:", e)
+
+print("1" + str(1), int("1") + 1)
+
+# ダックタイピング: len() は __len__ を持つ物なら何でも受け取る
+for v in ["abc", [1, 2], {"a": 1}, range(10)]:
+    print(type(v).__name__, len(v))`,
+                  out: `<class 'int'>\n<class 'str'>\nTypeError: can only concatenate str (not "int") to str\n11 2\nstr 3\nlist 2\ndict 1\nrange 10`
+                },
+                {
+                  id: "hints", label: "型ヒントは検査されない",
+                  code: `def add(a: int, b: int) -> int:
+    return a + b
+
+print(add(1, 2))
+print(add("型ヒントは", "実行時に検査されない"))
+print(add.__annotations__)`,
+                  out: `3\n型ヒントは実行時に検査されない\n{'a': <class 'int'>, 'b': <class 'int'>, 'return': <class 'int'>}\n\n# 同じファイルを型チェッカーに通すと（uvx mypy main.py）:\nmain.py:5: error: Argument 1 to "add" has incompatible type "str"; expected "int"  [arg-type]\nmain.py:5: error: Argument 2 to "add" has incompatible type "str"; expected "int"  [arg-type]\nFound 2 errors in 1 file (checked 1 source file)`
+                },
+                {
+                  id: "comp", label: "内包表記・スライス",
+                  code: `nums = [3, 1, 4, 1, 5, 9, 2, 6]
+
+squares = [n * n for n in nums if n % 2 == 0]
+print(squares)
+
+uniq = sorted(set(nums))
+print(uniq)
+
+count = {n: nums.count(n) for n in uniq}
+print(count)
+
+first, *rest = nums
+print(first, rest)
+
+print(nums[::-1], nums[2:5])`,
+                  out: `[16, 4, 36]\n[1, 2, 3, 4, 5, 6, 9]\n{1: 2, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 9: 1}\n3 [1, 4, 1, 5, 9, 2, 6]\n[6, 2, 9, 5, 1, 4, 1, 3] [4, 1, 5]`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "型ヒントを付けると何が変わる？",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "型ヒントなし",
+              rightTitle: "型ヒントあり（mypy / pyright で検査）",
+              lang: "py",
+              tabs: [
+                {
+                  id: "fn", label: "関数", summary: "実行結果は同じ・エディタ補完と静的検査が効く",
+                  left: [
+                    { t: "def total(items):", d: "del" },
+                    { t: "    return sum(i[\"price\"] for i in items)", d: "" }
+                  ],
+                  right: [
+                    { t: "from typing import TypedDict", d: "add" },
+                    { t: "", d: "" },
+                    { t: "class Item(TypedDict):", d: "add" },
+                    { t: "    name: str", d: "add" },
+                    { t: "    price: int", d: "add" },
+                    { t: "", d: "" },
+                    { t: "def total(items: list[Item]) -> int:", d: "add" },
+                    { t: "    return sum(i[\"price\"] for i in items)", d: "" }
+                  ]
+                },
+                {
+                  id: "opt", label: "None かもしれない値", summary: "None の扱い漏れを実行前に発見",
+                  left: [
+                    { t: "def find_user(uid):", d: "del" },
+                    { t: "    return db.get(uid)   # 無ければ None", d: "" },
+                    { t: "", d: "" },
+                    { t: "find_user(1).name      # 実行して初めて AttributeError", d: "del" }
+                  ],
+                  right: [
+                    { t: "def find_user(uid: int) -> User | None:", d: "add" },
+                    { t: "    return db.get(uid)", d: "" },
+                    { t: "", d: "" },
+                    { t: "u = find_user(1)", d: "add" },
+                    { t: "if u is not None:      # 無いと型チェッカーが警告", d: "add" },
+                    { t: "    print(u.name)", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "実行モデルと GIL",
+          titleHtml: "実行モデル — バイトコード・GIL・非同期",
+          leadHtml: "<code>python3 main.py</code> は、ソースを<strong>バイトコードにコンパイル</strong>してから CPython の仮想マシンで 1 命令ずつ実行します（import したモジュールのバイトコードは <code>__pycache__/*.pyc</code> にキャッシュ）。標準ライブラリの <code>dis</code> で中身を覗けます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.py",
+              lang: "py",
+              runLabel: "▶ python3 main.py（サンプル出力）",
+              run: sampleRun(PY_NOTE),
+              presets: [
+                {
+                  id: "dis", label: "dis でバイトコードを見る",
+                  code: `import dis
+
+def add(a, b):
+    return a + b
+
+dis.dis(add)`,
+                  out: `  3           RESUME                   0\n\n  4           LOAD_FAST_BORROW_LOAD_FAST_BORROW 1 (a, b)\n              BINARY_OP                0 (+)\n              RETURN_VALUE\n\n# 命令の名前は Python のバージョンで変わります（3.11 では LOAD_FAST が 2 回）`
+                },
+                {
+                  id: "async", label: "asyncio で並行に待つ",
+                  code: `import asyncio, time
+
+async def job(name, sec):
+    await asyncio.sleep(sec)
+    return f"{name} done"
+
+async def main():
+    t = time.perf_counter()
+    results = await asyncio.gather(job("A", 1), job("B", 1), job("C", 1))
+    print(results)
+    print(f"{time.perf_counter() - t:.1f} 秒")
+
+asyncio.run(main())`,
+                  out: `['A done', 'B done', 'C done']\n1.0 秒\n\n# 1 秒待つ処理 3 つを並行に待つので、合計 3 秒ではなく約 1 秒`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "並行・並列の選び方（GIL との関係）",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["手段", "向いている処理", "CPU を複数使える？", "メモ"],
+              rows: [
+                ["<code>asyncio</code>", "大量の HTTP・DB 待ち（I/O 待ち）", "いいえ（1 スレッド）", "<code>async</code>/<code>await</code>。ライブラリも async 対応が必要"],
+                ["<code>threading</code>", "I/O 待ち・既存の同期コード", "通常ビルドでは不可（GIL）", "GIL = 一度に 1 スレッドしか Python コードを実行しない仕組み"],
+                ["<code>multiprocessing</code>", "CPU を使う計算", "はい（プロセスを分ける）", "データはプロセス間でコピー（pickle）される"],
+                ["free-threaded ビルド", "CPU を使う計算をスレッドで", "はい", "3.13 で実験的に登場、3.14 で正式サポート（PEP 779）。<code>python3.14t</code> 等の別ビルド"]
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "python コマンドのオプション",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "target", label: "実行対象", options: [
+                  { value: "file", label: "ファイル main.py" },
+                  { value: "mod", label: "モジュール (-m http.server)" },
+                  { value: "cmd", label: "1 行コード (-c)" }
+                ] }
+              ],
+              flags: [
+                { id: "u", flag: "-u", desc: "標準出力をバッファしない（Docker のログ向け）", checked: false },
+                { id: "i", flag: "-i", desc: "実行後に対話モードに入る（変数を調べられる）", checked: false },
+                { id: "B", flag: "-B", desc: ".pyc を書き出さない", checked: false },
+                { id: "O", flag: "-O", desc: "assert 文を取り除いて実行", checked: false },
+                { id: "imp", flag: "-X importtime", desc: "import にかかった時間を表示", checked: false },
+                { id: "W", flag: "-W error", desc: "警告を例外にする", checked: false }
+              ],
+              build: (st) => {
+                const t = ["python3"];
+                ["u", "i", "B", "O"].forEach(k => { if (st[k]) t.push("-" + k); });
+                if (st.imp) t.push("-X", "importtime");
+                if (st.W) t.push("-W", "error");
+                if (st.target === "file") t.push("./main.py");
+                if (st.target === "mod") t.push("-m", "http.server", "8000");
+                if (st.target === "cmd") t.push("-c", "'print(2 ** 10)'");
+                const what = st.target === "mod" ? "カレントディレクトリを http://localhost:8000 で配信" : st.target === "cmd" ? "1024 を表示して終了" : "main.py を実行";
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>動き:</strong> ${what}${st.i ? "、その後 <code>&gt;&gt;&gt;</code> の対話モードへ" : ""}${st.O ? "（assert は無視）" : ""}` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "初心者がハマる 5 つの落とし穴",
+          leadHtml: "どれも「Python のバグ」ではなく仕様です。タブを切り替えて結果を見てください。1 つ目は <code>bucket=[]</code> を <code>bucket=None</code> に書き換えて実行すると直った結果が出ます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.py",
+              lang: "py",
+              runLabel: "▶ python3 main.py（サンプル出力）",
+              run: sampleRun(PY_NOTE),
+              presets: [
+                {
+                  id: "mut", label: "① 可変なデフォルト引数",
+                  code: `def append_item(item, bucket=[]):
+    bucket.append(item)
+    return bucket
+
+print(append_item("a"))
+print(append_item("b"))
+print(append_item("c"))`,
+                  out: `['a']\n['a', 'b']\n['a', 'b', 'c']\n\n# デフォルト値 [] は関数を定義した時に 1 回だけ作られ、呼び出しの間で共有される`,
+                  variants: [{ test: (s) => /bucket\s*=\s*None/.test(s), out: `['a']\n['b']\n['c']\n\n# None を既定にして関数の中で [] を作れば、呼び出しごとに新しいリストになる` }]
+                },
+                {
+                  id: "late", label: "② ループ内のラムダ",
+                  code: `funcs = [lambda: i for i in range(3)]
+print([f() for f in funcs])
+
+funcs = [lambda i=i: i for i in range(3)]
+print([f() for f in funcs])`,
+                  out: `[2, 2, 2]\n[0, 1, 2]\n\n# クロージャは「値」ではなく「変数 i」を覚える。呼ぶ時点で i は 2`
+                },
+                {
+                  id: "grid", label: "③ [[0]*3]*3",
+                  code: `grid = [[0] * 3] * 3
+grid[0][0] = 1
+print(grid)
+
+grid = [[0] * 3 for _ in range(3)]
+grid[0][0] = 1
+print(grid)`,
+                  out: `[[1, 0, 0], [1, 0, 0], [1, 0, 0]]\n[[1, 0, 0], [0, 0, 0], [0, 0, 0]]\n\n# * 3 は同じリストへの参照を 3 つ並べるだけ`
+                },
+                {
+                  id: "num", label: "④ 数値の挙動",
+                  code: `print(0.1 + 0.2)
+print(0.1 + 0.2 == 0.3)
+print(7 / 2, 7 // 2, -7 // 2)
+print(2 ** 100)
+print(round(2.5), round(3.5))
+
+from decimal import Decimal
+print(Decimal("0.1") + Decimal("0.2"))`,
+                  out: `0.30000000000000004\nFalse\n3.5 3 -4\n1267650600228229401496703205376\n2 4\n0.3\n\n# / は常に float、// は負の無限大方向への切り捨て。int は桁あふれしない\n# round() は偶数丸め（銀行家の丸め）`
+                },
+                {
+                  id: "shadow", label: "⑤ 標準ライブラリと同名のファイル",
+                  code: `# 同じフォルダに自分で作った random.py がある状態で…
+import random
+print(random.randint(1, 6))`,
+                  out: `my random.py\nTraceback (most recent call last):\n  File "/private/tmp/sh/main.py", line 2, in <module>\n    print(random.randint(1, 6))\n          ^^^^^^^^^^^^^^\nAttributeError: module 'random' has no attribute 'randint' (consider renaming '/private/tmp/sh/random.py' since it has the same name as the standard library module named 'random' and prevents importing that standard library module)\n\n# スクリプトのあるフォルダが import の検索順で先頭に来るため。3.13 以降はエラー文で教えてくれる`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "落とし穴を避けるコツ",
+              cards: [
+                { title: "書き方の習慣", items: [
+                  "デフォルト引数に <code>[]</code> や <code>{}</code> を使わず <code>None</code> にする",
+                  "値の比較は <code>==</code>、<code>None</code> との比較だけ <code>is</code>",
+                  "お金の計算は <code>float</code> ではなく <code>decimal.Decimal</code> か整数（円・セント）",
+                  "ファイル名を <code>random.py</code>・<code>json.py</code>・<code>types.py</code> にしない"
+                ] },
+                { title: "環境まわり", items: [
+                  "システムの Python に <code>pip install</code> しない（Homebrew や多くの Linux ディストリの Python は PEP 668 で拒否する）",
+                  "プロジェクトごとに仮想環境（uv なら自動）",
+                  "<code>python</code> と <code>python3</code> が別物を指すことがある → <code>uv run</code> で揃える",
+                  "インデントはスペース 4 つ。タブと混ぜると <code>TabError</code>"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との書き方比較",
+          titleHtml: "JavaScript から来た人向け — 書き方の違い",
+          leadHtml: "同じ処理を JavaScript と Python で並べました。<strong>波かっこの代わりにインデント</strong>、<code>map</code>/<code>filter</code> の代わりに内包表記、<code>try/finally</code> の代わりに <code>with</code> が基本形です。",
+          blocks: [
+            {
+              type: "code-compare",
+              leftTitle: "JavaScript",
+              rightTitle: "Python",
+              lang: "py",
+              tabs: [
+                {
+                  id: "list", label: "配列の加工", summary: "map/filter → 内包表記",
+                  left: [
+                    { t: "const prices = [120, 80, 300];", d: "del" },
+                    { t: "const big = prices.filter(p => p > 100).map(p => p * 1.1);", d: "del" },
+                    { t: "console.log(big.length);", d: "del" }
+                  ],
+                  right: [
+                    { t: "prices = [120, 80, 300]", d: "add" },
+                    { t: "big = [p * 1.1 for p in prices if p > 100]", d: "add" },
+                    { t: "print(len(big))", d: "add" }
+                  ]
+                },
+                {
+                  id: "obj", label: "辞書とクラス", summary: "オブジェクト → dict / dataclass",
+                  left: [
+                    { t: "const user = { name: \"Ann\", age: 30 };", d: "del" },
+                    { t: "console.log(user.name, user[\"age\"]);", d: "del" },
+                    { t: "class Point { constructor(x, y) { this.x = x; this.y = y; } }", d: "del" }
+                  ],
+                  right: [
+                    { t: "user = {\"name\": \"Ann\", \"age\": 30}", d: "add" },
+                    { t: "print(user[\"name\"], user.get(\"age\"))  # user.name は不可", d: "add" },
+                    { t: "from dataclasses import dataclass", d: "add" },
+                    { t: "@dataclass", d: "add" },
+                    { t: "class Point:", d: "add" },
+                    { t: "    x: int", d: "add" },
+                    { t: "    y: int", d: "add" }
+                  ]
+                },
+                {
+                  id: "file", label: "ファイルを読む", summary: "with で自動クローズ",
+                  left: [
+                    { t: "import { readFileSync } from \"node:fs\";", d: "del" },
+                    { t: "const text = readFileSync(\"a.txt\", \"utf8\");", d: "del" },
+                    { t: "for (const line of text.split(\"\\n\")) console.log(line);", d: "del" }
+                  ],
+                  right: [
+                    { t: "with open(\"a.txt\", encoding=\"utf-8\") as f:", d: "add" },
+                    { t: "    for line in f:", d: "add" },
+                    { t: "        print(line.rstrip())", d: "add" }
+                  ]
+                },
+                {
+                  id: "async", label: "非同期", summary: "Promise.all → asyncio.gather",
+                  left: [
+                    { t: "const [a, b] = await Promise.all([fetchA(), fetchB()]);", d: "del" }
+                  ],
+                  right: [
+                    { t: "a, b = await asyncio.gather(fetch_a(), fetch_b())", d: "add" },
+                    { t: "# トップレベルでは asyncio.run(main()) から始める", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "真偽値・空・比較の違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "JavaScript", "Python"],
+              rows: [
+                ["<strong>真偽値 / 無</strong>", "<code>true</code> / <code>false</code> / <code>null</code> / <code>undefined</code>", "<code>True</code> / <code>False</code> / <code>None</code>"],
+                ["<strong>空配列は偽？</strong>", "<code>[]</code> は真", "<code>[]</code>・<code>{}</code>・<code>\"\"</code>・<code>0</code> は偽"],
+                ["<strong>論理演算</strong>", "<code>&amp;&amp;</code> <code>||</code> <code>!</code>", "<code>and</code> <code>or</code> <code>not</code>"],
+                ["<strong>等価</strong>", "<code>===</code>（<code>==</code> は暗黙変換）", "<code>==</code>（暗黙変換なし）。<code>is</code> は同一オブジェクトか"],
+                ["<strong>整数</strong>", "<code>Number</code> は 64bit 浮動小数（大きい数は <code>BigInt</code>）", "<code>int</code> は任意精度"],
+                ["<strong>文字列の埋め込み</strong>", "<code>`Hi ${name}`</code>", "<code>f\"Hi {name}\"</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Python チートシート",
+          leadHtml: "ここまでの内容の確認と、よく使う書き方・コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Python 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>print(\"1\" + 1)</code> を実行すると？", options: ["11 と表示", "2 と表示", "TypeError になる", "\"11\" と表示"], ans: 2,
+                  exp: "Python は強い型付けなので文字列と数値を暗黙に足しません。<code>\"1\" + str(1)</code> か <code>int(\"1\") + 1</code> と明示します。" },
+                { q: "Q2. 型ヒント <code>def f(x: int)</code> に文字列を渡して実行すると？", options: ["実行時に TypeError", "そのまま動く（検査は mypy などの役目）", "自動で int に変換される", "構文エラー"], ans: 1,
+                  exp: "型ヒントは注釈として保存されるだけで、実行時には検査されません。mypy や pyright で事前に検査します。" },
+                { q: "Q3. <code>def f(x, acc=[])</code> を何度も呼ぶと acc はどうなる？", options: ["毎回新しい空リスト", "呼び出しの間で同じリストが共有される", "エラーになる", "None になる"], ans: 1,
+                  exp: "デフォルト値は定義時に 1 回だけ評価されます。<code>acc=None</code> にして関数内で <code>[]</code> を作るのが定石です。" },
+                { q: "Q4. CPU を使う計算を複数コアで並列に動かしたい。通常の CPython で確実なのは？", options: ["threading", "asyncio", "multiprocessing", "for 文を 2 つ書く"], ans: 2,
+                  exp: "通常ビルドの CPython は GIL のためスレッドでは Python コードが同時に 1 つしか動きません。プロセスを分ける multiprocessing（または free-threaded ビルド）を使います。" },
+                { q: "Q5. uv でロックファイルどおりに環境を再現するコマンドは？", options: ["uv init", "uv add", "uv sync --locked", "uv python install"], ans: 2,
+                  exp: "<code>uv sync --locked</code> は uv.lock が pyproject.toml と食い違うとエラーにし、ロックどおりに .venv を揃えます。CI 向きです。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Python チートシート",
+              leftHeader: "JavaScript / 説明",
+              rightHeader: "Python（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "npm init", "uv init"],
+                ["依存を追加", "npm install requests", "uv add requests"],
+                ["開発用の依存", "npm install -D pytest", "uv add --dev pytest"],
+                ["スクリプト実行", "node main.js", "uv run main.py"],
+                ["ツールを一時実行", "npx ruff", "uvx ruff check ."],
+                ["テスト", "npm test", "uv run pytest"],
+                ["簡易 Web サーバー", "npx serve", "python3 -m http.server 8000"],
+                ["仮想環境（手動）", "-", "python3 -m venv .venv && source .venv/bin/activate"],
+                ["配列の加工", "xs.filter(f).map(g)", "[g(x) for x in xs if f(x)]"],
+                ["文字列埋め込み", "`${a}`", "f\"{a}\""],
+                ["null チェック", "x === null", "x is None"],
+                ["型チェック", "tsc --noEmit", "uvx mypy ."]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
