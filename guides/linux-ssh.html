@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SSH — 鍵・config・トンネル</title>
+  <meta name="description" content="公開鍵認証とホスト鍵、鍵の作成と登録、~/.ssh/config（ビルダー付き）、ポートフォワード、scp と rsync、サーバー側の守り" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP0+PnktjwBWk+eegt/sKEOLC7M/zHiqHzl+EJAR3pMT dev@laptop";
+    const SSHD_BASE = `# /etc/ssh/sshd_config（抜粋）
+Include /etc/ssh/sshd_config.d/*.conf
+
+#Port 22
+#PermitRootLogin prohibit-password
+#PubkeyAuthentication yes
+KbdInteractiveAuthentication no
+UsePAM yes
+X11Forwarding yes
+PrintMotd no`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "SSH — 鍵・config・トンネル",
+        badge: "Linux 08",
+        storageKey: "tg_linux_ssh_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "ssh-keygen などの出力は Ubuntu 24.04（OpenSSH 9.6）で実行した結果を元にしたサンプル出力です。config ビルダーはブラウザ内で組み立てています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxg8)"/>
+          <circle cx="12" cy="16" r="4.5" stroke="#0b0d12" stroke-width="2.4"/>
+          <path d="M16.5 16H25M22 16v4M25 16v3" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="lxg8" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "SSH の仕組み",
+          titleHtml: "SSH — 暗号化された通り道で遠くのシェルを使う",
+          leadHtml: "<code>ssh dev@server</code> は、通信を暗号化したうえで <strong>相手のマシンが本物か（ホスト鍵）</strong> と <strong>自分が誰か（ユーザー認証）</strong> を確かめ、相手側でシェルを起動します。VS Code の <strong>Remote-SSH</strong> も中ではこの ssh コマンドと <code>~/.ssh/config</code> を使っています。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "SSH の 4 つの要素",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "pubkey", title: "公開鍵認証", sub: "パスワードの代わり",
+                  detailTitle: "秘密鍵は手元、公開鍵はサーバーに", badge: "ed25519",
+                  descHtml: "手元で鍵のペアを作り、<strong>公開鍵</strong> をサーバーの <code>~/.ssh/authorized_keys</code> に置きます。ログイン時は秘密鍵で署名して「鍵を持っていること」を証明します。秘密鍵そのものは送られません。",
+                  lang: "bash",
+                  code: `ssh-keygen -t ed25519 -C "dev@laptop"\nssh-copy-id dev@192.168.1.50`
+                },
+                {
+                  id: "hostkey", title: "ホスト鍵", sub: "相手が本物か",
+                  detailTitle: "初回に指紋を確認し known_hosts に記録", badge: "known_hosts",
+                  descHtml: "サーバーにも鍵があり、初回接続で指紋（fingerprint）を確認して <code>~/.ssh/known_hosts</code> に記録します。次回から鍵が変わっていたら警告が出ます（なりすましの可能性）。",
+                  lang: "bash",
+                  code: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub   # サーバー側で指紋を確認`
+                },
+                {
+                  id: "config", title: "~/.ssh/config", sub: "接続先の設定帳",
+                  detailTitle: "長いオプションを名前 1 つに", badge: "Host エイリアス",
+                  descHtml: "ホスト名・ユーザー・鍵・踏み台を書いておけば <code>ssh devbox</code> だけで接続できます。scp・rsync・git・VS Code もこの設定を読みます。",
+                  lang: "bash",
+                  code: `Host devbox\n  HostName 192.168.1.50\n  User dev`
+                },
+                {
+                  id: "tunnel", title: "トンネル", sub: "ポートフォワード",
+                  detailTitle: "SSH の通り道に他の通信を通す", badge: "-L / -R / -D",
+                  descHtml: "サーバーの中でしか見えない DB や管理画面に、手元の <code>localhost</code> からつなげます。",
+                  lang: "bash",
+                  code: `ssh -L 5432:localhost:5432 devbox\n# 手元の localhost:5432 → devbox の中の 5432 へ`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "鍵の種類",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["種類", "<code>-t ed25519</code>", "<code>-t rsa</code>", "<code>-t ecdsa</code>"],
+              rows: [
+                ["<strong>今のおすすめ</strong>", "第一候補", "古いサーバー向け（使うなら 3072 ビット以上）", "使えるが ed25519 が無難"],
+                ["<strong>公開鍵の長さ</strong>", "短い（1 行 約 80 文字）", "長い", "中くらい"],
+                ["<strong>注意</strong>", "OpenSSH 6.5 以上（現行ならまず問題なし）", "SHA-1 署名の ssh-rsa は新しい OpenSSH では既定で無効", "—"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "鍵を作って登録",
+          titleHtml: "統合ターミナルで鍵を作り、サーバーに登録する",
+          leadHtml: "手元（ノート PC）の VS Code の統合ターミナルで操作します。左は手元の <code>~/.ssh</code> です。※ 出力はシミュレーション（OpenSSH 9.6 で実行した結果を元にしたサンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: ".ssh",
+              runtimeLabel: "サンプル出力 · OpenSSH 9.6",
+              initialFiles: {},
+              welcomeCommand: "ssh-keygen -t ed25519 -C \"dev@laptop\"",
+              welcomeButtonLabel: "▶ 鍵ペアを作る",
+              commands: [
+                {
+                  cmd: "ssh-keygen -t ed25519 -C \"dev@laptop\"", step: "STEP 1", stepLabel: "keygen",
+                  desc: "鍵ペアを作る（パスフレーズを付けると秘密鍵が盗まれても使われにくい）",
+                  openFile: "id_ed25519.pub",
+                  output: lines(`Generating public/private ed25519 key pair.
+Enter file in which to save the key (/home/dev/.ssh/id_ed25519): 
+Enter passphrase (empty for no passphrase): 
+Enter same passphrase again: 
+Your identification has been saved in /home/dev/.ssh/id_ed25519
+Your public key has been saved in /home/dev/.ssh/id_ed25519.pub
+The key fingerprint is:
+SHA256:paJrkD1enSFHWURd3Q0uvhqX7v4uIrDSN7/pXeNBRzI dev@laptop
+The key's randomart image is:
++--[ED25519 256]--+
+|         =+. .ooo|
+|        o   ..  +|
+|       .  . . E .|
+|      . oo . . + |
+|   o  .+So  . . .|
+|  o o.o.o    + . |
+|   o.+ o  . + +  |
+|    +.o + .B.o o |
+|   ... . =*==++  |
++----[SHA256]-----+`),
+                  mutate: (files) => {
+                    files.set("id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----\n（秘密鍵。絶対に人に渡さない・Git に入れない）\n-----END OPENSSH PRIVATE KEY-----");
+                    files.set("id_ed25519.pub", PUBKEY);
+                  }
+                },
+                {
+                  cmd: "ls -l ~/.ssh", step: "STEP 2", stepLabel: "権限",
+                  desc: "秘密鍵は 600（自分だけ）。緩いと ssh が使用を拒否する",
+                  output: (files) => files.has("id_ed25519")
+                    ? lines(`total 8\n-rw------- 1 dev dev 399 Dec  2 11:40 id_ed25519\n-rw-r--r-- 1 dev dev  92 Dec  2 11:40 id_ed25519.pub${files.has("known_hosts") ? "\n-rw------- 1 dev dev 978 Dec  2 11:42 known_hosts" : ""}${files.has("config") ? "\n-rw-r--r-- 1 dev dev 132 Dec  2 11:43 config" : ""}`)
+                    : lines("total 0")
+                },
+                {
+                  cmd: "ssh-copy-id dev@192.168.1.50", step: "STEP 3", stepLabel: "ssh-copy-id",
+                  desc: "公開鍵をサーバーの ~/.ssh/authorized_keys に追記（この 1 回だけパスワード）",
+                  output: lines(`/usr/bin/ssh-copy-id: INFO: Source of key(s) to be installed: "/home/dev/.ssh/id_ed25519.pub"
+The authenticity of host '192.168.1.50 (192.168.1.50)' can't be established.
+ED25519 key fingerprint is SHA256:Xk3nH0r2p8mJ6cN1tQvL9yB4sW7eA5dZ0uF2gK8hR1o.
+This key is not known by any other names.
+Are you sure you want to continue connecting (yes/no/[fingerprint])? yes
+/usr/bin/ssh-copy-id: INFO: attempting to log in with the new key(s), to filter out any that are already installed
+/usr/bin/ssh-copy-id: INFO: 1 key(s) remain to be installed -- if you are prompted now it is to install the new keys
+dev@192.168.1.50's password: 
+
+Number of key(s) added: 1
+
+Now try logging into the machine, with:   "ssh 'dev@192.168.1.50'"
+and check to make sure that only the key(s) you wanted were added.`),
+                  mutate: (files) => files.set("known_hosts", "|1|Qm9vb3RzdHJhcA==|Zm9vYmFyYmF6cXV4 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI…（サーバーのホスト鍵。ホスト名はハッシュ化されている）")
+                },
+                {
+                  cmd: "ssh dev@192.168.1.50", step: "STEP 4", stepLabel: "ログイン",
+                  desc: "パスワード無しで入れる（パスフレーズは ssh-agent が覚えていれば聞かれない）",
+                  output: [okL("Welcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0-49-generic x86_64)"), `<span class="tok-com">dev@devbox:~$ （以降はサーバー側のシェル。exit で戻る）</span>`]
+                },
+                {
+                  cmd: "code config", step: "STEP 5", stepLabel: "config",
+                  desc: "接続先を ~/.ssh/config に登録（次の章で詳しく）",
+                  openFile: "config", output: [],
+                  mutate: (files) => files.set("config", "Host devbox\n  HostName 192.168.1.50\n  User dev\n  IdentityFile ~/.ssh/id_ed25519\n  IdentitiesOnly yes\n")
+                },
+                {
+                  cmd: "ssh devbox 'uname -r'",
+                  desc: "config の名前で接続し、コマンドを 1 つだけ実行して戻る",
+                  output: (files) => files.has("config") ? lines("6.8.0-49-generic") : [errL("ssh: Could not resolve hostname devbox: Name or service not known")]
+                },
+                {
+                  cmd: "eval \"$(ssh-agent -s)\" && ssh-add",
+                  desc: "ssh-agent に秘密鍵を預ける（パスフレーズ入力は 1 回だけ）",
+                  output: lines("Agent pid 5120\nEnter passphrase for /home/dev/.ssh/id_ed25519: \nIdentity added: /home/dev/.ssh/id_ed25519 (dev@laptop)")
+                },
+                { cmd: "cat id_ed25519.pub", desc: "公開鍵を表示（GitHub などに登録するのはこっち）" }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "~/.ssh/config",
+          titleHtml: "<code>~/.ssh/config</code> ビルダー",
+          leadHtml: "よく使う設定を付け外しして、<code>Host</code> ブロックを組み立てます。<strong>ProxyJump</strong> を使えば、踏み台（bastion）経由の接続も <code>ssh app</code> の一言になります。VS Code の Remote-SSH の接続先一覧にもこの名前が並びます。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "Host ブロック ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "port", label: "Port", options: [{ value: "22", label: "22（既定）" }, { value: "2222", label: "2222" }] }
+              ],
+              flags: [
+                { id: "id", flag: "IdentityFile", desc: "使う秘密鍵を指定（+ IdentitiesOnly で他の鍵を試さない）", checked: true },
+                { id: "jump", flag: "ProxyJump bastion", desc: "踏み台サーバー経由で接続", checked: false },
+                { id: "alive", flag: "ServerAliveInterval 60", desc: "60 秒ごとに生存確認（無通信で切られるのを防ぐ）", checked: true },
+                { id: "fwd", flag: "LocalForward 5432 localhost:5432", desc: "接続したら DB のトンネルも張る", checked: false },
+                { id: "agent", flag: "ForwardAgent yes", desc: "手元の ssh-agent を接続先でも使う（信頼できるサーバーだけ）", checked: false }
+              ],
+              build: (st) => {
+                const blocks = [];
+                if (st.jump) blocks.push(["Host bastion", "  HostName bastion.example.com", "  User dev"]);
+                const b = ["Host app", "  HostName " + (st.jump ? "10.0.1.20" : "app.example.com"), "  User dev"];
+                if (st.port !== "22") b.push("  Port " + st.port);
+                if (st.id) b.push("  IdentityFile ~/.ssh/id_ed25519", "  IdentitiesOnly yes");
+                if (st.jump) b.push("  ProxyJump bastion");
+                if (st.alive) b.push("  ServerAliveInterval 60");
+                if (st.fwd) b.push("  LocalForward 5432 localhost:5432");
+                if (st.agent) b.push("  ForwardAgent yes");
+                blocks.push(b);
+                const text = blocks.map(x => x.join("\n")).join("\n\n");
+                const eq = ["ssh"];
+                if (st.port !== "22") eq.push("-p", st.port);
+                if (st.id) eq.push("-i", "~/.ssh/id_ed25519", "-o", "IdentitiesOnly=yes");
+                if (st.jump) eq.push("-J", "dev@bastion.example.com");
+                if (st.alive) eq.push("-o", "ServerAliveInterval=60");
+                if (st.fwd) eq.push("-L", "5432:localhost:5432");
+                if (st.agent) eq.push("-A");
+                eq.push("dev@" + (st.jump ? "10.0.1.20" : "app.example.com"));
+                return {
+                  tokens: ["ssh", "app"],
+                  plain: text,
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.8rem; white-space:pre-wrap;">${escH(text)}</pre><div style="font-size:0.8rem; margin-top:8px;"><strong>config が無い場合に毎回打つコマンド:</strong><br><code>${escH(eq.join(" "))}</code></div>${st.agent ? `<div style="color:#f87171; font-size:0.8rem; margin-top:6px;">⚠ ForwardAgent は接続先の root にあなたの鍵を使われる可能性があります。踏み台越しなら ProxyJump で足ります。</div>` : ""}`
+                };
+              }
+            },
+            {
+              type: "checklist",
+              heading: "config の決まりごと",
+              cards: [
+                {
+                  title: "読み方",
+                  items: [
+                    "上から読み、<strong>最初に決まった値が勝つ</strong>（だから <code>Host *</code> の共通設定は最後に書く）",
+                    "<code>Host</code> にはワイルドカードが使える（<code>Host *.internal</code>）",
+                    "<code>ssh -G app</code> で最終的に使われる設定を確認できる",
+                    "ファイルの権限は 600 か 644（他人が書けると拒否される）"
+                  ]
+                },
+                {
+                  title: "VS Code Remote-SSH と",
+                  items: [
+                    "「Remote-SSH: Connect to Host…」に config の Host 名が並ぶ",
+                    "接続先に VS Code Server（<code>~/.vscode-server</code>）が自動で入る",
+                    "統合ターミナルはサーバー側のシェルになる",
+                    "うまくいかない時はまずターミナルで <code>ssh app</code> が通るか確かめる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "トンネル",
+          titleHtml: "ポートフォワード — <code>-L</code>・<code>-R</code>・<code>-D</code>",
+          leadHtml: "SSH の暗号化された通り道に、別の TCP 通信を通します。どちら側でポートを開き、どこへ届けるかで 3 種類あります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "3 種類のフォワード",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["種類", "書き方", "どこで開く → どこへ", "使いどころ"],
+              rows: [
+                ["<strong>ローカル</strong>", "<code>ssh -L 5432:localhost:5432 devbox</code>", "手元の 5432 → devbox から見た localhost:5432", "サーバー内だけで待つ DB・管理画面を手元で使う"],
+                ["<strong>リモート</strong>", "<code>ssh -R 8080:localhost:3000 devbox</code>", "devbox の 8080 → 手元の localhost:3000", "手元の開発サーバーをサーバー側から見せる"],
+                ["<strong>ダイナミック</strong>", "<code>ssh -D 1080 devbox</code>", "手元に SOCKS プロキシ → 宛先は都度", "ブラウザの通信をまとめてサーバー経由にする"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "L", label: "-L で DB へ", code: "# -N: シェルを開かずトンネルだけ / -f: 裏に回す\nssh -fN -L 5432:localhost:5432 devbox\npsql -h localhost -p 5432 -U app -c 'select 1;'" },
+                { id: "check", label: "張れたか確認", code: "ss -tlnp | grep 5432" },
+                { id: "busy", label: "ポートが使用中", code: "ssh -N -L 5432:localhost:5432 devbox" },
+                { id: "R", label: "-R で見せる", code: "# 手元の localhost:3000 を devbox の 8080 で見せる\nssh -N -R 8080:localhost:3000 devbox &\nssh devbox 'curl -s localhost:8080 | head -n 1'" }
+              ],
+              run: sampleRun([
+                ["psql", " ?column? \n----------\n        1\n(1 row)\n\n→ 手元の psql が localhost:5432 に接続 → SSH の中を通って devbox の PostgreSQL へ。"],
+                ["grep 5432", "LISTEN 0      128        127.0.0.1:5432       0.0.0.0:*    users:((\"ssh\",pid=5301,fd=5))\nLISTEN 0      128            [::1]:5432          [::]:*    users:((\"ssh\",pid=5301,fd=4))\n\n→ 待っているのは手元の ssh プロセス。既定では 127.0.0.1 だけで開く。"],
+                ["-N -L", "bind [127.0.0.1]:5432: Address already in use\nchannel_setup_fwd_listener_tcpip: cannot listen to port: 5432\nCould not request local forwarding.\n\n→ 手元で PostgreSQL が動いている等。-L 15432:localhost:5432 のように手元側の番号を変える。"],
+                ["-R", "<!DOCTYPE html>\n\n→ devbox 側の localhost:8080 が、手元の開発サーバーにつながっています。"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ファイル転送",
+          titleHtml: "ファイルを送る — <code>scp</code>・<code>rsync</code>・<code>sftp</code>",
+          leadHtml: "どれも SSH の上で動くので、<code>~/.ssh/config</code> の名前がそのまま使えます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "scp と rsync",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "scp（シンプル・毎回全部送る）",
+              rightTitle: "rsync（差分だけ・再開できる）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "up", label: "アップロード",
+                  summary: "リモートのパスは 名前:パス",
+                  left: [
+                    { t: "scp app.tar.gz devbox:/tmp/", d: "" },
+                    { t: "scp -r dist/ devbox:~/site/", d: "" }
+                  ],
+                  right: [
+                    { t: "rsync -av app.tar.gz devbox:/tmp/", d: "add" },
+                    { t: "rsync -av --delete dist/ devbox:~/site/", d: "add" },
+                    { t: "# dist/ と末尾に / を付けると「中身」を送る", d: "" }
+                  ]
+                },
+                {
+                  id: "down", label: "ダウンロード",
+                  summary: "引数の順番を逆にするだけ",
+                  left: [
+                    { t: "scp devbox:/var/log/app.log .", d: "" }
+                  ],
+                  right: [
+                    { t: "rsync -avz --progress devbox:/var/log/app.log .", d: "add" },
+                    { t: "rsync -av -n --delete dist/ devbox:~/site/   # -n で予行演習", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "サーバー側の守り",
+          titleHtml: "サーバー側: パスワードログインを止める",
+          leadHtml: "鍵でログインできることを確認したら、サーバー側でパスワード認証と root の直接ログインを止めます。左はサーバーの <code>/etc/ssh</code> です。<strong>今の接続は切らずに</strong>、別のターミナルで新しく入れることを確かめてから閉じます（サンプル出力）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "ssh",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04 サーバー",
+              initialExpanded: ["sshd_config.d"],
+              initialFiles: {
+                "sshd_config": SSHD_BASE,
+                "sshd_config.d/50-cloud-init.conf": "PasswordAuthentication yes\n"
+              },
+              commands: [
+                {
+                  cmd: "sudo sshd -T | grep -E '^(passwordauthentication|permitrootlogin|pubkeyauthentication)'", step: "STEP 1", stepLabel: "今の設定",
+                  desc: "実際に効いている値を表示（Include した drop-in も反映済み）",
+                  output: (files) => lines(`permitrootlogin ${files.has("sshd_config.d/10-hardening.conf") ? "no" : "without-password"}\npubkeyauthentication yes\npasswordauthentication ${files.has("sshd_config.d/10-hardening.conf") ? "no" : "yes"}`)
+                },
+                {
+                  cmd: "sudo tee /etc/ssh/sshd_config.d/10-hardening.conf", step: "STEP 2", stepLabel: "drop-in",
+                  desc: "番号の小さいファイルに書く（sshd は最初に出てきた値を使うので 50-cloud-init より先に効く）",
+                  openFile: "sshd_config.d/10-hardening.conf", output: [],
+                  mutate: (files) => files.set("sshd_config.d/10-hardening.conf", "PasswordAuthentication no\nPermitRootLogin no\n")
+                },
+                {
+                  cmd: "sudo sshd -t", step: "STEP 3", stepLabel: "文法チェック",
+                  desc: "設定の文法を確認（何も出なければ OK）",
+                  output: []
+                },
+                {
+                  cmd: "sudo systemctl reload ssh", step: "STEP 4", stepLabel: "reload",
+                  desc: "設定を読み直す（Ubuntu ではサービス名が ssh、Fedora では sshd）",
+                  output: []
+                },
+                {
+                  cmd: "ssh -o PubkeyAuthentication=no devbox", step: "STEP 5", stepLabel: "確認",
+                  desc: "手元から: 鍵を使わない接続が拒否されることを確かめる",
+                  output: (files) => files.has("sshd_config.d/10-hardening.conf") ? [errL("dev@192.168.1.50: Permission denied (publickey).")] : lines("dev@192.168.1.50's password: ")
+                },
+                {
+                  cmd: "sudo journalctl -u ssh -n 3 --no-pager",
+                  desc: "ログイン試行のログ",
+                  output: lines("Dec 02 11:52:10 devbox sshd[5402]: Accepted publickey for dev from 192.168.1.10 port 51544 ssh2: ED25519 SHA256:paJrkD1enSFHWURd3Q0uvhqX7v4uIrDSN7/pXeNBRzI\nDec 02 11:52:10 devbox sshd[5402]: pam_unix(sshd:session): session opened for user dev(uid=1000) by dev(uid=0)\nDec 02 11:53:44 devbox sshd[5470]: Connection closed by authenticating user dev 192.168.1.10 port 51602 [preauth]")
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "サーバーを守る基本",
+              cards: [
+                {
+                  title: "設定",
+                  items: [
+                    "<code>PasswordAuthentication no</code>（鍵だけ）",
+                    "<code>PermitRootLogin no</code>（root は sudo で）",
+                    "<code>/etc/ssh/sshd_config.d/</code> に drop-in で書く（パッケージ更新で上書きされない）",
+                    "ポート番号を変えるのは雑音を減らす程度。守りの本体は鍵認証"
+                  ]
+                },
+                {
+                  title: "ハマりどころ",
+                  items: [
+                    "クラウドの初期設定ファイル（50-cloud-init.conf など）が値を上書きしていることがある → <code>sshd -T</code> で確認",
+                    "Ubuntu 24.04 は ssh.socket で起動するため、Port の変更は <code>systemctl daemon-reload</code> と <code>systemctl restart ssh.socket</code> が要る",
+                    "<code>~/.ssh</code> が 700、<code>authorized_keys</code> が 600 でないと鍵が無視される",
+                    "設定変更中は今のセッションを閉じない（締め出し防止）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; SSH チートシート",
+          leadHtml: "鍵・config・トンネルを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "SSH クイズ",
+              questions: [
+                {
+                  q: "Q1. サーバーの <code>authorized_keys</code> に置くのは？",
+                  options: ["秘密鍵 id_ed25519", "公開鍵 id_ed25519.pub", "known_hosts", "パスワード"],
+                  ans: 1,
+                  exp: "公開鍵です。秘密鍵は手元から出しません。"
+                },
+                {
+                  q: "Q2. 初回接続で出る「The authenticity of host … can't be established.」は何の確認？",
+                  options: ["自分の鍵のパスフレーズ", "接続先サーバーのホスト鍵（本物か）", "ファイアウォール", "ユーザー名"],
+                  ans: 1,
+                  exp: "指紋を確認して yes にすると <code>known_hosts</code> に記録されます。"
+                },
+                {
+                  q: "Q3. サーバー内の localhost:5432 の DB に手元から接続したい。使うのは？",
+                  options: ["<code>ssh -R 5432:localhost:5432 devbox</code>", "<code>ssh -L 5432:localhost:5432 devbox</code>", "<code>ssh -D 5432 devbox</code>", "<code>scp</code>"],
+                  ans: 1,
+                  exp: "-L は手元にポートを開き、サーバー側から見た宛先へ届けます。"
+                },
+                {
+                  q: "Q4. 踏み台経由の接続を config で書くキーワードは？",
+                  options: ["<code>ForwardAgent</code>", "<code>ProxyJump</code>", "<code>LocalForward</code>", "<code>HostName</code>"],
+                  ans: 1,
+                  exp: "<code>ProxyJump bastion</code>（コマンドなら <code>ssh -J</code>）です。"
+                },
+                {
+                  q: "Q5. sshd の設定を変えた後、reload の前にやるべきことは？",
+                  options: ["サーバーを再起動", "<code>sudo sshd -t</code> で文法チェック", "今の接続を閉じる", "鍵を作り直す"],
+                  ans: 1,
+                  exp: "文法エラーのまま再起動すると sshd が起動せず、入れなくなることがあります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "SSH チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["鍵を作る", "ed25519", "ssh-keygen -t ed25519 -C \"you@host\""],
+                ["公開鍵を登録", "サーバーへ", "ssh-copy-id user@host"],
+                ["接続", "config の名前で", "ssh devbox"],
+                ["1 コマンドだけ", "", "ssh devbox 'df -h /'"],
+                ["鍵を agent に", "", "ssh-add ~/.ssh/id_ed25519"],
+                ["最終設定を確認", "", "ssh -G devbox"],
+                ["詳しいログ", "つながらない時", "ssh -vvv devbox"],
+                ["踏み台経由", "", "ssh -J bastion app"],
+                ["ローカルフォワード", "DB を手元に", "ssh -fN -L 5432:localhost:5432 devbox"],
+                ["リモートフォワード", "手元を見せる", "ssh -N -R 8080:localhost:3000 devbox"],
+                ["SOCKS プロキシ", "", "ssh -D 1080 devbox"],
+                ["コピー", "", "scp file devbox:/tmp/"],
+                ["同期", "差分だけ", "rsync -av --delete dist/ devbox:~/site/"],
+                ["known_hosts から削除", "ホスト鍵が変わった時", "ssh-keygen -R 192.168.1.50"],
+                ["サーバー設定チェック", "", "sudo sshd -t"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
