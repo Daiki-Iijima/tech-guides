@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Julia 入門 — 書きやすくて速い科学計算の言語</title>
+  <meta name="description" content="多重ディスパッチ・ブロードキャスト・LLVM による型ごとの JIT・Pkg と Project.toml・落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // JS 以外の言語はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n")[0]));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const JL_NOTE = "# サンプル出力（ブラウザでは Julia は動きません。Julia 1.13.4 で実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Julia 入門 — 書きやすくて速い科学計算の言語",
+        badge: "Language",
+        storageKey: "tg_lang_julia_v1",
+        defaultTheme: "dark",
+        accent: "#c084fc",
+        accentWarm: "#4ade80",
+        sidebarNote: "Julia のコード実行はサンプル出力です（Julia 1.13.4 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="8" r="6" fill="#4ade80"/>
+          <circle cx="8" cy="22" r="6" fill="#f87171"/>
+          <circle cx="24" cy="22" r="6" fill="#c084fc"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Julia とは",
+          titleHtml: "Julia とは — 「2 言語問題」を解くために生まれた言語",
+          leadHtml: "科学計算では「試作は Python や R で書き、速さが要る部分は C や Fortran で書き直す」ことがよくあります（2 言語問題）。Julia は<strong>動的言語のように書けて、LLVM による JIT コンパイルで C に近い速さで動く</strong>ことを目指した言語です。中心にあるのは<strong>多重ディスパッチ</strong>と<strong>型ごとの特殊化</strong>です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "科学計算の言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Julia", "Python + NumPy", "R", "C / Fortran"],
+              rows: [
+                ["<strong>書き方</strong>", "動的（型注釈は任意）", "動的", "動的", "静的・手続き的"],
+                ["<strong>速さの源</strong>", "関数を引数の型ごとに JIT コンパイル", "C で書かれたライブラリを呼ぶ", "C で書かれた関数を呼ぶ", "事前コンパイル"],
+                ["<strong>自前のループ</strong>", "速い（そのままネイティブコードに）", "遅い（ベクトル化が必要）", "遅い（ベクトル化が必要）", "速い"],
+                ["<strong>設計の中心</strong>", "多重ディスパッチ", "クラス（単一ディスパッチ）", "ベクトル・S3/S4", "関数"],
+                ["<strong>添字</strong>", "1 から（列優先）", "0 から（行優先）", "1 から（列優先）", "C は 0 から / Fortran は 1 から"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Julia の特徴",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "math", title: "数式そのままの文法", sub: "Unicode・係数の省略",
+                  detailTitle: "論文の式に近い見た目で書ける", badge: "\\alpha + Tab で α",
+                  descHtml: "REPL やエディタで <code>\\alpha</code> + Tab と打つと α になります。<code>2x</code> は <code>2 * x</code> の意味です。",
+                  lang: "jl", code: `σ(x) = 1 / (1 + exp(-x))\nf(x) = 3x^2 + 2x + 1\nσ(0), f(2)        # (0.5, 17)` },
+                { id: "dispatch", title: "多重ディスパッチ", sub: "全引数の型で実装を選ぶ",
+                  detailTitle: "ライブラリ同士が自然に組み合わさる", badge: "Julia の核",
+                  descHtml: "メソッドはクラスに属さず、関数に「型の組み合わせごとの実装」を足していきます。別々に作られたパッケージの型同士でも組み合わせられます。",
+                  lang: "jl", code: `collide(a::Asteroid, b::Ship) = ...\ncollide(a::Ship, b::Ship) = ...` },
+                { id: "jit", title: "JIT コンパイル", sub: "LLVM",
+                  detailTitle: "初回呼び出し時にその型専用のコードを生成", badge: "C に迫る速さ",
+                  descHtml: "その代わり、初回はコンパイル待ちが発生します（Time To First X）。バージョンを追うごとに事前コンパイル（precompile）で短くなってきました。",
+                  lang: "bash", code: `julia> @time using Plots     # 初回の読み込みは時間がかかる` },
+                { id: "pkg", title: "Pkg とエコシステム", sub: "DataFrames / Plots / DifferentialEquations",
+                  detailTitle: "標準のパッケージマネージャ", badge: "Project.toml",
+                  descHtml: "REPL で <code>]</code> を押すと Pkg モードになり、<code>add</code> でパッケージを追加できます。",
+                  lang: "bash", code: `julia> ]\n(@v1.13) pkg> add DataFrames Plots` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "juliaup", label: "juliaup（公式推奨）", cmd: "curl -fsSL https://install.julialang.org | sh" },
+                { id: "win", label: "Windows", cmd: "winget install --name Julia --id 9NJNWW8PVKMN -e -s msstore" },
+                { id: "brew", label: "Homebrew", cmd: "brew install juliaup && juliaup add release" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it julia:latest" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型と多重ディスパッチ",
+          titleHtml: "型の階層と多重ディスパッチ",
+          leadHtml: "すべての値は型を持ち、型は <code>Int64 &lt;: Integer &lt;: Real &lt;: Number</code> のような階層を作ります。関数には<strong>引数の型の組み合わせごとに別の実装（メソッド）</strong>を定義でき、呼び出し時に<strong>全引数の型</strong>を見て最も具体的なものが選ばれます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.jl",
+              lang: "jl",
+              runLabel: "▶ julia main.jl（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(JL_NOTE),
+              presets: [
+                {
+                  id: "dispatch", label: "型と多重ディスパッチ",
+                  code: `# 値はすべて型を持ち、型は階層になっている
+println(typeof(42), " ", typeof(3.14), " ", typeof("jl"), " ", typeof([1, 2, 3]))
+println(Int64 <: Integer <: Real <: Number)
+println(supertype(Float64))
+
+# 多重ディスパッチ: 「全引数の型」の組み合わせで実装が選ばれる
+area(r::Real) = π * r^2
+area(w::Real, h::Real) = w * h
+collide(a::String, b::String) = "文字列 × 文字列"
+collide(a::Number, b::String) = "数値 × 文字列"
+collide(a, b) = "その他"
+
+println(round(area(1.0), digits = 3), " ", area(2, 3))
+println(collide("a", "b"), " / ", collide(1, "b"), " / ", collide(1, 2))
+println(methods(collide))
+
+struct Point
+    x::Float64
+    y::Float64
+end
+Base.:+(a::Point, b::Point) = Point(a.x + b.x, a.y + b.y)
+println(Point(1, 2) + Point(3, 4))`,
+                  out: `Int64 Float64 String Vector{Int64}\ntrue\nAbstractFloat\n3.142 6\n文字列 × 文字列 / 数値 × 文字列 / その他\n# 3 methods for generic function "collide" from Main:\n [1] collide(a::String, b::String)\n     @ /app/main.jl:9\n [2] collide(a::Number, b::String)\n     @ /app/main.jl:10\n [3] collide(a, b)\n     @ /app/main.jl:11\nPoint(4.0, 6.0)\n\n# + も普通の関数なので、自分の型用のメソッドを足せる`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "クラスのメソッドと多重ディスパッチ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Python（単一ディスパッチ）",
+              rightTitle: "Julia（多重ディスパッチ）",
+              lang: "jl",
+              tabs: [
+                {
+                  id: "collide", label: "2 つの物体の衝突", summary: "相手の型による分岐を書かなくていい",
+                  left: [
+                    { t: "class Ship:", d: "del" },
+                    { t: "    def collide(self, other):", d: "del" },
+                    { t: "        if isinstance(other, Asteroid):", d: "del" },
+                    { t: "            return \"破損\"", d: "del" },
+                    { t: "        elif isinstance(other, Ship):", d: "del" },
+                    { t: "            return \"跳ね返る\"", d: "del" }
+                  ],
+                  right: [
+                    { t: "collide(a::Ship, b::Asteroid) = \"破損\"", d: "add" },
+                    { t: "collide(a::Ship, b::Ship) = \"跳ね返る\"", d: "add" },
+                    { t: "# 後から別パッケージが新しい型の組み合わせを足せる", d: "" }
+                  ]
+                },
+                {
+                  id: "struct", label: "データ型の定義", summary: "struct はデータだけ、振る舞いは関数で",
+                  left: [
+                    { t: "@dataclass", d: "del" },
+                    { t: "class Point:", d: "del" },
+                    { t: "    x: float", d: "del" },
+                    { t: "    y: float", d: "del" },
+                    { t: "    def norm(self): return math.hypot(self.x, self.y)", d: "del" }
+                  ],
+                  right: [
+                    { t: "struct Point", d: "add" },
+                    { t: "    x::Float64", d: "add" },
+                    { t: "    y::Float64", d: "add" },
+                    { t: "end", d: "add" },
+                    { t: "norm(p::Point) = hypot(p.x, p.y)", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "配列とブロードキャスト",
+          titleHtml: "配列・行列・ドット構文",
+          leadHtml: "配列の添字は <strong>1 から</strong>、末尾は <code>end</code>。行列は言語に組み込まれていて <code>A * B</code> は行列の積です。要素ごとに計算したいときは<strong>演算子や関数にドットを付けます</strong>（<code>x .* 2</code>、<code>sqrt.(x)</code>）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.jl",
+              lang: "jl",
+              runLabel: "▶ julia main.jl（サンプル出力）",
+              run: sampleRun(JL_NOTE),
+              presets: [
+                {
+                  id: "arr", label: "配列と行列",
+                  code: `x = [3, 1, 4, 1, 5]
+println(x[1], " ", x[end])          # 添字は 1 から、end で末尾
+println(x .* 10)                     # . を付けると要素ごとの演算（ブロードキャスト）
+println(sqrt.([1, 4, 9]))
+println(sum(x), " ", maximum(x), " ", length(x))
+println([i^2 for i in 1:5 if isodd(i)])
+
+A = [1 2 3;
+     4 5 6]                          # 2×3 行列
+println(size(A), " ", A[2, 3])
+println(A')                          # 転置
+println(A * A')                      # 行列の積
+f(v) = 2v + 1                        # 数値の直前の係数は掛け算
+println(f.(x))`,
+                  out: `3 5\n[30, 10, 40, 10, 50]\n[1.0, 2.0, 3.0]\n14 5 5\n[1, 9, 25]\n(2, 3) 6\n[1 4; 2 5; 3 6]\n[14 32; 32 77]\n[7, 3, 9, 3, 11]\n\n# f はスカラー用に書いた関数。f.(x) で配列の各要素に適用できる`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "NumPy との対応",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["やりたいこと", "Julia", "Python + NumPy"],
+              rows: [
+                ["要素ごとの掛け算", "<code>x .* y</code>", "<code>x * y</code>"],
+                ["行列の積", "<code>A * B</code>", "<code>A @ B</code>"],
+                ["関数を各要素に", "<code>f.(x)</code>（どんな関数でも）", "<code>np.vectorize(f)(x)</code> か ufunc"],
+                ["末尾の要素", "<code>x[end]</code>", "<code>x[-1]</code>"],
+                ["範囲", "<code>1:10</code>（両端を含む）", "<code>np.arange(1, 11)</code>"],
+                ["転置", "<code>A'</code>", "<code>A.T</code>"],
+                ["内包表記", "<code>[i^2 for i in 1:5]</code>", "<code>[i**2 for i in range(1, 6)]</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "JIT と型の特殊化",
+          titleHtml: "実行モデル — 型ごとに LLVM でコンパイル",
+          leadHtml: "Julia の関数は、<strong>初めて呼ばれたときの引数の型に合わせて専用のネイティブコードにコンパイル</strong>されます。同じ <code>f(x) = x + 1</code> でも、Int64 なら整数の足し算、Float64 なら浮動小数点の足し算という別々の機械語になります。<code>@code_llvm</code> で中身を見られます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.jl",
+              lang: "jl",
+              runLabel: "▶ julia main.jl（サンプル出力）",
+              run: sampleRun(JL_NOTE),
+              presets: [
+                {
+                  id: "llvm", label: "@code_llvm で中身を見る",
+                  code: `using InteractiveUtils
+
+f(x) = x + 1
+
+@code_llvm debuginfo=:none f(1)      # Int64 用にコンパイルされたコード
+@code_llvm debuginfo=:none f(1.0)    # Float64 用は別のコード`,
+                  out: `; Function Signature: f(Int64)\ndefine i64 @julia_f_775(i64 signext %"x::Int64") local_unnamed_addr #0 {\ntop:\n  %0 = add i64 %"x::Int64", 1\n  ret i64 %0\n}\n; Function Signature: f(Float64)\ndefine double @julia_f_777(double %"x::Float64") local_unnamed_addr #0 {\ntop:\n  %0 = fadd double %"x::Float64", 1.000000e+00\n  ret double %0\n}\n\n# 型の分岐や動的な判定が消え、1 命令の足し算だけが残っている`
+                },
+                {
+                  id: "loop", label: "自前のループも速い",
+                  code: `function sumsq(n)
+    s = 0
+    for i in 1:n
+        s += i * i
+    end
+    return s
+end
+
+println(sumsq(10^6))`,
+                  out: `333333833333500000\n\n# Python なら NumPy に頼る場面でも、Julia はふつうの for ループがそのままネイティブコードになる。\n# s は Int、i も Int と型が決まる（型安定）ので、最適化がよく効く`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "速いコードを書くための約束",
+              cards: [
+                { title: "型安定", items: [
+                  "変数の型が途中で変わらないように書く（<code>s = 0</code> に float を足すと不安定）",
+                  "処理は関数の中に入れる（グローバル変数は型が決まらず遅い）",
+                  "グローバルにするなら <code>const</code> を付ける",
+                  "<code>@code_warntype</code> で型が決まらない箇所を調べる"
+                ] },
+                { title: "初回の待ち時間", items: [
+                  "初回呼び出しはコンパイル込みで遅い。計測は 2 回目以降で（BenchmarkTools の <code>@btime</code>）",
+                  "REPL を起動したまま作業する（Revise.jl でコード変更を自動反映）",
+                  "パッケージは導入時に precompile される",
+                  "スクリプトを何度も起動し直す使い方とは相性が悪い"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Pkg とプロジェクト",
+          titleHtml: "パッケージ管理 — Pkg と Project.toml",
+          leadHtml: "Julia の標準パッケージマネージャ <strong>Pkg</strong> は、プロジェクトごとに <code>Project.toml</code>（直接の依存）と <code>Manifest.toml</code>（全依存の正確なバージョン）を作ります。<code>--project=.</code> を付けて起動すると、そのフォルダの環境が使われます。下のターミナルで試せます（出力はサンプル）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "myproj",
+              runtimeLabel: "Julia 1.13",
+              initialExpanded: [],
+              welcomeCommand: "julia --project=. -e 'using Pkg; Pkg.add(\"JSON\")'",
+              welcomeButtonLabel: "▶ Pkg.add(\"JSON\") を実行",
+              initialFiles: {
+                "main.jl": `using JSON\nprintln(JSON.json(Dict("lang" => "Julia", "ver" => VERSION.minor)))`
+              },
+              commands: [
+                {
+                  cmd: "julia --project=. -e 'using Pkg; Pkg.add(\"JSON\")'", step: "STEP 1", stepLabel: "Pkg.add",
+                  desc: "このフォルダの環境に JSON パッケージを追加", openFile: "Project.toml",
+                  output: [
+                    `   Resolving package versions...`,
+                    `    Updating \`~/myproj/Project.toml\``,
+                    `  [682c06a0] <span style="color:#34d399;">+ JSON v1.13.4</span>`,
+                    `    Updating \`~/myproj/Manifest.toml\``,
+                    `  <span class="tok-com">（依存パッケージの一覧）</span>`,
+                    `Precompiling packages...`,
+                    `   7.1 s  ✓ Parsers`,
+                    `   4.7 s  ✓ JSON`,
+                    `  5 dependencies successfully precompiled in 13 seconds. 6 already precompiled.`
+                  ],
+                  mutate: (files) => {
+                    files.set("Project.toml", `[deps]\nJSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"`);
+                    files.set("Manifest.toml", `# This file is machine-generated - editing it directly is not advised\n\njulia_version = "1.13.4"\nmanifest_format = "2.1"\nproject_hash = "72e3b6274dbcfd64d294f19fccd9d75e091f4b67"\n\n[[deps.Dates]]\ndeps = ["Printf"]\nuuid = "ade2ca70-3891-5945-98fb-dc099432e06a"\nversion = "1.11.0"\n\n[[deps.JSON]]\ndeps = ["Dates", "Logging", "Parsers", "PrecompileTools", "StructUtils", "UUIDs", "Unicode"]\ngit-tree-sha1 = "06d90f699285d055e34f0b014636a75a17ff2252"\nuuid = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"\nversion = "1.13.4"\n# ...`);
+                  }
+                },
+                {
+                  cmd: "julia --project=. main.jl", step: "STEP 2", stepLabel: "julia main.jl",
+                  desc: "プロジェクト環境で実行", openFile: "main.jl",
+                  output: [`<span style="color:#fde047;">{"lang":"Julia","ver":13}</span>`]
+                },
+                {
+                  cmd: "julia --project=. -e 'using Pkg; Pkg.status()'", step: "STEP 3", stepLabel: "Pkg.status",
+                  desc: "入っているパッケージを確認",
+                  output: [`Status \`~/myproj/Project.toml\``, `  [682c06a0] JSON v1.13.4`]
+                },
+                {
+                  cmd: "julia --project=. -e 'using Pkg; Pkg.instantiate()'", desc: "別のマシンで Manifest.toml どおりに揃える（npm ci 相当）",
+                  output: [`<span class="tok-com">（Manifest.toml に書かれたバージョンをダウンロードして precompile）</span>`]
+                },
+                { cmd: "cat Project.toml", desc: "Project.toml を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Julia の落とし穴",
+          leadHtml: "速さのための設計が、ほかの動的言語と違う挙動を生む場面があります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.jl",
+              lang: "jl",
+              runLabel: "▶ julia main.jl（サンプル出力）",
+              run: sampleRun(JL_NOTE),
+              presets: [
+                {
+                  id: "pit", label: "5 つの落とし穴",
+                  code: `# ① Int は 64bit で黙ってあふれる
+println(typemax(Int) + 1)
+println(2^64, " ", big(2)^64)
+
+# ② 文字列の連結は * 、繰り返しは ^
+println("Hello, " * "Julia", " ", "ab"^3)
+
+# ③ 代入はコピーではない
+a = [1, 2, 3]
+b = a
+b[1] = 100
+println(a)
+c = copy(a); c[1] = 0
+println(a)
+
+# ④ 整数の割り算
+println(7 / 2, " ", 7 ÷ 2, " ", div(-7, 2), " ", fld(-7, 2))
+
+# ⑤ 列優先（column-major）
+M = reshape(collect(1:6), 2, 3)
+println(collect(M))
+println(vec(M))`,
+                  out: `-9223372036854775808\n0 18446744073709551616\nHello, Julia ababab\n[100, 2, 3]\n[100, 2, 3]\n3.5 3 -3 -4\n[1 3 5; 2 4 6]\n[1, 2, 3, 4, 5, 6]\n\n# ① 速さのため、Int の演算はあふれを検査しない（Python の int とは違う）。大きい数は big() で\n# ④ ÷ と div は 0 方向への切り捨て、fld は負の無限大方向\n# ⑤ 行列は列ごとにメモリに並ぶ。ループも列方向（内側を行）で回すと速い`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "覚えておくこと",
+              cards: [
+                { title: "言語の約束", items: [
+                  "添字は 1 から、範囲 <code>1:n</code> は n を含む",
+                  "関数名の <code>!</code> は「引数を書き換える」の印（<code>sort!(x)</code>）",
+                  "要素ごとの演算はドット（<code>.+</code> <code>.*</code> <code>f.(x)</code>）",
+                  "文字列は <code>\"</code>、1 文字（Char）は <code>'</code>"
+                ] },
+                { title: "環境", items: [
+                  "Julia 本体のバージョン管理は juliaup",
+                  "プロジェクトごとに <code>--project=.</code>（Pkg の環境を分ける）",
+                  "エディタは VS Code + Julia 拡張、ノートブックは Pluto.jl / Jupyter",
+                  "Python のライブラリは PythonCall.jl で呼べる"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Julia チートシート",
+          leadHtml: "ここまでの確認と、Python / NumPy から来た人向けの対応表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Julia 理解度クイズ",
+              questions: [
+                { q: "Q1. Julia で関数の実装が選ばれる基準は？", options: ["第 1 引数のクラスだけ", "全引数の型の組み合わせ", "関数名の長さ", "定義した順番だけ"], ans: 1,
+                  exp: "多重ディスパッチでは全引数の型を見て、最も具体的なメソッドが選ばれます。" },
+                { q: "Q2. 配列 x の全要素の平方根を取る書き方は？", options: ["sqrt(x)", "sqrt.(x)", "x.sqrt()", "map(x, sqrt)"], ans: 1,
+                  exp: "関数名の後にドットを付けると要素ごとに適用されます（ブロードキャスト）。" },
+                { q: "Q3. <code>typemax(Int) + 1</code> は？", options: ["OverflowError", "自動で BigInt になる", "負の最小値に回り込む", "Inf"], ans: 2,
+                  exp: "速度のため Int の演算はあふれを検査せず、回り込みます。大きな整数は <code>big()</code> を使います。" },
+                { q: "Q4. Julia の初回の関数呼び出しが遅いことがある理由は？", options: ["インタプリタで実行するから", "引数の型に合わせて JIT コンパイルしているから", "ネットワークに接続するから", "GC が必ず走るから"], ans: 1,
+                  exp: "初回はその型の組み合わせ用のネイティブコードをコンパイルします。2 回目以降はコンパイル済みのコードが使われます。" },
+                { q: "Q5. プロジェクトの全依存の正確なバージョンを記録するファイルは？", options: ["Project.toml", "Manifest.toml", "Pkg.lock", "julia.json"], ans: 1,
+                  exp: "Project.toml は直接の依存、Manifest.toml は依存の依存まで含めた正確なバージョンを記録します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Julia チートシート",
+              leftHeader: "Python / NumPy",
+              rightHeader: "Julia（クリックでコピー）",
+              rows: [
+                ["パッケージ追加", "pip install pandas", "julia --project=. -e 'using Pkg; Pkg.add(\"DataFrames\")'"],
+                ["REPL の Pkg モード", "-", "]  add DataFrames"],
+                ["依存を揃える", "uv sync", "julia --project=. -e 'using Pkg; Pkg.instantiate()'"],
+                ["スクリプト実行", "python3 main.py", "julia --project=. main.jl"],
+                ["要素ごとの演算", "x * 2", "x .* 2"],
+                ["関数を各要素に", "np.sqrt(x)", "sqrt.(x)"],
+                ["行列の積", "A @ B", "A * B"],
+                ["末尾の要素", "x[-1]", "x[end]"],
+                ["文字列連結", "a + b", "a * b"],
+                ["文字列埋め込み", "f\"{x}\"", "\"$(x)\""],
+                ["型を調べる", "type(x)", "typeof(x)"],
+                ["ヘルプ", "help(sum)", "?sum   # REPL で"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
