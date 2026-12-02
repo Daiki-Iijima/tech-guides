@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pinia 実践ガイド</title>
+  <meta name="description" content="Vue 公式の状態管理ライブラリ Pinia を、Option / Setup の 2 つの書き方・$patch と $subscribe・storeToRefs の落とし穴・テスト・Pinia 4 の変更点まで、動く模型で学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- Pinia の API 名を真似た小さなストア（ページ内で動く模型。Vue のリアクティブは使わない） ----
+    function runPinia(code) {
+      const logs = [];
+      const fmt = (x) => (typeof x === "object" ? JSON.stringify(x) : String(x));
+      const con = { log: (...a) => logs.push(a.map(fmt).join(" ")) };
+      const registry = new Map();
+      function defineStore(id, def) {
+        return function useStore() {
+          if (registry.has(id)) return registry.get(id);
+          const subs = new Set();
+          let silent = false;
+          const emit = (type, detail) => { if (!silent) subs.forEach((cb) => cb({ storeId: id, type, ...detail }, JSON.parse(JSON.stringify(state)))); };
+          const raw = typeof def.state === "function" ? def.state() : {};
+          const state = new Proxy(raw, { set(t, k, v) { t[k] = v; emit("direct", { key: k }); return true; } });
+          const store = {
+            $id: id,
+            $state: state,
+            $patch(p) {
+              silent = true;
+              if (typeof p === "function") p(state); else Object.assign(state, p);
+              silent = false;
+              emit(typeof p === "function" ? "patch function" : "patch object", {});
+            },
+            $reset() {
+              if (typeof def.state !== "function") throw new Error(`"${id}" は setup store なので $reset() は使えない（自分で reset アクションを書く）`);
+              store.$patch((s) => Object.assign(s, def.state()));
+            },
+            $subscribe(cb) { subs.add(cb); return () => subs.delete(cb); }
+          };
+          const proxy = new Proxy(store, {
+            get(t, k) {
+              if (k in t) return t[k];
+              if (k in raw) return state[k];
+              if (def.getters && k in def.getters) return def.getters[k].call(proxy, state);
+              if (def.actions && k in def.actions) return (...a) => { con.log(`  ⚡ action ${String(k)}(${a.map(fmt).join(", ")})`); return def.actions[k].apply(proxy, a); };
+              return undefined;
+            },
+            set(t, k, v) { if (k in raw) { state[k] = v; return true; } t[k] = v; return true; }
+          });
+          registry.set(id, proxy);
+          return proxy;
+        };
+      }
+      try { new Function("defineStore", "console", code)(defineStore, con); }
+      catch (e) { logs.push("エラー: " + e.message); }
+      return logs.join("\n") + "\n\n（Pinia の API 名を真似たページ内の模型。Vue のリアクティブや DevTools 連携は再現していない）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Pinia 実践ガイド",
+        badge: "Pinia 4",
+        storageKey: "tg_pinia_v1",
+        defaultTheme: "dark",
+        accent: "#fbbf24",
+        accentWarm: "#d97706",
+        sidebarNote: "Vue 公式の状態管理ライブラリ Pinia を、Option / Setup の 2 つの書き方・$patch と $subscribe・storeToRefs の落とし穴まで、動く模型で学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 3c-5 0-9 4-9 10 0 7 4 14 9 16 5-2 9-9 9-16 0-6-4-10-9-10z" fill="#fcd34d" stroke="#d97706" stroke-width="1.4"/>
+          <circle cx="12.5" cy="14" r="1.6" fill="#78350f"/><circle cx="19.5" cy="14" r="1.6" fill="#78350f"/>
+          <path d="M13 19c1.8 1.4 4.2 1.4 6 0" stroke="#78350f" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・Vuex との違い",
+          titleHtml: "Pinia とは — Vue 公式の状態管理",
+          leadHtml: "Pinia は Vue の<strong>公式の状態管理ライブラリ</strong>で、Vuex の後継として推奨されています。ストアを <code>defineStore</code> で定義し、コンポーネントから <code>useXxxStore()</code> で呼び出すだけ。mutations が無くなり、TypeScript の型推論がそのまま効き、Vue DevTools で状態の変化を追えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Vuex・Pinia・composable",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "Vuex 4", "Pinia", "composable + ref"],
+              rows: [
+                ["<strong>更新</strong>", "mutation を commit・action を dispatch", "action を普通の関数として呼ぶ / state を直接変更", "自由"],
+                ["<strong>型</strong>", "補完が弱い", "推論が効く", "推論が効く"],
+                ["<strong>構造</strong>", "1 つのストア + モジュール", "ストアを複数定義（必要なものだけ読み込まれる）", "自由"],
+                ["<strong>DevTools・SSR</strong>", "対応", "対応（状態の追跡・タイムライン・SSR の状態引き継ぎ）", "自前"],
+                ["<strong>現状</strong>", "保守のみ", "公式推奨", "小規模なら十分"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "ストアの 4 要素",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "state", title: "state", sub: "データ", detailTitle: "ストアの中心の値", badge: "リアクティブ", descHtml: "Option store では関数で初期値を返し、Setup store では <code>ref()</code> で作ります。", lang: "ts", code: `state: () => ({ items: [] as Item[], coupon: '' })` },
+                { id: "getters", title: "getters", sub: "計算値", detailTitle: "computed と同じ", badge: "キャッシュされる", descHtml: "state から計算した値。Setup store では <code>computed()</code>。", lang: "ts", code: `getters: {\n  total: (state) => state.items.reduce((s, i) => s + i.price * i.qty, 0),\n}` },
+                { id: "actions", title: "actions", sub: "処理", detailTitle: "非同期も普通に書ける", badge: "this でストアへ", descHtml: "state を変更したり API を呼んだりする関数。mutations はありません。", lang: "ts", code: `actions: {\n  async checkout() {\n    await api.order(this.items);\n    this.items = [];\n  },\n}` },
+                { id: "plugins", title: "プラグイン", sub: "pinia.use", detailTitle: "全ストアに機能を足す", badge: "永続化など", descHtml: "全ストアにプロパティを足したり、変更を購読したりできます（localStorage への保存など）。", lang: "ts", code: `pinia.use(({ store }) => {\n  store.$subscribe(() => save(store.$id, store.$state));\n});` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install pinia" },
+                { id: "main", label: "main.ts", cmd: "app.use(createPinia())" },
+                { id: "nuxt", label: "Nuxt", cmd: "npx nuxi module add pinia" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Option と Setup",
+          titleHtml: "2 つの書き方 — Option store と Setup store",
+          leadHtml: "<code>defineStore</code> の第 2 引数に<strong>オブジェクト</strong>を渡すのが Option store（Vuex に近い）、<strong>関数</strong>を渡すのが Setup store（Composition API と同じ書き方）です。Setup store では、返したものだけがストアの公開部分になります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "同じカートストアを 2 通りで",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Option store",
+              rightTitle: "Setup store",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "cart", label: "カート", summary: "state / getters / actions",
+                  left: [
+                    { t: "export const useCartStore = defineStore('cart', {", d: "" },
+                    { t: "  state: () => ({ items: [] as Item[] }),", d: "add" },
+                    { t: "  getters: {", d: "add" },
+                    { t: "    total: (state) => state.items.reduce((s, i) => s + i.price, 0),", d: "add" },
+                    { t: "  },", d: "add" },
+                    { t: "  actions: {", d: "add" },
+                    { t: "    add(item: Item) { this.items.push(item); },", d: "add" },
+                    { t: "  },", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "export const useCartStore = defineStore('cart', () => {", d: "" },
+                    { t: "  const items = ref<Item[]>([]);", d: "add" },
+                    { t: "  const total = computed(() => items.value.reduce((s, i) => s + i.price, 0));", d: "add" },
+                    { t: "  function add(item: Item) { items.value.push(item); }", d: "add" },
+                    { t: "", d: "" },
+                    { t: "  return { items, total, add };   // 返したものが公開される", d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "compose", label: "他のストア・composable", summary: "Setup の強み",
+                  left: [
+                    { t: "actions: {", d: "" },
+                    { t: "  checkout() {", d: "" },
+                    { t: "    const user = useUserStore();   // アクション内で他のストア", d: "add" },
+                    { t: "    return api.order(user.id, this.items);", d: "" },
+                    { t: "  },", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "defineStore('cart', () => {", d: "" },
+                    { t: "  const user = useUserStore();", d: "add" },
+                    { t: "  const route = useRoute();          // composable も使える", d: "add" },
+                    { t: "  const saved = useLocalStorage('cart', []);   // VueUse など", d: "add" },
+                    { t: "  ...", d: "" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "reset", label: "$reset", summary: "Setup では自前",
+                  left: [
+                    { t: "const cart = useCartStore();", d: "" },
+                    { t: "cart.$reset();   // state() を呼び直して初期値に戻る", d: "add" }
+                  ],
+                  right: [
+                    { t: "// Setup store には $reset が無い → 自分で用意", d: "" },
+                    { t: "function $reset() {", d: "add" },
+                    { t: "  items.value = [];", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "return { items, total, add, $reset };", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "動かしてみる",
+          titleHtml: "state を変える 3 つの方法と $subscribe",
+          leadHtml: "state は<strong>直接代入</strong>・<strong><code>$patch</code></strong>（まとめて変更）・<strong>action</strong> で変えられます。<code>$subscribe</code> で変更を購読すると、どの方法で変わったかが分かります。下の模型で試しましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cart.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "basic",
+                  label: "state / getters / actions",
+                  code: `const useCartStore = defineStore("cart", {
+      state: () => ({ items: [], coupon: "" }),
+      getters: {
+        total: (state) => state.items.reduce((s, i) => s + i.price * i.qty, 0),
+      },
+      actions: {
+        add(name, price) {
+          this.items = [...this.items, { name, price, qty: 1 }];
+        },
+      },
+    });
+
+    const cart = useCartStore();
+    cart.add("りんご", 120);
+    cart.add("みかん", 80);
+    console.log("合計:", cart.total);
+
+    const again = useCartStore();          // 同じ id なら同じインスタンス
+    console.log("同じストア？", again === cart);`
+                },
+                {
+                  id: "subscribe",
+                  label: "$patch と $subscribe",
+                  code: `const useCartStore = defineStore("cart", {
+      state: () => ({ items: [], coupon: "" }),
+    });
+    const cart = useCartStore();
+
+    cart.$subscribe((mutation, state) => {
+      console.log(\`  📣 [\${mutation.type}]\`, JSON.stringify(state));
+    });
+
+    // 模型は 1 回ずつ通知（実際は既定で同じタイミングの変更をまとめて通知。1 回ずつにするには $subscribe(cb, { flush: "sync" })）
+    console.log("▶ 直接代入を 2 回");
+    cart.coupon = "SALE10";
+    cart.items = [{ name: "りんご", qty: 1 }];
+
+    console.log("▶ $patch オブジェクト（まとめて 1 回）");
+    cart.$patch({ coupon: "", items: [] });
+
+    console.log("▶ $patch 関数（配列の push などに便利）");
+    cart.$patch((state) => { state.items.push({ name: "卵", qty: 2 }); });
+
+    console.log("▶ $reset");
+    cart.$reset();`
+                },
+                {
+                  id: "setup",
+                  label: "Setup store の $reset",
+                  code: `// 模型では関数を渡すと Setup store として扱う
+    const useCounter = defineStore("counter", () => ({}));
+    const counter = useCounter();
+    counter.$reset();   // Setup store にはないのでエラー`
+                }
+              ],
+              run: (code) => runPinia(code)
+            }
+          ]
+        },
+
+        {
+          navTitle: "コンポーネントで使う",
+          titleHtml: "コンポーネントでの使い方と storeToRefs",
+          leadHtml: "ストアは <code>reactive</code> なオブジェクトなので、<strong>そのまま分割代入するとリアクティブが失われます</strong>。state と getters は <code>storeToRefs</code> で取り出し、actions はそのまま取り出します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よくある落とし穴",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "動かない",
+              rightTitle: "正しい",
+              lang: "vue",
+              tabs: [
+                {
+                  id: "destructure", label: "分割代入", summary: "storeToRefs",
+                  left: [
+                    { t: "<script setup lang=\"ts\">", d: "" },
+                    { t: "const cart = useCartStore();", d: "" },
+                    { t: "const { items, total } = cart;   // ただの値になり、更新されない", d: "del" },
+                    { t: "<\/script>", d: "" }
+                  ],
+                  right: [
+                    { t: "<script setup lang=\"ts\">", d: "" },
+                    { t: "import { storeToRefs } from 'pinia';", d: "add" },
+                    { t: "const cart = useCartStore();", d: "" },
+                    { t: "const { items, total } = storeToRefs(cart);   // ref として取り出す", d: "add" },
+                    { t: "const { add } = cart;                         // action はそのままで OK", d: "add" },
+                    { t: "<\/script>", d: "" }
+                  ]
+                },
+                {
+                  id: "nodestructure", label: "分割しない", summary: "一番簡単",
+                  left: [
+                    { t: "<template>", d: "" },
+                    { t: "  <p>{{ total }}</p>   <!-- 上の誤った分割代入の値 -->", d: "del" },
+                    { t: "</template>", d: "" }
+                  ],
+                  right: [
+                    { t: "<template>", d: "" },
+                    { t: "  <p>{{ cart.total }}</p>", d: "add" },
+                    { t: "  <button @click=\"cart.add(item)\">追加</button>", d: "add" },
+                    { t: "</template>", d: "" }
+                  ]
+                },
+                {
+                  id: "outside", label: "コンポーネントの外", summary: "router のガードなど",
+                  left: [
+                    { t: "// router.ts（ファイルの先頭で呼ぶ）", d: "" },
+                    { t: "const auth = useAuthStore();   // pinia を app.use する前に実行され失敗", d: "del" },
+                    { t: "router.beforeEach(() => { if (!auth.loggedIn) return '/login'; });", d: "del" }
+                  ],
+                  right: [
+                    { t: "// router.ts", d: "" },
+                    { t: "router.beforeEach(() => {", d: "" },
+                    { t: "  const auth = useAuthStore();   // 使う時点で呼ぶ", d: "add" },
+                    { t: "  if (!auth.loggedIn) return '/login';", d: "" },
+                    { t: "});", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "設計のコツ",
+              cards: [
+                {
+                  title: "ストアの分け方",
+                  items: [
+                    "機能ごとにストアを分ける（user・cart・settings など）",
+                    "ストアの id はアプリ内で一意に（DevTools にもこの名前で出る）",
+                    "ファイル名と関数名は <code>useXxxStore</code> の形にそろえる",
+                    "画面だけで使う一時的な状態は、ストアに入れずコンポーネントの ref で"
+                  ]
+                },
+                {
+                  title: "書き方",
+                  items: [
+                    "Setup store では state にしたい ref を<strong>すべて return する</strong>（DevTools・SSR・プラグインのため）",
+                    "複数の値を同時に変える時は <code>$patch</code> にまとめる",
+                    "API 呼び出しは action の中に書き、コンポーネントからは action を呼ぶ",
+                    "SSR では state をシリアライズ可能な値にする（関数やクラスを入れない）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "テスト・プラグイン・v4",
+          titleHtml: "テスト・プラグインと Pinia 4 の変更点",
+          leadHtml: "テストでは <code>@pinia/testing</code> の <code>createTestingPinia</code> で、初期状態を差し込んだりアクションをスタブにしたりできます。Pinia 4（2026 年 7 月）は「技術的な破壊的変更のみ」とされ、ストアの書き方は 3 と同じです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "テストとプラグイン",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "unit", label: "ストア単体のテスト", summary: "setActivePinia",
+                  left: [
+                    { t: "import { setActivePinia, createPinia } from 'pinia';", d: "" },
+                    { t: "", d: "" },
+                    { t: "beforeEach(() => setActivePinia(createPinia()));", d: "add" },
+                    { t: "", d: "" },
+                    { t: "test('add で合計が増える', () => {", d: "" },
+                    { t: "  const cart = useCartStore();", d: "" },
+                    { t: "  cart.add({ name: 'りんご', price: 120 });", d: "" },
+                    { t: "  expect(cart.total).toBe(120);", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "テストごとに新しい pinia を有効にして状態を分離", d: "" },
+                    { t: "ストアは普通の関数として呼べる", d: "" }
+                  ]
+                },
+                {
+                  id: "component", label: "コンポーネントのテスト", summary: "createTestingPinia",
+                  left: [
+                    { t: "import { createTestingPinia } from '@pinia/testing';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const wrapper = mount(Cart, {", d: "" },
+                    { t: "  global: {", d: "" },
+                    { t: "    plugins: [createTestingPinia({", d: "add" },
+                    { t: "      initialState: { cart: { items: [{ name: 'りんご', price: 120 }] } },", d: "add" },
+                    { t: "      createSpy: vi.fn,", d: "add" },
+                    { t: "    })],", d: "add" },
+                    { t: "  },", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "initialState でストアの初期状態を差し込む", d: "" },
+                    { t: "action は既定でスタブ（呼ばれたかだけ確認できる）", d: "" },
+                    { t: "stubActions: false で本物を動かす", d: "" }
+                  ]
+                },
+                {
+                  id: "plugin", label: "永続化プラグイン", summary: "pinia.use",
+                  left: [
+                    { t: "const pinia = createPinia();", d: "" },
+                    { t: "pinia.use(({ store }) => {", d: "add" },
+                    { t: "  const saved = localStorage.getItem(store.$id);", d: "add" },
+                    { t: "  if (saved) store.$patch(JSON.parse(saved));", d: "add" },
+                    { t: "  store.$subscribe((_m, state) => {", d: "add" },
+                    { t: "    localStorage.setItem(store.$id, JSON.stringify(state));", d: "add" },
+                    { t: "  });", d: "add" },
+                    { t: "});", d: "add" }
+                  ],
+                  right: [
+                    { t: "プラグインは全ストアの生成時に呼ばれる", d: "" },
+                    { t: "実務では既製のプラグイン（pinia-plugin-persistedstate など）も選択肢", d: "" },
+                    { t: "SSR では localStorage が無いので注意", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Pinia 4 の主な変更（リリースノートより）",
+              cards: [
+                {
+                  title: "パッケージ",
+                  items: [
+                    "ESM のみの配布",
+                    "<code>@vue/devtools-api</code> を v8 に更新し、pinia と一緒にインストールする形に",
+                    "Nuxt 5 との互換を宣言（4.0.3）"
+                  ]
+                },
+                {
+                  title: "機能",
+                  items: [
+                    "エラーと開発時の警告を刷新（直し方が分かりやすい診断）",
+                    "<code>storeToRefs</code> が null などを安全にスキップ・不正なプロパティを診断",
+                    "<code>getStores()</code> の追加（4.1）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Pinia 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Pinia 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. Pinia で Vuex から無くなったものは？",
+                  options: ["state", "getters", "mutations", "actions"],
+                  ans: 2,
+                  exp: "state は直接・$patch・action で変更でき、mutations はありません。"
+                },
+                {
+                  q: "Q2. <code>const { total } = useCartStore()</code> の問題は？",
+                  options: ["文法エラー", "リアクティブが失われ、更新が反映されない", "action が呼べない", "問題ない"],
+                  ans: 1,
+                  exp: "state や getters を分割代入するなら <code>storeToRefs</code> を使います。"
+                },
+                {
+                  q: "Q3. 複数の state をまとめて 1 回の変更として適用するのは？",
+                  options: ["$reset", "$patch", "$subscribe", "$state = null"],
+                  ans: 1,
+                  exp: "<code>$patch</code> はオブジェクトか関数を受け取り、$subscribe への通知も 1 回になります。"
+                },
+                {
+                  q: "Q4. Setup store で <code>$reset()</code> を使うには？",
+                  options: ["そのまま使える", "自分で $reset 関数を書いて return する", "createPinia のオプションで有効化", "使えない"],
+                  ans: 1,
+                  exp: "Setup store には state() 関数が無いので、初期化の処理を自分で用意します。"
+                },
+                {
+                  q: "Q5. Setup store で、state として扱いたい ref をどうすべき？",
+                  options: ["return しない", "すべて return する", "reactive で包む", "グローバル変数にする"],
+                  ans: 1,
+                  exp: "return されない状態は DevTools・SSR・プラグインから見えません。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Pinia 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install pinia"],
+                ["有効化", "main.ts", "app.use(createPinia())"],
+                ["Option store", "-", "defineStore('cart', { state, getters, actions })"],
+                ["Setup store", "-", "defineStore('cart', () => { ...; return { items, total, add } })"],
+                ["使う", "コンポーネント", "const cart = useCartStore()"],
+                ["分割代入", "state / getters", "const { items } = storeToRefs(cart)"],
+                ["まとめて変更", "-", "cart.$patch({ coupon: '', items: [] })"],
+                ["関数で変更", "-", "cart.$patch((s) => s.items.push(item))"],
+                ["初期値に戻す", "Option store", "cart.$reset()"],
+                ["変更を購読", "-", "cart.$subscribe((mutation, state) => {})"],
+                ["action を購読", "-", "cart.$onAction(({ name, after }) => {})"],
+                ["プラグイン", "-", "pinia.use(({ store }) => {})"],
+                ["テスト", "-", "setActivePinia(createPinia())"],
+                ["コンポーネントのテスト", "-", "createTestingPinia({ initialState, createSpy: vi.fn })"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
