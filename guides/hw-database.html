@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>データベースの仕組み（B 木・実行計画・トランザクション・MVCC）</title>
+  <meta name="description" content="B 木インデックス・実行計画・WAL とクラッシュリカバリ・分離レベルと MVCC を、動くシミュレータと SQLite の実出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const HWDB_PLANS = [
+  { test: /lower\s*\(/i, plan: "QUERY PLAN\n`--SCAN users", note: "列に関数をかけるとインデックスの並び順が使えず全件走査になる（式インデックス CREATE INDEX … ON users(lower(email)) で解決）" },
+  { test: /like\s+'%/i, plan: "QUERY PLAN\n`--SCAN users", note: "前方が % の LIKE は並び順を使えないので全件走査" },
+  { test: /order\s+by\s+age/i, plan: "QUERY PLAN\n|--SCAN users\n`--USE TEMP B-TREE FOR ORDER BY", note: "age にインデックスが無いので、全件読んでから一時的な B 木で並べ替える" },
+  { test: /where\s+id\s*=/i, plan: "QUERY PLAN\n`--SEARCH users USING INTEGER PRIMARY KEY (rowid=?)", note: "主キー（rowid）の B 木を直接たどる" },
+  { test: /select\s+id\s+from\s+users\s+where\s+email\s*=/i, plan: "QUERY PLAN\n`--SEARCH users USING COVERING INDEX idx_users_email (email=?)", note: "必要な列（email と id）がインデックスだけに揃っているので、本体のテーブルを読まない（カバリングインデックス）" },
+  { test: /where\s+email\s*=/i, plan: "QUERY PLAN\n`--SEARCH users USING INDEX idx_users_email (email=?)", note: "インデックスで行の場所を探し、本体から残りの列を読む" }
+];
+
+const GUIDE_CONFIG = {
+  meta: {
+    title: "データベースの仕組み 実践ガイド",
+    badge: "Computer · Database",
+    storageKey: "tg_hw_database_v1",
+    defaultTheme: "dark",
+    accent: "#38bdf8",
+    accentWarm: "#34d399",
+    sidebarNote: "B 木・WAL・MVCC はページ内の JavaScript シミュレータで動きます。実行計画は SQLite 3.50 の実出力です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gd)"/>
+      <ellipse cx="16" cy="10" rx="8" ry="3" stroke="#0b0d12" stroke-width="2.2"/>
+      <path d="M8 10v12c0 1.7 3.6 3 8 3s8-1.3 8-3V10M8 16c0 1.7 3.6 3 8 3s8-1.3 8-3" stroke="#0b0d12" stroke-width="2.2"/>
+      <defs><linearGradient id="gd" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "データベースの中身",
+      titleHtml: "データベースの中身 — ページ・バッファ・ログ",
+      leadHtml: "リレーショナルデータベース（PostgreSQL・MySQL・SQLite など）は、データを固定サイズの <strong>ページ</strong>に詰めてファイルに置きます。読むときはページ単位でメモリの <strong>バッファプール</strong>に載せ、書くときは先に <strong>ログ（WAL）</strong>へ記録してから本体を後でまとめて更新します。速さの鍵は「ディスクのページを何枚読むか」を減らす <strong>インデックス</strong>、安全性の鍵は <strong>トランザクション</strong>とログです。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "主な RDBMS の内部の既定値",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "PostgreSQL", "MySQL (InnoDB)", "SQLite"],
+          rows: [
+            ["<strong>ページサイズ</strong>", "8 KiB", "16 KiB", "4 KiB（PRAGMA page_size で変更可）"],
+            ["<strong>テーブルの格納</strong>", "ヒープ（追記順）＋別の B 木インデックス", "主キーの B+ 木に行を格納（クラスタ化インデックス）", "rowid の B 木に行を格納"],
+            ["<strong>ログ</strong>", "WAL", "redo ログ＋undo ログ", "ロールバックジャーナル（既定）または WAL"],
+            ["<strong>同時実行</strong>", "MVCC", "MVCC", "データベース単位のロック（WAL なら読みと書きが並行）"],
+            ["<strong>既定の分離レベル</strong>", "Read Committed", "Repeatable Read", "Serializable（書き込みは 1 つずつ）"],
+            ["<strong>形</strong>", "サーバー", "サーバー", "ライブラリ（1 ファイル）"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "インデックスと B 木",
+      titleHtml: "インデックスと B 木 — 1 億行から 4 回で探す",
+      leadHtml: "インデックスが無いと、条件に合う行を探すには全ページを読む（<strong>全件走査</strong>）しかありません。インデックスは列の値を <strong>並べた木（B 木 / B+ 木）</strong>で、1 つのノードが 1 ページに数百個のキーを持つため、木の高さは 3〜4 段で済みます。つまり何億行あっても数ページ読むだけで目的の行にたどり着けます。代わりに、行を書き換えるたびにインデックスも更新するコストがかかります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "B 木のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "btree.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "insert",
+              label: "挿入と分割",
+              code: `// 1 ノードに最大 3 キーの小さな B 木。満杯になると真ん中のキーを親に上げて 2 つに割れる
+const MAX = 3;
+let root = { keys: [], children: [] };
+
+function insert(node, key) {
+  if (node.children.length === 0) {                 // 葉に入れる
+    node.keys.push(key); node.keys.sort((a, b) => a - b);
+  } else {
+    let i = node.keys.findIndex((k) => key < k); if (i < 0) i = node.keys.length;
+    insert(node.children[i], key);
+    const child = node.children[i];
+    if (child.keys.length > MAX) {                  // 子があふれたら分割
+      const mid = Math.floor(child.keys.length / 2);
+      const left = { keys: child.keys.slice(0, mid), children: child.children.slice(0, mid + 1) };
+      const right = { keys: child.keys.slice(mid + 1), children: child.children.slice(mid + 1) };
+      node.keys.splice(i, 0, child.keys[mid]);
+      node.children.splice(i, 1, left, right);
+    }
+  }
+}
+function add(key) {
+  insert(root, key);
+  if (root.keys.length > MAX) {                     // 根があふれたら木が 1 段高くなる
+    const old = root; root = { keys: [], children: [old] };
+    const mid = Math.floor(old.keys.length / 2);
+    root.keys = [old.keys[mid]];
+    root.children = [
+      { keys: old.keys.slice(0, mid), children: old.children.slice(0, mid + 1) },
+      { keys: old.keys.slice(mid + 1), children: old.children.slice(mid + 1) },
+    ];
+  }
+}
+function show() {
+  let level = [root], depth = 0;
+  while (level.length) {
+    console.log(\`  段 \${depth}: \` + level.map((n) => "[" + n.keys.join(" ") + "]").join(" "));
+    level = level.flatMap((n) => n.children); depth++;
+  }
+}
+for (const k of [10, 20, 30, 40, 50, 25, 35, 5, 60, 70, 80]) {
+  add(k);
+  if ([40, 35, 80].includes(k)) { console.log(\`\${k} まで挿入:\`); show(); }
+}
+function search(node, key, reads = 1) {
+  if (node.keys.includes(key)) return reads;
+  if (!node.children.length) return -reads;
+  let i = node.keys.findIndex((k) => key < k); if (i < 0) i = node.keys.length;
+  return search(node.children[i], key, reads + 1);
+}
+console.log("\\n35 を探す: 読んだノード数 =", Math.abs(search(root, 35)));`
+            },
+            {
+              id: "height",
+              label: "木の高さと読むページ数",
+              code: `// 1 ページ（ノード）に入るキーの数 = 分岐数。行数が増えても高さはほとんど増えない
+const fanout = 300;     // 例: 8 KiB ページに キー＋ポインタ が 300 組くらい入ると仮定
+for (const rows of [1e3, 1e6, 1e8, 1e10]) {
+  const height = Math.ceil(Math.log(rows) / Math.log(fanout));
+  const scanPages = Math.ceil(rows / 50);   // 1 ページに 50 行入ると仮定した全件走査
+  console.log(\`\${rows.toExponential(0).padStart(6)} 行: インデックスなら \${height} ページ、全件走査なら \${scanPages.toLocaleString()} ページ\`);
+}
+console.log("\\n上の段のノードはほぼ常にメモリ（バッファプール）にあるので、実際のディスク読み出しはさらに少ない");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "実行計画",
+      titleHtml: "実行計画 — DB がどう探すかを聞く",
+      leadHtml: "SQL は「何が欲しいか」を書くだけで、「どう探すか」は DB の <strong>クエリプランナ</strong>が決めます。<code>EXPLAIN</code>（SQLite では <code>EXPLAIN QUERY PLAN</code>）で、インデックスを使うか（SEARCH）、全件を読むか（SCAN）が分かります。下は 10 万行の <code>users</code> テーブル（<code>email</code> にインデックスあり）に対する <strong>SQLite 3.50 の実出力</strong>です。クエリを書き換えて試してください。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "EXPLAIN QUERY PLAN（SQLite の実出力）",
+          tag: { text: "サンプル出力", kind: "" },
+          filename: "query.sql",
+          lang: "sql",
+          runLabel: "▶ 実行計画を表示",
+          autoRunInitial: true,
+          presets: [
+            { id: "index", label: "email で検索", code: "-- CREATE INDEX idx_users_email ON users(email); 済み\nEXPLAIN QUERY PLAN\nSELECT * FROM users WHERE email = 'user42@example.com';" },
+            { id: "covering", label: "カバリング", code: "EXPLAIN QUERY PLAN\nSELECT id FROM users WHERE email = 'user42@example.com';" },
+            { id: "like", label: "前方 % の LIKE", code: "EXPLAIN QUERY PLAN\nSELECT * FROM users WHERE email LIKE '%42@example.com';" },
+            { id: "func", label: "列に関数", code: "EXPLAIN QUERY PLAN\nSELECT * FROM users WHERE lower(email) = 'user42@example.com';" },
+            { id: "order", label: "ORDER BY", code: "EXPLAIN QUERY PLAN\nSELECT * FROM users ORDER BY age LIMIT 10;" },
+            { id: "pk", label: "主キー", code: "EXPLAIN QUERY PLAN\nSELECT * FROM users WHERE id = 42;" }
+          ],
+          run: (code) => {
+            const head = "（ブラウザでは SQLite を動かさず、sqlite3 3.50.6 で同じ文を実行した出力を表示）\n\n";
+            const hit = HWDB_PLANS.find((p) => p.test.test(code));
+            if (!hit) return head + "このデモで用意している形のクエリではありません。プリセットを参考に WHERE email = … / WHERE id = … / ORDER BY age などを試してください。";
+            return head + hit.plan + "\n\n→ " + hit.note;
+          }
+        },
+        {
+          type: "checklist",
+          heading: "インデックスが効かない典型",
+          cards: [
+            { title: "効かない書き方", items: [
+              "列に関数や計算をかける: <code>WHERE lower(email) = …</code>、<code>WHERE price * 1.1 &gt; …</code>",
+              "前方が不定の LIKE: <code>LIKE '%abc'</code>（<code>LIKE 'abc%'</code> は使える場合がある）",
+              "複合インデックス (a, b) で b だけを条件にする（先頭の列から使う）",
+              "表のほとんどの行が条件に合う（プランナは全件走査のほうが速いと判断する）"
+            ] },
+            { title: "インデックスのコスト", items: [
+              "INSERT / UPDATE / DELETE のたびにインデックスも更新される",
+              "ディスク容量とバッファプールを食う",
+              "使われていないインデックスは消す（PostgreSQL なら pg_stat_user_indexes で使用回数が見られる）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "トランザクションと WAL",
+      titleHtml: "トランザクションと WAL — 途中で落ちても壊れない",
+      leadHtml: "トランザクションは複数の変更を <strong>全部成功か、全部なかったことにするか</strong>にまとめます（<strong>ACID</strong>: 原子性・一貫性・分離性・永続性）。原子性と永続性を支えるのが <strong>WAL（Write-Ahead Logging）</strong>で、「データ本体を書き換える前に、必ず変更内容をログに書いてディスクに確定させる」という決まりです。クラッシュしたら、ログを見て確定済みの変更をやり直し（redo）、未確定の変更は捨てます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "WAL とクラッシュリカバリのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "wal.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "crash",
+              label: "送金中にクラッシュ",
+              code: `// 口座 A から B へ 100 円送金。CRASH_AT の手順の直後に電源が落ちる
+const CRASH_AT = "after-commit";   // "after-debit" / "after-commit" / "none" を試す
+
+let disk = { A: 1000, B: 500 };     // データファイル（本体）
+let wal = [];                       // ディスク上のログ（追記のみ）
+let cache = { ...disk };            // メモリ上のページ（バッファプール）
+
+function run() {
+  wal.push({ tx: 1, op: "BEGIN" });
+  wal.push({ tx: 1, op: "SET", key: "A", value: cache.A - 100 }); cache.A -= 100;
+  if (CRASH_AT === "after-debit") return "クラッシュ（COMMIT 前）";
+  wal.push({ tx: 1, op: "SET", key: "B", value: cache.B + 100 }); cache.B += 100;
+  wal.push({ tx: 1, op: "COMMIT" });   // ここでログを fsync した時点で「確定」
+  if (CRASH_AT === "after-commit") return "クラッシュ（COMMIT 後、本体への書き戻し前）";
+  disk = { ...cache };                  // チェックポイント: 本体へまとめて書く
+  return "正常終了";
+}
+console.log(run());
+cache = null;                           // 電源断でメモリの内容は消える
+console.log("ディスク上の本体:", JSON.stringify(disk), " ログ:", wal.map((r) => r.op + (r.key ? \`(\${r.key}=\${r.value})\` : "")).join(" "));
+
+// リカバリ: COMMIT まで書かれたトランザクションだけをやり直す
+const committed = new Set(wal.filter((r) => r.op === "COMMIT").map((r) => r.tx));
+for (const r of wal) if (r.op === "SET" && committed.has(r.tx)) disk[r.key] = r.value;
+console.log("リカバリ後      :", JSON.stringify(disk), \` 合計 \${disk.A + disk.B} 円（常に 1500 円）\`);`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "トランザクションの書き方（SQL）",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "トランザクション無し",
+          rightTitle: "トランザクションあり",
+          lang: "sql",
+          tabs: [
+            {
+              id: "tx", label: "送金", summary: "途中で失敗したら全部取り消す",
+              left: [
+                { t: "UPDATE accounts SET balance = balance - 100 WHERE id = 'A';", d: "del" },
+                { t: "-- ここでエラーやクラッシュ → A だけ減って B は増えない", d: "" },
+                { t: "UPDATE accounts SET balance = balance + 100 WHERE id = 'B';", d: "del" }
+              ],
+              right: [
+                { t: "BEGIN;", d: "add" },
+                { t: "UPDATE accounts SET balance = balance - 100 WHERE id = 'A';", d: "" },
+                { t: "UPDATE accounts SET balance = balance + 100 WHERE id = 'B';", d: "" },
+                { t: "COMMIT;   -- 途中で失敗したら ROLLBACK; で両方なかったことに", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "分離レベルと MVCC",
+      titleHtml: "分離レベルと MVCC — 同時に動くトランザクションをどう見せるか",
+      leadHtml: "複数のトランザクションが同時に動くと、他人の途中の変更が見えたり、同じ行を 2 回読んで値が違ったりします。どこまで防ぐかを決めるのが <strong>分離レベル</strong>です。PostgreSQL や InnoDB は <strong>MVCC（多版型同時実行制御）</strong>で、行を上書きせず <strong>新しい版を追加</strong>し、各トランザクションには開始時点などの <strong>スナップショット</strong>に見える版だけを見せます。だから読み取りが書き込みを待たずに済みます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "分離レベルと防げる現象（SQL 標準の定義）",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["分離レベル", "ダーティリード", "反復不能読み取り", "ファントム"],
+          rows: [
+            ["<strong>Read Uncommitted</strong>", "起こりうる", "起こりうる", "起こりうる"],
+            ["<strong>Read Committed</strong>", "防ぐ", "起こりうる", "起こりうる"],
+            ["<strong>Repeatable Read</strong>", "防ぐ", "防ぐ", "起こりうる（PostgreSQL・InnoDB の実装ではほぼ防ぐ）"],
+            ["<strong>Serializable</strong>", "防ぐ", "防ぐ", "防ぐ（1 つずつ順に実行したのと同じ結果）"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "MVCC のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "mvcc.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "snapshot",
+              label: "スナップショットの見え方",
+              code: `// 行の各版に「作ったトランザクション (xmin)」「消したトランザクション (xmax)」を記録する
+const versions = [{ value: 100, xmin: 1, xmax: null }];   // 在庫 = 100
+const committed = new Set([1]);
+let nextTx = 2;
+
+const begin = (level) => ({ id: nextTx++, level, snap: null });
+function snapshotOf(tx) {
+  if (tx.level === "RR" && tx.snap) return tx.snap;            // Repeatable Read: 最初のスナップショットを使い続ける
+  const snap = new Set(committed);                             // Read Committed: 文ごとに取り直す
+  if (tx.level === "RR") tx.snap = snap;
+  return snap;
+}
+function read(tx) {
+  const snap = snapshotOf(tx);
+  const visible = (x) => x === tx.id || snap.has(x);
+  const v = versions.find((v) => visible(v.xmin) && !(v.xmax && visible(v.xmax)));
+  return v.value;
+}
+function update(tx, value) {
+  const cur = versions.find((v) => v.xmax === null);
+  cur.xmax = tx.id;                                            // 古い版は消さずに「消した印」だけ付ける
+  versions.push({ value, xmin: tx.id, xmax: null });
+}
+
+for (const level of ["RC", "RR"]) {
+  versions.splice(1); versions[0].xmax = null; committed.clear(); committed.add(1);
+  const reader = begin(level), writer = begin("RC");
+  const first = read(reader);
+  update(writer, 80);
+  const duringWrite = read(reader);
+  committed.add(writer.id);                                    // writer が COMMIT
+  const afterCommit = read(reader);
+  console.log(\`\${level === "RC" ? "Read Committed " : "Repeatable Read"}: 1 回目 \${first} → 書き込み中 \${duringWrite} → 相手の COMMIT 後 \${afterCommit}\`);
+}
+console.log("\\n版の一覧:", versions.map((v) => \`\${v.value}(xmin=\${v.xmin}, xmax=\${v.xmax})\`).join("  "));
+console.log("古い版は誰からも見えなくなった後で掃除される（PostgreSQL の VACUUM）");`
+            },
+            {
+              id: "lost",
+              label: "更新の消失",
+              code: `// 2 人が同時に「在庫を読んで、1 減らして書く」と、片方の更新が消える
+let stock = 10;
+const a = stock;          // A が読む: 10
+const b = stock;          // B も読む: 10
+stock = a - 1;            // A が書く: 9
+stock = b - 1;            // B が書く: 9 ← A の分が消えた
+console.log("アプリ側で読み→計算→書きをすると:", stock, "（本当は 8）");
+
+// 対策 1: 1 つの UPDATE 文で DB に計算させる（行ロックで順番になる）
+//   UPDATE items SET stock = stock - 1 WHERE id = 1;
+// 対策 2: 読むときに行ロックを取る
+//   SELECT stock FROM items WHERE id = 1 FOR UPDATE;
+// 対策 3: バージョン列で楽観ロック（更新件数 0 ならやり直し）
+//   UPDATE items SET stock = 9, version = 6 WHERE id = 1 AND version = 5;
+let s = 10;
+s = s - 1; s = s - 1;     // DB 内で順番に実行されると
+console.log("UPDATE stock = stock - 1 を 2 回:", s);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "SQLite で確かめる",
+      titleHtml: "SQLite で確かめる",
+      leadHtml: "SQLite はサーバー不要で、macOS には最初から <code>sqlite3</code> コマンドが入っています。下は <strong>sqlite3 3.50.6 で実際に実行した出力</strong>です（10 万行のテーブル）。<code>.timer on</code> で、インデックスの有無による時間の差も見られます。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "sqlite-lab",
+          runtimeLabel: "サンプル出力",
+          initialExpanded: [],
+          welcomeCommand: "sqlite3 demo.db 'PRAGMA page_size; PRAGMA page_count;'",
+          welcomeButtonLabel: "▶ ページサイズを見る",
+          initialFiles: {
+            "timer.sql": ".timer on\nSELECT name FROM users WHERE email = 'user99999@example.com';\nDROP INDEX idx_users_email;\nSELECT name FROM users WHERE email = 'user99999@example.com';\n",
+            "setup.sql": "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, name TEXT, age INTEGER);\nWITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 100000)\nINSERT INTO users SELECT i, 'user' || i || '@example.com', 'name' || i, 20 + i % 50 FROM n;\nCREATE INDEX idx_users_email ON users(email);\n"
+          },
+          commands: [
+            {
+              cmd: "sqlite3 demo.db 'PRAGMA page_size; PRAGMA page_count;'", step: "STEP 1", stepLabel: "ページ", desc: "1 ページの大きさとページ数（4096 B × 1758 ≒ 7.2 MB）",
+              output: ["4096", "1758"]
+            },
+            {
+              cmd: "sqlite3 demo.db \"EXPLAIN QUERY PLAN SELECT * FROM users WHERE email = 'user42@example.com';\"", step: "STEP 2", stepLabel: "EXPLAIN", desc: "インデックスを使った検索",
+              output: ["QUERY PLAN", "`--SEARCH users USING INDEX idx_users_email (email=?)"]
+            },
+            {
+              cmd: "sqlite3 demo.db 'PRAGMA journal_mode=WAL;'", step: "STEP 3", stepLabel: "WAL", desc: "ロールバックジャーナル（既定の delete）から WAL モードへ切り替え",
+              output: ["wal", `<span class="tok-com"># 以後 demo.db-wal にログが書かれ、読み取りと書き込みが同時にできる</span>`],
+              mutate: (files) => { files.set("demo.db-wal", "（バイナリの WAL ファイル）"); files.set("demo.db-shm", "（WAL のインデックス用共有メモリ）"); }
+            },
+            {
+              cmd: "sqlite3 demo.db < timer.sql", desc: "timer.sql を実行: インデックスありで検索 → インデックスを消して同じ検索",
+              output: [
+                "name99999",
+                "Run Time: real 0.001 user 0.000094 sys 0.000249",
+                "Run Time: real 0.003 user 0.000654 sys 0.002109",
+                "name99999",
+                "Run Time: real 0.002 user 0.002012 sys 0.000663",
+                `<span class="tok-com"># 1 行目の時間がインデックスあり、2 行目は DROP INDEX、3 行目が全件走査。user 時間で約 20 倍。行数が増えるほど差は開く</span>`
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "インデックス・実行計画・トランザクション・MVCC の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "データベース理解度クイズ",
+          questions: [
+            { q: "Q1. B 木インデックスで 1 億行から 1 行を探すとき、読むノードの数はおよそ？", options: ["1 億", "1 万", "数個（3〜4 段）", "常に 1"], ans: 2, exp: "1 ノードに数百のキーが入るため、木の高さは log(行数) / log(分岐数) で 3〜4 段程度です。" },
+            { q: "Q2. WHERE lower(email) = 'a@example.com' で email のインデックスが使われない理由は？", options: ["小文字は検索できない", "インデックスは email そのものの順に並んでおり、関数の結果の順ではないから", "文字列は B 木に入らない", "LIKE ではないから"], ans: 1, exp: "式インデックス（lower(email) の値で作るインデックス）を作るか、保存時に正規化します。" },
+            { q: "Q3. WAL の原則は？", options: ["ログは後で書けば良い", "データ本体を変える前に、変更内容をログに書いて確定させる", "ログは書かない", "読み取りもログに書く"], ans: 1, exp: "ログが先に確定していれば、クラッシュしても COMMIT 済みの変更をやり直せます。" },
+            { q: "Q4. Read Committed で起こりうるが Repeatable Read では防げる現象は？", options: ["ダーティリード", "反復不能読み取り", "クラッシュ", "デッドロック"], ans: 1, exp: "同じトランザクション内で同じ行を 2 回読んだときに値が変わる現象です。Read Committed は文ごとにスナップショットを取り直します。" },
+            { q: "Q5. MVCC で読み取りが書き込みを待たずに済む理由は？", options: ["読み取りはロックを無視して壊れた値を読むから", "行の古い版を残し、自分のスナップショットに見える版を読むから", "書き込みが禁止されるから", "メモリにコピーするから"], ans: 1, exp: "更新は新しい版を追加するので、他のトランザクションは古い版を読み続けられます。" },
+            { q: "Q6. 在庫を「読んで 1 減らして書く」を 2 人が同時にすると更新が消える。最も簡単な対策は？", options: ["アプリ側でキャッシュする", "UPDATE items SET stock = stock - 1 のように 1 文で DB に計算させる", "インデックスを張る", "分離レベルを下げる"], ans: 1, exp: "1 文の UPDATE は行ロックで順番に処理されます。他に SELECT … FOR UPDATE や楽観ロックもあります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "SQL & 用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "SQL / 用語（クリックでコピー）",
+          rows: [
+            ["実行計画（SQLite）", "SEARCH か SCAN か", "EXPLAIN QUERY PLAN SELECT …;"],
+            ["実行計画と実測（PostgreSQL）", "実際に実行して時間も", "EXPLAIN ANALYZE SELECT …;"],
+            ["インデックスを作る", "", "CREATE INDEX idx_users_email ON users(email);"],
+            ["複合インデックス", "左の列から使われる", "CREATE INDEX idx_a_b ON t(a, b);"],
+            ["式インデックス", "関数をかけた検索用", "CREATE INDEX idx_lower_email ON users(lower(email));"],
+            ["トランザクション", "全部か無か", "BEGIN; … COMMIT;"],
+            ["取り消し", "", "ROLLBACK;"],
+            ["読むときに行ロック", "更新の消失を防ぐ", "SELECT … FOR UPDATE;"],
+            ["分離レベルを指定", "PostgreSQL", "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;"],
+            ["SQLite を WAL に", "読み書きの並行性", "PRAGMA journal_mode=WAL;"],
+            ["古い版の掃除", "PostgreSQL", "VACUUM;"],
+            ["統計情報の更新", "プランナの判断材料", "ANALYZE;"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
