@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>リンカとローダの仕組み（シンボル・再配置・静的リンクと動的リンク）</title>
+  <meta name="description" content="オブジェクトファイルとシンボル・リンクエラーの読み方・シンボル解決と再配置・静的リンクと動的リンク・PLT と GOT・共有ライブラリの探索を、シミュレータと clang の実出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "リンカとローダの仕組み 実践ガイド",
+    badge: "Computer · Linking",
+    storageKey: "tg_hw_linker_v1",
+    defaultTheme: "dark",
+    accent: "#a78bfa",
+    accentWarm: "#f472b6",
+    sidebarNote: "シンボル解決・再配置・動的リンクの遅延解決はページ内のシミュレータで動きます。ターミナルの出力は macOS（Apple clang）の実出力です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#glk)"/>
+      <rect x="6" y="8" width="8" height="7" rx="1.5" stroke="#0b0d12" stroke-width="2"/><rect x="18" y="17" width="8" height="7" rx="1.5" stroke="#0b0d12" stroke-width="2"/>
+      <path d="M14 11.5h3a2 2 0 0 1 2 2V17" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <defs><linearGradient id="glk" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ビルドの最後の段",
+      titleHtml: "コンパイルの後に何が起きているか",
+      leadHtml: "C や C++、Rust、Go のプログラムは、ソースファイルごとに機械語の <strong>オブジェクトファイル</strong>（.o）にコンパイルされます。この時点では、別のファイルにある関数（<code>printf</code> や自分で書いた <code>add</code>）の場所はまだ決まっていません。それらをつなぎ合わせて 1 つの実行ファイルにするのが <strong>リンカ</strong>、実行するときにメモリに読み込み、共有ライブラリをつなぐのが <strong>ローダ（動的リンカ）</strong>です。「undefined reference」や「Library not loaded」はこの段のエラーです。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "ビルドの段階",
+          tag: { text: "整理", kind: "" },
+          headers: ["段階", "入力 → 出力", "道具の例"],
+          rows: [
+            ["<strong>プリプロセス</strong>", ".c → #include や #define を展開した .c", "cpp（cc -E）"],
+            ["<strong>コンパイル</strong>", ".c → アセンブリ", "clang / gcc（cc -S）"],
+            ["<strong>アセンブル</strong>", "アセンブリ → オブジェクトファイル (.o)", "as（cc -c）"],
+            ["<strong>リンク</strong>", "複数の .o とライブラリ → 実行ファイル", "ld（GNU ld・lld・mold・Apple ld）"],
+            ["<strong>ロード</strong>", "実行ファイル → メモリ上のプロセス", "カーネル＋動的リンカ（ld-linux.so・dyld）"]
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "実行ファイルの形式",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["形式", "OS", "中身を見る道具"],
+          rows: [
+            ["<strong>ELF</strong>", "Linux・多くの Unix", "readelf, objdump, nm, ldd"],
+            ["<strong>Mach-O</strong>", "macOS・iOS", "otool, nm, dyld_info"],
+            ["<strong>PE / COFF</strong>", "Windows（.exe / .dll）", "dumpbin, objdump"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "シンボルとリンクエラー",
+      titleHtml: "シンボル — 「定義している名前」と「使いたい名前」",
+      leadHtml: "オブジェクトファイルには、自分が <strong>定義しているシンボル</strong>（関数名・グローバル変数名）と、他から <strong>借りたいシンボル（未定義）</strong>の一覧が入っています。リンカは全部のファイルの一覧を突き合わせ、未定義のシンボルごとに定義を 1 つ見つけます。見つからなければ「未定義シンボル」、2 つ以上あれば「重複定義」のエラーです。下は 2 つのファイル <code>main.c</code>（add を使う）と <code>util.c</code>（add を定義する）での <strong>実出力</strong>です。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "link-lab",
+          runtimeLabel: "Apple clang 21（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "cc -c main.c && cc -c util.c && nm main.o",
+          welcomeButtonLabel: "▶ コンパイルしてシンボルを見る",
+          initialFiles: {
+            "main.c": "int add(int a, int b);\n#include <stdio.h>\nint main(void) {\n    printf(\"%d\\n\", add(2, 3));\n    return 0;\n}\n",
+            "util.c": "int add(int a, int b) { return a + b; }\n"
+          },
+          commands: [
+            {
+              cmd: "cc -c main.c && cc -c util.c && nm main.o", step: "STEP 1", stepLabel: "nm main.o", desc: "main.o のシンボル: U = 未定義（他から借りる）、T = 自分のコード",
+              output: ["                 U _add", "0000000000000000 T _main", "                 U _printf", "000000000000004c s l_.str", `<span class="tok-com"># macOS では C の関数名の先頭に _ が付く。_add と _printf は借りたい名前</span>`],
+              mutate: (f) => { f.set("main.o", "（オブジェクトファイル）"); f.set("util.o", "（オブジェクトファイル）"); }
+            },
+            {
+              cmd: "nm util.o", step: "STEP 2", stepLabel: "nm util.o", desc: "util.o は _add を定義している",
+              output: ["0000000000000000 T _add"]
+            },
+            {
+              cmd: "cc -o app main.o", step: "STEP 3", stepLabel: "リンク失敗", desc: "util.o を渡し忘れると",
+              output: ["Undefined symbols for architecture arm64:", "  \"_add\", referenced from:", "      _main in main.o", "ld: symbol(s) not found for architecture arm64", "clang: error: linker command failed with exit code 1 (use -v to see invocation)", `<span class="tok-com"># Linux の GNU ld なら「undefined reference to \`add'」という形で出る</span>`]
+            },
+            {
+              cmd: "cc -o app main.o util.o && ./app", step: "STEP 4", stepLabel: "リンク成功", desc: "両方を渡すと _add が解決される",
+              output: ["5"],
+              mutate: (f) => f.set("app", "（実行ファイル 33,456 バイト）")
+            },
+            {
+              cmd: "nm app", desc: "実行ファイルのシンボル: _add と _main にはアドレスが決まった。_printf はまだ U（実行時に libSystem から借りる）",
+              output: ["0000000100000000 T __mh_execute_header", "00000001000004ac T _add", "0000000100000460 T _main", "                 U _printf"]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "シンボル解決と再配置",
+      titleHtml: "リンカの仕事 — シンボル解決と再配置",
+      leadHtml: "リンカの仕事は 2 つです。① <strong>シンボル解決</strong>: 未定義の名前ごとに、どのファイルの定義を使うか決める。② <strong>再配置</strong>: 各ファイルのコードとデータを 1 つのアドレス空間に並べ、命令の中の「後で埋める」穴（関数呼び出しの飛び先やデータのアドレス）に、決まった実際のアドレスを書き込む。オブジェクトファイルには、どこに穴があるかの一覧（<strong>再配置エントリ</strong>）が入っています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "小さなリンカを動かす",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "mini-linker.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "link",
+              label: "2 つのオブジェクトをつなぐ",
+              code: `// オブジェクトファイルを単純化したもの: コード（命令の配列）・定義シンボル・穴（再配置）
+const objects = [
+  {
+    name: "main.o",
+    code: ["push", "call ????", "call ????", "ret"],
+    defines: { main: 0 },                                  // main はこのファイルの 0 番目の命令
+    relocs: [{ at: 1, symbol: "add" }, { at: 2, symbol: "log" }],
+  },
+  { name: "util.o", code: ["add r0, r1", "ret"], defines: { add: 0 }, relocs: [] },
+  { name: "io.o", code: ["syscall write", "ret"], defines: { log: 0 }, relocs: [] },
+];
+const BASE = 0x1000, SIZE = 4;                             // 1 命令 4 バイトとして並べる
+
+// 1) 配置: ファイルを順に並べ、各ファイルの先頭アドレスを決める
+let addr = BASE;
+const symbols = {};
+for (const o of objects) {
+  o.base = addr;
+  for (const [sym, idx] of Object.entries(o.defines)) {
+    if (symbols[sym]) throw new Error(\`重複定義: \${sym}\`);
+    symbols[sym] = addr + idx * SIZE;
+  }
+  addr += o.code.length * SIZE;
+}
+console.log("シンボル表:", Object.entries(symbols).map(([s, a]) => \`\${s}=0x\${a.toString(16)}\`).join("  "));
+
+// 2) 再配置: 穴に実際のアドレスを書き込む
+for (const o of objects) for (const r of o.relocs) {
+  if (!(r.symbol in symbols)) throw new Error(\`未定義シンボル: \${r.symbol}（\${o.name} から参照）\`);
+  o.code[r.at] = o.code[r.at].replace("????", "0x" + symbols[r.symbol].toString(16) + \` <\${r.symbol}>\`);
+}
+// 3) 出力: 1 つの実行ファイル
+for (const o of objects) o.code.forEach((ins, i) => console.log(\`  0x\${(o.base + i * SIZE).toString(16)}  \${ins.padEnd(24)} ; \${o.name}\`));
+console.log("\\nio.o を objects から消すと「未定義シンボル: log」、util.o を 2 回入れると「重複定義」になる");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "静的と動的",
+      titleHtml: "静的リンクと動的リンク — 中に入れるか、実行時に借りるか",
+      leadHtml: "ライブラリのつなぎ方は 2 通りあります。<strong>静的リンク</strong>は、ライブラリ（.a）のコードを実行ファイルの中にコピーします。<strong>動的リンク</strong>は、実行ファイルには「この共有ライブラリ（.so / .dylib / .dll）のこの関数を使う」という情報だけを入れ、実行時にローダが探してつなぎます。動的リンクは複数のプログラムで 1 つのライブラリを共有でき、ライブラリの更新（セキュリティ修正）も 1 か所で済みますが、<strong>実行する環境にそのライブラリが無いと起動できません</strong>。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "静的リンクと動的リンク",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "静的リンク", "動的リンク"],
+          rows: [
+            ["<strong>ライブラリの形</strong>", ".a（Windows は .lib）", ".so（Linux）/ .dylib（macOS）/ .dll（Windows）"],
+            ["<strong>実行ファイル</strong>", "大きい・それだけで動く", "小さい・ライブラリが別に必要"],
+            ["<strong>ライブラリの更新</strong>", "再リンク（作り直し）が必要", "ライブラリを入れ替えれば全プログラムに反映"],
+            ["<strong>メモリ</strong>", "プログラムごとにコピー", "複数のプロセスで同じ物理ページを共有"],
+            ["<strong>起動</strong>", "ローダの仕事が少ない", "ライブラリを探してつなぐ分の時間がかかる"],
+            ["<strong>よく使われる所</strong>", "Go・Rust のバイナリ（libc 以外）・コンテナの最小イメージ", "OS のシステムライブラリ（libc など）・多くの Linux パッケージ"]
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "link-lab",
+          runtimeLabel: "Apple clang 21（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "ar rcs libutil.a util.o && cc -o app2 main.c -L. -lutil && nm app2",
+          welcomeButtonLabel: "▶ 静的ライブラリでリンク",
+          initialFiles: { "util.c": "int add(int a, int b) { return a + b; }\n" },
+          commands: [
+            {
+              cmd: "ar rcs libutil.a util.o && cc -o app2 main.c -L. -lutil && nm app2", step: "STEP 1", stepLabel: "静的", desc: "静的ライブラリ: _add のコードが実行ファイルの中に入る（T）",
+              output: ["0000000100000000 T __mh_execute_header", "00000001000004ac T _add", "0000000100000460 T _main", "                 U _printf"]
+            },
+            {
+              cmd: "cc -dynamiclib -o libutil.dylib util.c && cc -o app3 main.c -L. -lutil && nm app3", step: "STEP 2", stepLabel: "動的", desc: "共有ライブラリ: _add は未定義（U）のまま。実行時につなぐ",
+              output: ["0000000100000000 T __mh_execute_header", "                 U _add", "0000000100000490 T _main", "                 U _printf", `<span class="tok-com"># 同じディレクトリに libutil.dylib と libutil.a があると、-lutil は .dylib を優先する</span>`]
+            },
+            {
+              cmd: "otool -L app3", step: "STEP 3", stepLabel: "依存", desc: "実行時に必要な共有ライブラリの一覧（Linux なら ldd）",
+              output: ["app3:", "\tlibutil.dylib (compatibility version 0.0.0, current version 0.0.0)", "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"]
+            },
+            {
+              cmd: "cd elsewhere && ./app3", step: "STEP 4", stepLabel: "見つからない", desc: "ライブラリの無い場所にコピーして実行すると",
+              output: ["dyld[34557]: Library not loaded: libutil.dylib", "  Referenced from: &lt;080FCC5D-…&gt; /private/tmp/…/elsewhere/app3", "  Reason: tried: 'libutil.dylib' (no such file), … (no such file)", `<span class="tok-com"># Linux なら「error while loading shared libraries: libutil.so: cannot open shared object file」</span>`]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "動的リンクの中身",
+      titleHtml: "動的リンクの中身 — PLT と GOT、遅延解決",
+      leadHtml: "動的リンクでは、共有ライブラリがメモリのどこに読み込まれるか、実行するまで分かりません（ASLR で毎回変わる）。そこで実行ファイルは、外部の関数を直接呼ばず、<strong>GOT（Global Offset Table）</strong>という「アドレスの表」を経由して呼びます。Linux の ELF では、最初の呼び出しのときに動的リンカが本当のアドレスを探して GOT に書き込み、2 回目からは表を見るだけで済ませます（<strong>遅延バインディング</strong>）。この入口の小さなコード片が <strong>PLT</strong> です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "遅延バインディングのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "plt-got.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "lazy",
+              label: "最初の呼び出しだけ探す",
+              code: `// 共有ライブラリは実行のたびに違うアドレスに読み込まれる（ASLR）
+const libcBase = 0x7f3a00000000 + Math.floor(Math.random() * 0xffff) * 0x1000;
+const libcSymbols = { printf: 0x60770, strlen: 0x9b1a0 };      // ライブラリ内での位置（オフセット）
+let lookups = 0;
+
+// GOT: 最初は「動的リンカを呼べ」という印が入っている
+const GOT = { printf: "RESOLVE", strlen: "RESOLVE" };
+function dynamicLinkerResolve(name) {                         // シンボル表を名前で探す（遅い処理）
+  lookups++;
+  return libcBase + libcSymbols[name];
+}
+function callViaPlt(name) {
+  if (GOT[name] === "RESOLVE") {
+    GOT[name] = dynamicLinkerResolve(name);
+    return \`\${name}@plt → 動的リンカがシンボルを探して GOT に 0x\${GOT[name].toString(16)} を記録 → 呼ぶ\`;
+  }
+  return \`\${name}@plt → GOT の 0x\${GOT[name].toString(16)} へ直接ジャンプ\`;
+}
+console.log(\`libc の読み込み先（今回）: 0x\${libcBase.toString(16)}\`);
+for (const name of ["printf", "printf", "strlen", "printf", "strlen"]) console.log("  " + callViaPlt(name));
+console.log(\`\\nシンボルを探したのは \${lookups} 回だけ。もう一度 ▶ を押すと読み込み先のアドレスが変わる\`);
+console.log("セキュリティのため起動時に全部解決して GOT を読み取り専用にする設定（RELRO・-z now）もよく使われる");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "共有ライブラリを探す場所",
+          cards: [
+            { title: "Linux（ld-linux.so）", items: [
+              "実行ファイルに埋め込まれた RPATH / RUNPATH",
+              "環境変数 <code>LD_LIBRARY_PATH</code>（開発・調査用。常用は避ける）",
+              "<code>/etc/ld.so.cache</code>（<code>ldconfig</code> が作る一覧）→ <code>/lib</code>・<code>/usr/lib</code>",
+              "<code>ldd ./app</code> でどこから読まれるかを確認できる"
+            ] },
+            { title: "macOS（dyld）", items: [
+              "ライブラリ側に書かれた install name（<code>@rpath/…</code>・<code>@executable_path/…</code> など）",
+              "実行ファイルの LC_RPATH（<code>install_name_tool -add_rpath</code> で追加）",
+              "<code>otool -L ./app</code> で依存を確認",
+              "システムのライブラリは共有キャッシュ（dyld shared cache）にまとめて入っている"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "よくあるトラブル",
+      titleHtml: "よくあるトラブルと対処",
+      leadHtml: "リンクとロードの問題は、エラーメッセージの形でだいたい見分けられます。ビルド時（リンカ）のエラーなのか、実行時（ローダ）のエラーなのかをまず区別しましょう。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "エラーと原因",
+          tag: { text: "整理", kind: "" },
+          headers: ["エラー", "いつ", "よくある原因", "対処"],
+          rows: [
+            ["<strong>undefined reference / Undefined symbols</strong>", "リンク時", "ライブラリや .o の渡し忘れ・C++ の関数を C から呼んでいる（名前修飾の違い）", "-l で指定・extern \"C\"・GNU ld ではライブラリを使う側の後ろに書く"],
+            ["<strong>multiple definition / duplicate symbol</strong>", "リンク時", "ヘッダにグローバル変数や関数の本体を書いて複数のファイルで include", "ヘッダには宣言だけ（extern）・定義は 1 つの .c に"],
+            ["<strong>cannot open shared object file / Library not loaded</strong>", "実行時", "共有ライブラリが探す場所に無い", "パッケージを入れる・RPATH を設定・静的リンクにする"],
+            ["<strong>version `GLIBC_2.xx' not found</strong>", "実行時", "新しい glibc の環境でビルドしたバイナリを古い環境で動かした", "古い環境（または古い glibc のコンテナ）でビルドする・musl で静的リンク"],
+            ["<strong>symbol lookup error</strong>", "実行時", "読み込まれたライブラリの版が違い、関数が無い", "ldd で実際に読まれているファイルを確認"]
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "ヘッダでの重複定義",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "重複定義になる",
+          rightTitle: "宣言と定義を分ける",
+          lang: "c",
+          tabs: [
+            {
+              id: "extern", label: "config.h", summary: "ヘッダには extern の宣言だけ",
+              left: [
+                { t: "// config.h（a.c と b.c の両方で #include）", d: "" },
+                { t: "int max_connections = 100;      // 両方の .o に定義ができる → duplicate symbol", d: "del" }
+              ],
+              right: [
+                { t: "// config.h", d: "" },
+                { t: "extern int max_connections;     // 「どこかにある」という宣言だけ", d: "add" },
+                { t: "", d: "" },
+                { t: "// config.c（1 つのファイルにだけ定義を書く）", d: "" },
+                { t: "int max_connections = 100;", d: "add" }
+              ]
+            },
+            {
+              id: "cpp", label: "C++ から C", summary: "名前修飾を止める",
+              left: [
+                { t: "// C++ のファイルから、C で書いた add を呼ぶ", d: "" },
+                { t: "int add(int a, int b);          // C++ は _Z3addii のような名前で探してしまう", d: "del" }
+              ],
+              right: [
+                { t: "extern \"C\" {", d: "add" },
+                { t: "    int add(int a, int b);      // C の名前（add）のまま探す", d: "add" },
+                { t: "}", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "シンボル・再配置・静的と動的・PLT / GOT・トラブル対処の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "リンカとローダ 理解度クイズ",
+          questions: [
+            { q: "Q1. nm の出力で U と表示されるシンボルは？", options: ["自分が定義した関数", "他のファイルやライブラリから借りる（未定義の）シンボル", "削除された関数", "定数"], ans: 1, exp: "U は undefined。リンク時か実行時に、どこかの定義とつなぐ必要があります。" },
+            { q: "Q2. 「undefined reference to `add'」はいつ・なぜ起きる？", options: ["実行時・ライブラリが無い", "リンク時・add の定義を含むファイルやライブラリを渡していない", "コンパイル時・文法の誤り", "実行時・メモリ不足"], ans: 1, exp: "リンカが全部のファイルを見ても、add の定義が見つからなかったという意味です。" },
+            { q: "Q3. 再配置とは？", options: ["ファイルを別のディレクトリに移す", "配置が決まった後に、命令中のアドレスの穴を実際のアドレスで埋めること", "メモリを解放すること", "ライブラリを更新すること"], ans: 1, exp: "オブジェクトファイルの再配置エントリに、どこを何のアドレスで埋めるかが書かれています。" },
+            { q: "Q4. 動的リンクの利点は？", options: ["実行ファイルだけでどこでも動く", "ライブラリを複数のプログラムで共有でき、更新も 1 か所で済む", "起動が必ず速い", "ライブラリが不要"], ans: 1, exp: "代わりに、実行環境に正しい版のライブラリが必要になります。" },
+            { q: "Q5. GOT の役割は？", options: ["ソースコードの保存", "外部の関数や変数の実際のアドレスを入れておく表", "ガベージコレクション", "スタックの管理"], ans: 1, exp: "読み込み先が実行時まで分からないので、コードは GOT を経由して呼び、ローダが表を埋めます。" },
+            { q: "Q6. 新しい Linux でビルドしたバイナリが古い Linux で「GLIBC_2.xx not found」になる。対処は？", options: ["名前を変える", "古い glibc の環境でビルドするか、musl などで静的リンクする", "実行権限を付ける", "再起動する"], ans: 1, exp: "glibc は古い版との互換を保つので、古い環境でビルドした物は新しい環境でも動きます（逆は動かない）。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["オブジェクトだけ作る", "", "cc -c main.c"],
+            ["シンボル一覧", "", "nm main.o"],
+            ["C++ の名前を読みやすく", "", "nm -C app | c++filt"],
+            ["共有ライブラリの依存", "Linux", "ldd ./app"],
+            ["共有ライブラリの依存", "macOS", "otool -L ./app"],
+            ["ELF のヘッダと動的セクション", "Linux", "readelf -h -d ./app"],
+            ["逆アセンブル", "", "objdump -d ./app"],
+            ["静的ライブラリを作る", "", "ar rcs libutil.a util.o"],
+            ["共有ライブラリを作る", "Linux", "cc -shared -fPIC -o libutil.so util.c"],
+            ["共有ライブラリを作る", "macOS", "cc -dynamiclib -o libutil.dylib util.c"],
+            ["実行時の探索先を埋め込む", "Linux", "cc -o app main.c -L. -lutil -Wl,-rpath,'$ORIGIN'"],
+            ["ローダの動きを表示", "Linux（glibc）", "LD_DEBUG=libs ./app"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
