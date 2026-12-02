@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Leptos 実践ガイド — Rust で書くリアクティブな Web UI</title>
+  <meta name="description" content="Rust のフルスタック Web フレームワーク Leptos を、シグナル（細粒度リアクティビティ）・view! マクロ・サーバー関数のデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Leptos 実践ガイド",
+        badge: "Rust · Leptos 0.8",
+        storageKey: "tg_leptos_v1",
+        defaultTheme: "dark",
+        accent: "#ef4444",
+        accentWarm: "#fb923c",
+        sidebarNote: "Rust のコードはブラウザでは実行できません。3 章の JS デモだけは本当に実行され、それ以外の出力は「サンプル出力」です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lg1)"/>
+          <path d="M11 8v16h11" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#ef4444"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Leptos の全体像",
+          titleHtml: "Leptos とは — Rust で書く SolidJS 風フロントエンド + サーバー",
+          leadHtml: "Leptos は <strong>Rust で Web の UI を書くフレームワーク</strong>。ブラウザ側は WebAssembly（wasm）で動き、<strong>シグナル</strong>による細粒度の更新で仮想 DOM を使わずに画面を書き換えます。サーバー側（axum / Actix Web）と組み合わせた SSR や、ブラウザから呼べる<strong>サーバー関数</strong>も持つフルスタック構成です。現行は 0.8 系。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "React・他の Rust UI フレームワークとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Leptos", "React", "Yew", "Dioxus"],
+              rows: [
+                ["<strong>言語</strong>", "Rust → wasm", "JS / TS", "Rust → wasm", "Rust（Web・デスクトップ・モバイル）"],
+                ["<strong>更新の仕組み</strong>", "シグナル（細粒度・仮想 DOM 無し）", "仮想 DOM + 再レンダー", "仮想 DOM", "仮想 DOM + シグナル"],
+                ["<strong>コンポーネント関数</strong>", "<strong>1 回だけ</strong>実行", "状態が変わるたびに再実行", "再実行", "再実行"],
+                ["<strong>記法</strong>", "<code>view! { &lt;p&gt;…&lt;/p&gt; }</code>", "JSX", "<code>html! { … }</code>", "<code>rsx! { … }</code>"],
+                ["<strong>サーバー連携</strong>", "<code>#[server]</code> 関数・SSR・ハイドレーション", "Next.js 等で", "SSR あり", "サーバー関数あり"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Leptos の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "signal", title: "シグナル", sub: "signal() / Memo / Effect",
+                  detailTitle: "値が変わったら、使っている場所だけ更新", badge: "細粒度リアクティビティ",
+                  descHtml: "<code>signal(0)</code> は「読む側」と「書く側」の組を返します。読んだ場所（テキストノードや属性）が自動で購読者になり、書き込むとそこだけが更新されます。",
+                  lang: "rust",
+                  code: `let (count, set_count) = signal(0);\nlet double = move || count.get() * 2; // 派生シグナル\nset_count.set(5);                      // count と double を使う場所だけ更新`
+                },
+                {
+                  id: "view", title: "view! マクロ", sub: "JSX 風の記法",
+                  detailTitle: "HTML をそのまま書ける", badge: "テキストは \"…\" で囲む",
+                  descHtml: "<code>view! { &lt;button on:click=…&gt;\"Click\"&lt;/button&gt; }</code> のように書きます。イベントは <code>on:click</code>、属性の動的な値は <code>class:active=move || …</code> など。テキストは Rust の文字列リテラルで書くのが基本です。",
+                  lang: "rust",
+                  code: `view! {\n    <button on:click=move |_| *set_count.write() += 1>\n        "Click me: " {count}\n    </button>\n}`
+                },
+                {
+                  id: "server", title: "サーバー関数", sub: "#[server]",
+                  detailTitle: "ブラウザから普通の関数のように呼ぶ", badge: "API を手で書かない",
+                  descHtml: "<code>#[server]</code> を付けた async 関数は、サーバー側ではそのまま実行され、ブラウザ側では HTTP リクエストを送るコードに置き換わります。DB アクセスなどをコンポーネントのすぐ隣に書けます。",
+                  lang: "rust",
+                  code: `#[server]\npub async fn add_todo(title: String) -> Result<(), ServerFnError> {\n    // ここはサーバーでだけ動く（DB に保存など）\n    Ok(())\n}`
+                },
+                {
+                  id: "modes", title: "CSR / SSR", sub: "trunk / cargo-leptos",
+                  detailTitle: "ブラウザだけか、サーバーと一緒か", badge: "feature で切替",
+                  descHtml: "ブラウザだけで動かす CSR は <code>trunk</code> でビルド、サーバーで HTML を作ってからブラウザで引き継ぐ SSR + ハイドレーションは <code>cargo-leptos</code> と axum / Actix のテンプレートを使います。",
+                  lang: "bash",
+                  code: `# CSR\ncargo add leptos --features=csr\ntrunk serve --open\n\n# SSR（axum テンプレート）\ncargo leptos new --git https://github.com/leptos-rs/start-axum\ncargo leptos watch`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "準備（CSR で始める場合）",
+              tabs: [
+                { id: "target", label: "wasm ターゲット", cmd: "rustup target add wasm32-unknown-unknown" },
+                { id: "trunk", label: "Trunk", cmd: "cargo install trunk" },
+                { id: "cl", label: "cargo-leptos（SSR 用）", cmd: "cargo install --locked cargo-leptos" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "CSR で Hello",
+          titleHtml: "Trunk で「Hello, world!」をブラウザに出す",
+          leadHtml: "ブラウザだけで動く最小構成（CSR）です。<code>index.html</code> は空で良く、Trunk が wasm をビルドして読み込むタグを差し込みます。<strong>出力は実際に実行した時のサンプル</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "leptos-tutorial",
+              runtimeLabel: "Rust + Leptos (CSR)",
+              initialExpanded: ["src"],
+              welcomeCommand: "cargo init",
+              welcomeButtonLabel: "▶ cargo init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "cargo init",
+                  step: "STEP 1", stepLabel: "init",
+                  desc: "バイナリクレートを作る",
+                  openFile: "Cargo.toml",
+                  output: [`    <span style="color:#34d399;">Creating</span> binary (application) package`],
+                  mutate: (f) => {
+                    f.set("Cargo.toml", `[package]\nname = "leptos-tutorial"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\n`);
+                    f.set("src/main.rs", `fn main() {\n    println!("Hello, world!");\n}\n`);
+                  }
+                },
+                {
+                  cmd: "cargo add leptos --features=csr",
+                  step: "STEP 2", stepLabel: "cargo add",
+                  desc: "Leptos を CSR 機能で追加",
+                  openFile: "Cargo.toml",
+                  output: [`    <span style="color:#34d399;">Updating</span> crates.io index`, `      <span style="color:#34d399;">Adding</span> leptos v0.8.23 to dependencies`, `             Features:`, `             + csr`, `             <span class="tok-com">...</span>`],
+                  mutate: (f) => { f.set("Cargo.toml", `[package]\nname = "leptos-tutorial"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\nleptos = { version = "0.8.23", features = ["csr"] }\n`); }
+                },
+                {
+                  cmd: "code index.html src/main.rs",
+                  step: "STEP 3", stepLabel: "コードを書く",
+                  desc: "空の index.html とカウンターのコンポーネント",
+                  openFile: "src/main.rs",
+                  output: [`<span class="tok-com">index.html と src/main.rs を書きました</span>`],
+                  mutate: (f) => {
+                    f.set("index.html", `<!DOCTYPE html>\n<html>\n  <head></head>\n  <body></body>\n</html>\n`);
+                    f.set("src/main.rs", `use leptos::prelude::*;\n\n#[component]\nfn App() -> impl IntoView {\n    let (count, set_count) = signal(0);\n\n    view! {\n        <button on:click=move |_| *set_count.write() += 1>\n            "Click me: " {count}\n        </button>\n        <p>"Double: " {move || count.get() * 2}</p>\n    }\n}\n\nfn main() {\n    leptos::mount::mount_to_body(App)\n}\n`);
+                  }
+                },
+                {
+                  cmd: "trunk serve --open",
+                  step: "STEP 4", stepLabel: "serve",
+                  desc: "wasm にビルドして開発サーバーを起動（ブラウザが開く）",
+                  output: [
+                    `<span style="color:#34d399;">INFO</span> 🚀 Starting trunk`,
+                    `<span style="color:#34d399;">INFO</span> 📦 starting build`,
+                    `   <span style="color:#34d399;">Compiling</span> leptos v0.8.23`,
+                    `   <span style="color:#34d399;">Compiling</span> leptos-tutorial v0.1.0`,
+                    `    <span style="color:#34d399;">Finished</span> \`dev\` profile [unoptimized + debuginfo] target(s)`,
+                    `<span style="color:#34d399;">INFO</span> ✅ success`,
+                    `<span style="color:#34d399;">INFO</span> 📡 serving static assets at -> /`,
+                    `<span style="color:#34d399;">INFO</span> 📡 server listening at:`,
+                    `<span style="color:#34d399;">INFO</span>     🏠 http://127.0.0.1:8080/`
+                  ],
+                  mutate: (f) => { f.set("dist/index.html", `<!DOCTYPE html>\n<html>\n  <head>\n    <!-- Trunk が wasm と JS の読み込みタグを差し込む -->\n    <script type="module">import init from '/leptos-tutorial-….js'; init('/leptos-tutorial-…_bg.wasm');</script>\n  </head>\n  <body></body>\n</html>`); }
+                },
+                { cmd: "cat src/main.rs", desc: "src/main.rs を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "最小コードの読み方",
+              cards: [
+                {
+                  title: "各部分の役割",
+                  items: [
+                    "<code>#[component]</code> … 関数をコンポーネントにする（名前は大文字始まり）",
+                    "<code>*set_count.write() += 1</code> … 書き込みガードで直接書き換える（<code>set_count.update(|n| *n += 1)</code> でも同じ）",
+                    "<code>{move || count.get() * 2}</code> … クロージャを置くと、その部分だけが再計算される"
+                  ]
+                },
+                {
+                  title: "つまずきやすい点",
+                  items: [
+                    "<code>{count.get() * 2}</code> と書くと<strong>1 回計算されたきり</strong>で更新されない（<code>move ||</code> が必要）",
+                    "wasm ターゲットを入れ忘れるとビルドが失敗する",
+                    "0.6 以前の記事の <code>create_signal</code> は 0.7 以降 <code>signal</code> に変わった"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "シグナルを体験（実行可）",
+          titleHtml: "シグナルの仕組みを JavaScript で再現して動かす",
+          leadHtml: "Leptos のシグナルの考え方を、ほんの数行の JS で再現しました（<strong>これは本当に実行されます</strong>）。ポイントは「コンポーネント関数は 1 回だけ動き、その後はシグナルを読んだ場所（effect）だけが動く」こと。React 風の再レンダーと比べてみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "signal-demo.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "signal", label: "Leptos 風（シグナル）",
+                  code: `// --- ミニ・シグナル実装（Leptos の考え方の再現） ---
+let listener = null;
+function signal(value) {
+  const subs = new Set();
+  const get = () => { if (listener) subs.add(listener); return value; };
+  const set = (v) => { value = v; [...subs].forEach(fn => fn()); };
+  return [get, set];
+}
+function effect(fn) { const run = () => { listener = run; fn(); listener = null; }; run(); }
+
+// --- コンポーネント ---
+function Counter() {
+  console.log("Counter() が実行された");
+  const [count, setCount] = signal(0);
+  // view! の {count} や {move || count.get() * 2} は、内部でこうした effect になる
+  effect(() => console.log("  <button> のテキスト → Click me: " + count()));
+  effect(() => console.log("  <p> のテキスト     → Double: " + count() * 2));
+  return { click: () => setCount(count() + 1) };
+}
+
+const ui = Counter();
+console.log("--- クリック 1 回目 ---");
+ui.click();
+console.log("--- クリック 2 回目 ---");
+ui.click();`
+                },
+                {
+                  id: "react", label: "React 風（再レンダー）",
+                  code: `// --- React 風: 状態が変わるとコンポーネント関数ごと再実行 ---
+let state = 0;
+function Counter() {
+  console.log("Counter() が実行された（毎回）");
+  const count = state;
+  const vdom = { button: "Click me: " + count, p: "Double: " + count * 2 };
+  console.log("  仮想 DOM を作り直して前回と比較 →", JSON.stringify(vdom));
+  return vdom;
+}
+function click() { state += 1; Counter(); }
+
+Counter();
+console.log("--- クリック 1 回目 ---");
+click();
+console.log("--- クリック 2 回目 ---");
+click();`
+                },
+                {
+                  id: "once", label: "move || を忘れた場合",
+                  code: `let listener = null;
+function signal(value) {
+  const subs = new Set();
+  const get = () => { if (listener) subs.add(listener); return value; };
+  const set = (v) => { value = v; [...subs].forEach(fn => fn()); };
+  return [get, set];
+}
+function effect(fn) { const run = () => { listener = run; fn(); listener = null; }; run(); }
+
+function Counter() {
+  const [count, setCount] = signal(0);
+  // view! { <p>"Double: " {count.get() * 2}</p> } と書いた場合:
+  const fixed = count() * 2;            // ← ここで 1 回だけ計算される
+  effect(() => console.log("  <p> → Double: " + fixed));
+  // 正しくは {move || count.get() * 2}
+  effect(() => console.log("  <p> (move ||) → Double: " + count() * 2));
+  return { click: () => setCount(count() + 1) };
+}
+const ui = Counter();
+console.log("--- クリック ---");
+ui.click();
+console.log("固定値の <p> は二度と更新されない（購読していないため）");`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "view! と制御フロー",
+          titleHtml: "<code>view!</code> の書き方 — React と並べて",
+          leadHtml: "見た目は JSX に近いですが、<strong>テキストは文字列リテラル</strong>、<strong>動的な部分はクロージャ</strong>、条件分岐やリストは専用コンポーネント（<code>&lt;Show&gt;</code>, <code>&lt;For&gt;</code>）で書くのが違いです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "React（TSX）→ Leptos（Rust）",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "React",
+              rightTitle: "Leptos 0.8",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "state", label: "状態", summary: "useState → signal",
+                  left: [
+                    { t: "function Counter() {", d: "del" },
+                    { t: "  const [count, setCount] = useState(0);", d: "del" },
+                    { t: "  return <button onClick={() => setCount(c => c + 1)}>", d: "del" },
+                    { t: "    Click me: {count}", d: "del" },
+                    { t: "  </button>;", d: "del" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "#[component]", d: "add" },
+                    { t: "fn Counter() -> impl IntoView {", d: "add" },
+                    { t: "    let (count, set_count) = signal(0);", d: "add" },
+                    { t: "    view! {", d: "add" },
+                    { t: "        <button on:click=move |_| *set_count.write() += 1>", d: "add" },
+                    { t: "            \"Click me: \" {count}", d: "add" },
+                    { t: "        </button>", d: "add" },
+                    { t: "    }", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                },
+                {
+                  id: "props", label: "props", summary: "関数の引数がそのまま props",
+                  left: [
+                    { t: "function Greeting({ name }: { name: string }) {", d: "del" },
+                    { t: "  return <p>Hello, {name}</p>;", d: "del" },
+                    { t: "}", d: "del" },
+                    { t: "<Greeting name=\"Aiko\" />", d: "" }
+                  ],
+                  right: [
+                    { t: "#[component]", d: "add" },
+                    { t: "fn Greeting(name: String) -> impl IntoView {", d: "add" },
+                    { t: "    view! { <p>\"Hello, \" {name}</p> }", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "view! { <Greeting name=\"Aiko\".to_string() /> }", d: "" }
+                  ]
+                },
+                {
+                  id: "show", label: "条件分岐", summary: "&& / 三項演算子 → <Show>",
+                  left: [
+                    { t: "{count > 5", d: "del" },
+                    { t: "  ? <p>Big!</p>", d: "del" },
+                    { t: "  : <p>Small</p>}", d: "del" }
+                  ],
+                  right: [
+                    { t: "<Show", d: "add" },
+                    { t: "    when=move || count.get() > 5", d: "add" },
+                    { t: "    fallback=|| view! { <p>\"Small\"</p> }", d: "add" },
+                    { t: ">", d: "add" },
+                    { t: "    <p>\"Big!\"</p>", d: "add" },
+                    { t: "</Show>", d: "add" }
+                  ]
+                },
+                {
+                  id: "for", label: "リスト", summary: "map + key → <For>",
+                  left: [
+                    { t: "<ul>{todos.map(t =>", d: "del" },
+                    { t: "  <li key={t.id}>{t.title}</li>", d: "del" },
+                    { t: ")}</ul>", d: "del" }
+                  ],
+                  right: [
+                    { t: "<ul>", d: "" },
+                    { t: "    <For", d: "add" },
+                    { t: "        each=move || todos.get()", d: "add" },
+                    { t: "        key=|t| t.id", d: "add" },
+                    { t: "        children=|t| view! { <li>{t.title}</li> }", d: "add" },
+                    { t: "    />", d: "add" },
+                    { t: "</ul>", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "リアクティブ部品の早見表",
+              tag: { text: "一覧", kind: "" },
+              headers: ["部品", "書き方", "使い所"],
+              rows: [
+                ["シグナル", "<code>let (get, set) = signal(0);</code>", "変わる値そのもの"],
+                ["派生シグナル", "<code>let d = move || get.get() * 2;</code>", "軽い計算（毎回計算し直す）"],
+                ["Memo", "<code>let d = Memo::new(move |_| heavy(get.get()));</code>", "重い計算（値が変わった時だけ）"],
+                ["Effect", "<code>Effect::new(move |_| log!(\"{}\", get.get()));</code>", "DOM 以外への副作用（ログ・保存）"],
+                ["Resource", "<code>Resource::new(move || id.get(), |id| fetch_user(id))</code>", "非同期データ（<code>&lt;Suspense&gt;</code> と組み合わせ）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "サーバー関数 & SSR",
+          titleHtml: "サーバー関数 — API を書かずにサーバーの処理を呼ぶ",
+          leadHtml: "<code>#[server]</code> を付けた関数は、<strong>サーバー用ビルドではそのまま実行</strong>され、<strong>ブラウザ用ビルドでは HTTP POST を送る関数</strong>に置き換わります。同じソースが 2 通りにコンパイルされるのが Leptos のフルスタック構成の要です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "1 つのソース、2 つのビルド",
+              tag: { text: "仕組み", kind: "" },
+              leftTitle: "書くコード（src/app.rs）",
+              rightTitle: "ブラウザ側で実際に動く中身（イメージ）",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "sf", label: "#[server]", summary: "ssr feature ではそのまま / hydrate feature では POST に",
+                  left: [
+                    { t: "#[server]", d: "add" },
+                    { t: "pub async fn add_todo(title: String) -> Result<(), ServerFnError> {", d: "" },
+                    { t: "    let pool = expect_context::<PgPool>();", d: "" },
+                    { t: "    sqlx::query(\"INSERT INTO todos (title) VALUES ($1)\")", d: "" },
+                    { t: "        .bind(title).execute(&pool).await?;", d: "" },
+                    { t: "    Ok(())", d: "" },
+                    { t: "}", d: "" },
+                    { t: "", d: "" },
+                    { t: "// コンポーネントから", d: "" },
+                    { t: "let add = ServerAction::<AddTodo>::new();", d: "add" },
+                    { t: "view! { <ActionForm action=add>", d: "add" },
+                    { t: "    <input name=\"title\"/> <button>\"追加\"</button>", d: "" },
+                    { t: "</ActionForm> }", d: "add" }
+                  ],
+                  right: [
+                    { t: "// ブラウザ用ビルドでは本体（SQL）は含まれない", d: "del" },
+                    { t: "pub async fn add_todo(title: String) -> Result<(), ServerFnError> {", d: "" },
+                    { t: "    // /api/add_todo… へ引数をエンコードして POST し、", d: "add" },
+                    { t: "    // 返ってきた結果をデコードして返す", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "", d: "" },
+                    { t: "// ActionForm は JS が無くても普通の <form> として送信できる", d: "add" },
+                    { t: "// （プログレッシブエンハンスメント）", d: "add" }
+                  ]
+                },
+                {
+                  id: "ssr", label: "SSR + hydrate", summary: "サーバーで HTML → ブラウザで引き継ぐ",
+                  left: [
+                    { t: "# Cargo.toml（start-axum テンプレートの考え方）", d: "" },
+                    { t: "[features]", d: "" },
+                    { t: "hydrate = [\"leptos/hydrate\"]", d: "add" },
+                    { t: "ssr = [\"dep:axum\", \"dep:tokio\", \"leptos/ssr\", \"dep:leptos_axum\"]", d: "add" }
+                  ],
+                  right: [
+                    { t: "// cargo leptos が 2 回ビルドする", d: "" },
+                    { t: "// 1. --features ssr     → サーバーのバイナリ（axum）", d: "add" },
+                    { t: "// 2. --features hydrate → ブラウザ用の wasm", d: "add" },
+                    { t: "// サーバーが HTML を返し、wasm が読み込まれると", d: "" },
+                    { t: "// 既存の DOM にイベントやシグナルをつなぐ（hydration）", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "サーバー関数の注意点",
+              cards: [
+                {
+                  title: "安全面",
+                  items: [
+                    "サーバー関数は<strong>公開された HTTP エンドポイント</strong>。誰でも直接呼べる前提で認可チェックを書く",
+                    "引数はクライアントから来る値。検証せずに SQL などへ渡さない（上の例はバインドで渡している）",
+                    "サーバー専用のクレート（sqlx 等）は <code>ssr</code> feature の時だけ依存に入れる"
+                  ]
+                },
+                {
+                  title: "使い分け",
+                  items: [
+                    "フォーム送信 → <code>ServerAction</code> + <code>&lt;ActionForm&gt;</code>",
+                    "データ読み込み → <code>Resource</code> + <code>&lt;Suspense&gt;</code>",
+                    "他言語のクライアントからも呼ぶ API → axum のルートを普通に書く"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "cargo-leptos",
+          titleHtml: "cargo-leptos で開発・ビルドする",
+          leadHtml: "SSR 構成では <code>cargo-leptos</code> がサーバーと wasm の 2 つのビルド、CSS、ホットリロードをまとめて面倒を見ます。コマンドを組み立ててみましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "cargo leptos コマンドビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "cmd", label: "サブコマンド", options: [{ value: "watch", label: "watch（開発・変更で再ビルド）" }, { value: "build", label: "build（ビルドのみ）" }, { value: "serve", label: "serve（ビルドして起動）" }, { value: "end-to-end", label: "end-to-end（E2E テスト）" }] }
+              ],
+              flags: [
+                { id: "release", flag: "--release", desc: "最適化ビルド（本番用）", checked: false },
+                { id: "hot", flag: "--hot-reload", desc: "view! の変更をページ再読み込み無しで反映（watch 向け）", checked: false }
+              ],
+              build: (st) => {
+                const tokens = ["cargo", "leptos", st.cmd];
+                if (st.release) tokens.push("--release");
+                if (st.hot) tokens.push("--hot-reload");
+                const desc = {
+                  watch: "ファイルを監視し、変更のたびにサーバーと wasm を再ビルドしてブラウザを再読み込み",
+                  build: "target/ 以下にサーバーのバイナリと target/site/（wasm・JS・CSS）を出力",
+                  serve: "ビルドしてサーバーを起動（監視はしない）",
+                  "end-to-end": "サーバーを起動して end2end/ の Playwright テストを実行"
+                }[st.cmd];
+                return {
+                  tokens,
+                  plain: tokens.join(" "),
+                  previewHtml: `<strong>動き:</strong> ${desc}${st.release ? "<br><strong>本番:</strong> target/release のバイナリと target/site を一緒に配置する" : ""}${st.hot && st.cmd !== "watch" ? "<br><span style=\"color:var(--accent-warm)\">--hot-reload は watch と組み合わせて使う</span>" : ""}`
+                };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Leptos チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Leptos 理解度クイズ",
+              questions: [
+                { q: "Q1. Leptos のコンポーネント関数は何回実行される？", options: ["状態が変わるたび", "基本的に 1 回だけ", "毎フレーム", "クリックのたび"], ans: 1, exp: "Leptos は細粒度リアクティビティ。関数は 1 回だけ動き、その後はシグナルを読んだ場所だけが更新されます。" },
+                { q: "Q2. 2 倍の値を表示し続けるための正しい書き方は？", options: ["{count.get() * 2}", "{move || count.get() * 2}", "{count * 2}", "{set_count * 2}"], ans: 1, exp: "クロージャにすることで、その部分がシグナルを購読し、変化のたびに再計算されます。" },
+                { q: "Q3. #[server] 関数はブラウザ側ビルドで何になる？", options: ["同じ処理をブラウザで実行", "サーバーへ POST する関数", "コンパイルエラー", "何もしない関数"], ans: 1, exp: "ブラウザ側ではリクエストを送るコードに置き換わり、本体はサーバーでだけ動きます。" },
+                { q: "Q4. ブラウザだけで動かす CSR の開発サーバーは？", options: ["cargo run", "trunk serve", "npm run dev", "cargo leptos new"], ans: 1, exp: "CSR は Trunk でビルド・配信します。SSR 構成は cargo-leptos を使います。" },
+                { q: "Q5. 重い計算を「入力が変わった時だけ」やり直すには？", options: ["Effect::new", "Memo::new", "signal", "Resource::new"], ans: 1, exp: "Memo は値をキャッシュし、依存が変わった時だけ再計算します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Leptos 0.8 チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["インポート", "", "use leptos::prelude::*;"],
+                ["シグナル", "", "let (count, set_count) = signal(0);"],
+                ["読む", "購読する", "count.get()"],
+                ["書く", "", "set_count.set(5);"],
+                ["更新", "", "set_count.update(|n| *n += 1);"],
+                ["コンポーネント", "", "#[component] fn App() -> impl IntoView { view! { ... } }"],
+                ["イベント", "", "<button on:click=move |_| set_count.set(0)>\"Reset\"</button>"],
+                ["条件", "", "<Show when=move || count.get() > 5 fallback=|| view! { \"small\" }>"],
+                ["CSR マウント", "", "leptos::mount::mount_to_body(App)"],
+                ["CSR 開発", "", "trunk serve --open"],
+                ["SSR 雛形", "axum", "cargo leptos new --git https://github.com/leptos-rs/start-axum"],
+                ["SSR 開発", "", "cargo leptos watch"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
