@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ロードバランサの仕組み（振り分け・コンシステントハッシュ・ヘルスチェック）</title>
+  <meta name="description" content="L4 と L7・振り分けアルゴリズムの比較・コンシステントハッシュ・ヘルスチェック・待ち行列とキャパシティを、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "ロードバランサの仕組み 実践ガイド",
+    badge: "Computer · Load balancing",
+    storageKey: "tg_hw_load_balancer_v1",
+    defaultTheme: "dark",
+    accent: "#4ade80",
+    accentWarm: "#38bdf8",
+    sidebarNote: "振り分けアルゴリズム・コンシステントハッシュ・ヘルスチェック・待ち行列はページ内のシミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#glb)"/>
+      <circle cx="16" cy="9" r="3" fill="#0b0d12"/>
+      <path d="M16 12v3M16 15L8 21M16 15v6M16 15l8 6" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <rect x="5" y="21" width="6" height="4" rx="1" fill="#0b0d12"/><rect x="13" y="21" width="6" height="4" rx="1" fill="#0b0d12"/><rect x="21" y="21" width="6" height="4" rx="1" fill="#0b0d12"/>
+      <defs><linearGradient id="glb" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#4ade80"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ロードバランサとは",
+      titleHtml: "ロードバランサ — 1 つの入口から複数のサーバーへ",
+      leadHtml: "1 台のサーバーを強くする <strong>スケールアップ</strong>には限界があり、壊れたら全部止まります。同じサーバーを並べる <strong>スケールアウト</strong>にするには、利用者からは 1 つの入口に見せつつ、裏の複数台にリクエストを配る <strong>ロードバランサ (LB)</strong> が必要です。LB は、壊れたサーバーを外す <strong>ヘルスチェック</strong>や、TLS の終端・HTTP のルーティングも担います。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "L4 ロードバランサと L7 ロードバランサ",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "L4（トランスポート層）", "L7（アプリケーション層）"],
+          rows: [
+            ["<strong>見るもの</strong>", "IP アドレスとポート（TCP / UDP の接続）", "HTTP のパス・ヘッダ・Cookie"],
+            ["<strong>振り分けの単位</strong>", "接続ごと", "リクエストごと（1 本の接続の中でも別々に振り分けられる）"],
+            ["<strong>できること</strong>", "高速・プロトコルを問わない", "パスで振り分け（/api と /static）・TLS 終端・ヘッダの書き換え・リトライ"],
+            ["<strong>例</strong>", "AWS NLB, Linux の IPVS, HAProxy（TCP モード）", "nginx, HAProxy（HTTP モード）, Envoy, AWS ALB, Cloudflare"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "振り分けアルゴリズム",
+      titleHtml: "振り分けアルゴリズム — 順番か、空いている所か",
+      leadHtml: "一番単純なのは順番に配る <strong>ラウンドロビン</strong>ですが、リクエストごとに処理時間がばらつくと、運悪く重い仕事が重なったサーバーに行列ができます。いま抱えている接続が少ないサーバーに送る <strong>最小接続数（least connections）</strong>や、ランダムに 2 台選んで空いている方に送る <strong>Power of Two Choices</strong> は、この偏りを大きく減らします。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "アルゴリズムを比べるシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "lb-algorithms.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "compare",
+              label: "4 方式の待ち時間",
+              code: `// サーバー 5 台。1ms ごとにリクエストが来る。処理時間は普段は短いが、たまに重い（値は仮定）
+const SERVERS = 5, REQUESTS = 5000;
+function run(pick) {
+  let seed = 3;
+  const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const busyUntil = new Array(SERVERS).fill(0);      // 各サーバーが手が空く時刻
+  const active = (t) => busyUntil.map((b) => Math.max(0, b - t));   // 残り仕事量（接続数の代わり）
+  const waits = [];
+  let rr = 0;
+  for (let i = 0; i < REQUESTS; i++) {
+    const t = i * 1.25;                              // 到着時刻（ms）。使用率は約 8 割
+    const cost = rand() < 0.05 ? 40 : 3;             // 5% は 40ms の重い処理
+    const s = pick({ t, rand, active: active(t), next: () => rr++ % SERVERS });
+    const start = Math.max(t, busyUntil[s]);
+    busyUntil[s] = start + cost;
+    waits.push(start - t);
+  }
+  waits.sort((a, b) => a - b);
+  const avg = waits.reduce((a, b) => a + b, 0) / waits.length;
+  return \`平均待ち \${avg.toFixed(1).padStart(5)} ms  p99 \${waits[Math.floor(waits.length * 0.99)].toFixed(1).padStart(5)} ms\`;
+}
+const minIndex = (arr) => arr.indexOf(Math.min(...arr));
+console.log("ラウンドロビン      ", run(({ next }) => next()));
+console.log("ランダム            ", run(({ rand }) => Math.floor(rand() * SERVERS)));
+console.log("Power of Two Choices", run(({ rand, active }) => { const a = Math.floor(rand() * SERVERS), b = Math.floor(rand() * SERVERS); return active[a] <= active[b] ? a : b; }));
+console.log("最小接続数          ", run(({ active }) => minIndex(active)));
+console.log("\\np99 = 遅い方から 1% の待ち時間。平均より利用者の体感に効く");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "コンシステントハッシュ",
+      titleHtml: "コンシステントハッシュ — サーバーが増減しても配置を崩さない",
+      leadHtml: "キャッシュサーバーのように「同じキーは同じサーバーへ」送りたいとき、<code>hash(key) % サーバー数</code> で決めると、<strong>台数が 1 つ変わるだけでほぼ全部のキーの行き先が変わり</strong>、キャッシュが一斉に外れます。<strong>コンシステントハッシュ</strong>は、サーバーとキーを同じ円（リング）の上に置き、キーから時計回りに最初に出会うサーバーを担当にします。台数が変わっても、動くキーは全体の 1/台数 程度で済みます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "mod N とコンシステントハッシュ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "consistent-hash.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "ring",
+              label: "4 台 → 5 台に増やす",
+              code: `// FNV-1a の後にビットをよく混ぜる（似た文字列のハッシュが円の上で固まらないように）
+const hash = (s) => {
+  let h = 2166136261;
+  for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b) >>> 0; h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35) >>> 0; h ^= h >>> 16;
+  return h >>> 0;
+};
+const keys = Array.from({ length: 10000 }, (_, i) => \`user:\${i}\`);
+const VNODES = 100;   // 1 台を円の上の 100 か所に置く（仮想ノード）。1 にすると偏りが大きくなる
+
+function modN(servers) { return (k) => servers[hash(k) % servers.length]; }
+function ring(servers) {
+  const points = [];
+  for (const s of servers) for (let v = 0; v < VNODES; v++) points.push([hash(\`\${s}#\${v}\`), s]);
+  points.sort((a, b) => a[0] - b[0]);
+  return (k) => {
+    const h = hash(k);
+    let lo = 0, hi = points.length;                  // h 以上で最初の点を二分探索
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid][0] < h) lo = mid + 1; else hi = mid; }
+    return points[lo % points.length][1];            // 円なので最後を超えたら先頭へ
+  };
+}
+const before = ["s1", "s2", "s3", "s4"], after = [...before, "s5"];
+for (const [name, make] of [["hash % N        ", modN], ["コンシステント  ", ring]]) {
+  const f1 = make(before), f2 = make(after);
+  const moved = keys.filter((k) => f1(k) !== f2(k)).length;
+  const load = {};
+  keys.forEach((k) => { const s = f2(k); load[s] = (load[s] || 0) + 1; });
+  console.log(\`\${name}: 行き先が変わったキー \${(moved / keys.length * 100).toFixed(1)}%  5 台の分担 \${after.map((s) => load[s]).join(" / ")}\`);
+}
+console.log("\\n理想は 1/5 = 20% だけが新しい s5 に移ること。mod N だと約 80% が動き、キャッシュがほぼ全部外れる");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ヘルスチェック",
+      titleHtml: "ヘルスチェックとフェイルオーバー",
+      leadHtml: "LB は定期的に各サーバーへ確認のリクエスト（例: <code>GET /healthz</code>）を送り、<strong>連続して何回か失敗</strong>したら振り分け先から外し、<strong>連続して成功</strong>したら戻します。1 回の失敗で外すと揺れやすく、回数を増やすと壊れたサーバーに送り続ける時間が延びる、というトレードオフがあります。外れるまでの間の失敗は、L7 の LB なら別のサーバーへの <strong>リトライ</strong>で隠せます（ただし冪等なリクエストに限る）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "障害検知までの間に失敗するリクエスト",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "health-check.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "hc",
+              label: "間隔としきい値を変える",
+              code: `// サーバー s2 が t=10s に落ちる。リクエストは毎秒 300 件、3 台にラウンドロビン
+const INTERVAL = 5;            // ヘルスチェックの間隔（秒）
+const UNHEALTHY_THRESHOLD = 3; // 何回連続で失敗したら外すか
+const RETRY = false;           // true: 失敗したら別のサーバーで 1 回だけやり直す（L7 LB）
+
+const servers = { s1: true, s2: true, s3: true };   // LB が「健康」とみなしているか
+const alive = (s, t) => !(s === "s2" && t >= 10);
+let fails = 0, failedRequests = 0, removedAt = null;
+for (let t = 0; t < 40; t++) {
+  if (t % INTERVAL === 0) {                         // ヘルスチェック
+    if (!alive("s2", t)) fails++; else fails = 0;
+    if (servers.s2 && fails >= UNHEALTHY_THRESHOLD) { servers.s2 = false; removedAt = t; }
+  }
+  const targets = Object.keys(servers).filter((s) => servers[s]);
+  for (let i = 0; i < 300; i++) {
+    const s = targets[i % targets.length];
+    if (!alive(s, t) && !RETRY) failedRequests++;
+  }
+}
+console.log(\`s2 の故障は t=10s、LB が外したのは t=\${removedAt}s（\${removedAt - 10} 秒後）\`);
+console.log(\`その間に失敗したリクエスト: \${failedRequests.toLocaleString()} 件\`);
+console.log("\\nINTERVAL=2・UNHEALTHY_THRESHOLD=2 や RETRY=true にして比べよう");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "ヘルスチェックの作り方",
+          cards: [
+            { title: "何を返すか", items: [
+              "<strong>liveness（生きているか）</strong>: プロセスが応答できれば 200。依存先は見ない（見ると DB 障害で全台が再起動される）",
+              "<strong>readiness（受け付けてよいか）</strong>: 起動直後の準備中や、停止の準備中は 503 を返して振り分けから外してもらう",
+              "重い処理をヘルスチェックの中でしない（LB から数秒おきに全台へ来る）"
+            ] },
+            { title: "止めるとき・入れ替えるとき", items: [
+              "<strong>コネクションドレイニング</strong>: 外すサーバーへの新規の振り分けを止め、処理中のリクエストが終わるのを待ってから止める",
+              "ローリングアップデートでは、readiness が 200 になってから次のサーバーを入れ替える",
+              "Kubernetes では livenessProbe / readinessProbe としてこの 2 つを分けて設定する"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "セッションと設定例",
+      titleHtml: "セッションの扱いと nginx の設定例",
+      leadHtml: "ログイン状態をサーバーのメモリに持っていると、次のリクエストが別のサーバーに行った瞬間にログアウト扱いになります。対策は 2 つ。同じ利用者を同じサーバーに送り続ける <strong>スティッキーセッション</strong>（簡単だが、そのサーバーが落ちるとセッションも消え、偏りも出る）と、セッションを Redis などの <strong>共有ストア</strong>に置いてサーバー自体は <strong>ステートレス</strong>にする方法です。後者がスケールアウトの基本です。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: "nginx の upstream 設定",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "最小限",
+          rightTitle: "実運用でよく足すもの",
+          lang: "nginx",
+          tabs: [
+            {
+              id: "upstream", label: "nginx.conf", summary: "least_conn・重み・失敗時の扱い",
+              left: [
+                { t: "upstream app {", d: "" },
+                { t: "    server 10.0.0.1:8080;", d: "" },
+                { t: "    server 10.0.0.2:8080;", d: "" },
+                { t: "}", d: "" },
+                { t: "server {", d: "" },
+                { t: "    listen 80;", d: "" },
+                { t: "    location / { proxy_pass http://app; }", d: "" },
+                { t: "}", d: "" }
+              ],
+              right: [
+                { t: "upstream app {", d: "" },
+                { t: "    least_conn;                                   # 接続数が少ない方へ", d: "add" },
+                { t: "    server 10.0.0.1:8080 weight=2;                # 性能が倍のサーバー", d: "add" },
+                { t: "    server 10.0.0.2:8080 max_fails=3 fail_timeout=30s;", d: "add" },
+                { t: "    server 10.0.0.3:8080 backup;                  # 他が全滅したときだけ", d: "add" },
+                { t: "    keepalive 32;                                 # 裏側の接続を使い回す", d: "add" },
+                { t: "}", d: "" },
+                { t: "server {", d: "" },
+                { t: "    listen 443 ssl;                               # TLS をここで終端", d: "add" },
+                { t: "    location / {", d: "" },
+                { t: "        proxy_pass http://app;", d: "" },
+                { t: "        proxy_http_version 1.1;", d: "add" },
+                { t: "        proxy_set_header Connection \"\";", d: "add" },
+                { t: "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;", d: "add" },
+                { t: "        proxy_next_upstream error timeout;        # 失敗したら次のサーバーへ", d: "add" },
+                { t: "    }", d: "" },
+                { t: "}", d: "" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "セッションの持ち方",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["方式", "仕組み", "長所", "短所"],
+          rows: [
+            ["<strong>スティッキーセッション</strong>", "Cookie や IP で同じサーバーへ（nginx の ip_hash・LB の Cookie）", "アプリの変更が要らない", "サーバー故障でセッション消失・負荷が偏る"],
+            ["<strong>共有セッションストア</strong>", "Redis などにセッションを置く", "どのサーバーでも処理できる", "ストアが新たな依存先になる"],
+            ["<strong>トークン（JWT など）</strong>", "状態をクライアントに持たせ、署名で検証", "サーバー側に保存不要", "即時の無効化が難しい"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "待ち行列とキャパシティ",
+      titleHtml: "待ち行列とキャパシティ — 使用率 100% の手前で遅延が爆発する",
+      leadHtml: "サーバーを何台にするかは、待ち行列の考え方で見積もります。<strong>リトルの法則</strong> L = λW（系の中にいる平均の数 = 到着率 × 平均滞在時間）は、どんな待ち行列でも成り立つ関係です。また、ランダムに到着するリクエストを 1 台で捌く単純なモデル（M/M/1）では、平均の滞在時間は 1 / (処理率 − 到着率) になり、<strong>使用率が 100% に近づくと待ち時間が急に伸びます</strong>。だから余裕を持った台数にし、オートスケールは早めに発動させます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "使用率と応答時間",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "queueing.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "mm1",
+              label: "M/M/1 とリトルの法則",
+              code: `// 1 台が 1 秒に 100 件処理できる（平均 10ms）。到着率を増やしていくと…
+const MU = 100;   // 処理率（件/秒）
+for (const lambda of [10, 50, 70, 80, 90, 95, 99]) {
+  const rho = lambda / MU;                 // 使用率
+  const W = 1 / (MU - lambda);             // 平均滞在時間（秒）: M/M/1 の公式
+  const L = lambda * W;                    // リトルの法則: 系の中の平均件数
+  console.log(\`使用率 \${String(Math.round(rho * 100)).padStart(2)}%: 平均応答 \${(W * 1000).toFixed(0).padStart(4)} ms  中にいる平均 \${L.toFixed(1).padStart(5)} 件 \${"█".repeat(Math.min(50, Math.round(W * 1000 / 10)))}\`);
+}
+console.log("\\n使用率 50% で 20ms、90% で 100ms、99% で 1 秒。処理能力ギリギリで運用すると遅延が爆発する");
+
+// リトルの法則で台数を見積もる: 毎秒 2000 件・1 件 50ms なら、同時に処理中なのは平均 100 件
+const rate = 2000, latency = 0.05, perServerConcurrency = 20;
+console.log(\`同時処理数 = \${rate} × \${latency} = \${rate * latency} 件 → 1 台 \${perServerConcurrency} 件なら最低 \${Math.ceil(rate * latency / perServerConcurrency)} 台（余裕を見てその 1.5〜2 倍）\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "振り分け・コンシステントハッシュ・ヘルスチェック・キャパシティの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "ロードバランサ 理解度クイズ",
+          questions: [
+            { q: "Q1. URL のパスで振り分け先を変えられるのは？", options: ["L4 ロードバランサ", "L7 ロードバランサ", "DNS", "スイッチ"], ans: 1, exp: "L7 は HTTP の中身（パス・ヘッダ）を見られるので、/api と /static を別のサーバー群に送れます。" },
+            { q: "Q2. 処理時間のばらつきが大きいとき、ラウンドロビンより待ちが減りやすいのは？", options: ["IP ハッシュ", "最小接続数・Power of Two Choices", "ランダム", "固定割り当て"], ans: 1, exp: "いま空いているサーバーに送るので、重い仕事が重なったサーバーに行列ができにくくなります。" },
+            { q: "Q3. hash(key) % N でキャッシュサーバーを選んでいて、台数を 4 → 5 にすると？", options: ["20% のキーが移る", "約 80% のキーの行き先が変わる", "何も変わらない", "全キーが s5 に移る"], ans: 1, exp: "割る数が変わるとほとんどの余りが変わります。コンシステントハッシュなら約 1/5 で済みます。" },
+            { q: "Q4. liveness と readiness の違いは？", options: ["同じもの", "liveness は生きているか、readiness はリクエストを受け付けてよいか", "readiness は再起動の判断に使う", "liveness は DB の状態を見る"], ans: 1, exp: "readiness が失敗すると振り分けから外れ、liveness が失敗すると（Kubernetes では）再起動されます。" },
+            { q: "Q5. M/M/1 モデルで、使用率が 50% から 95% に上がると平均応答時間は？", options: ["ほぼ同じ", "約 2 倍", "約 10 倍", "半分"], ans: 2, exp: "W = 1/(μ−λ)。μ=100 なら 50→20ms、95→200ms で 10 倍になります。" },
+            { q: "Q6. サーバーをステートレスにする主な目的は？", options: ["メモリを減らす", "どのサーバーにリクエストが行っても処理でき、自由に増減・入れ替えできるようにする", "暗号化", "ログを減らす"], ans: 1, exp: "セッションなどの状態を共有ストアやトークンに出すと、スケールアウトや障害時の切り替えが簡単になります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & 設定 チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / 設定（クリックでコピー）",
+          rows: [
+            ["接続数が少ない方へ", "nginx", "least_conn;"],
+            ["クライアント IP で固定", "nginx", "ip_hash;"],
+            ["キーで固定（コンシステント）", "nginx", "hash $request_uri consistent;"],
+            ["失敗時に次のサーバーへ", "nginx", "proxy_next_upstream error timeout;"],
+            ["元のクライアント IP を渡す", "nginx", "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"],
+            ["設定の文法チェック", "nginx", "nginx -t"],
+            ["2 台選んで空いている方", "", "Power of Two Choices"],
+            ["円の上にサーバーを置く", "", "コンシステントハッシュ"],
+            ["L = λW", "", "リトルの法則"],
+            ["外す前に処理中を待つ", "", "コネクションドレイニング"],
+            ["受け付けてよいか", "Kubernetes", "readinessProbe"],
+            ["遅い方から 1% の値", "体感に効く指標", "p99 レイテンシ"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
