@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zig 入門 — アロケータ・defer・comptime・クロスコンパイルを触って理解</title>
+  <meta name="description" content="C の後継を目指す Zig を、明示的なアロケータと defer、エラー共用体、comptime、安全検査付きのビルドモード、zig cc によるクロスコンパイルのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Zig を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Zig を実行できません。Zig 0.17 の zig run でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Zig 入門ガイド",
+        badge: "Zig 0.17（1.0 前）",
+        storageKey: "tg_lang_zig_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "Zig の実行結果はすべて Zig 0.17 で実際に実行したサンプル出力です。Zig は 1.0 前のため、版が変わると標準ライブラリの API が変わることがあります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gzig)"/>
+          <path d="M9 9.5h14L9 22.5h14" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gzig" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Zig とは・位置づけ",
+          titleHtml: "Zig とは — 「隠れた処理が無い」C の後継候補",
+          leadHtml: "Zig は Andrew Kelley が 2016 年に公開した言語で、非営利の Zig Software Foundation が開発しています。目標は <strong>C を置き換えられる、単純で明示的な言語</strong>。隠れたメモリ確保・隠れた関数呼び出し（演算子オーバーロードや例外）・マクロが無く、コードに書いたことだけが起きます。C コンパイラとしても使え、クロスコンパイルが非常に簡単。Bun・TigerBeetle・Ghostty などが Zig で書かれています。<strong>まだ 1.0 前</strong>で、版ごとに言語や標準ライブラリに破壊的変更があります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C・Rust との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "C", "Zig", "Rust"],
+              rows: [
+                ["<strong>メモリ管理</strong>", "malloc/free（グローバル）", "アロケータを引数で明示的に渡す + <code>defer</code>", "所有権で自動解放"],
+                ["<strong>安全検査</strong>", "無し", "Debug / ReleaseSafe で範囲外・オーバーフローを実行時に検出", "コンパイル時の借用検査 + 実行時の境界検査"],
+                ["<strong>ジェネリクス</strong>", "マクロ", "<code>comptime</code>（型も値としてコンパイル時に扱う）", "トレイト・ジェネリクス"],
+                ["<strong>エラー処理</strong>", "戻り値と errno", "エラー共用体 <code>!T</code> と <code>try</code>", "<code>Result</code> と <code>?</code>"],
+                ["<strong>C との連携</strong>", "—", "<code>@cImport</code> でヘッダを直接読む・<code>zig cc</code>", "bindgen など"],
+                ["<strong>安定性</strong>", "非常に安定", "1.0 前（API が変わる）", "安定（後方互換を重視）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Zig の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "alloc", title: "明示的なアロケータ", sub: "メモリを使う関数は引数で受け取る", detailTitle: "どこで確保するかが見える", badge: "第 3 章", descHtml: "標準ライブラリはグローバルな malloc を使わず、<code>std.mem.Allocator</code> を受け取ります。用途に応じてアロケータを差し替えられます。", lang: "zig", code: `const buf = try allocator.alloc(u8, 64);\ndefer allocator.free(buf);` },
+                { id: "err", title: "エラー共用体", sub: "!T と try / catch", detailTitle: "エラーも型の一部", badge: "第 4 章", descHtml: "<code>!u32</code> は「u32 かエラー」。無視するとコンパイルエラーなので、処理漏れが起きません。", lang: "zig", code: `const n = try std.fmt.parseInt(i32, s, 10);` },
+                { id: "comptime", title: "comptime", sub: "コンパイル時に実行", detailTitle: "マクロもテンプレートも不要", badge: "第 4 章", descHtml: "普通の Zig のコードをコンパイル時に実行できます。型を引数に取ればジェネリクスになります。", lang: "zig", code: `fn max(comptime T: type, a: T, b: T) T {\n    return if (a > b) a else b;\n}` },
+                { id: "cross", title: "クロスコンパイル", sub: "-target を指定するだけ", detailTitle: "C コンパイラとしても優秀", badge: "第 2 章", descHtml: "libc を同梱しているので、追加のツールチェーン無しで Linux・Windows・macOS 向けにビルドできます。<code>zig cc</code> は C のコードにも使えます。", lang: "bash", code: `zig build-exe main.zig -target x86_64-windows\nzig cc -target x86_64-linux-musl hello.c` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install zig" },
+                { id: "dl", label: "Linux / Windows", cmd: "# https://ziglang.org/download/ から tar.xz / zip を展開して PATH に追加" },
+                { id: "ver", label: "確認", cmd: "zig version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "zig build とクロスコンパイル",
+          titleHtml: "ビルドの流れ — zig build・ビルドモード・クロスコンパイル",
+          leadHtml: "Zig のビルド設定は <strong>Zig で書かれた <code>build.zig</code></strong> です（Make や CMake は不要）。ビルドモードは 4 種類あり、<strong>安全検査を残すか・速さを取るか・サイズを取るか</strong>を選べます。下のターミナルは Zig 0.17 で実際に実行した出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "Zig 0.17 · サンプル出力",
+              initialExpanded: ["src"],
+              welcomeCommand: "zig init",
+              welcomeButtonLabel: "▶ zig init",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "zig init", step: "STEP 1", stepLabel: "init",
+                  desc: "build.zig・build.zig.zon・src/ を生成",
+                  openFile: "build.zig.zon",
+                  output: [`info: created build.zig`, `info: created build.zig.zon`, `info: created src/main.zig`, `info: created src/root.zig`, `info: see \`zig build --help\` for a menu of options`],
+                  mutate: (f) => {
+                    f.set("build.zig", `// 抜粋: ビルド手順を Zig のコードで書く\nconst std = @import("std");\n\npub fn build(b: *std.Build) void {\n    const target = b.standardTargetOptions(.{});      // -Dtarget=...\n    const optimize = b.standardOptimizeOption(.{});   // -Doptimize=...\n    // ... 実行ファイル・モジュール・run / test ステップの定義が続く\n}`);
+                    f.set("build.zig.zon", `.{\n    .name = .hello,\n    .version = "0.0.0",\n    // .fingerprint = ...（パッケージの一意な ID。自動生成）\n    .minimum_zig_version = "0.17.0",\n    .dependencies = .{},\n    .paths = .{ "build.zig", "build.zig.zon", "src" },\n}`);
+                    f.set("src/main.zig", `// 抜粋（生成されたテンプレートは 0.17 の新しい I/O API の使い方も示している）\nconst std = @import("std");\n\npub fn main(init: std.process.Init) !void {\n    // Prints to stderr, unbuffered, ignoring potential errors.\n    std.debug.print("All your {s} are belong to us.\\n", .{"codebase"});\n    // ...\n}\n\ntest "simple test" {\n    const gpa = std.testing.allocator;\n    var list: std.ArrayList(i32) = .empty;\n    defer list.deinit(gpa); // Try commenting this out and see if zig detects the memory leak!\n    try list.append(gpa, 42);\n    try std.testing.expectEqual(@as(i32, 42), list.pop());\n}`);
+                    f.set("src/root.zig", `// ライブラリとして公開する部分（抜粋）\nconst std = @import("std");`);
+                  }
+                },
+                { cmd: "zig build run", step: "STEP 2", stepLabel: "run", desc: "Debug モードでビルドして実行（成果物は zig-out/bin/）", openFile: "src/main.zig", output: [`<span style="color:#fde047;">All your codebase are belong to us.</span>`, `info: arg: ./zig-out/bin/hello`, `Run \`zig build test\` to run the tests.`] },
+                { cmd: "zig build test", step: "STEP 3", stepLabel: "test", desc: "test ブロックを実行（成功時は何も出ない）", output: [`<span class="tok-com"># 出力なし = 成功。std.testing.allocator は解放漏れがあるとテストを失敗させる</span>`] },
+                { cmd: "zig build -Doptimize=ReleaseFast", step: "STEP 4", stepLabel: "release", desc: "安全検査を外して最適化（zig-out/bin/hello、この例で約 390 KB）", output: [`<span class="tok-com"># 出力なし</span>`], mutate: (f) => f.set("zig-out/bin/hello", "(バイナリ: ReleaseFast)") },
+                { cmd: "zig cc -target x86_64-linux-musl hello.c -o hello-linux", step: "STEP 5", stepLabel: "zig cc", desc: "C のソースを Linux 向けにクロスコンパイル（Mac 上で）", output: [`<span class="tok-com"># file hello-linux の結果:</span>`, `hello-linux: ELF 64-bit LSB executable, x86-64, version 1 (SYSV), <span style="color:#34d399;">statically linked</span>, with debug_info, not stripped`], mutate: (f) => f.set("hello-linux", "(バイナリ: ELF x86-64, static)") },
+                { cmd: "zig version", desc: "バージョン確認", output: [`0.17.0`] },
+                { cmd: "cat build.zig", desc: "ビルドスクリプトを表示" }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "ビルドモードとターゲット",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "mode", label: "-O", options: [{ value: "Debug", label: "Debug" }, { value: "ReleaseSafe", label: "ReleaseSafe" }, { value: "ReleaseFast", label: "ReleaseFast" }, { value: "ReleaseSmall", label: "ReleaseSmall" }] },
+                { id: "target", label: "-target", options: [{ value: "", label: "このマシン" }, { value: "x86_64-linux-musl", label: "x86_64-linux-musl" }, { value: "aarch64-linux-gnu", label: "aarch64-linux-gnu" }, { value: "x86_64-windows", label: "x86_64-windows" }, { value: "wasm32-wasi", label: "wasm32-wasi" }] }
+              ],
+              flags: [
+                { id: "strip", flag: "-fstrip", desc: "デバッグ情報を取り除いてサイズを減らす", checked: false }
+              ],
+              build: (st) => {
+                const t = ["zig", "build-exe", "main.zig", "-O", st.mode];
+                if (st.target) t.push("-target", st.target);
+                if (st.strip) t.push("-fstrip");
+                const info = {
+                  Debug: "最適化なし・安全検査あり。開発用（既定）",
+                  ReleaseSafe: "最適化あり・<strong>安全検査あり</strong>（範囲外アクセスやオーバーフローで panic）",
+                  ReleaseFast: "最適化あり・<strong>安全検査なし</strong>（範囲外は未定義動作）。最速",
+                  ReleaseSmall: "サイズ優先の最適化・安全検査なし"
+                }[st.mode];
+                const out = st.target === "x86_64-windows" ? "main.exe" : st.target === "wasm32-wasi" ? "main.wasm" : "main";
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>モード:</strong> ${info}<br><strong>出力:</strong> <code>${out}</code>${st.target ? "（別ツールチェーン不要でクロスコンパイル）" : ""}` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "アロケータと defer",
+          titleHtml: "メモリ管理 — アロケータを渡し、defer で返す",
+          leadHtml: "Zig に GC はなく、C のように手動で確保・解放します。違いは 2 つ。<strong>① メモリを確保する関数はアロケータを引数で受け取る</strong>（どこで確保が起きるか一目で分かり、テスト用・アリーナ用などに差し替えられる）。<strong>② <code>defer</code> で「スコープを抜けるときの後片付け」を確保の直後に書ける</strong>。さらにデバッグ用アロケータが解放漏れを報告します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.zig",
+              lang: "zig",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "alloc", label: "alloc と defer free", code: `const std = @import("std");\n\npub fn main() !void {\n    const allocator = std.heap.page_allocator;\n\n    const nums = try allocator.alloc(i32, 5); // 失敗しうるので try\n    defer allocator.free(nums); // スコープを抜けるときに必ず実行\n\n    for (nums, 0..) |*n, i| n.* = @intCast(i * i);\n    std.debug.print("nums = {any}\\n", .{nums});\n    std.debug.print("len = {d}\\n", .{nums.len}); // スライスは長さを持つ\n}` },
+                { id: "leak", label: "解放漏れの検出", code: `const std = @import("std");\n\npub fn main() !void {\n    var gpa: std.heap.DebugAllocator(.{}) = .init;\n    defer _ = gpa.deinit(); // 終了時に解放漏れを報告\n    const allocator = gpa.allocator();\n\n    const buf = try allocator.alloc(u8, 64);\n    _ = buf; // free し忘れ\n    std.debug.print("allocated 64 bytes\\n", .{});\n}` },
+                { id: "arena", label: "アリーナでまとめて解放", code: `const std = @import("std");\n\npub fn main() !void {\n    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);\n    defer arena.deinit(); // ここで全部まとめて解放\n    const allocator = arena.allocator();\n\n    var total: usize = 0;\n    for (0..3) |i| {\n        const s = try std.fmt.allocPrint(allocator, "item-{d}", .{i});\n        total += s.len;\n        std.debug.print("{s}\\n", .{s}); // 個別の free は不要\n    }\n    std.debug.print("total chars = {d}\\n", .{total});\n}` },
+                { id: "oob", label: "範囲外アクセス", code: `const std = @import("std");\n\npub fn main() void {\n    var arr = [_]u8{ 1, 2, 3 };\n    var i: usize = 3;\n    _ = &i;\n    arr[i] = 9; // 範囲外\n    std.debug.print("{any}\\n", .{arr});\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["DebugAllocator", (c) => /allocator\.free\(buf\)/.test(c) ? "allocated 64 bytes" : "allocated 64 bytes\nerror(DebugAllocator): memory address 0x100620000 leaked: \nmain.zig:8:36: 0x1004cf5e3 in main (main)\n    const buf = try allocator.alloc(u8, 64);\n                                   ^\n\n※ 確保した場所のスタックトレース付きで報告される。defer allocator.free(buf); を足すと消える"],
+                ["ArenaAllocator", "item-0\nitem-1\nitem-2\ntotal chars = 18\n\n※ リクエスト 1 回分・フレーム 1 回分など、寿命がそろったデータをまとめて捨てるのに向く"],
+                ["arr[i]", "thread 1889856 panic: index out of bounds: index 3, len 3\nmain.zig:7:8: 0x1028b124f in main (main)\n    arr[i] = 9; // 範囲外\n       ^\n\n※ Debug / ReleaseSafe では検査され panic。ReleaseFast / ReleaseSmall では検査が外れ、C と同じく未定義動作"],
+                ["page_allocator", "nums = { 0, 1, 4, 9, 16 }\nlen = 5"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C と Zig の後片付け",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C（goto で後片付け）",
+              rightTitle: "Zig（defer / errdefer）",
+              lang: "zig",
+              tabs: [
+                {
+                  id: "cleanup", label: "途中で失敗する処理", summary: "解放を確保の隣に書く",
+                  left: [
+                    { t: "char *a = malloc(64);", d: "" },
+                    { t: "if (!a) return -1;", d: "" },
+                    { t: "char *b = malloc(64);", d: "" },
+                    { t: "if (!b) goto fail_a;", d: "del" },
+                    { t: "if (work(a, b) < 0) goto fail_b;", d: "del" },
+                    { t: "free(b); free(a); return 0;", d: "del" },
+                    { t: "fail_b: free(b);", d: "del" },
+                    { t: "fail_a: free(a); return -1;", d: "del" }
+                  ],
+                  right: [
+                    { t: "const a = try allocator.alloc(u8, 64);", d: "" },
+                    { t: "defer allocator.free(a);", d: "add" },
+                    { t: "const b = try allocator.alloc(u8, 64);", d: "" },
+                    { t: "defer allocator.free(b);", d: "add" },
+                    { t: "try work(a, b);   // 失敗しても defer が逆順に走る", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "エラーと comptime",
+          titleHtml: "型 — エラー共用体・Optional・comptime",
+          leadHtml: "Zig の関数は失敗を <strong><code>!T</code>（エラー共用体）</strong>で返し、呼び出し側は <code>try</code>（そのまま上へ返す）か <code>catch</code>（その場で処理）を選びます。null になりうる値は <code>?T</code>。そして <strong><code>comptime</code></strong> で、普通の Zig コードをコンパイル時に実行できます。型も値なので、型を受け取る関数がそのままジェネリクスになります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.zig",
+              lang: "zig",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "err", label: "エラー共用体と try / catch", code: `const std = @import("std");\n\nconst ParseError = error{ Empty, Negative };\n\nfn parseAge(s: []const u8) !u32 {\n    if (s.len == 0) return ParseError.Empty;\n    const n = try std.fmt.parseInt(i32, s, 10); // 失敗ならエラーをそのまま返す\n    if (n < 0) return ParseError.Negative;\n    return @intCast(n);\n}\n\npub fn main() void {\n    const inputs = [_][]const u8{ "42", "", "-1", "abc" };\n    for (inputs) |in| {\n        if (parseAge(in)) |age| {\n            std.debug.print("\\"{s}\\" -> {d}\\n", .{ in, age });\n        } else |err| {\n            std.debug.print("\\"{s}\\" -> error.{s}\\n", .{ in, @errorName(err) });\n        }\n    }\n    const fallback = parseAge("") catch 0; // エラーなら既定値\n    std.debug.print("fallback = {d}\\n", .{fallback});\n}` },
+                { id: "comptime", label: "comptime", code: `const std = @import("std");\n\n// 型を引数に取る関数 = ジェネリクス\nfn max(comptime T: type, a: T, b: T) T {\n    return if (a > b) a else b;\n}\n\n// コンパイル時に実行される関数\nfn fib(n: u32) u32 {\n    return if (n < 2) n else fib(n - 1) + fib(n - 2);\n}\n\npub fn main() void {\n    const table = comptime blk: { // 表はコンパイル時に計算して埋め込む\n        var t: [10]u32 = undefined;\n        for (&t, 0..) |*v, i| v.* = fib(i);\n        break :blk t;\n    };\n    std.debug.print("max(i32) = {d}\\n", .{max(i32, -3, 7)});\n    std.debug.print("max(f64) = {d}\\n", .{max(f64, 1.5, 0.5)});\n    std.debug.print("fib table = {any}\\n", .{table});\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["parseAge", "\"42\" -> 42\n\"\" -> error.Empty\n\"-1\" -> error.Negative\n\"abc\" -> error.InvalidCharacter\nfallback = 0\n\n※ \"abc\" は parseInt が返した error.InvalidCharacter が try でそのまま伝わっている"],
+                ["comptime T: type", "max(i32) = 7\nmax(f64) = 1.5\nfib table = { 0, 1, 1, 2, 3, 5, 8, 13, 21, 34 }\n\n※ 実行ファイルには計算済みの表だけが入り、実行時に fib は呼ばれない"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "Zig の型の記号",
+              tag: { text: "型", kind: "" },
+              headers: ["書き方", "意味", "例"],
+              rows: [
+                ["<code>[N]T</code>", "長さ N の配列（値）", "<code>[3]u8{ 1, 2, 3 }</code>"],
+                ["<code>[]T</code>", "スライス（ポインタ + 長さ）", "<code>nums[1..3]</code>"],
+                ["<code>*T</code> / <code>[*]T</code>", "1 要素へのポインタ / 長さ不明の多要素ポインタ（C 互換）", "<code>&amp;x</code>"],
+                ["<code>?T</code>", "Optional（null かも）。<code>orelse</code> で既定値", "<code>maybe orelse 0</code>"],
+                ["<code>E!T</code> / <code>!T</code>", "エラー共用体。<code>try</code> / <code>catch</code>", "<code>fn f() !u32</code>"],
+                ["<code>[]const u8</code>", "文字列（UTF-8 のバイト列）", "<code>\"hello\"</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "並行処理と C 連携",
+          titleHtml: "並行処理と C との連携",
+          leadHtml: "Zig の並行処理は OS スレッド（<code>std.Thread</code>）とアトミック操作が基本で、Rust のようなコンパイル時のデータ競合検査はありません。一方 <strong>C との連携は非常に強力</strong>で、<code>@cImport</code> で C のヘッダを直接読み込み、C の関数をそのまま呼べます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.zig",
+              lang: "zig",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "thr", label: "std.Thread + atomic", code: `const std = @import("std");\n\nvar counter = std.atomic.Value(u64).init(0);\n\nfn work() void {\n    for (0..100_000) |_| {\n        _ = counter.fetchAdd(1, .monotonic);\n    }\n}\n\npub fn main() !void {\n    var threads: [4]std.Thread = undefined;\n    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, work, .{});\n    for (threads) |t| t.join();\n    std.debug.print("counter = {d}\\n", .{counter.load(.monotonic)});\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["fetchAdd", "counter = 400000\n\n※ atomic を使わず普通の変数で += すると、C と同じくデータ競合になる（コンパイラは止めない）"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "C との連携と注意点",
+              cards: [
+                { title: "C を使う・C から使われる", items: ["<code>const c = @cImport(@cInclude(\"stdio.h\"));</code> で C のヘッダを読み込む", "<code>export fn</code> で C から呼べる関数を作る", "<code>zig cc</code> / <code>zig c++</code> は clang ベースの C/C++ コンパイラとして既存プロジェクトにも使える", "C のプロジェクトを build.zig でビルドすることもできる"] },
+                { title: "1.0 前であることの注意", items: ["マイナー版（0.13 → 0.14 → 0.15…）ごとに標準ライブラリや言語に破壊的変更がある", "例: 0.15 で標準出力まわりの I/O API が大きく作り直された", "古いブログ記事のコードはそのまま動かないことが多い", "使う版を固定し、<code>build.zig.zon</code> の <code>minimum_zig_version</code> で明示する"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Zig を選ぶ場面・選ばない場面",
+          leadHtml: "Zig は「C の書き味のまま、C の不便と危険を減らしたい」人向けの言語です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "ジェネリックな関数",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C（マクロ）",
+              rightTitle: "Zig（comptime）",
+              lang: "zig",
+              tabs: [
+                {
+                  id: "max", label: "max", summary: "型が付いた普通の関数",
+                  left: [
+                    { t: "#define MAX(a, b) ((a) > (b) ? (a) : (b))", d: "del" },
+                    { t: "// MAX(i++, j) で i が 2 回増えるなどの罠", d: "del" }
+                  ],
+                  right: [
+                    { t: "fn max(comptime T: type, a: T, b: T) T {", d: "add" },
+                    { t: "    return if (a > b) a else b;", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Zig の評価"],
+              rows: [
+                ["C の置き換え・C 資産と共存", "<strong>向く</strong>: C のヘッダを直接読め、段階的に移行できる"],
+                ["高性能なツール・ランタイム", "<strong>向く</strong>: Bun（JS ランタイム）、TigerBeetle（DB）など"],
+                ["クロスコンパイルの道具として", "<strong>向く</strong>: <code>zig cc</code> だけを C/C++ や Go（cgo）、Rust のリンカに使う例も多い"],
+                ["長期保守する業務システム", "<strong>要検討</strong>: 1.0 前で API が変わる。ライブラリも少ない"],
+                ["メモリ安全性の保証が必要", "<strong>Rust の方が向く</strong>: Zig の安全検査は実行時のもので、ReleaseFast では外れる"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Zig チートシート",
+          leadHtml: "アロケータ・defer・エラー共用体・comptime の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Zig 理解度クイズ",
+              questions: [
+                { q: "Q1. Zig の標準ライブラリでメモリを確保する関数の特徴は？", options: ["内部で malloc を呼ぶ", "アロケータを引数で受け取る", "GC が管理する", "確保しない"], ans: 1, exp: "どこで確保が起きるか呼び出し側から見え、アロケータを差し替えられます。" },
+                { q: "Q2. <code>defer allocator.free(buf);</code> が実行されるのは？", options: ["すぐ", "スコープを抜けるとき（エラーでも）", "プログラム終了時のみ", "GC のとき"], ans: 1, exp: "defer は登録の逆順にスコープ終了時に実行されます。エラー時だけ実行するのは errdefer。" },
+                { q: "Q3. ReleaseFast で配列の範囲外に書き込むと？", options: ["必ず panic", "コンパイルエラー", "安全検査が外れており未定義動作", "自動で拡張"], ans: 2, exp: "検査を残したいなら ReleaseSafe を使います。" },
+                { q: "Q4. <code>fn f() !u32</code> の戻り値を受け取る正しい書き方は？", options: ["const x = f();（無視してよい）", "const x = try f(); か f() catch ...", "f()?", "f().unwrap()"], ans: 1, exp: "エラー共用体を処理せずに使うとコンパイルエラーです。" },
+                { q: "Q5. Zig の 1.0 リリース状況は？", options: ["1.0 済みで安定", "まだ 1.0 前で、版ごとに破壊的変更がある", "開発終了", "C の規格の一部"], ans: 1, exp: "使う版を固定し、更新時は変更点を確認しましょう。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Zig チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Zig の書き方（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "build.zig 付き", "zig init"],
+                ["ビルドして実行", "build.zig 経由", "zig build run"],
+                ["ファイル 1 つを実行", "手軽に試す", "zig run main.zig"],
+                ["テスト", "test ブロック", "zig build test"],
+                ["リリースビルド", "安全検査あり", "zig build -Doptimize=ReleaseSafe"],
+                ["クロスコンパイル", "Windows 向け", "zig build-exe main.zig -target x86_64-windows"],
+                ["C をコンパイル", "zig cc", "zig cc -target x86_64-linux-musl hello.c -o hello"],
+                ["確保と解放", "defer", "const buf = try allocator.alloc(u8, n); defer allocator.free(buf);"],
+                ["エラー時だけ後片付け", "errdefer", "errdefer allocator.free(buf);"],
+                ["エラーなら既定値", "catch", "const n = parse(s) catch 0;"],
+                ["null なら既定値", "orelse", "const v = maybe orelse 0;"],
+                ["デバッグ出力", "stderr に出す", "std.debug.print(\"{d}\\n\", .{x});"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
