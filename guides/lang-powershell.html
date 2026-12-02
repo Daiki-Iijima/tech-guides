@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PowerShell 入門 — オブジェクトが流れるシェル</title>
+  <meta name="description" content="コマンドレットと Verb-Noun・オブジェクトのパイプライン・型と関数・bash との違い・落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // PowerShell はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n").slice(0, 3).join("\n")));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const PS_NOTE = "# サンプル出力（ブラウザでは PowerShell は動きません。PowerShell 7.7.0（macOS 版 pwsh）で実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "PowerShell 入門 — オブジェクトが流れるシェル",
+        badge: "Language",
+        storageKey: "tg_lang_powershell_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#22d3ee",
+        sidebarNote: "PowerShell のコード実行はサンプル出力です（PowerShell 7.7.0 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M6 4h24l-4 24H2z" fill="url(#gps)"/>
+          <path d="M9 10l8 6-10 6M16 22h6" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gps" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "PowerShell とは",
+          titleHtml: "PowerShell とは — テキストではなくオブジェクトを渡すシェル",
+          leadHtml: "PowerShell は Microsoft が作ったシェル兼スクリプト言語です。bash などのシェルがコマンド間で<strong>テキスト</strong>を受け渡すのに対し、PowerShell は <strong>.NET のオブジェクト</strong>を受け渡します。だから列の切り出しに awk や cut を使う必要がありません。Windows 標準の Windows PowerShell 5.1 とは別に、<strong>オープンソースでクロスプラットフォームの PowerShell 7（コマンド名 <code>pwsh</code>）</strong>があり、macOS や Linux でも動きます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他のシェル・スクリプト言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "PowerShell 7", "bash", "cmd.exe", "Python"],
+              rows: [
+                ["<strong>パイプで流れる物</strong>", ".NET オブジェクト（プロパティを持つ）", "テキスト（バイト列）", "テキスト", "-（関数の戻り値）"],
+                ["<strong>コマンド名</strong>", "<code>Verb-Noun</code>（Get-ChildItem）", "短い名前（ls）", "短い名前（dir）", "-"],
+                ["<strong>動く場所</strong>", "Windows / macOS / Linux", "Linux / macOS（Windows は WSL）", "Windows", "どこでも"],
+                ["<strong>得意なこと</strong>", "Windows・Azure・Microsoft 365 の管理、構造化データ", "Unix のコマンドの組み合わせ", "古いバッチ", "汎用プログラミング"],
+                ["<strong>パッケージ</strong>", "PowerShell Gallery（Install-Module）", "OS のパッケージ", "-", "PyPI"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "PowerShell の特徴",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "obj", title: "オブジェクトパイプライン", sub: "Where / Sort / Select",
+                  detailTitle: "列名で絞り込み・並べ替え", badge: "テキスト解析不要",
+                  descHtml: "前のコマンドの出力はオブジェクトなので、プロパティ名でそのまま絞り込めます。",
+                  lang: "ps1", code: `Get-Process | Where-Object CPU -gt 100 | Sort-Object CPU -Descending | Select-Object -First 5 Name, CPU` },
+                { id: "verb", title: "Verb-Noun", sub: "推測できるコマンド名",
+                  detailTitle: "決まった動詞 + 名詞", badge: "Get-Verb で一覧",
+                  descHtml: "<code>Get-</code>・<code>Set-</code>・<code>New-</code>・<code>Remove-</code> など承認された動詞を使うので、知らないコマンドも名前から推測できます。",
+                  lang: "ps1", code: `Get-Command -Noun Service     # Service を扱うコマンドを探す\nGet-Help Get-Service -Examples` },
+                { id: "dotnet", title: ".NET が使える", sub: "型・メソッド",
+                  detailTitle: "C# のクラスをそのまま呼べる", badge: "[型]::メソッド",
+                  descHtml: ".NET の型やメソッドを直接呼べるので、シェルとしては異例なほど何でもできます。",
+                  lang: "ps1", code: `[math]::Round(3.14159, 2)\n[datetime]::Now.AddDays(7).ToString('yyyy-MM-dd')\n[guid]::NewGuid()` },
+                { id: "admin", title: "管理の自動化", sub: "Windows・Azure・M365",
+                  detailTitle: "クラウドとサーバー管理の標準ツール", badge: "モジュール",
+                  descHtml: "Az（Azure）、Microsoft.Graph などのモジュールで、GUI で行う管理作業をスクリプト化できます。",
+                  lang: "ps1", code: `Install-Module Az -Scope CurrentUser\nConnect-AzAccount\nGet-AzVM | Select-Object Name, Location` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（PowerShell 7）",
+              tabs: [
+                { id: "win", label: "Windows", cmd: "winget install --id Microsoft.PowerShell --source winget" },
+                { id: "brew", label: "macOS", cmd: "brew install --cask powershell" },
+                { id: "snap", label: "Linux (snap)", cmd: "sudo snap install powershell --classic" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it mcr.microsoft.com/powershell" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "コマンドレット",
+          titleHtml: "コマンドレットとエイリアス",
+          leadHtml: "PowerShell の組み込みコマンドは<strong>コマンドレット</strong>と呼ばれ、<code>動詞-名詞</code> の形をしています。長いので、対話的な操作向けに <code>gci</code>（Get-ChildItem）などの<strong>エイリアス</strong>も用意されています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cmd.ps1",
+              lang: "ps1",
+              runLabel: "▶ pwsh ./cmd.ps1（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(PS_NOTE),
+              presets: [
+                {
+                  id: "cmd", label: "コマンドを探す",
+                  code: `# コマンドレットは「動詞-名詞」
+Get-Command -Verb Get -Noun Item* | Select-Object -First 4 -ExpandProperty Name
+
+# エイリアス（短縮名）も多い
+Get-Alias dir, gci, cd, where | Select-Object Name, Definition
+
+# 承認された動詞の例
+(Get-Verb | Where-Object Verb -in 'Get','Set','New','Remove').Verb -join ', '
+
+$PSVersionTable.PSVersion.ToString()`,
+                  out: `Get-Item\nGet-ItemProperty\nGet-ItemPropertyValue\n\nName  Definition\n----  ----------\ndir   Get-ChildItem\ngci   Get-ChildItem\ncd    Set-Location\nwhere Where-Object\nGet, New, Remove, Set\n7.7.0\n\n# Get-Command / Get-Help / Get-Member の 3 つを覚えれば、あとは自分で調べられる`
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "共通パラメーター・ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "cmd", label: "コマンド", options: [
+                  { value: "rm", label: "Remove-Item（削除）" },
+                  { value: "cp", label: "Copy-Item（コピー）" },
+                  { value: "gci", label: "Get-ChildItem（一覧）" }
+                ] }
+              ],
+              flags: [
+                { id: "whatif", flag: "-WhatIf", desc: "実際には実行せず、何が起きるかだけ表示", checked: true },
+                { id: "confirm", flag: "-Confirm", desc: "1 件ずつ確認を求める", checked: false },
+                { id: "verbose", flag: "-Verbose", desc: "詳しい経過を表示", checked: false },
+                { id: "recurse", flag: "-Recurse", desc: "サブフォルダも対象にする", checked: false },
+                { id: "stop", flag: "-ErrorAction Stop", desc: "エラーで止める（try/catch で捕まえられる）", checked: false }
+              ],
+              build: (st) => {
+                const base = { rm: ["Remove-Item", "./logs/*.log"], cp: ["Copy-Item", "./src", "./backup"], gci: ["Get-ChildItem", "./logs", "-Filter", "*.log"] }[st.cmd];
+                const t = [...base];
+                const changes = st.cmd !== "gci";
+                if (st.recurse) t.push("-Recurse");
+                if (st.whatif && changes) t.push("-WhatIf");
+                if (st.confirm && changes) t.push("-Confirm");
+                if (st.verbose) t.push("-Verbose");
+                if (st.stop) t.push("-ErrorAction", "Stop");
+                const note = !changes && (st.whatif || st.confirm) ? "（Get-ChildItem は何も変更しないので -WhatIf / -Confirm は持っていません。外しました）" : "";
+                const what = !changes ? "一覧を表示" : st.whatif ? "<span style=\"color:var(--accent-green)\">何も変更せず</span><code>What if: Performing the operation &quot;Remove File&quot; on target &quot;...&quot;</code>（Remove-Item の場合）のように予定だけ表示" : st.confirm ? "1 件ごとに [Y] Yes [A] Yes to All ... と確認してから実行" : "<span style=\"color:var(--accent-warm)\">すぐに実行</span>";
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>動き:</strong> ${what}${st.verbose ? "、経過を VERBOSE: で表示" : ""}${note}` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "オブジェクトのパイプライン",
+          titleHtml: "オブジェクトのパイプライン",
+          leadHtml: "<code>|</code> の先には<strong>オブジェクトがそのまま</strong>渡ります。<code>Where-Object</code> で絞り込み、<code>Sort-Object</code> で並べ替え、<code>Select-Object</code> で列を選び、<code>Group-Object</code> や <code>Measure-Object</code> で集計。最後に表示するときだけ表やテキストに整形されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pipe.ps1",
+              lang: "ps1",
+              runLabel: "▶ pwsh ./pipe.ps1（サンプル出力）",
+              run: sampleRun(PS_NOTE),
+              presets: [
+                {
+                  id: "pipe", label: "絞り込み・並べ替え・集計",
+                  code: `# テキストではなく「オブジェクト」が流れるパイプライン
+$users = @(
+    [pscustomobject]@{ Name = 'Ann';   Dept = 'dev';   Score = 82 }
+    [pscustomobject]@{ Name = 'Bob';   Dept = 'sales'; Score = 67 }
+    [pscustomobject]@{ Name = 'Carol'; Dept = 'dev';   Score = 91 }
+)
+
+$users | Where-Object Score -gt 70 | Sort-Object Score -Descending | Select-Object Name, Score
+
+$users | Group-Object Dept | ForEach-Object {
+    '{0}: {1} 人' -f $_.Name, $_.Count
+}
+
+$stats = $users | Measure-Object Score -Average -Maximum
+'平均 {0:N1} / 最大 {1}' -f $stats.Average, $stats.Maximum
+
+$users[0] | ConvertTo-Json -Compress
+$users[0].GetType().FullName
+$users[0] | Get-Member -MemberType NoteProperty | Select-Object -ExpandProperty Name`,
+                  out: `\nName  Score\n----  -----\nCarol    91\nAnn      82\ndev: 2 人\nsales: 1 人\n平均 80.0 / 最大 91\n{"Name":"Ann","Dept":"dev","Score":82}\nSystem.Management.Automation.PSCustomObject\nDept\nName\nScore\n\n# $_ はパイプラインで今処理しているオブジェクト。Get-Member で持っているプロパティを調べられる`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "bash と並べると",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "bash（テキストを切り出す）",
+              rightTitle: "PowerShell（プロパティで扱う）",
+              lang: "ps1",
+              tabs: [
+                {
+                  id: "big", label: "大きいファイル", summary: "列番号ではなくプロパティ名",
+                  left: [
+                    { t: "ls -l | awk '$5 > 1000000 {print $9, $5}' | sort -k2 -n -r", d: "del" }
+                  ],
+                  right: [
+                    { t: "Get-ChildItem | Where-Object Length -gt 1MB |", d: "add" },
+                    { t: "  Sort-Object Length -Descending | Select-Object Name, Length", d: "add" }
+                  ]
+                },
+                {
+                  id: "json", label: "JSON を扱う", summary: "jq 不要",
+                  left: [
+                    { t: "curl -s https://api.github.com/repos/PowerShell/PowerShell | jq '.stargazers_count'", d: "del" }
+                  ],
+                  right: [
+                    { t: "(Invoke-RestMethod https://api.github.com/repos/PowerShell/PowerShell).stargazers_count", d: "add" }
+                  ]
+                },
+                {
+                  id: "csv", label: "CSV の集計", summary: "Import-Csv で行がオブジェクトに",
+                  left: [
+                    { t: "tail -n +2 sales.csv | awk -F, '{s[$1]+=$2} END {for (k in s) print k, s[k]}'", d: "del" }
+                  ],
+                  right: [
+                    { t: "Import-Csv sales.csv | Group-Object region | ForEach-Object {", d: "add" },
+                    { t: "  [pscustomobject]@{ Region = $_.Name; Total = ($_.Group | Measure-Object amount -Sum).Sum }", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "変数・型・関数",
+          titleHtml: "変数・型・関数・エラー処理",
+          leadHtml: "変数は <code>$</code> で始まり、型は動的ですが <code>[int]</code> のように<strong>型を指定して変換</strong>もできます。関数は <code>param()</code> で引数を宣言すると、コマンドレットと同じ <code>-Name</code> 形式で呼べます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "types.ps1",
+              lang: "ps1",
+              runLabel: "▶ pwsh ./types.ps1（サンプル出力）",
+              run: sampleRun(PS_NOTE),
+              presets: [
+                {
+                  id: "types", label: "型・ハッシュテーブル・関数",
+                  code: `$n = '10'
+$n.GetType().Name
+([int]$n + 5)
+('10' + 5)
+(5 + '10')
+
+$h = @{ name = 'Ann'; age = 30 }
+$h.name
+$h['age']
+$h.Keys.Count
+
+function Get-Greeting {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [int]$Times = 1
+    )
+    ("Hello, $Name! " * $Times).Trim()
+}
+Get-Greeting -Name 'PowerShell' -Times 2
+
+try {
+    Get-Item ./no-such-file -ErrorAction Stop
+} catch {
+    "エラー: $($_.Exception.GetType().Name)"
+}`,
+                  out: `String\n15\n105\n15\nAnn\n30\n2\nHello, PowerShell! Hello, PowerShell!\nエラー: ItemNotFoundException\n\n# 演算子の型は「左辺」で決まる: '10' + 5 は文字列連結、5 + '10' は数値の足し算\n# 多くのエラーは既定では「止まらないエラー」。-ErrorAction Stop で try/catch に入る`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う書き方",
+              tag: { text: "一覧", kind: "" },
+              headers: ["やりたいこと", "PowerShell", "bash なら"],
+              rows: [
+                ["変数", "<code>$name = 'Ann'</code>", "<code>name=Ann</code>"],
+                ["文字列埋め込み", "<code>\"Hi $name\"</code> / <code>\"$($obj.Prop)\"</code>", "<code>\"Hi $name\"</code>"],
+                ["配列 / 連想配列", "<code>@(1, 2)</code> / <code>@{ a = 1 }</code>", "<code>(1 2)</code> / <code>declare -A</code>"],
+                ["条件", "<code>if ($x -gt 3) { }</code>", "<code>if [ $x -gt 3 ]; then fi</code>"],
+                ["ループ", "<code>foreach ($f in $files) { }</code> / <code>1..3 | ForEach-Object { }</code>", "<code>for f in *; do done</code>"],
+                ["環境変数", "<code>$env:PATH</code>", "<code>$PATH</code>"],
+                ["直前の終了コード", "<code>$LASTEXITCODE</code>（外部コマンド）/ <code>$?</code>", "<code>$?</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "PowerShell の落とし穴",
+          leadHtml: "他のシェルやプログラミング言語の感覚で書くと引っかかる挙動です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pit.ps1",
+              lang: "ps1",
+              runLabel: "▶ pwsh ./pit.ps1（サンプル出力）",
+              run: sampleRun(PS_NOTE),
+              presets: [
+                {
+                  id: "pit", label: "4 つの落とし穴",
+                  code: `# ① 比較は -eq / -gt。> はリダイレクト
+$x = 5
+if ($x -gt 3) { 'x は 3 より大きい' }
+if ('ABC' -eq 'abc') { '-eq は大文字小文字を区別しない' }
+if ('ABC' -ceq 'abc') { 'same' } else { '-ceq なら区別する' }
+
+# ② 関数の出力はすべて戻り値になる
+function Add-One($n) {
+    "計算中..."
+    return $n + 1
+}
+$r = Add-One 1
+$r.GetType().Name
+$r
+
+# ③ 要素 1 つの配列は「ほどけて」単体になる
+function Get-List { return @(42) }
+(Get-List).GetType().Name
+(,(Get-List)).Count
+@(Get-List).GetType().Name
+
+# ④ $null は左に置く
+$arr = @(1, $null, 2)
+($arr -eq $null).Count
+($null -eq $arr)`,
+                  out: `x は 3 より大きい\n-eq は大文字小文字を区別しない\n-ceq なら区別する\nObject[]\n計算中...\n2\nInt32\n1\nObject[]\n1\nFalse\n\n# ② "計算中..." も戻り値に混ざり、$r は 2 要素の配列になった。表示したいだけなら Write-Host か Write-Verbose\n# ③ 配列のまま受けたいときは @( ) で包む\n# ④ $arr -eq $null は「null の要素を絞り込む」演算になる。null チェックは $null -eq $x`
+                },
+                {
+                  id: "alias", label: "⑤ macOS / Linux に ls・cat エイリアスは無い",
+                  code: `Get-Alias ls, cat
+(Get-Command ls).CommandType
+(Get-Command ls).Source`,
+                  out: `Get-Alias: /Users/you/alias.ps1:1\nLine |\n   1 |  Get-Alias ls, cat\n     |  ~~~~~~~~~~~~~~~~~\n     | This command cannot find a matching alias because an alias with the name\n     | 'ls' does not exist.\nGet-Alias: /Users/you/alias.ps1:1\nLine |\n   1 |  Get-Alias ls, cat\n     |  ~~~~~~~~~~~~~~~~~\n     | This command cannot find a matching alias because an alias with the name\n     | 'cat' does not exist.\nApplication\n/bin/ls\n\n# Windows では ls → Get-ChildItem、cat → Get-Content のエイリアスだが、\n# macOS / Linux 版では OS の ls・cat（テキストを返す普通のコマンド）が呼ばれる。スクリプトでは正式名を使う`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "覚えておくこと",
+              cards: [
+                { title: "書き方", items: [
+                  "スクリプトではエイリアスではなく正式なコマンド名（<code>Get-ChildItem</code>）",
+                  "比較演算子は <code>-eq -ne -gt -lt -like -match</code>（既定で大文字小文字を区別しない）",
+                  "破壊的な操作は先に <code>-WhatIf</code> で確認",
+                  "<code>Set-StrictMode -Version Latest</code> で未定義変数をエラーに"
+                ] },
+                { title: "環境", items: [
+                  "Windows PowerShell 5.1（<code>powershell.exe</code>）と PowerShell 7（<code>pwsh</code>）は別物",
+                  "Windows ではスクリプト実行に実行ポリシー（<code>Get-ExecutionPolicy</code>）の制限がある",
+                  "エディタは VS Code + PowerShell 拡張",
+                  "テストは Pester、静的解析は PSScriptAnalyzer"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; bash → PowerShell チートシート",
+          leadHtml: "ここまでの確認と、bash から来た人向けの対応表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "PowerShell 理解度クイズ",
+              questions: [
+                { q: "Q1. PowerShell のパイプラインで次のコマンドに渡るのは？", options: ["テキストの行", ".NET オブジェクト", "JSON 文字列", "ファイルパスだけ"], ans: 1,
+                  exp: "オブジェクトがそのまま渡るので、プロパティ名で絞り込みや並べ替えができます。" },
+                { q: "Q2. 「5 より大きい」を表す比較は？", options: ["$x > 5", "$x -gt 5", "$x gt 5", "[$x > 5]"], ans: 1,
+                  exp: "<code>&gt;</code> はリダイレクト（ファイルへの書き出し）です。比較は <code>-gt</code>。" },
+                { q: "Q3. 削除コマンドを実際には実行せず、結果の予定だけ見るパラメーターは？", options: ["-DryRun", "-WhatIf", "-Test", "-Preview"], ans: 1,
+                  exp: "変更を伴うコマンドレットの多くが <code>-WhatIf</code> と <code>-Confirm</code> を持っています。" },
+                { q: "Q4. 関数の中で <code>\"計算中...\"</code> と書いてから <code>return 2</code> すると戻り値は？", options: ["2 だけ", "\"計算中...\" と 2 の配列", "\"計算中...\" だけ", "エラー"], ans: 1,
+                  exp: "関数内で出力されたものはすべてパイプラインに流れ、戻り値になります。" },
+                { q: "Q5. macOS 版 pwsh で <code>ls</code> を実行すると？", options: ["Get-ChildItem が動く", "OS の /bin/ls が動く", "エラーになる", "dir が動く"], ans: 1,
+                  exp: "Windows 以外では、ネイティブコマンドとぶつかるエイリアス（ls・cat など）は定義されていません。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "bash → PowerShell チートシート",
+              leftHeader: "bash",
+              rightHeader: "PowerShell（クリックでコピー）",
+              rows: [
+                ["ファイル一覧", "ls -la", "Get-ChildItem -Force"],
+                ["中身を表示", "cat a.txt", "Get-Content a.txt"],
+                ["文字列検索", "grep -r TODO .", "Select-String -Path ./* -Pattern TODO"],
+                ["置換して保存", "sed -i 's/a/b/g' f.txt", "(Get-Content f.txt) -replace 'a','b' | Set-Content f.txt"],
+                ["行数を数える", "wc -l a.txt", "(Get-Content a.txt).Count"],
+                ["先頭 / 末尾", "head -5 / tail -5", "Get-Content a.txt -TotalCount 5 / -Tail 5"],
+                ["コピー / 削除", "cp -r a b / rm -rf x", "Copy-Item a b -Recurse / Remove-Item x -Recurse -Force"],
+                ["プロセス一覧", "ps aux", "Get-Process"],
+                ["HTTP GET（JSON）", "curl -s URL | jq", "Invoke-RestMethod URL"],
+                ["環境変数", "echo $HOME", "$env:HOME"],
+                ["ヘルプ", "man ls", "Get-Help Get-ChildItem -Examples"],
+                ["コマンドを探す", "apropos service", "Get-Command *service*"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
