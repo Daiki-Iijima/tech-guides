@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>jose 実践ガイド — Web 標準で JWT を発行・検証する</title>
+  <meta name="description" content="Node.js・Deno・Bun・ブラウザ・Cloudflare Workers のどこでも同じコードで JWT を扱える jose を、署名・検証・エラーの種類・JWKS の実際の結果で学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "jose 実践ガイド",
+        badge: "jose 6",
+        storageKey: "tg_jose_v1",
+        defaultTheme: "dark",
+        accent: "#f472b6",
+        accentWarm: "#c084fc",
+        sidebarNote: "トークン・エラー名・メッセージは jose 6.2.19（Node.js 26）で実際に取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gjo)"/>
+          <rect x="9" y="14" width="14" height="10" rx="2" fill="#0b0d12"/>
+          <path d="M12 14v-3a4 4 0 0 1 8 0v3" stroke="#0b0d12" stroke-width="2.4"/>
+          <defs><linearGradient id="gjo" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f472b6"/><stop offset="1" stop-color="#c084fc"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "jose とは",
+          titleHtml: "jose とは — どこでも動く JWT ライブラリ",
+          leadHtml: "JWT（JSON Web Token）は「ヘッダー.ペイロード.署名」を <code>.</code> でつないだ文字列で、API の認証によく使われます。<code>jose</code> は JWT とその仲間（JWS・JWE・JWK）を扱うライブラリで、<strong>Web Crypto API だけを使い、依存パッケージがありません</strong>。そのため <strong>Node.js・Deno・Bun・ブラウザ・Cloudflare Workers などで同じコードが動きます</strong>。Node.js 専用の <code>jsonwebtoken</code> が使えないエッジ環境では、まず jose が選ばれます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "jsonwebtoken との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "jose", "jsonwebtoken"],
+              rows: [
+                ["<strong>動く場所</strong>", "Node / Deno / Bun / ブラウザ / Workers", "Node.js（crypto モジュールに依存）"],
+                ["<strong>API</strong>", "すべて Promise（<code>await</code>）", "同期 or コールバック"],
+                ["<strong>発行</strong>", "<code>new SignJWT(payload).setExpirationTime(\"2h\").sign(key)</code>", "<code>jwt.sign(payload, key, { expiresIn: \"2h\" })</code>"],
+                ["<strong>エラー</strong>", "種類ごとのクラスと <code>code</code>（例 <code>ERR_JWT_EXPIRED</code>）", "<code>TokenExpiredError</code> など"],
+                ["<strong>JWKS（公開鍵の一覧）</strong>", "<code>createRemoteJWKSet</code> を同梱", "別パッケージ（jwks-rsa など）"],
+                ["<strong>暗号化（JWE）</strong>", "対応", "非対応"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "jose の 4 つの道具",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "sign", title: "SignJWT", sub: "発行",
+                  detailTitle: "メソッドをつないで作る", badge: "sign(key)",
+                  descHtml: "<code>setExpirationTime(\"2h\")</code> のような相対指定も、UNIX 秒の数値もそのまま使えます。",
+                  lang: "js",
+                  code: `const token = await new SignJWT({ role: "admin" })\n  .setProtectedHeader({ alg: "HS256" })\n  .setSubject("user_1")\n  .setIssuedAt()\n  .setExpirationTime("2h")\n  .sign(secret);`
+                },
+                {
+                  id: "verify", title: "jwtVerify", sub: "検証",
+                  detailTitle: "署名と期限と発行者をまとめて確認", badge: "失敗は例外",
+                  descHtml: "署名・<code>exp</code>（期限）・<code>nbf</code> は自動で確認。<code>issuer</code>・<code>audience</code> を渡せばそれも確認します。",
+                  lang: "js",
+                  code: `const { payload } = await jwtVerify(token, secret, {\n  issuer: "https://auth.example.com",\n  audience: "my-api",\n});`
+                },
+                {
+                  id: "key", title: "鍵", sub: "Uint8Array / CryptoKey",
+                  detailTitle: "共通鍵か、公開鍵と秘密鍵か", badge: "HS256 / ES256 / RS256",
+                  descHtml: "HS256 は同じ秘密の文字列で署名・検証。ES256 / RS256 は秘密鍵で署名し、公開鍵で検証します（発行と検証が別のサービスでも安全）。",
+                  lang: "js",
+                  code: `const secret = new TextEncoder().encode(process.env.JWT_SECRET);\nconst { publicKey, privateKey } = await generateKeyPair("ES256");`
+                },
+                {
+                  id: "jwks", title: "JWKS", sub: "公開鍵の一覧",
+                  detailTitle: "認証サーバーの公開鍵を取りに行く", badge: "createRemoteJWKSet",
+                  descHtml: "Auth0・Cognito・Clerk などが発行したトークンは、公開されている JWKS の URL を渡すだけで検証できます（取得とキャッシュも自動）。",
+                  lang: "js",
+                  code: `const JWKS = createRemoteJWKSet(new URL("https://auth.example.com/.well-known/jwks.json"));\nawait jwtVerify(token, JWKS, { issuer, audience });`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install jose" },
+                { id: "deno", label: "Deno", cmd: "deno add npm:jose" },
+                { id: "bun", label: "Bun", cmd: "bun add jose" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "発行と検証",
+          titleHtml: "トークンを発行して検証する",
+          leadHtml: "HS256（共通鍵）でトークンを発行し、そのまま検証します。<code>jwtVerify</code> は成功すると <code>payload</code> と <code>protectedHeader</code> を返します。比べやすいように <code>iat</code> / <code>exp</code> を固定の時刻にしています。出力は実際のものです。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "jose-demo",
+              runtimeLabel: "jose 6",
+              welcomeCommand: "npm install jose",
+              welcomeButtonLabel: "▶ インストール",
+              initialFiles: { "package.json": JSON.stringify({ name: "jose-demo", type: "module" }, null, 2) },
+              commands: [
+                {
+                  cmd: "npm install jose", step: "STEP 1", stepLabel: "install",
+                  desc: "jose を入れる（依存なしの 1 パッケージ）",
+                  openFile: "package.json",
+                  output: [``, `added 1 package in 202ms`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"jose-demo","type":"module"}');
+                    p.dependencies = { jose: "^6.2.19" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code token.js", step: "STEP 2", stepLabel: "token.js",
+                  desc: "発行と検証のコード（自動で書き込まれます）",
+                  openFile: "token.js",
+                  output: [`<span class="tok-com">token.js を作成しました</span>`],
+                  mutate: (files) => files.set("token.js", `import { SignJWT, jwtVerify } from "jose";\n\nconst secret = new TextEncoder().encode("a-string-secret-at-least-256-bits-long");\n\nconst token = await new SignJWT({ role: "admin" })\n  .setProtectedHeader({ alg: "HS256" })\n  .setSubject("user_1")\n  .setIssuer("https://auth.example.com")\n  .setAudience("my-api")\n  .setIssuedAt(1796184000)\n  .setExpirationTime(1796187600)   // 1 時間後\n  .sign(secret);\nconsole.log(token);\n\nconst { payload, protectedHeader } = await jwtVerify(token, secret, {\n  issuer: "https://auth.example.com",\n  audience: "my-api",\n  currentDate: new Date(1796185000 * 1000),   // 例のため「今」を固定\n});\nconsole.log(payload, protectedHeader);`)
+                },
+                {
+                  cmd: "node token.js", step: "STEP 3", stepLabel: "実行",
+                  desc: "発行されたトークンと検証結果",
+                  openFile: "token.js",
+                  output: [
+                    `<span style="color:#f472b6;">eyJhbGciOiJIUzI1NiJ9</span>.<span style="color:#c084fc;">eyJyb2xlIjoiYWRtaW4iLCJzdWIiOiJ1c2VyXzEiLCJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZS5jb20iLCJhdWQiOiJteS1hcGkiLCJpYXQiOjE3OTYxODQwMDAsImV4cCI6MTc5NjE4NzYwMH0</span>.<span style="color:#22d3ee;">AQO6kusETh7PcKQJhPXzZEiekvOWWuUQ24AmD4P7hHY</span>`,
+                    `{`,
+                    `  role: 'admin',`,
+                    `  sub: 'user_1',`,
+                    `  iss: 'https://auth.example.com',`,
+                    `  aud: 'my-api',`,
+                    `  iat: 1796184000,`,
+                    `  exp: 1796187600`,
+                    `} { alg: 'HS256' }`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "検証ラボ",
+          titleHtml: "検証ラボ — どの確認で落ちるか",
+          leadHtml: "第 2 章のトークンを、ブラウザの Web Crypto で <strong>実際に HS256 の署名を検証</strong> し、jose の <code>jwtVerify</code> と同じ順番（形式 → 署名 → 期限 → 発行者・対象者）でクレームを確認します。エラー名とメッセージは jose 6 が実際に出すものと同じです。<code>NOW</code>・<code>OPTIONS</code> を変えたり、トークンを 1 文字書き換えたりしてみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "verify-lab.js",
+              lang: "js",
+              runLabel: "▶ 検証",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "lab",
+                  label: "検証",
+                  code: `const TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYWRtaW4iLCJzdWIiOiJ1c2VyXzEiLCJpc3MiOiJodHRwczovL2F1dGguZXhhbXBsZS5jb20iLCJhdWQiOiJteS1hcGkiLCJpYXQiOjE3OTYxODQwMDAsImV4cCI6MTc5NjE4NzYwMH0.AQO6kusETh7PcKQJhPXzZEiekvOWWuUQ24AmD4P7hHY";
+    const SECRET = "a-string-secret-at-least-256-bits-long";
+    const NOW = 1796185000;                 // 1796190000 にすると期限切れ
+    const OPTIONS = { issuer: "https://auth.example.com", audience: "my-api", algorithms: ["HS256"] };
+
+    // --- jwtVerify と同じ順番で確認 ---
+    class JoseError extends Error { constructor(name, code, msg) { super(msg); this.name = name; this.code = code; } }
+    const b64 = (s) => s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=");
+    async function verify(token) {
+      const parts = token.split(".");
+      if (parts.length !== 3) throw new JoseError("JWSInvalid", "ERR_JWS_INVALID", "Invalid Compact JWS");
+      let header, payload;
+      try { header = JSON.parse(atob(b64(parts[0]))); payload = JSON.parse(atob(b64(parts[1]))); }
+      catch { throw new JoseError("JWSInvalid", "ERR_JWS_INVALID", "Invalid Compact JWS"); }
+      if (OPTIONS.algorithms && !OPTIONS.algorithms.includes(header.alg))
+        throw new JoseError("JOSEAlgNotAllowed", "ERR_JOSE_ALG_NOT_ALLOWED", '"alg" (Algorithm) Header Parameter value not allowed');
+      const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+      const sig = Uint8Array.from(atob(b64(parts[2])), (c) => c.charCodeAt(0));
+      const ok = await crypto.subtle.verify("HMAC", key, sig, new TextEncoder().encode(parts[0] + "." + parts[1]));
+      if (!ok) throw new JoseError("JWSSignatureVerificationFailed", "ERR_JWS_SIGNATURE_VERIFICATION_FAILED", "signature verification failed");
+      if (OPTIONS.issuer && payload.iss !== OPTIONS.issuer) throw new JoseError("JWTClaimValidationFailed", "ERR_JWT_CLAIM_VALIDATION_FAILED", 'unexpected "iss" claim value');
+      if (OPTIONS.audience && payload.aud !== OPTIONS.audience) throw new JoseError("JWTClaimValidationFailed", "ERR_JWT_CLAIM_VALIDATION_FAILED", 'unexpected "aud" claim value');
+      if (typeof payload.exp === "number" && payload.exp <= NOW) throw new JoseError("JWTExpired", "ERR_JWT_EXPIRED", '"exp" claim timestamp check failed');
+      return { payload, protectedHeader: header };
+    }
+
+    try {
+      const r = await verify(TOKEN);
+      console.log("✔ 検証成功");
+      console.log("payload:", JSON.stringify(r.payload));
+      console.log("残り", r.payload.exp - NOW, "秒");
+    } catch (e) {
+      console.log("✖", e.name, e.code);
+      console.log("  " + e.message);
+    }`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "jwtVerify のエラー（実際に確認したもの）",
+              tag: { text: "早見表", kind: "" },
+              headers: ["状況", "エラー（e.constructor.name）", "e.code", "message"],
+              rows: [
+                ["期限切れ", "<code>JWTExpired</code>", "<code>ERR_JWT_EXPIRED</code>", "\"exp\" claim timestamp check failed"],
+                ["aud が違う", "<code>JWTClaimValidationFailed</code>", "<code>ERR_JWT_CLAIM_VALIDATION_FAILED</code>", "unexpected \"aud\" claim value"],
+                ["iss が違う", "<code>JWTClaimValidationFailed</code>", "<code>ERR_JWT_CLAIM_VALIDATION_FAILED</code>", "unexpected \"iss\" claim value"],
+                ["改ざん・鍵が違う", "<code>JWSSignatureVerificationFailed</code>", "<code>ERR_JWS_SIGNATURE_VERIFICATION_FAILED</code>", "signature verification failed"],
+                ["JWT の形でない", "<code>JWSInvalid</code>", "<code>ERR_JWS_INVALID</code>", "Invalid Compact JWS"],
+                ["許可していない alg", "<code>JOSEAlgNotAllowed</code>", "<code>ERR_JOSE_ALG_NOT_ALLOWED</code>", "\"alg\" (Algorithm) Header Parameter value not allowed"]
+              ]
+            }
+          ]
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "API を守る",
+          titleHtml: "API を守るミドルウェア",
+          leadHtml: "<code>Authorization: Bearer &lt;token&gt;</code> を取り出して <code>jwtVerify</code> し、失敗したら <code>e.code</code> で理由を分けて 401 を返します（Hono の例。jose はどのフレームワークでも同じ）。右から送ってみましょう。ヘッダーは URL の <code>#</code> 以降に書いて表しています（<code>&lt;第2章のトークン&gt;</code> などの部分）。検証結果とエラーコードは実際のものです。",
+          blocks: (() => {
+            const J = "application/json; charset=utf-8";
+            const r = (routeId, label, status, body) => ({ routeId, routeLabel: label, status, contentType: J, body: JSON.stringify(body, null, 2), isJson: true });
+            return [
+              {
+                type: "api-tester",
+                filename: "server.ts",
+                lang: "ts",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "mw", code: `const secret = new TextEncoder().encode(process.env.JWT_SECRET);\n\nconst auth = createMiddleware(async (c, next) => {\n  const token = c.req.header("authorization")?.replace(/^Bearer /, "");\n  if (!token) return c.json({ error: "missing token" }, 401);\n  try {\n    const { payload } = await jwtVerify(token, secret, {\n      issuer: "https://auth.example.com", audience: "my-api", algorithms: ["HS256"],\n    });\n    c.set("user", payload);\n  } catch (e) {\n    return c.json({ error: (e as JOSEError).code }, 401);\n  }\n  await next();\n});\n` },
+                  { id: "me", code: `app.get("/me", auth, (c) => {\n  const user = c.get("user");\n  return c.json({ sub: user.sub, role: user.role });\n});` }
+                ],
+                presets: [
+                  { method: "GET", path: "/me", label: "トークンなし" },
+                  { method: "GET", path: "/me#Authorization: Bearer <第2章のトークン>", label: "正しいトークン" },
+                  { method: "GET", path: "/me#Authorization: Bearer <期限切れのトークン>", label: "期限切れ" },
+                  { method: "GET", path: "/me#Authorization: Bearer <別の aud のトークン>", label: "aud 違い" },
+                  { method: "GET", path: "/me#Authorization: Bearer <署名を書き換えたトークン>", label: "改ざん" },
+                  { method: "GET", path: "/me#Authorization: Bearer abc.def", label: "壊れた文字列" },
+                  { method: "GET", path: "/me#Authorization: Bearer <RS256 のトークン>", label: "alg 違い" }
+                ],
+                handleRequest: ({ path }) => {
+                  const h = (() => { const x = path.split("#")[1] || ""; try { return decodeURIComponent(x); } catch { return x; } })();
+                  if (!/Authorization:/i.test(h)) return r("mw", "Authorization ヘッダーなし", 401, { error: "missing token" });
+                  if (/第2章/.test(h)) return r("me", "jwtVerify 成功 → c.set(\"user\", payload)", 200, { sub: "user_1", role: "admin" });
+                  if (/期限切れ/.test(h)) return r("mw", "JWTExpired", 401, { error: "ERR_JWT_EXPIRED" });
+                  if (/aud/.test(h)) return r("mw", "JWTClaimValidationFailed（claim: aud）", 401, { error: "ERR_JWT_CLAIM_VALIDATION_FAILED" });
+                  if (/書き換え/.test(h)) return r("mw", "JWSSignatureVerificationFailed", 401, { error: "ERR_JWS_SIGNATURE_VERIFICATION_FAILED" });
+                  if (/RS256/.test(h)) return r("mw", "JOSEAlgNotAllowed（algorithms: [\"HS256\"]）", 401, { error: "ERR_JOSE_ALG_NOT_ALLOWED" });
+                  return r("mw", "JWSInvalid", 401, { error: "ERR_JWS_INVALID" });
+                }
+              }
+            ];
+          })()
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "公開鍵と JWKS",
+          titleHtml: "公開鍵で検証する — ES256 と JWKS",
+          leadHtml: "HS256 は発行側と検証側が <strong>同じ秘密</strong> を持つ必要があります。検証するサービスが多いときや、外部の認証サービスを使うときは、<strong>秘密鍵で署名し公開鍵で検証</strong> する ES256 / RS256 を使います。公開鍵は JWKS（JSON の鍵一覧）として公開し、トークンのヘッダーの <code>kid</code> でどの鍵かを選びます。下で検証の設定を選ぶと <code>jwtVerify</code> の呼び出しが組み上がります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "共通鍵と公開鍵",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "HS256（共通鍵）",
+              rightTitle: "ES256 + JWKS（公開鍵）",
+              lang: "js",
+              tabs: [
+                {
+                  id: "sign",
+                  label: "発行",
+                  summary: "署名に使う鍵",
+                  left: [
+                    { t: "const secret = new TextEncoder().encode(process.env.JWT_SECRET);", d: "" },
+                    { t: 'await new SignJWT(p).setProtectedHeader({ alg: "HS256" }).sign(secret);', d: "" },
+                    { t: "// 検証する全サービスに同じ secret を配る必要がある", d: "del" }
+                  ],
+                  right: [
+                    { t: 'const { publicKey, privateKey } = await generateKeyPair("ES256");', d: "" },
+                    { t: 'await new SignJWT(p).setProtectedHeader({ alg: "ES256", kid: "key-1" }).sign(privateKey);', d: "add" },
+                    { t: "// 秘密鍵は発行サーバーだけが持つ", d: "add" }
+                  ]
+                },
+                {
+                  id: "verify",
+                  label: "検証",
+                  summary: "検証に使う鍵",
+                  left: [
+                    { t: "await jwtVerify(token, secret);", d: "" }
+                  ],
+                  right: [
+                    { t: "const jwk = await exportJWK(publicKey);", d: "" },
+                    { t: '// → {"kty":"EC","x":"864dmh…","y":"8OxoLn…","crv":"P-256"}（実際の出力の一部）', d: "" },
+                    { t: 'const JWKS = createLocalJWKSet({ keys: [{ ...jwk, kid: "key-1", alg: "ES256" }] });', d: "add" },
+                    { t: "await jwtVerify(token, JWKS);   // kid で鍵を選ぶ", d: "add" },
+                    { t: "// 外部の認証サービスなら createRemoteJWKSet(new URL(jwksUrl))", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "jwtVerify オプションビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "key", label: "鍵", options: [{ value: "secret", label: "共通鍵（HS256）" }, { value: "remote", label: "外部の JWKS（RS256 / ES256）" }] }
+              ],
+              flags: [
+                { id: "iss", flag: "issuer", desc: "発行者を確認", checked: true },
+                { id: "aud", flag: "audience", desc: "このAPI向けか確認", checked: true },
+                { id: "alg", flag: "algorithms", desc: "使うアルゴリズムを限定", checked: true },
+                { id: "tol", flag: "clockTolerance", desc: "時計のずれを 30 秒まで許す", checked: false },
+                { id: "maxage", flag: "maxTokenAge", desc: "発行から 1 時間を超えたら拒否（iat が必要）", checked: false }
+              ],
+              build: (st) => {
+                const o = [];
+                if (st.iss) o.push('issuer: "https://auth.example.com"');
+                if (st.aud) o.push('audience: "my-api"');
+                if (st.alg) o.push(`algorithms: [${st.key === "secret" ? '"HS256"' : '"RS256", "ES256"'}]`);
+                if (st.tol) o.push('clockTolerance: "30s"');
+                if (st.maxage) o.push('maxTokenAge: "1h"');
+                const keyLine = st.key === "secret" ? "const key = new TextEncoder().encode(process.env.JWT_SECRET);" : 'const key = createRemoteJWKSet(new URL("https://auth.example.com/.well-known/jwks.json"));';
+                const code = `${keyLine}\n\nconst { payload } = await jwtVerify(token, key${o.length ? `, {\n  ${o.join(",\n  ")},\n}` : ""});`;
+                const warn = [];
+                if (!st.iss || !st.aud) warn.push("issuer / audience を確認しないと、同じ鍵で発行された別用途のトークンも通ってしまう");
+                if (!st.alg) warn.push("algorithms を限定すると、想定外のアルゴリズムのトークンを早い段階で拒否できる");
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return { tokens: o.map(x => x.split(":")[0]), plain: code, previewHtml: `<pre style="margin:0 0 6px; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code)}</pre>${warn.map(w => `<span style="color:var(--accent-warm);">⚠ ${w}</span>`).join("<br>")}` };
+              }
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "jose と JWT の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "jose 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. jose が Cloudflare Workers やブラウザでも動く理由は？",
+                  options: ["Node.js の crypto を同梱しているから", "Web Crypto API だけを使っているから", "WebAssembly だから", "サーバーに問い合わせるから"],
+                  ans: 1,
+                  exp: "Web 標準の Web Crypto API を使い、依存パッケージもないため、どのランタイムでも同じコードが動きます。"
+                },
+                {
+                  q: "Q2. 期限切れのトークンを <code>jwtVerify</code> したときの <code>e.code</code> は？",
+                  options: ["ERR_JWT_INVALID", "ERR_JWT_EXPIRED", "ERR_JWS_SIGNATURE_VERIFICATION_FAILED", "TOKEN_EXPIRED"],
+                  ans: 1,
+                  exp: "<code>JWTExpired</code> クラスで、code は <code>ERR_JWT_EXPIRED</code>、<code>e.claim</code> は <code>\"exp\"</code> です。"
+                },
+                {
+                  q: "Q3. <code>setExpirationTime(\"2h\")</code> の意味は？",
+                  options: ["2 時ちょうど", "今から 2 時間後（exp = 発行時刻 + 7200 秒）", "2 時間ごとに更新", "2 時間前"],
+                  ans: 1,
+                  exp: "相対指定は現在時刻からの秒数に変換されます（実際に exp - iat = 7200 を確認）。"
+                },
+                {
+                  q: "Q4. 外部の認証サービスが発行したトークンを検証するのに使うのは？",
+                  options: ["共通の秘密を教えてもらう", "createRemoteJWKSet で公開鍵の一覧を取得", "decodeJwt で読むだけ", "検証しない"],
+                  ans: 1,
+                  exp: "JWKS の URL を渡すと、トークンの kid に合う公開鍵で検証します。"
+                },
+                {
+                  q: "Q5. <code>decodeJwt(token)</code> について正しいのは？",
+                  options: ["署名も検証する", "中身を読むだけで検証はしない", "暗号を解く", "期限を延ばす"],
+                  ans: 1,
+                  exp: "ペイロードを取り出すだけです。信頼してよいのは <code>jwtVerify</code> が成功したときだけ。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "jose チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["共通鍵", "", "const secret = new TextEncoder().encode(process.env.JWT_SECRET);"],
+                ["発行", "", "await new SignJWT({ role }).setProtectedHeader({ alg: \"HS256\" }).setSubject(id).setIssuedAt().setExpirationTime(\"2h\").sign(secret);"],
+                ["検証", "", "const { payload } = await jwtVerify(token, secret, { issuer, audience });"],
+                ["読むだけ", "検証しない", "decodeJwt(token)"],
+                ["ヘッダーを読む", "", "decodeProtectedHeader(token)"],
+                ["鍵ペア", "", "const { publicKey, privateKey } = await generateKeyPair(\"ES256\");"],
+                ["公開鍵を JWK に", "", "await exportJWK(publicKey)"],
+                ["外部 JWKS", "", "const JWKS = createRemoteJWKSet(new URL(\"https://…/.well-known/jwks.json\"));"],
+                ["手元の JWKS", "", "createLocalJWKSet({ keys: [jwk] })"],
+                ["エラーの判定", "", "if (e.code === \"ERR_JWT_EXPIRED\") …"],
+                ["時計のずれ", "", "jwtVerify(token, key, { clockTolerance: \"30s\" })"],
+                ["アルゴリズム限定", "", "jwtVerify(token, key, { algorithms: [\"ES256\"] })"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
