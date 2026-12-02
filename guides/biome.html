@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Biome 実践ガイド</title>
+  <meta name="description" content="フォーマッターとリンターを 1 つにまとめた Biome を、check の実行・ルールのグループ・biome.json の設定・ESLint / Prettier からの移行まで触って学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- Biome の診断の出し方を真似た小さなリンター（正規表現ベースの模型） ----
+    function miniBiome(code, { write = false } = {}) {
+      const rules = [
+        { id: "suspicious/noDoubleEquals", re: /[^=!]==(?!=)/, fix: (l) => l.replace(/([^=!])==(?!=)/g, "$1==="), msg: "Using == may be unsafe if you are relying on type coercion.", jp: "== は型変換が起きる。=== を使う" },
+        { id: "suspicious/noDebugger", re: /^\s*debugger;?\s*$/, fix: () => null, msg: "This is an unexpected use of the debugger statement.", jp: "debugger 文が残っている" },
+        { id: "style/useConst", re: /^\s*let\s+(\w+)\s*=/, check: (l, all, i) => { const n = l.match(/let\s+(\w+)/)[1]; return !all.some((x, j) => j !== i && new RegExp(`\\b${n}\\s*(=[^=]|\\+\\+|--|\\+=|-=)`).test(x)); }, fix: (l) => l.replace(/\blet\b/, "const"), msg: "This let declares a variable that is only assigned once.", jp: "再代入しないなら const" },
+        { id: "suspicious/noExplicitAny", re: /:\s*any\b/, msg: "Unexpected any. Specify a different type.", jp: "any で型チェックが効かなくなる" },
+        { id: "style/useTemplate", re: /["'][^"']*["']\s*\+\s*\w+\s*\+\s*["']/, msg: "Template literals are preferred over string concatenation.", jp: "文字列連結よりテンプレートリテラル", fix: (l) => l.replace(/(["'])([^"']*)\1\s*\+\s*(\w+)\s*\+\s*(["'])([^"']*)\4/, "`$2${$3}$5`") }
+      ];
+      const lines = code.split("\n");
+      const diags = [];
+      const fixed = [];
+      lines.forEach((line, i) => {
+        let cur = line;
+        for (const r of rules) {
+          if (!r.re.test(cur)) continue;
+          if (r.check && !r.check(cur, lines, i)) continue;
+          const at = cur.search(r.re); const col = at < 0 ? 1 : at + (r.id.endsWith("noDoubleEquals") ? 2 : 1);
+          diags.push({ line: i + 1, col, r, fixable: !!r.fix });
+          if (write && r.fix) cur = r.fix(cur);
+          if (cur === null) break;
+        }
+        if (cur !== null) fixed.push(cur);
+      });
+      const out = diags.map((d) => `src/app.ts:${d.line}:${d.col} lint/${d.r.id}${d.fixable ? "  FIXABLE" : ""}\n  ✖ ${d.r.msg}\n    （${d.r.jp}）`);
+      if (write) {
+        const n = diags.filter((d) => d.fixable).length;
+        return `Checked 1 file. Fixed 1 file.（修正できる ${n} 件を適用。useConst 以外は unsafe な修正なので --unsafe が必要）\n\n--- 修正後の src/app.ts ---\n${fixed.join("\n")}\n\n残り: ${diags.length - n} 件は手で直す` + "\n\n（Biome の診断の形を真似た正規表現ベースの模型。実物は構文木で判定）";
+      }
+      return (out.length ? out.join("\n\n") + `\n\nChecked 1 file. Found ${diags.length} error${diags.length === 1 ? "" : "s"}.` : "Checked 1 file. No fixes applied.") + "\n\n（Biome の診断の形を真似た正規表現ベースの模型。実物は構文木で判定）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Biome 実践ガイド",
+        badge: "Biome 2",
+        storageKey: "tg_biome_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#60a5fa",
+        sidebarNote: "フォーマッターとリンターを 1 つにまとめた高速なツールチェーン Biome を、check の実行・ルール・設定・ESLint / Prettier からの移行まで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 3 4 25h24z" fill="#60a5fa"/>
+          <path d="M16 11 10 22h12z" fill="#1e3a5f"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・何がうれしいか",
+          titleHtml: "Biome とは — フォーマッター + リンターを 1 つに",
+          leadHtml: "Biome は Rust で書かれた Web 向けのツールチェーンで、<strong>Prettier 互換のフォーマッター</strong>と <strong>ESLint 相当のリンター</strong>、import の並べ替えなどを<strong>1 つのコマンド・1 つの設定ファイル</strong>で提供します。依存は 1 パッケージだけで、多数のファイルでも高速に動くのが特徴です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ESLint + Prettier と Biome",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "ESLint + Prettier", "Biome"],
+              rows: [
+                ["<strong>導入するもの</strong>", "本体 2 つ + 連携設定 + プラグイン", "<code>@biomejs/biome</code> 1 つ"],
+                ["<strong>設定ファイル</strong>", "<code>eslint.config.js</code> と <code>.prettierrc</code>", "<code>biome.json</code> 1 つ"],
+                ["<strong>実装</strong>", "JavaScript", "Rust（並列処理で高速）"],
+                ["<strong>ルール</strong>", "プラグインの生態系が非常に大きい", "数百の組み込みルール（ESLint 系のルールを多数移植）+ GritQL プラグイン"],
+                ["<strong>向いている</strong>", "特殊なプラグインが必須のプロジェクト", "標準的なプロジェクトで速さと簡単さを重視"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Biome の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "format", title: "format", sub: "フォーマッター", detailTitle: "Prettier と高い互換性", badge: "既定はタブ・80 桁", descHtml: "JS / TS / JSX / JSON / CSS などを整形します。出力は Prettier にかなり近づけてあります。", lang: "bash", code: `npx biome format --write` },
+                { id: "lint", title: "lint", sub: "リンター", detailTitle: "グループ分けされたルール", badge: "recommended が既定", descHtml: "ルールは <code>correctness</code>・<code>suspicious</code>・<code>style</code>・<code>complexity</code>・<code>a11y</code> などのグループに分かれます。", lang: "bash", code: `npx biome lint` },
+                { id: "assist", title: "assist", sub: "import の整理など", detailTitle: "コードの自動整理", badge: "organizeImports", descHtml: "import の並べ替えなど、エラーではない「整理」は assist のアクションとして実行されます。", lang: "json", code: `"assist": { "actions": { "source": { "organizeImports": "on" } } }` },
+                { id: "check", title: "check / ci", sub: "全部まとめて", detailTitle: "日常は check、CI は ci", badge: "1 コマンド", descHtml: "<code>check</code> は整形・リント・assist をまとめて実行。<code>ci</code> は書き換えをしない CI 向けです。", lang: "bash", code: `npx biome check --write   # 手元で直す\nnpx biome ci              # CI で確認` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install -D -E @biomejs/biome" },
+                { id: "init", label: "設定を作る", cmd: "npx @biomejs/biome init" },
+                { id: "pnpm", label: "pnpm", cmd: "pnpm add -D -E @biomejs/biome" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "check を動かす",
+          titleHtml: "プロジェクトに入れて check を動かす",
+          leadHtml: "<code>-E</code>（バージョン固定）で入れるのが公式の推奨です。版が変わると整形結果やルールが変わりうるので、チーム全員が同じ版を使うためです。（出力はサンプルです）",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "my-app",
+              runtimeLabel: "Biome",
+              initialExpanded: ["src"],
+              welcomeCommand: "npm install -D -E @biomejs/biome",
+              welcomeButtonLabel: "▶ Biome を導入",
+              initialFiles: {
+                "package.json": JSON.stringify({ name: "my-app", type: "module", scripts: { dev: "vite" } }, null, 2),
+                "src/app.ts": "import { b } from './b'\nimport { a } from './a'\n\nexport function total(items: any) {\n    let sum = 0\n    for (const it of items) sum += it.price\n    if (sum == 0) debugger\n    return sum\n}\n"
+              },
+              commands: [
+                {
+                  cmd: "npm install -D -E @biomejs/biome",
+                  step: "STEP 1", stepLabel: "install",
+                  desc: "版を固定して導入",
+                  output: [`added 2 packages in 2s`],
+                  mutate: (files) => { const p = JSON.parse(files.get("package.json")); p.devDependencies = { "@biomejs/biome": "x.y.z" }; p.scripts.check = "biome check --write"; p.scripts.ci = "biome ci"; files.set("package.json", JSON.stringify(p, null, 2)); }
+                },
+                {
+                  cmd: "npx biome init",
+                  step: "STEP 2", stepLabel: "init",
+                  desc: "biome.json を作る",
+                  openFile: "biome.json",
+                  output: [`Welcome to Biome! Let's get you started...`, ``, `Files created:`, `  - biome.json`],
+                  mutate: (files) => files.set("biome.json", JSON.stringify({ $schema: "https://biomejs.dev/schemas/x.y.z/schema.json", vcs: { enabled: true, clientKind: "git", useIgnoreFile: true }, files: { ignoreUnknown: false }, formatter: { enabled: true, indentStyle: "tab" }, linter: { enabled: true, rules: { recommended: true } }, javascript: { formatter: { quoteStyle: "double" } }, assist: { enabled: true, actions: { source: { organizeImports: "on" } } } }, null, 2))
+                },
+                {
+                  cmd: "npx biome check",
+                  step: "STEP 3", stepLabel: "check",
+                  desc: "問題を一覧（まだ書き換えない）",
+                  output: [`src/app.ts:1:1 assist/source/organizeImports  FIXABLE`, `  <span style="color:#f87171;">✖</span> The imports and exports are not sorted.`, ``, `src/app.ts:4:29 lint/suspicious/noExplicitAny`, `  <span style="color:#f87171;">✖</span> Unexpected any. Specify a different type.`, ``, `src/app.ts:7:13 lint/suspicious/noDoubleEquals  FIXABLE`, `  <span style="color:#f87171;">✖</span> Using == may be unsafe if you are relying on type coercion.`, ``, `src/app.ts:7:18 lint/suspicious/noDebugger  FIXABLE`, `  <span style="color:#f87171;">✖</span> This is an unexpected use of the debugger statement.`, ``, `src/app.ts format`, `  <span style="color:#f87171;">✖</span> Formatter would have printed the following content: ...`, ``, `Checked 3 files. Found 5 errors.`]
+                },
+                {
+                  cmd: "npx biome check --write",
+                  step: "STEP 4", stepLabel: "write",
+                  desc: "整形と import 整理を適用（安全な修正だけ）",
+                  openFile: "src/app.ts",
+                  output: [`Checked 3 files. Fixed 1 file.`, `Found 3 errors.  <span class="tok-com"># == と debugger は unsafe な修正（--unsafe）、any は手で直す</span>`],
+                  mutate: (files) => files.set("src/app.ts", "import { a } from \"./a\";\nimport { b } from \"./b\";\n\nexport function total(items: any) {\n\tlet sum = 0;\n\tfor (const it of items) sum += it.price;\n\tif (sum == 0) debugger;\n\treturn sum;\n}\n")
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "主なコマンド",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["コマンド", "やること"],
+              rows: [
+                ["<code>biome check</code>", "整形・リント・assist をまとめて確認（<code>--write</code> で安全な修正を適用）"],
+                ["<code>biome format --write</code>", "整形だけ"],
+                ["<code>biome lint</code>", "リントだけ（<code>--only=suspicious/noDebugger</code> で絞れる）"],
+                ["<code>biome ci</code>", "CI 用。書き換えず、問題があれば失敗"],
+                ["<code>biome check --staged</code> / <code>--changed</code>", "Git でステージ済み / 変更のあるファイルだけ"],
+                ["<code>--write --unsafe</code>", "挙動が変わりうる修正も適用（確認してから）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "リンタールール",
+          titleHtml: "リンター — 診断の読み方と修正",
+          leadHtml: "診断は <code>ファイル:行:列 lint/グループ/ルール名</code> の形で出ます。<strong>FIXABLE</strong> と付くものは <code>--write</code> で直せます。下のコードを書き換えて、どのルールに引っかかるか試しましょう（正規表現で作った模型です）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/app.ts",
+              lang: "ts",
+              runLabel: "▶ biome lint",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "lint",
+                  label: "lint",
+                  code: `let name = "Biome";
+    let count = 0;
+    count++;
+    const label = "Hello, " + name + "!";
+    if (count == 1) console.log(label);
+    function parse(input: any) {
+      debugger;
+      return input;
+    }`
+                },
+                {
+                  id: "write",
+                  label: "--write --unsafe の結果",
+                  code: `// 同じコードに check --write --unsafe を適用した結果を見る
+    let name = "Biome";
+    let count = 0;
+    count++;
+    const label = "Hello, " + name + "!";
+    if (count == 1) console.log(label);
+    function parse(input: any) {
+      debugger;
+      return input;
+    }`
+                }
+              ],
+              run: (code) => miniBiome(code, { write: code.startsWith("// 同じコードに check --write") })
+            },
+            {
+              type: "comparison-table",
+              heading: "ルールのグループ",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["グループ", "内容", "例"],
+              rows: [
+                ["<code>correctness</code>", "ほぼ確実にバグ", "<code>noUnusedVariables</code>・<code>useExhaustiveDependencies</code>"],
+                ["<code>suspicious</code>", "バグの可能性が高い", "<code>noDoubleEquals</code>・<code>noDebugger</code>・<code>noExplicitAny</code>"],
+                ["<code>style</code>", "書き方の統一", "<code>useConst</code>・<code>useTemplate</code>"],
+                ["<code>complexity</code>", "不要に複雑", "<code>useOptionalChain</code>"],
+                ["<code>a11y</code>", "アクセシビリティ", "<code>useAltText</code>"],
+                ["<code>performance</code> / <code>security</code>", "性能・安全性", "<code>noDangerouslySetInnerHtml</code>（security）"],
+                ["<code>nursery</code>", "開発中の新ルール（既定で無効）", "-"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "biome.json の設定",
+          titleHtml: "biome.json — 整形の好みとルールの調整",
+          leadHtml: "既定は<strong>タブ字下げ・80 桁・ダブルクォート・末尾カンマは all</strong>です。Prettier の既定（スペース 2 つ）に合わせたい場合などは設定で変えます。特定の行だけ無視するには理由付きのコメント <code>// biome-ignore lint/グループ/ルール: 理由</code> を使います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よくある設定",
+              tag: { text: "例", kind: "" },
+              leftTitle: "biome.json",
+              rightTitle: "意味",
+              lang: "json",
+              tabs: [
+                {
+                  id: "format", label: "整形の好み", summary: "Prettier 風に",
+                  left: [
+                    { t: "{", d: "" },
+                    { t: "  \"formatter\": {", d: "" },
+                    { t: "    \"indentStyle\": \"space\",", d: "add" },
+                    { t: "    \"indentWidth\": 2,", d: "add" },
+                    { t: "    \"lineWidth\": 100", d: "add" },
+                    { t: "  },", d: "" },
+                    { t: "  \"javascript\": {", d: "" },
+                    { t: "    \"formatter\": { \"quoteStyle\": \"single\", \"semicolons\": \"asNeeded\" }", d: "add" },
+                    { t: "  }", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "全言語共通の設定は formatter に", d: "" },
+                    { t: "JS 固有の設定は javascript.formatter に", d: "" },
+                    { t: "semicolons: asNeeded = 必要な所以外はセミコロンなし", d: "" }
+                  ]
+                },
+                {
+                  id: "rules", label: "ルールの調整", summary: "重さを変える",
+                  left: [
+                    { t: "{", d: "" },
+                    { t: "  \"linter\": {", d: "" },
+                    { t: "    \"rules\": {", d: "" },
+                    { t: "      \"recommended\": true,", d: "" },
+                    { t: "      \"suspicious\": { \"noExplicitAny\": \"warn\" },", d: "add" },
+                    { t: "      \"style\": { \"useTemplate\": \"off\" },", d: "add" },
+                    { t: "      \"correctness\": { \"noUnusedVariables\": \"error\" }", d: "add" },
+                    { t: "    }", d: "" },
+                    { t: "  }", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "recommended を土台に、個別に off / info / warn / error", d: "" },
+                    { t: "グループ名 → ルール名 の入れ子で指定", d: "" }
+                  ]
+                },
+                {
+                  id: "files", label: "対象と例外", summary: "includes / overrides",
+                  left: [
+                    { t: "{", d: "" },
+                    { t: "  \"files\": { \"includes\": [\"src/**\", \"!**/generated/**\"] },", d: "add" },
+                    { t: "  \"overrides\": [", d: "add" },
+                    { t: "    {", d: "" },
+                    { t: "      \"includes\": [\"**/*.test.ts\"],", d: "" },
+                    { t: "      \"linter\": { \"rules\": { \"suspicious\": { \"noExplicitAny\": \"off\" } } }", d: "" },
+                    { t: "    }", d: "" },
+                    { t: "  ]", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "! で始まるパターンは除外", d: "" },
+                    { t: "vcs.useIgnoreFile: true なら .gitignore も尊重", d: "" },
+                    { t: "overrides でファイルごとに設定を上書き", d: "" }
+                  ]
+                },
+                {
+                  id: "ignore", label: "行単位で無視", summary: "biome-ignore",
+                  left: [
+                    { t: "// biome-ignore lint/suspicious/noExplicitAny: 外部ライブラリの型が無いため", d: "add" },
+                    { t: "function legacy(x: any) {}", d: "" },
+                    { t: "", d: "" },
+                    { t: "// biome-ignore format: 表の見た目を保つ", d: "add" },
+                    { t: "const matrix = [", d: "" },
+                    { t: "  1, 0, 0,", d: "" },
+                    { t: "  0, 1, 0,", d: "" },
+                    { t: "];", d: "" }
+                  ],
+                  right: [
+                    { t: "理由（: の後）が必須", d: "" },
+                    { t: "lint のルール単位でも、format 全体でも無視できる", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "移行と CI",
+          titleHtml: "ESLint / Prettier からの移行と CI",
+          leadHtml: "既存の設定は <code>biome migrate</code> で biome.json に取り込めます。移行後は ESLint と Prettier の設定と依存を外し、エディタ拡張も Biome に切り替えます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "移行の流れ",
+              tag: { text: "手順", kind: "" },
+              leftTitle: "コマンド",
+              rightTitle: "結果",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "migrate", label: "設定を移す", summary: "migrate",
+                  left: [
+                    { t: "npx biome migrate prettier --write", d: "add" },
+                    { t: "npx biome migrate eslint --write", d: "add" },
+                    { t: "npx biome check --write", d: "" },
+                    { t: "npm uninstall eslint prettier eslint-config-prettier", d: "del" }
+                  ],
+                  right: [
+                    { t: "# .prettierrc の内容を formatter 設定へ", d: "" },
+                    { t: "# ESLint のルールのうち対応するものを linter 設定へ", d: "" },
+                    { t: "# 一度全体を整形（差分は 1 コミットにまとめる）", d: "" },
+                    { t: "# 対応するルールがないプラグインは残すか諦めるか判断", d: "" }
+                  ]
+                },
+                {
+                  id: "ci", label: "CI と Git フック", summary: "ci / --staged",
+                  left: [
+                    { t: "# .github/workflows/ci.yml の一部", d: "" },
+                    { t: "- run: npx biome ci", d: "add" },
+                    { t: "", d: "" },
+                    { t: "# コミット前（lefthook / husky など）", d: "" },
+                    { t: "npx biome check --write --staged", d: "add" }
+                  ],
+                  right: [
+                    { t: "# ci は書き換えずに失敗させる（GitHub Actions では注釈も出る）", d: "" },
+                    { t: "", d: "" },
+                    { t: "", d: "" },
+                    { t: "", d: "" },
+                    { t: "# ステージ済みのファイルだけ素早く直す", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "移行前の確認",
+              cards: [
+                {
+                  title: "確認すること",
+                  items: [
+                    "使っている ESLint プラグインに相当するルールが Biome にあるか（公式のルール対応表）",
+                    "Vue / Svelte / Astro などのファイルの対応状況（言語サポートのページ）",
+                    "Prettier との細かな出力差（互換性は高いが完全一致ではない）",
+                    "エディタ拡張（VS Code の Biome 拡張）を既定のフォーマッターに"
+                  ]
+                },
+                {
+                  title: "段階的な導入",
+                  items: [
+                    "まず formatter だけ Biome、リントは ESLint のまま、も可能",
+                    "新しいルールは warn で入れて、直し終えたら error に",
+                    "整形の一括変更は別コミットにして、git blame の除外設定に登録"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Biome 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Biome 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. Biome が 1 つで担うものは？",
+                  options: ["バンドラーとテストランナー", "フォーマッターとリンター（+ import 整理）", "型チェッカー", "パッケージマネージャー"],
+                  ans: 1,
+                  exp: "Prettier と ESLint が担っていた役割を 1 つのツール・1 つの設定にまとめます。"
+                },
+                {
+                  q: "Q2. 整形・リント・import 整理をまとめて実行し、安全な修正も適用するのは？",
+                  options: ["biome format", "biome check --write", "biome ci", "biome init"],
+                  ans: 1,
+                  exp: "<code>check</code> がまとめ役。<code>--write</code> で書き換えます。"
+                },
+                {
+                  q: "Q3. CI で使うのに向いたコマンドは？",
+                  options: ["biome check --write --unsafe", "biome ci", "biome migrate", "biome format --write"],
+                  ans: 1,
+                  exp: "<code>ci</code> はファイルを書き換えず、問題があれば失敗します。"
+                },
+                {
+                  q: "Q4. Biome のフォーマッターの既定の字下げは？",
+                  options: ["スペース 2 つ", "スペース 4 つ", "タブ", "なし"],
+                  ans: 2,
+                  exp: "既定はタブ。<code>formatter.indentStyle: \"space\"</code> で変更できます。"
+                },
+                {
+                  q: "Q5. 版を固定して入れる（-E）のが推奨される理由は？",
+                  options: ["インストールが速くなる", "版によって整形結果やルールが変わりうるため", "ライセンスの都合", "-E がないと動かない"],
+                  ans: 1,
+                  exp: "チーム全員・CI で同じ結果にするために版を固定します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Biome 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コマンド / 設定（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install -D -E @biomejs/biome"],
+                ["設定を作る", "-", "npx biome init"],
+                ["まとめて直す", "-", "npx biome check --write"],
+                ["整形だけ", "-", "npx biome format --write"],
+                ["リントだけ", "-", "npx biome lint"],
+                ["ルールを絞る", "-", "npx biome lint --only=suspicious/noDebugger"],
+                ["CI", "-", "npx biome ci"],
+                ["ステージ分だけ", "Git フック", "npx biome check --write --staged"],
+                ["ESLint から", "-", "npx biome migrate eslint --write"],
+                ["Prettier から", "-", "npx biome migrate prettier --write"],
+                ["スペース字下げ", "biome.json", "\"formatter\": { \"indentStyle\": \"space\" }"],
+                ["シングルクォート", "biome.json", "\"javascript\": { \"formatter\": { \"quoteStyle\": \"single\" } }"],
+                ["ルールを切る", "biome.json", "\"style\": { \"useTemplate\": \"off\" }"],
+                ["行で無視", "コメント", "// biome-ignore lint/suspicious/noExplicitAny: 理由"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
