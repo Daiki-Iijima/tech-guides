@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Erlang 入門 — 止まらないシステムのための言語</title>
+  <meta name="description" content="アトムと単一代入・パターンマッチ・軽量プロセスとメッセージ・OTP と rebar3・落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // JS 以外の言語はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n")[0]));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const ERL_NOTE = "% サンプル出力（ブラウザでは Erlang は動きません。Erlang/OTP 29 で erlc → erl -noshell -s <モジュール> main して実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Erlang 入門 — 止まらないシステムのための言語",
+        badge: "Language",
+        storageKey: "tg_lang_erlang_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#fb923c",
+        sidebarNote: "Erlang のコード実行はサンプル出力です（Erlang/OTP 29 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gerl)"/>
+          <text x="16" y="22" text-anchor="middle" font-family="serif" font-style="italic" font-weight="700" font-size="18" fill="#0b0d12">e</text>
+          <defs><linearGradient id="gerl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Erlang とは",
+          titleHtml: "Erlang とは — 電話交換機から生まれた並行処理の言語",
+          leadHtml: "Erlang は 1986 年に Ericsson で電話交換機のために作られた言語です。目標は<strong>止まらないこと</strong>。軽量プロセスとメッセージパッシング、<strong>落ちたら再起動する監視ツリー</strong>、動かしたままのコード入れ替えを言語と実行環境（BEAM VM）と標準ライブラリ <strong>OTP</strong> で提供します。WhatsApp や RabbitMQ、そして Elixir もこの上に作られています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "近い言語・環境との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Erlang", "Elixir", "Go", "Java"],
+              rows: [
+                ["<strong>実行環境</strong>", "BEAM VM", "BEAM VM（Erlang と相互に呼べる）", "ネイティブ", "JVM"],
+                ["<strong>文法</strong>", "Prolog 由来（<code>,</code> <code>;</code> <code>.</code> で区切る）", "Ruby 風", "C 風", "C 風"],
+                ["<strong>並行処理</strong>", "軽量プロセス + メッセージ（メモリ共有なし）", "同じ", "goroutine + channel（メモリ共有あり）", "スレッド・仮想スレッド"],
+                ["<strong>障害対策</strong>", "監視ツリーで再起動（let it crash）", "同じ", "自前で設計", "自前で設計"],
+                ["<strong>ビルドツール</strong>", "rebar3", "mix", "go", "Maven / Gradle"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Erlang/OTP の柱",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "proc", title: "軽量プロセス", sub: "spawn / ! / receive",
+                  detailTitle: "何十万ものプロセスを同時に", badge: "メモリ共有なし",
+                  descHtml: "プロセスは BEAM が管理する小さな実行単位で、OS のスレッドより桁違いに軽く作れます。やり取りはメッセージだけです。",
+                  lang: "erl", code: `Pid = spawn(fun() -> receive Msg -> io:format("~p~n", [Msg]) end end),\nPid ! hello.` },
+                { id: "otp", title: "OTP", sub: "gen_server / supervisor",
+                  detailTitle: "並行システムの定石を部品化したライブラリ", badge: "behaviour",
+                  descHtml: "状態を持つサーバー・監視・アプリケーションの起動停止などの「型」が用意されていて、決められたコールバックを書くだけで使えます。",
+                  lang: "erl", code: `-behaviour(gen_server).\nhandle_call(get, _From, State) -> {reply, State, State}.` },
+                { id: "dist", title: "分散", sub: "ノード間で透過的",
+                  detailTitle: "別のマシンのプロセスにも同じ ! で送れる", badge: "クラスタ",
+                  descHtml: "<code>erl -sname a</code> で名前付きノードを起動して接続すると、別ノードのプロセスにも同じ書き方でメッセージを送れます。",
+                  lang: "erl", code: `{logger, 'b@host'} ! {log, "hello from a"}.` },
+                { id: "hot", title: "ホットコードスワップ", sub: "止めずに入れ替え",
+                  detailTitle: "動いているシステムのコードを更新", badge: "無停止",
+                  descHtml: "モジュールの新旧 2 世代を同時に持てるので、稼働中のプロセスを止めずに新しいコードへ移行できます。",
+                  lang: "erl", code: `c(counter).          % シェルから再コンパイル・再読み込み\ncode:load_file(counter).` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install erlang rebar3" },
+                { id: "mise", label: "mise（バージョン管理）", cmd: "mise use -g erlang@latest rebar@latest" },
+                { id: "apt", label: "Ubuntu / Debian", cmd: "sudo apt install erlang rebar3" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it erlang:latest" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "文法とパターンマッチ",
+          titleHtml: "文法 — アトム・単一代入・パターンマッチ",
+          leadHtml: "小文字で始まる語は<strong>アトム</strong>（名前そのものが値）、大文字で始まる語が<strong>変数</strong>です。変数には<strong>1 回しか束縛できません</strong>。関数は引数のパターンごとに節を書き、節の区切りは <code>;</code>、式の区切りは <code>,</code>、関数の終わりは <code>.</code> です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "basic.erl",
+              lang: "erl",
+              runLabel: "▶ erlc basic.erl && erl -noshell -s basic main（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(ERL_NOTE),
+              presets: [
+                {
+                  id: "basic", label: "パターンマッチと関数の節",
+                  code: `-module(basic).
+-export([main/0]).
+
+area({circle, R}) -> 3.14159 * R * R;
+area({rect, W, H}) -> W * H.
+
+fact(0) -> 1;
+fact(N) when N > 0 -> N * fact(N - 1).
+
+main() ->
+    Shapes = [{circle, 1}, {rect, 2, 3}],
+    io:format("~p~n", [[area(S) || S <- Shapes]]),
+    io:format("~p~n", [fact(20)]),
+    io:format("~p~n", [fact(30)]),
+    {ok, Name} = {ok, "Erlang"},
+    io:format("Hello, ~s! ~p~n", [Name, length(Name)]),
+    [H | T] = [1, 2, 3],
+    io:format("~p ~p~n", [H, T]),
+    M = #{lang => erlang, year => 1986},
+    #{year := Y} = M,
+    io:format("~p ~p~n", [Y, maps:get(lang, M)]),
+    io:format("~p~n", [lists:map(fun(X) -> X * 2 end, [1, 2, 3])]).`,
+                  out: `[3.14159,6]\n2432902008176640000\n265252859812191058636308480000000\nHello, Erlang! 6\n1 [2,3]\n1986 erlang\n[2,4,6]\n\n% 整数は任意精度（30! もそのまま計算できる）。[式 || パターン <- リスト] はリスト内包表記`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Elixir と並べると",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Elixir",
+              rightTitle: "Erlang",
+              lang: "erl",
+              tabs: [
+                {
+                  id: "fn", label: "関数の節", summary: "do/end → 区切り記号",
+                  left: [
+                    { t: "def fact(0), do: 1", d: "del" },
+                    { t: "def fact(n) when n > 0, do: n * fact(n - 1)", d: "del" }
+                  ],
+                  right: [
+                    { t: "fact(0) -> 1;", d: "add" },
+                    { t: "fact(N) when N > 0 -> N * fact(N - 1).", d: "add" }
+                  ]
+                },
+                {
+                  id: "call", label: "モジュール呼び出し", summary: "Enum.map → lists:map",
+                  left: [
+                    { t: "Enum.map([1, 2, 3], fn x -> x * 2 end)", d: "del" },
+                    { t: ":ok", d: "del" }
+                  ],
+                  right: [
+                    { t: "lists:map(fun(X) -> X * 2 end, [1, 2, 3]).", d: "add" },
+                    { t: "ok.", d: "add" },
+                    { t: "% Elixir から Erlang のモジュールは :lists.map(...) で呼べる", d: "" }
+                  ]
+                },
+                {
+                  id: "str", label: "文字列", summary: "Elixir の \"...\" は Erlang ではバイナリ",
+                  left: [
+                    { t: "\"héllo\"            # UTF-8 バイナリ", d: "del" },
+                    { t: "~c\"hello\"          # 文字コードのリスト", d: "del" }
+                  ],
+                  right: [
+                    { t: "<<\"héllo\"/utf8>>   % バイナリ", d: "add" },
+                    { t: "\"hello\"            % 文字コードのリスト", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "プロセスとメッセージ",
+          titleHtml: "プロセスとメッセージパッシング",
+          leadHtml: "<code>spawn</code> でプロセスを作り、<code>Pid ! Msg</code> で送り、<code>receive</code> でパターンに合うメッセージを待ちます。状態は<strong>自分自身を再帰呼び出しするループの引数</strong>として持つのが Erlang 流です（末尾呼び出しなのでスタックは増えません）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "proc.erl",
+              lang: "erl",
+              runLabel: "▶ erlc proc.erl && erl -noshell -s proc main（サンプル出力）",
+              run: sampleRun(ERL_NOTE),
+              presets: [
+                {
+                  id: "proc", label: "カウンタープロセス",
+                  code: `-module(proc).
+-export([main/0, loop/1]).
+
+loop(Count) ->
+    receive
+        {inc, From} ->
+            From ! {ok, Count + 1},
+            loop(Count + 1);
+        stop ->
+            io:format("stopping at ~p~n", [Count])
+    end.
+
+main() ->
+    Pid = spawn(proc, loop, [0]),
+    Pid ! {inc, self()},
+    Pid ! {inc, self()},
+    receive {ok, A} -> io:format("got ~p~n", [A]) end,
+    receive {ok, B} -> io:format("got ~p~n", [B]) end,
+    Pid ! stop,
+    timer:sleep(10),
+    io:format("alive? ~p~n", [is_process_alive(Pid)]),
+    Pids = [spawn(fun() -> receive _ -> ok end end) || _ <- lists:seq(1, 100000)],
+    io:format("spawned ~p processes~n", [length(Pids)]).`,
+                  out: `got 1\ngot 2\nstopping at 2\nalive? false\nspawned 100000 processes\n\n% 10 万プロセスを作っても一瞬。各プロセスはメッセージを待って眠っているだけなので CPU も使わない`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "プロセス同士の関係",
+              tag: { text: "一覧", kind: "" },
+              headers: ["仕組み", "書き方", "使いどころ"],
+              rows: [
+                ["<strong>リンク</strong>", "<code>spawn_link/1</code> / <code>link/1</code>", "片方が異常終了したら相手も終了（運命を共にする）"],
+                ["<strong>モニター</strong>", "<code>erlang:monitor(process, Pid)</code>", "相手が終了したら <code>{'DOWN', ...}</code> メッセージで知る"],
+                ["<strong>trap_exit</strong>", "<code>process_flag(trap_exit, true)</code>", "リンク先の終了をメッセージとして受け取る（スーパーバイザの仕組み）"],
+                ["<strong>名前登録</strong>", "<code>register(name, Pid)</code>", "Pid の代わりにアトムで送れる"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "OTP と rebar3",
+          titleHtml: "OTP と rebar3 — 本番の Erlang アプリ",
+          leadHtml: "実際のアプリでは手書きの receive ループの代わりに OTP の <strong>gen_server</strong> を使い、<strong>supervisor</strong> の下に並べます。プロジェクト管理は <strong>rebar3</strong>（依存は Hex から取得）。下のターミナルで試せます（出力はサンプル）。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "gen_server でカウンター",
+              tag: { text: "OTP", kind: "diff" },
+              leftTitle: "counter.erl（サーバー）",
+              rightTitle: "gs.erl（使う側）",
+              lang: "erl",
+              tabs: [
+                {
+                  id: "gs", label: "gen_server", summary: "実行結果: count = 2",
+                  left: [
+                    { t: "-module(counter).", d: "" },
+                    { t: "-behaviour(gen_server).", d: "add" },
+                    { t: "-export([start_link/0, inc/0, get/0]).", d: "" },
+                    { t: "-export([init/1, handle_call/3, handle_cast/2]).", d: "" },
+                    { t: "", d: "" },
+                    { t: "start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, 0, []).", d: "" },
+                    { t: "inc() -> gen_server:cast(?MODULE, inc).      % 非同期", d: "" },
+                    { t: "get() -> gen_server:call(?MODULE, get).      % 同期（返事を待つ）", d: "" },
+                    { t: "", d: "" },
+                    { t: "init(N) -> {ok, N}.", d: "add" },
+                    { t: "handle_call(get, _From, N) -> {reply, N, N}.", d: "add" },
+                    { t: "handle_cast(inc, N) -> {noreply, N + 1}.", d: "add" }
+                  ],
+                  right: [
+                    { t: "-module(gs).", d: "" },
+                    { t: "-export([main/0]).", d: "" },
+                    { t: "", d: "" },
+                    { t: "main() ->", d: "" },
+                    { t: "    {ok, _} = counter:start_link(),", d: "add" },
+                    { t: "    counter:inc(),", d: "add" },
+                    { t: "    counter:inc(),", d: "add" },
+                    { t: "    io:format(\"count = ~p~n\", [counter:get()]).", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "Erlang/OTP 29 / rebar 3.27",
+              initialExpanded: ["src"],
+              welcomeCommand: "rebar3 new app name=hello",
+              welcomeButtonLabel: "▶ rebar3 new app を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "rebar3 new app name=hello", step: "STEP 1", stepLabel: "rebar3 new",
+                  desc: "OTP アプリケーションの雛形（app・supervisor）を作る", openFile: "src/hello_app.erl",
+                  output: [`===> Writing hello/src/hello_app.erl`, `===> Writing hello/src/hello_sup.erl`, `===> Writing hello/src/hello.app.src`, `===> Writing hello/rebar.config`, `===> Writing hello/.gitignore`, `===> Writing hello/LICENSE.md`, `===> Writing hello/README.md`],
+                  mutate: (files) => {
+                    files.set("rebar.config", `{erl_opts, [debug_info]}.\n{deps, []}.\n\n{shell, [\n    %% {config, "config/sys.config"},\n    {apps, [hello]}\n]}.`);
+                    files.set("src/hello_app.erl", `%%%-------------------------------------------------------------------\n%% @doc hello public API\n%% @end\n%%%-------------------------------------------------------------------\n\n-module(hello_app).\n\n-behaviour(application).\n\n-export([start/2, stop/1]).\n\nstart(_StartType, _StartArgs) ->\n    hello_sup:start_link().\n\nstop(_State) ->\n    ok.\n\n%% internal functions`);
+                    files.set("src/hello.app.src", `{application, hello, [\n    {description, "An OTP application"},\n    {vsn, "0.1.0"},\n    {registered, []},\n    {mod, {hello_app, []}},\n    {applications, [\n        kernel,\n        stdlib\n    ]},\n    {env, []},\n    {modules, []},\n    {licenses, ["Apache-2.0"]},\n    {links, []}\n ]}.`);
+                    files.set("src/hello_sup.erl", `%%%-------------------------------------------------------------------\n%% @doc hello top level supervisor.\n%% @end\n%%%-------------------------------------------------------------------\n\n-module(hello_sup).\n\n-behaviour(supervisor).\n\n-export([start_link/0]).\n\n-export([init/1]).\n\n-define(SERVER, ?MODULE).\n\nstart_link() ->\n    supervisor:start_link({local, ?SERVER}, ?MODULE, []).\n\ninit([]) ->\n    SupFlags = #{\n        strategy => one_for_all,\n        intensity => 0,\n        period => 1\n    },\n    ChildSpecs = [],\n    {ok, {SupFlags, ChildSpecs}}.\n\n%% internal functions`);
+                  }
+                },
+                {
+                  cmd: "rebar3 compile", step: "STEP 2", stepLabel: "compile",
+                  desc: "依存を取得してコンパイル（_build/ に出力）",
+                  output: [`===> Verifying dependencies...`, `===> Analyzing applications...`, `===> Compiling hello`]
+                },
+                {
+                  cmd: "rebar3 shell", step: "STEP 3", stepLabel: "shell",
+                  desc: "アプリを起動した状態の対話シェル",
+                  output: [`===> Booted hello`, `Eshell V17.1.2 (press Ctrl+G to abort, type help(). for help)`, `1&gt; whereis(hello_sup).`, `&lt;0.175.0&gt;`, `<span class="tok-com">（スーパーバイザがプロセスとして動いている）</span>`]
+                },
+                {
+                  cmd: "rebar3 eunit", step: "STEP 4", stepLabel: "eunit",
+                  desc: "EUnit でテストを実行（雛形にはテストが無い）",
+                  output: [`===> Verifying dependencies...`, `===> Analyzing applications...`, `===> Compiling hello`, `===> Performing EUnit tests...`, ``, `Finished in 0.002 seconds`, `0 tests`]
+                },
+                { cmd: "cat rebar.config", desc: "rebar.config を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Erlang の落とし穴",
+          leadHtml: "他言語の感覚で書くと引っかかる点です。最初の行はコンパイラも警告してくれます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pit.erl",
+              lang: "erl",
+              runLabel: "▶ erlc pit.erl && erl -noshell -s pit main（サンプル出力）",
+              run: sampleRun(ERL_NOTE),
+              presets: [
+                {
+                  id: "pit", label: "6 つの落とし穴",
+                  code: `-module(pit).
+-export([main/0]).
+
+main() ->
+    X = 1,
+    try
+        X = 2
+    catch
+        error:{badmatch, V} -> io:format("badmatch: ~p~n", [V])
+    end,
+    io:format("~p~n", ["abc" =:= [97, 98, 99]]),
+    io:format("~p ~p~n", [1 == 1.0, 1 =:= 1.0]),
+    io:format("~p ~p ~p~n", [7 / 2, 7 div 2, 7 rem 2]),
+    io:format("~p~n", [[104, 105]]),
+    io:format("~p~n", [[1, 2, 300]]),
+    io:format("~p~n", [<<"binary string">>]),
+    Grade = fun(S) -> if S >= 80 -> a; S >= 60 -> b; true -> c end end,
+    io:format("~p~n", [[Grade(S) || S <- [90, 70, 10]]]).`,
+                  out: `$ erlc pit.erl\npit.erl:7:9: Warning: no clause will ever match\n%    7|         X = 2\n%     |         ^\n\n$ erl -noshell -s pit main\nbadmatch: 2\ntrue\ntrue false\n3.5 3 1\n"hi"\n[1,2,300]\n<<"binary string">>\n[a,b,c]\n\n% ① X = 2 は「代入」ではなく「1 と 2 のマッチ」→ badmatch\n% ② "abc" は文字コードのリスト。[104, 105] も "hi" と表示される\n% ③ == は数値として比較、=:= は型まで比較\n% ④ / は常に浮動小数点。整数の割り算は div / rem\n% ⑤ if はどれかの節が必ず真にならないとエラー → 最後に true -> を置く`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "覚えておくこと",
+              cards: [
+                { title: "文法", items: [
+                  "変数は大文字始まり・1 回だけ束縛。値を変えたいなら新しい変数名（<code>X1</code>, <code>X2</code>）",
+                  "区切りは <code>,</code>（次の式）<code>;</code>（次の節）<code>.</code>（定義の終わり）",
+                  "文字列を大量に扱うならリストではなくバイナリ <code>&lt;&lt;\"...\"&gt;&gt;</code>",
+                  "比較は <code>=:=</code> / <code>=/=</code> を基本に（<code>==</code> は 1 と 1.0 を同じとみなす）"
+                ] },
+                { title: "設計", items: [
+                  "エラーを全部 try で包まず、プロセスを落としてスーパーバイザに任せる",
+                  "1 つのプロセスにメッセージが溜まり続けるとメモリを食う（メールボックスの監視）",
+                  "アトムは GC されない。外部入力を <code>list_to_atom</code> しない",
+                  "型の検査は Dialyzer（<code>rebar3 dialyzer</code>）で"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Erlang チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方・コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Erlang 理解度クイズ",
+              questions: [
+                { q: "Q1. Erlang で変数として扱われるのは？", options: ["count", "Count", ":count", "$count"], ans: 1,
+                  exp: "大文字（または _）で始まる語が変数です。小文字始まりはアトムです。" },
+                { q: "Q2. <code>X = 1, X = 2.</code> を実行すると？", options: ["X が 2 になる", "badmatch エラー", "X が [1, 2] になる", "警告だけで X は 1"], ans: 1,
+                  exp: "<code>=</code> はマッチです。X はすでに 1 に束縛されているので 2 とは一致しません。" },
+                { q: "Q3. プロセス Pid にメッセージ hello を送る書き方は？", options: ["send(hello)", "Pid ! hello", "Pid <- hello", "Pid.send(hello)"], ans: 1,
+                  exp: "<code>!</code> が送信演算子です。受け取る側は <code>receive</code> で待ちます。" },
+                { q: "Q4. スーパーバイザが落ちた子プロセスを再起動する設計思想は？", options: ["defensive programming", "let it crash", "fail silently", "retry forever"], ans: 1,
+                  exp: "異常時はプロセスを素直に終了させ、監視者が既知の状態から再起動させます。" },
+                { q: "Q5. Erlang の定番ビルドツールは？", options: ["mix", "rebar3", "cargo", "make だけ"], ans: 1,
+                  exp: "rebar3 がプロジェクト作成・依存取得（Hex）・コンパイル・テスト・リリース作成を担います。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Erlang チートシート",
+              leftHeader: "Elixir / 説明",
+              rightHeader: "Erlang（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "mix new hello", "rebar3 new app name=hello"],
+                ["コンパイル", "mix compile", "rebar3 compile"],
+                ["対話シェル", "iex -S mix", "rebar3 shell"],
+                ["テスト", "mix test", "rebar3 eunit"],
+                ["型の解析", "mix dialyzer（dialyxir）", "rebar3 dialyzer"],
+                ["本番リリース", "mix release", "rebar3 release"],
+                ["1 ファイルをコンパイル", "elixirc a.ex", "erlc a.erl"],
+                ["メッセージ送信", "send(pid, :hello)", "Pid ! hello"],
+                ["リスト変換", "Enum.map(xs, fn x -> x * 2 end)", "lists:map(fun(X) -> X * 2 end, Xs)"],
+                ["マップ", "%{a: 1}", "#{a => 1}"],
+                ["文字列（バイナリ）", "\"hello\"", "<<\"hello\">>"],
+                ["表示", "IO.inspect(x)", "io:format(\"~p~n\", [X])"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
