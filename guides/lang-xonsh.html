@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>xonsh 入門 — Python とシェルをまぜて書けるシェル</title>
+  <meta name="description" content="Python の行とコマンドの行・$() と @() と !() の使い分け・エイリアスと glob・解釈の切り替わりや失敗時の動作の落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // xonsh はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    const XC = {"basic": "# Python とシェルが混ざった言語\nname = \"xonsh\"\nprint(f\"hello, {name}\".upper())\n\n# シェルのコマンドがそのまま書ける\necho hello from shell\nls *.txt\n\n# $(...) はコマンドの出力を文字列で受け取る\nfiles = $(ls *.txt *.log).split()\nprint(len(files), sorted(files))\n\n# Python の値をコマンドに渡す: @(...)\nfor n in range(2):\n    echo @(f\"loop {n}\")\n\n# 環境変数は $NAME。Python の値として読み書きできる\n$GREETING = \"hi\"\nprint($GREETING, type($GREETING).__name__)\nbash -c 'echo child sees $GREETING'", "sub": "# !(...) はコマンドの結果をオブジェクトで受け取る\nr = !(ls missing.txt)\nprint(\"成功?\", bool(r), \"終了コード:\", r.returncode)\n\nr = !(printf \"line1\\nline2\\n\")\nprint(r.out.splitlines())\n\n# パイプと Python の組み合わせ\nlines = $(printf \"3\\n1\\n2\\n\").splitlines()\nprint(sum(int(x) for x in lines))\n\n# Python の関数をコマンドとして登録する（エイリアス）\ndef _greet(args):\n    return f\"hello, {' '.join(args) or 'world'}\\n\"\naliases[\"greet\"] = _greet\ngreet\ngreet xonsh users\n\n# glob: g`...` は glob、パス操作は pathlib\nprint(sorted(g`*.txt` + g`*.log`))\nprint(p\"a.txt\".exists(), p\"a.txt\".suffix)", "pit": "# ① 1 行が「Python として読めるか」で解釈が変わる\nls = 3\nprint(ls)\ndel ls\nls a.txt\n\n# ② 環境変数の型は名前で決まる（PATH は専用のリスト型、数値は int のまま）\nprint(type($PATH).__name__)\n$MY_COUNT = 5\nprint(type($MY_COUNT).__name__, $MY_COUNT)\n\n# ③ $(...) の結果は文字列（最後の改行は取り除かれる）\nout = $(echo hi)\nprint(repr(out))\n\n# ④ 失敗しても次の行に進む（止めたいなら $XONSH_SUBPROC_CMD_RAISE_ERROR = True）\nprint(bool(!(false)))\nfalse or echo \"失敗したので実行\"\necho \"前のコマンドが失敗しても続く\"\n$XONSH_SUBPROC_CMD_RAISE_ERROR = True\nfalse\necho \"ここは実行されない\""};
+    const XO = {"basic": "HELLO, XONSH\nhello from shell\na.txt\n2 ['a.txt', 'b.log']\nloop 0\nloop 1\nhi str\nchild sees hi", "sub": "成功? False 終了コード: 1\n['line1', 'line2']\n6\nhello, world\nhello, xonsh users\n['a.txt', 'b.log']\nTrue .txt", "pit": "3\na.txt\nEnvPath\nint 5\n'hi'\nFalse\n失敗したので実行\n前のコマンドが失敗しても続く\nxonsh: For full traceback set: $XONSH_SHOW_TRACEBACK = True\nsubprocess.CalledProcessError: Command '['false']' returned non-zero exit status 1."};
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const XONSH_NOTE = "# サンプル出力（ブラウザでは動きません。xonsh 0.25.0 / Python 3.11 で xonsh --no-rc script.xsh を実際に実行した結果です。作業ディレクトリには a.txt と b.log があります）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "xonsh 入門 — Python とシェルをまぜて書けるシェル",
+        badge: "Language",
+        storageKey: "tg_lang_xonsh_v1",
+        defaultTheme: "dark",
+        accent: "#a3e635",
+        accentWarm: "#60a5fa",
+        sidebarNote: "xonsh のコード実行はサンプル出力です（xonsh 0.25.0 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="url(#gxonsh)"/>
+          <path d="M8 10l6 6-6 6M16 22h8" stroke="#0b0d12" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gxonsh" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a3e635"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "xonsh とは",
+          titleHtml: "xonsh とは — Python の上に作られたシェル",
+          leadHtml: "xonsh（コンク）は、<strong>Python の文法そのままに、シェルのコマンドも書ける</strong>シェル兼スクリプト言語です。1 行ごとに「Python として読めるか」を判定し、読めなければシェルのコマンドとして実行します。<strong>Python の標準ライブラリや pip のパッケージ</strong>をシェルからそのまま使えるので、bash の文法を覚え直さずに少し複雑な自動化を書けます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "書き方の対応",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["やりたいこと", "bash", "xonsh"],
+              rows: [
+                ["コマンドの出力を文字列で", "<code>out=$(cmd)</code>", "<code>out = $(cmd)</code>"],
+                ["コマンドの成否と出力", "<code>$?</code> と出力を別々に", "<code>r = !(cmd)</code> → <code>r.returncode</code> / <code>r.out</code>"],
+                ["値をコマンドに渡す", "<code>\"$var\"</code>", "<code>@(var)</code>"],
+                ["環境変数", "<code>export X=1</code>", "<code>$X = 1</code>"],
+                ["ループ・条件", "<code>for ...; do ...; done</code>", "Python の <code>for</code> / <code>if</code>"],
+                ["glob", "<code>*.txt</code>", "<code>*.txt</code> / <code>g`*.txt`</code>（リスト）"]
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストールと実行",
+              tabs: [
+                { id: "pip", label: "pip", cmd: "python3 -m pip install 'xonsh[full]'" },
+                { id: "brew", label: "Homebrew", cmd: "brew install xonsh" },
+                { id: "run", label: "スクリプトを実行", cmd: "xonsh script.xsh" },
+                { id: "rc", label: "設定ファイル", cmd: "~/.xonshrc" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "基本の書き方",
+          titleHtml: "基本 — Python の行とコマンドの行",
+          leadHtml: "Python の式や文はそのまま書け、<code>echo</code> や <code>ls</code> のようなコマンドもそのまま書けます。<code>$(...)</code> でコマンドの出力を文字列として受け取り、<code>@(...)</code> で Python の値をコマンドの引数に渡します。環境変数 <code>$NAME</code> は Python の値として読み書きでき、子プロセスにも渡ります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "basic.xsh",
+              lang: "python",
+              runLabel: "▶ xonsh basic.xsh（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(XONSH_NOTE),
+              presets: [
+                { id: "basic", label: "基本", code: XC.basic, out: XO.basic + `\n\n# echo / ls / bash は普通のコマンドとして実行された\n# $GREETING に入れた値は bash（子プロセス）からも見えている` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "コマンドの結果を扱う",
+          titleHtml: "!(...)・エイリアス・glob とパス",
+          leadHtml: "<code>!(...)</code> はコマンドを実行して<strong>結果のオブジェクト</strong>を返します。<code>bool(r)</code> で成功したか、<code>r.returncode</code> で終了コード、<code>r.out</code> で出力を調べられます。Python の関数を <code>aliases</code> に登録すると、コマンドとして呼べます。<code>g`...`</code> は glob の結果をリストで、<code>p\"...\"</code> は pathlib の Path を返します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "sub.xsh",
+              lang: "python",
+              runLabel: "▶ xonsh sub.xsh（サンプル出力）",
+              run: sampleRun(XONSH_NOTE),
+              presets: [
+                { id: "sub", label: "結果オブジェクトとエイリアス", code: XC.sub, out: XO.sub + `\n\n# ls missing.txt は失敗したので bool(r) が False、終了コード 1（エラーメッセージは r の中に取り込まれ表示されない）\n# greet は Python の関数だが、コマンドとして引数付きで呼べた` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "xonsh を使うときのコツ",
+              cards: [
+                { title: "書き方", items: [
+                  "複雑な処理は Python で、外部コマンドの呼び出しはシェルの書き方で",
+                  "ファイル名に変数を使うときは <code>@(path)</code> で渡す",
+                  "Python のパッケージを入れるときは <code>xpip</code>（xonsh と同じ環境に入る）",
+                  "bash のスクリプトは <code>source-bash</code> で環境変数を取り込める"
+                ] },
+                { title: "注意", items: [
+                  "POSIX シェルではないので、bash のスクリプトはそのまま動かない",
+                  "1 行が Python とコマンドのどちらに解釈されるかを意識する",
+                  "スクリプトでは <code>$XONSH_SUBPROC_CMD_RAISE_ERROR = True</code> で失敗時に止める",
+                  "起動は bash より遅い（Python の起動が必要）"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "xonsh の落とし穴",
+          leadHtml: "Python とシェルの両方として読める行や、環境変数の型など、xonsh ならではのつまずきどころです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pit.xsh",
+              lang: "python",
+              runLabel: "▶ xonsh pit.xsh（サンプル出力）",
+              run: sampleRun(XONSH_NOTE),
+              presets: [
+                { id: "pit", label: "4 つの落とし穴", code: XC.pit, out: XO.pit + `\n\n# ① ls という Python の変数があると、ls は変数として扱われる（3 が表示）。del すると再びコマンドになった\n# ② $PATH は EnvPath という専用のリスト型、$MY_COUNT は int のまま\n# ③ $(...) の結果は文字列で、最後の改行は取り除かれた\n# ④ 既定では false が失敗しても次の行に進む。XONSH_SUBPROC_CMD_RAISE_ERROR を True にすると例外で止まり、最後の echo は実行されなかった` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; xonsh チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "xonsh 理解度クイズ",
+              questions: [
+                { q: "Q1. コマンドの出力を Python の文字列として受け取る書き方は？", options: ["`cmd`", "$(cmd)", "@(cmd)", "%cmd"], ans: 1,
+                  exp: "<code>$(cmd)</code> は出力の文字列を返します。" },
+                { q: "Q2. Python の変数 name をコマンドの引数に渡すには？", options: ["$name", "@(name)", "{name}", "%name%"], ans: 1,
+                  exp: "<code>@(...)</code> の中は Python の式として評価され、結果が引数になります。" },
+                { q: "Q3. コマンドが成功したかと終了コードを調べたい。使うのは？", options: ["$(cmd)", "!(cmd)", "@(cmd)", "g`cmd`"], ans: 1,
+                  exp: "<code>!(cmd)</code> は結果のオブジェクトを返し、<code>returncode</code> や <code>out</code> を持ちます。" },
+                { q: "Q4. Python の変数 ls = 3 がある状態で <code>ls</code> と書くと？", options: ["ls コマンドが実行される", "変数 ls（3）として扱われる", "エラー", "両方実行"], ans: 1,
+                  exp: "Python として読める行は Python として実行されます。" },
+                { q: "Q5. 失敗したコマンドで止まるようにする設定は？", options: ["set -e", "$XONSH_SUBPROC_CMD_RAISE_ERROR = True", "$STRICT = 1", "import strict"], ans: 1,
+                  exp: "True にすると、失敗したコマンドで CalledProcessError が発生します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "xonsh チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["実行", "スクリプト", "xonsh script.xsh"],
+                ["出力を文字列で", "$()", "branch = $(git branch --show-current)"],
+                ["結果オブジェクト", "!()", "r = !(git status); print(r.returncode)"],
+                ["値を引数に", "@()", "echo @(f\"count: {n}\")"],
+                ["環境変数", "$NAME", "$EDITOR = \"vim\""],
+                ["PATH に追加", "EnvPath", "$PATH.insert(0, \"~/.local/bin\")"],
+                ["glob をリストで", "g``", "for f in g`*.log`: print(f)"],
+                ["パス", "p\"\"", "p\"~/notes\".expanduser().exists()"],
+                ["エイリアス", "文字列", "aliases[\"ll\"] = \"ls -l\""],
+                ["関数エイリアス", "Python 関数", "aliases[\"hi\"] = lambda args: print(\"hi\", *args)"],
+                ["パッケージ", "xpip", "xpip install requests"],
+                ["失敗で止める", "設定", "$XONSH_SUBPROC_CMD_RAISE_ERROR = True"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
