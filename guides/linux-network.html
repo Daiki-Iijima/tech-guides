@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Linux のネットワーク — ip / ss / curl / dig</title>
+  <meta name="description" content="つながらない時に見る 5 つの層、ip でアドレスと経路、ss でポート、curl で HTTP、dig で DNS、ファイアウォール" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- ss ビルダー用のソケット一覧（この一覧をフラグで実際に絞り込む） ----
+    const SOCKETS = [
+      { net: "udp", state: "UNCONN", local: "127.0.0.53%lo", lport: 53, peer: "0.0.0.0", pport: "*", proc: "systemd-resolve", pid: 600, own: false },
+      { net: "udp", state: "UNCONN", local: "192.168.1.50%eth0", lport: 68, peer: "0.0.0.0", pport: "*", proc: "systemd-network", pid: 590, own: false },
+      { net: "tcp", state: "LISTEN", local: "127.0.0.53%lo", lport: 53, peer: "0.0.0.0", pport: "*", proc: "systemd-resolve", pid: 600, own: false },
+      { net: "tcp", state: "LISTEN", local: "0.0.0.0", lport: 22, peer: "0.0.0.0", pport: "*", proc: "sshd", pid: 812, own: false },
+      { net: "tcp", state: "LISTEN", local: "127.0.0.1", lport: 5432, peer: "0.0.0.0", pport: "*", proc: "postgres", pid: 905, own: false },
+      { net: "tcp", state: "LISTEN", local: "*", lport: 8000, peer: "*", pport: "*", proc: "python3", pid: 2345, own: true },
+      { net: "tcp", state: "ESTAB", local: "192.168.1.50", lport: 22, peer: "192.168.1.10", pport: 51544, proc: "sshd", pid: 1488, own: false },
+      { net: "tcp", state: "ESTAB", local: "192.168.1.50", lport: 41876, peer: "104.20.23.154", pport: 443, proc: "curl", pid: 4990, own: true }
+    ];
+    const SERVICE = { 22: "ssh", 53: "domain", 68: "bootpc", 443: "https", 5432: "postgresql" };
+
+    // ---- curl ビルダー用の応答（httpbin.org の実際の振る舞いに合わせた例） ----
+    const HB_GET = `{
+  "args": {}, 
+  "headers": {
+    "Accept": "*/*", 
+    "Host": "httpbin.org", 
+    "User-Agent": "curl/8.5.0", 
+    "X-Amzn-Trace-Id": "Root=1-674d1a2b-…"
+  }, 
+  "origin": "203.0.113.7", 
+  "url": "https://httpbin.org/get"
+}`;
+    const HB_POST = `{
+  "args": {}, 
+  "data": "{\\"name\\":\\"tux\\"}", 
+  "files": {}, 
+  "form": {}, 
+  "headers": {
+    "Accept": "*/*", 
+    "Content-Length": "14", 
+    "Content-Type": "application/json", 
+    "Host": "httpbin.org", 
+    "User-Agent": "curl/8.5.0"
+  }, 
+  "json": {
+    "name": "tux"
+  }, 
+  "origin": "203.0.113.7", 
+  "url": "https://httpbin.org/post"
+}`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Linux のネットワーク — ip / ss / curl / dig",
+        badge: "Linux 07",
+        storageKey: "tg_linux_network_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "ss ビルダーはサンプルのソケット一覧をブラウザ内で実際に絞り込んでいます。その他の出力は Ubuntu 24.04 での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxg7)"/>
+          <circle cx="16" cy="16" r="8" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M8 16h16M16 8c3 3 3 13 0 16M16 8c-3 3-3 13 0 16" stroke="#0b0d12" stroke-width="1.8"/>
+          <defs><linearGradient id="lxg7" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "全体像と新旧コマンド",
+          titleHtml: "つながらない時に見る 5 つの場所",
+          leadHtml: "「つながらない」の原因は、だいたい <strong>① インターフェースと IP → ② 経路（ルート） → ③ 名前解決（DNS） → ④ ポート → ⑤ アプリ（HTTP）</strong> のどこかにあります。下の層から順に確かめるのが近道です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "層ごとの確認コマンド",
+              tag: { text: "全体像", kind: "" },
+              highlightCol: 1,
+              headers: ["確かめること", "コマンド", "見るところ"],
+              rows: [
+                ["<strong>① IP が付いているか</strong>", "<code>ip -br addr</code>", "UP になっているか、想定のアドレスか"],
+                ["<strong>② 外への道があるか</strong>", "<code>ip route</code> / <code>ping ゲートウェイ</code>", "<code>default via …</code> があるか"],
+                ["<strong>③ 名前が引けるか</strong>", "<code>dig example.com</code> / <code>resolvectl query</code>", "ANSWER に IP が返るか"],
+                ["<strong>④ ポートが開いているか</strong>", "<code>ss -tlnp</code>（自分側）/ <code>nc -zv host 443</code>（相手側）", "LISTEN しているアドレスが 127.0.0.1 だけになっていないか"],
+                ["<strong>⑤ アプリが答えるか</strong>", "<code>curl -v https://…</code>", "ステータスコード・TLS・リダイレクト"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "古いコマンドと今のコマンド",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "net-tools（古い・入っていないことが多い）",
+              rightTitle: "iproute2 ほか（今の標準）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "ip", label: "アドレスと経路",
+                  summary: "ifconfig / route → ip",
+                  left: [
+                    { t: "ifconfig", d: "del" },
+                    { t: "route -n", d: "del" },
+                    { t: "arp -n", d: "del" }
+                  ],
+                  right: [
+                    { t: "ip addr        # 省略して ip a", d: "add" },
+                    { t: "ip route       # ip r", d: "add" },
+                    { t: "ip neigh       # ip n", d: "add" }
+                  ]
+                },
+                {
+                  id: "ss", label: "ポート",
+                  summary: "netstat → ss",
+                  left: [
+                    { t: "netstat -tlnp", d: "del" },
+                    { t: "netstat -an", d: "del" }
+                  ],
+                  right: [
+                    { t: "ss -tlnp", d: "add" },
+                    { t: "ss -an", d: "add" }
+                  ]
+                },
+                {
+                  id: "dns", label: "DNS",
+                  summary: "nslookup → dig / resolvectl",
+                  left: [
+                    { t: "nslookup example.com", d: "del" }
+                  ],
+                  right: [
+                    { t: "dig example.com", d: "add" },
+                    { t: "resolvectl query example.com   # systemd-resolved 経由", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ip で自分を知る",
+          titleHtml: "統合ターミナルで <code>ip</code> — 自分のアドレス・経路・DNS",
+          leadHtml: "Remote-SSH で接続した Ubuntu サーバーを想定しています。※ 出力はシミュレーション（サンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "devbox",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: {},
+              welcomeCommand: "ip -br addr",
+              welcomeButtonLabel: "▶ ip -br addr",
+              commands: [
+                {
+                  cmd: "ip -br addr", step: "STEP 1", stepLabel: "ip -br addr",
+                  desc: "インターフェースごとの状態と IP を 1 行で（-br = brief）",
+                  output: lines("lo               UNKNOWN        127.0.0.1/8 ::1/128\neth0             UP             192.168.1.50/24 fe80::5054:ff:fe12:3456/64")
+                },
+                {
+                  cmd: "ip addr show eth0", step: "STEP 2", stepLabel: "詳しく",
+                  desc: "MAC アドレス・ブロードキャスト・有効期限まで",
+                  output: lines(`2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP group default qlen 1000
+    link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff
+    inet 192.168.1.50/24 metric 100 brd 192.168.1.255 scope global dynamic eth0
+       valid_lft 84211sec preferred_lft 84211sec
+    inet6 fe80::5054:ff:fe12:3456/64 scope link
+       valid_lft forever preferred_lft forever`)
+                },
+                {
+                  cmd: "ip route", step: "STEP 3", stepLabel: "ip route",
+                  desc: "経路表。default via が「それ以外は全部ここへ」のゲートウェイ",
+                  output: lines("default via 192.168.1.1 dev eth0 proto dhcp src 192.168.1.50 metric 100\n192.168.1.0/24 dev eth0 proto kernel scope link src 192.168.1.50 metric 100")
+                },
+                {
+                  cmd: "ip route get 1.1.1.1", step: "STEP 4", stepLabel: "route get",
+                  desc: "その宛先へはどのインターフェース・どのゲートウェイで出るか",
+                  output: lines("1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.50 uid 1000\n    cache")
+                },
+                {
+                  cmd: "resolvectl status eth0", step: "STEP 5", stepLabel: "DNS",
+                  desc: "このインターフェースが使う DNS サーバー（Ubuntu は systemd-resolved）",
+                  output: lines("Link 2 (eth0)\n    Current Scopes: DNS\n         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\nCurrent DNS Server: 192.168.1.1\n       DNS Servers: 192.168.1.1")
+                },
+                {
+                  cmd: "cat /etc/resolv.conf | grep -v '^#'",
+                  desc: "アプリが見る DNS 設定。127.0.0.53 は手元の systemd-resolved",
+                  output: lines("nameserver 127.0.0.53\noptions edns0 trust-ad\nsearch .")
+                },
+                {
+                  cmd: "ping -c 2 192.168.1.1",
+                  desc: "ゲートウェイまで届くか（Ctrl + C か -c で止める）",
+                  output: lines("PING 192.168.1.1 (192.168.1.1) 56(84) bytes of data.\n64 bytes from 192.168.1.1: icmp_seq=1 ttl=64 time=0.512 ms\n64 bytes from 192.168.1.1: icmp_seq=2 ttl=64 time=0.447 ms\n\n--- 192.168.1.1 ping statistics ---\n2 packets transmitted, 2 received, 0% packet loss, time 1001ms\nrtt min/avg/max/mdev = 0.447/0.479/0.512/0.032 ms")
+                },
+                {
+                  cmd: "tracepath -n 1.1.1.1",
+                  desc: "途中の経路（ルーター）を順に表示（root 不要）",
+                  output: lines(" 1?: [LOCALHOST]                      pmtu 1500\n 1:  192.168.1.1                                           0.611ms\n 2:  10.20.0.1                                             3.402ms\n 3:  no reply\n 4:  1.1.1.1                                              11.904ms reached\n     Resume: pmtu 1500 hops 4 back 4")
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ss でポートを見る",
+          titleHtml: "<code>ss</code> — どのプロセスがどのポートで待っているか",
+          leadHtml: "「サーバーを起動したのに外からつながらない」の定番原因は、<strong>127.0.0.1 でしか待ち受けていない</strong> ことです。フラグを切り替えると、下のサンプルのソケット一覧を本当に絞り込んで表示します（ブラウザ内で計算）。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "ss フラグビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "who", label: "実行するユーザー", options: [{ value: "dev", label: "dev（一般ユーザー）" }, { value: "root", label: "sudo（root）" }] }
+              ],
+              flags: [
+                { id: "t", flag: "-t", desc: "TCP", checked: true },
+                { id: "u", flag: "-u", desc: "UDP", checked: false },
+                { id: "l", flag: "-l", desc: "待ち受け（LISTEN）だけ", checked: true },
+                { id: "a", flag: "-a", desc: "待ち受けも接続中も全部", checked: false },
+                { id: "n", flag: "-n", desc: "名前に変換せず数字で（速い）", checked: true },
+                { id: "p", flag: "-p", desc: "プロセス名と PID", checked: true }
+              ],
+              build: (st) => {
+                const tokens = [];
+                if (st.who === "root") tokens.push("sudo");
+                const short = ["t", "u", "l", "a", "n", "p"].filter(k => st[k]).join("");
+                tokens.push("ss", ...(short ? ["-" + short] : []));
+                let list = SOCKETS.filter(s => (!st.t && !st.u) || (st.t && s.net === "tcp") || (st.u && s.net === "udp"));
+                if (!st.a) list = list.filter(s => (st.l ? s.state !== "ESTAB" : s.state === "ESTAB"));
+                const port = (p) => (p === "*" ? "*" : st.n ? String(p) : SERVICE[p] || String(p));
+                const showNet = (st.t && st.u) || (!st.t && !st.u);
+                const head = [...(showNet ? ["Netid"] : []), "State", "Recv-Q", "Send-Q", "Local Address:Port", "Peer Address:Port", ...(st.p ? ["Process"] : [])];
+                const rows = list.map(s => [
+                  ...(showNet ? [s.net] : []), s.state, "0", s.state === "LISTEN" ? "4096" : "0",
+                  `${s.local}:${port(s.lport)}`, `${s.peer}:${port(s.pport)}`,
+                  ...(st.p ? [(st.who === "root" || s.own) ? `users:(("${s.proc}",pid=${s.pid},fd=3))` : ""] : [])
+                ]);
+                const widths = head.map((h, i) => Math.max(h.length, ...rows.map(r => r[i].length)));
+                const fmt = (r) => r.map((c, i) => c.padEnd(widths[i])).join(" ").trimEnd();
+                const table = [fmt(head), ...rows.map(fmt)].join("\n");
+                const notes = [];
+                if (st.p && st.who !== "root") notes.push("一般ユーザーの -p では <strong>他人のプロセス名は表示されません</strong>（sudo を付ける）");
+                if (list.some(x => x.local === "127.0.0.1")) notes.push("postgres は 127.0.0.1 で待っているので、このマシンの中からしか接続できません");
+                return {
+                  tokens,
+                  plain: tokens.join(" "),
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.74rem; white-space:pre; overflow-x:auto;">${escH(table)}</pre>${notes.length ? `<div style="color:var(--text-muted); font-size:0.8rem; margin-top:6px;">${notes.map(n => "・" + n).join("<br>")}</div>` : ""}`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "待ち受けアドレスの意味",
+              tag: { text: "読み方", kind: "" },
+              headers: ["Local Address", "意味", "外から届く？"],
+              rows: [
+                ["<code>0.0.0.0:22</code> / <code>*:8000</code>", "すべての IPv4 アドレス / すべてのアドレスで待つ", "届く（ファイアウォール次第）"],
+                ["<code>127.0.0.1:5432</code>", "ループバックだけ", "届かない（同じマシン内だけ）"],
+                ["<code>192.168.1.50:80</code>", "その 1 つのアドレスだけ", "そのアドレス宛てだけ届く"],
+                ["<code>127.0.0.53%lo:53</code>", "systemd-resolved の DNS スタブ", "届かない"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "curl",
+          titleHtml: "<code>curl</code> — HTTP を手で叩く",
+          leadHtml: "API の動作確認やダウンロードの基本ツールです。<a href=\"https://httpbin.org\">httpbin.org</a>（送ったリクエストをそのまま返してくれるテスト用サービス）を例に、フラグで何が変わるかを確かめます。※ 出力は実際の応答を元にしたサンプルです。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "curl フラグビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "url", label: "宛先", options: [
+                  { value: "get", label: "GET /get" },
+                  { value: "post", label: "POST /post（JSON を送る）" },
+                  { value: "redirect", label: "GET /redirect/1（302 で /get へ）" },
+                  { value: "404", label: "GET /status/404" }
+                ] }
+              ],
+              flags: [
+                { id: "i", flag: "-i", desc: "応答ヘッダーも表示", checked: false },
+                { id: "I", flag: "-I", desc: "HEAD リクエスト（ヘッダーだけ）", checked: false },
+                { id: "L", flag: "-L", desc: "リダイレクトを追いかける", checked: false },
+                { id: "f", flag: "-f", desc: "4xx/5xx を失敗（終了コード 22）にする。スクリプトで必須", checked: false },
+                { id: "s", flag: "-sS", desc: "進捗を消すがエラーは出す", checked: true },
+                { id: "w", flag: "-w '%{http_code}\\n'", desc: "最後にステータスコードを表示", checked: false }
+              ],
+              build: (st) => {
+                const path = { get: "/get", post: "/post", redirect: "/redirect/1", "404": "/status/404" }[st.url];
+                const tokens = ["curl"];
+                if (st.s) tokens.push("-sS");
+                if (st.i && !st.I) tokens.push("-i");
+                if (st.I) tokens.push("-I");
+                if (st.L) tokens.push("-L");
+                if (st.f) tokens.push("-f");
+                if (st.url === "post" && !st.I) tokens.push("-H", "'Content-Type: application/json'", "-d", `'{"name":"tux"}'`);
+                if (st.w) tokens.push("-w", "'%{http_code}\\n'");
+                tokens.push(`https://httpbin.org${path}`);
+
+                let status = 200, body = HB_GET, hdr = ["HTTP/2 200", "content-type: application/json", "access-control-allow-origin: *"];
+                if (st.url === "post") body = HB_POST;
+                if (st.url === "redirect" && !st.L) { status = 302; body = ""; hdr = ["HTTP/2 302", "location: /get", "content-type: text/html; charset=utf-8"]; }
+                if (st.url === "404") { status = 404; body = ""; hdr = ["HTTP/2 404", "content-type: text/html; charset=utf-8"]; }
+                if (st.url === "post" && st.I) { status = 405; body = ""; hdr = ["HTTP/2 405", "allow: OPTIONS, POST", "content-type: text/html; charset=utf-8"]; }
+                const out = [];
+                const followHdr = st.url === "redirect" && st.L ? ["HTTP/2 302", "location: /get", "", "HTTP/2 200", "content-type: application/json", ""] : null;
+                if (st.f && status >= 400) {
+                  out.push(`curl: (22) The requested URL returned error: ${status}`);
+                } else {
+                  if (st.I || st.i) out.push(...(followHdr || [...hdr, ""]));
+                  if (!st.I && body) out.push(body);
+                }
+                if (st.w) out.push(String(status));
+                const exit = st.f && status >= 400 ? 22 : 0;
+                return {
+                  tokens,
+                  plain: tokens.join(" "),
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.76rem; white-space:pre-wrap; max-height:260px; overflow:auto;">${escH(out.join("\n").replace(/\n{3,}/g, "\n\n")) || "(何も表示されない)"}</pre><div style="font-size:0.8rem; margin-top:6px;"><strong>終了コード:</strong> <code>${exit}</code>${st.url === "404" && !st.f ? ` <span style="color:#f87171;">← 404 でも 0（成功）扱い。スクリプトでは -f を付ける</span>` : ""}${st.url === "redirect" && !st.L ? ` <span style="color:var(--text-muted);">← -L が無いので 302 の本文（空）で終わる</span>` : ""}</div>`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う curl の形",
+              tag: { text: "定番", kind: "" },
+              headers: ["やりたいこと", "コマンド"],
+              rows: [
+                ["ファイルに保存（URL の名前で）", "<code>curl -LO https://example.com/file.tar.gz</code>"],
+                ["名前を付けて保存", "<code>curl -L -o app.tar.gz https://…</code>"],
+                ["通信の詳細（TLS・ヘッダー）", "<code>curl -v https://example.com</code>"],
+                ["認証ヘッダー付き", "<code>curl -H \"Authorization: Bearer $TOKEN\" https://api…</code>"],
+                ["名前解決を差し替えて試す", "<code>curl --resolve example.com:443:192.168.1.50 https://example.com</code>"],
+                ["時間の内訳", "<code>curl -o /dev/null -s -w '%{time_connect} %{time_total}\\n' https://…</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "dig と DNS",
+          titleHtml: "<code>dig</code> — 名前解決を確かめる",
+          leadHtml: "ブラウザで開けない時、IP では届くのに名前ではダメなら DNS の問題です。<code>dig</code>（Ubuntu では <code>dnsutils</code> パッケージ）で、どの DNS サーバーが何を返したかを見ます。※ 出力は実行例（サンプル出力）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "short", label: "+short", code: "dig +short example.com" },
+                { id: "full", label: "詳しく", code: "dig example.com A" },
+                { id: "server", label: "サーバーを指定", code: "# 手元の DNS ではなく 1.1.1.1 に直接聞く\ndig @1.1.1.1 +short example.com" },
+                { id: "mx", label: "MX / TXT", code: "dig +short gmail.com MX | sort -n | head -n 2" },
+                { id: "hosts", label: "/etc/hosts", code: "# DNS より先に見られるファイル\ngetent hosts myapp.local\ngrep myapp /etc/hosts" }
+              ],
+              run: sampleRun([
+                ["dig example.com A", `; <<>> DiG 9.18.39-0ubuntu0.24.04.9-Ubuntu <<>> example.com A
+;; global options: +cmd
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 33228
+;; flags: qr rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 1
+
+;; QUESTION SECTION:
+;example.com.			IN	A
+
+;; ANSWER SECTION:
+example.com.		279	IN	A	172.66.147.243
+example.com.		279	IN	A	104.20.23.154
+
+;; Query time: 1 msec
+;; SERVER: 127.0.0.53#53(127.0.0.53) (UDP)
+;; MSG SIZE  rcvd: 94
+
+→ status: NOERROR / ANSWER の数 / 279 は TTL（キャッシュしてよい秒数）/ SERVER が問い合わせ先。`],
+                ["@1.1.1.1", "172.66.147.243\n104.20.23.154"],
+                ["+short example.com", "172.66.147.243\n104.20.23.154\n\n（返る IP は時期や場所で変わります）"],
+                ["MX", "5 gmail-smtp-in.l.google.com.\n10 alt1.gmail-smtp-in.l.google.com."],
+                ["getent", "192.168.1.60    myapp.local\n192.168.1.60 myapp.local\n\n→ getent は /etc/hosts → DNS の順（/etc/nsswitch.conf の hosts: 行）で引きます。\n  dig は DNS しか見ないので /etc/hosts の設定は dig には出ません。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "comparison-table",
+              heading: "dig の status",
+              tag: { text: "読み方", kind: "" },
+              headers: ["status", "意味", "よくある原因"],
+              rows: [
+                ["<code>NOERROR</code>（ANSWER あり）", "成功", "—"],
+                ["<code>NOERROR</code>（ANSWER 0）", "名前はあるが、その種類のレコードが無い", "AAAA を聞いたが IPv4 しか無い など"],
+                ["<code>NXDOMAIN</code>", "そんな名前は無い", "綴り間違い・レコード未作成"],
+                ["<code>SERVFAIL</code>", "DNS サーバー側の失敗", "DNSSEC の検証失敗・権威サーバー不調"],
+                ["<code>connection timed out</code>", "DNS サーバーに届かない", "ネットワーク・ファイアウォール（53 番）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ファイアウォール",
+          titleHtml: "ファイアウォール — <code>ufw</code> / <code>firewalld</code>",
+          leadHtml: "Linux のパケットフィルタの本体はカーネルの <strong>netfilter</strong> で、設定ツールとして今は <strong>nftables</strong> が標準です。普段は Ubuntu なら <code>ufw</code>、Fedora / RHEL なら <code>firewalld</code>（<code>firewall-cmd</code>）という簡単な入口を使います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "ufw と firewalld",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "ufw（Ubuntu）",
+              rightTitle: "firewalld（Fedora / RHEL）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "basic", label: "SSH と HTTP を許可",
+                  summary: "有効化の前に SSH を許可（自分を締め出さない）",
+                  left: [
+                    { t: "sudo ufw allow OpenSSH", d: "add" },
+                    { t: "sudo ufw allow 80/tcp", d: "add" },
+                    { t: "sudo ufw enable", d: "add" },
+                    { t: "sudo ufw status verbose", d: "" }
+                  ],
+                  right: [
+                    { t: "sudo firewall-cmd --permanent --add-service=ssh", d: "add" },
+                    { t: "sudo firewall-cmd --permanent --add-service=http", d: "add" },
+                    { t: "sudo firewall-cmd --reload", d: "add" },
+                    { t: "sudo firewall-cmd --list-all", d: "" }
+                  ]
+                },
+                {
+                  id: "limit", label: "特定の相手だけ",
+                  summary: "送信元で絞る",
+                  left: [
+                    { t: "sudo ufw allow from 192.168.1.0/24 to any port 5432 proto tcp", d: "add" }
+                  ],
+                  right: [
+                    { t: "sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=192.168.1.0/24 port port=5432 protocol=tcp accept'", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "外からつながらない時のチェック",
+              cards: [
+                {
+                  title: "サーバー側",
+                  items: [
+                    "<code>ss -tlnp</code> で 0.0.0.0 か * で待っているか（127.0.0.1 なら設定を変える）",
+                    "<code>sudo ufw status</code> / <code>sudo firewall-cmd --list-all</code> で許可されているか",
+                    "クラウドなら <strong>セキュリティグループ</strong>（OS の外側）も許可されているか",
+                    "<code>journalctl -u サービス名</code> でアプリがエラーを出していないか"
+                  ]
+                },
+                {
+                  title: "クライアント側",
+                  items: [
+                    "<code>dig 名前</code> で正しい IP が返るか",
+                    "<code>nc -zv ホスト ポート</code> でポートまで届くか",
+                    "<code>curl -v</code> で TLS やリダイレクトの段階を確認",
+                    "社内プロキシの環境変数 <code>https_proxy</code> が設定されていないか"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ネットワーク チートシート",
+          leadHtml: "層ごとの確認方法を振り返りましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ネットワーク クイズ",
+              questions: [
+                {
+                  q: "Q1. 自分の IP アドレスを簡潔に表示する今のコマンドは？",
+                  options: ["<code>ipconfig</code>", "<code>ip -br addr</code>", "<code>ss -l</code>", "<code>dig me</code>"],
+                  ans: 1,
+                  exp: "<code>ip -br addr</code>（または <code>ip a</code>）。ipconfig は Windows です。"
+                },
+                {
+                  q: "Q2. サーバーを起動したのに外から届かない。<code>ss -tlnp</code> の Local Address が <code>127.0.0.1:8000</code>。原因は？",
+                  options: ["DNS の問題", "ループバックでしか待ち受けていない", "ポートが閉じている", "curl が古い"],
+                  ans: 1,
+                  exp: "アプリの待ち受けアドレスを <code>0.0.0.0</code> などに変える必要があります。"
+                },
+                {
+                  q: "Q3. <code>curl https://…/status/404</code> の終了コードは（-f なし）？",
+                  options: ["0", "22", "404", "1"],
+                  ans: 0,
+                  exp: "HTTP の応答が返れば curl は成功扱いです。<code>-f</code> を付けると 4xx/5xx で 22 を返します。"
+                },
+                {
+                  q: "Q4. dig の結果が <code>NXDOMAIN</code>。意味は？",
+                  options: ["DNS サーバーに届かない", "その名前が存在しない", "成功", "TTL 切れ"],
+                  ans: 1,
+                  exp: "綴りやレコードの登録を確認します。届かない時は timed out になります。"
+                },
+                {
+                  q: "Q5. 経路表で「それ以外は全部ここへ送る」を表す行は？",
+                  options: ["<code>default via 192.168.1.1</code>", "<code>192.168.1.0/24 dev eth0</code>", "<code>lo UNKNOWN</code>", "<code>nameserver 127.0.0.53</code>"],
+                  ans: 0,
+                  exp: "default ルート（デフォルトゲートウェイ）です。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ネットワーク チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["IP を見る", "簡潔に", "ip -br addr"],
+                ["経路", "default ゲートウェイ", "ip route"],
+                ["その宛先への経路", "", "ip route get 1.1.1.1"],
+                ["DNS 設定", "systemd-resolved", "resolvectl status"],
+                ["届くか", "4 回で止める", "ping -c 4 1.1.1.1"],
+                ["途中の経路", "root 不要", "tracepath -n example.com"],
+                ["待ち受けポート", "TCP・プロセス付き", "sudo ss -tlnp"],
+                ["接続中", "TCP", "ss -tn state established"],
+                ["相手のポートに届くか", "", "nc -zv example.com 443"],
+                ["名前解決", "IP だけ", "dig +short example.com"],
+                ["特定の DNS に聞く", "", "dig @1.1.1.1 example.com"],
+                ["/etc/hosts 込みで引く", "", "getent hosts example.com"],
+                ["ヘッダーを見る", "", "curl -sSI https://example.com"],
+                ["詳細", "TLS も", "curl -v https://example.com"],
+                ["ダウンロード", "リダイレクト追従", "curl -LO https://example.com/file"],
+                ["ファイアウォール", "Ubuntu", "sudo ufw status verbose"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
