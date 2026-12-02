@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>API の仕組み（REST・GraphQL・gRPC・レート制限）</title>
+  <meta name="description" content="REST のメソッドと冪等性・ページネーション・GraphQL の N+1 と DataLoader・Protocol Buffers のエンコード・互換性・トークンバケットを、動くコードで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "API の仕組み 実践ガイド",
+    badge: "Computer · API",
+    storageKey: "tg_hw_api_v1",
+    defaultTheme: "dark",
+    accent: "#818cf8",
+    accentWarm: "#34d399",
+    sidebarNote: "ページネーション・GraphQL の N+1・Protocol Buffers のエンコード・レート制限はページ内のコードで実際に動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gapi)"/>
+      <path d="M12 10l-5 6 5 6M20 10l5 6-5 6" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <defs><linearGradient id="gapi" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#818cf8"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "API のスタイル",
+      titleHtml: "API のスタイル — REST・GraphQL・gRPC",
+      leadHtml: "プログラム同士がネットワーク越しに機能を呼び合う約束事が <strong>API</strong> です。Web でよく使われるのは、URL で「もの（リソース）」を表し HTTP のメソッドで操作する <strong>REST</strong>、クライアントが欲しい形をクエリで指定する <strong>GraphQL</strong>、関数呼び出しのように使えてバイナリで速い <strong>gRPC</strong> の 3 つです。どれが優れているかではなく、誰が使うか・何を重視するかで選びます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "3 つのスタイルの比較",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "REST", "GraphQL", "gRPC"],
+          rows: [
+            ["<strong>呼び方</strong>", "<code>GET /users/42</code>", "<code>POST /graphql</code> に <code>{ user(id: 42) { name } }</code>", "<code>client.GetUser({ id: 42 })</code>"],
+            ["<strong>データ形式</strong>", "主に JSON", "JSON", "Protocol Buffers（バイナリ）"],
+            ["<strong>土台</strong>", "HTTP の意味をそのまま使う", "HTTP（多くは POST 1 本）", "HTTP/2（ストリーミングも可）"],
+            ["<strong>型・スキーマ</strong>", "任意（OpenAPI で書くことが多い）", "必須（スキーマ）", "必須（.proto ファイル）"],
+            ["<strong>キャッシュ</strong>", "HTTP キャッシュがそのまま効く", "工夫が要る", "工夫が要る"],
+            ["<strong>向いている所</strong>", "公開 API・単純な CRUD", "画面ごとに必要なデータが違うフロントエンド", "社内のサービス間通信・高頻度の呼び出し"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "REST と冪等性",
+      titleHtml: "REST — メソッドの意味と冪等性",
+      leadHtml: "REST では、URL が「もの」を、HTTP メソッドが「操作」を表します。大事なのはメソッドごとの性質で、<strong>安全</strong>（サーバーの状態を変えない: GET・HEAD）と <strong>冪等</strong>（何回送っても 1 回と同じ結果: GET・PUT・DELETE など）が決まっています。冪等なリクエストは、タイムアウトしたときに <strong>そのまま再送してよい</strong>ので、壊れやすいネットワークでは特に重要です。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "メソッドの性質（RFC 9110）",
+          tag: { text: "整理", kind: "" },
+          headers: ["メソッド", "用途", "安全", "冪等"],
+          rows: [
+            ["<code>GET</code>", "取得", "○", "○"],
+            ["<code>POST</code>", "作成・その他の処理", "×", "×（2 回送ると 2 つ作られうる）"],
+            ["<code>PUT</code>", "丸ごと置き換え（無ければ作成）", "×", "○"],
+            ["<code>PATCH</code>", "一部を変更", "×", "保証されない（「1 増やす」なら冪等でない）"],
+            ["<code>DELETE</code>", "削除", "×", "○（2 回目は 404 でも状態は同じ）"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "オフセットとカーソルのページネーション",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "pagination.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "page",
+              label: "読んでいる途中に新着が入ると",
+              code: `// 新しい順に並ぶ投稿一覧。1 ページ 3 件
+let posts = Array.from({ length: 9 }, (_, i) => ({ id: 9 - i, title: \`post \${9 - i}\` }));   // id 9 → 1
+const PAGE = 3;
+
+// オフセット方式: GET /posts?offset=3&limit=3
+const byOffset = (offset) => posts.slice(offset, offset + PAGE).map((p) => p.id);
+// カーソル方式: GET /posts?before=7&limit=3（最後に見た id より古いもの）
+const byCursor = (before) => posts.filter((p) => before === undefined || p.id < before).slice(0, PAGE).map((p) => p.id);
+
+const o1 = byOffset(0), c1 = byCursor();
+console.log("1 ページ目      オフセット:", o1.join(","), "  カーソル:", c1.join(","));
+
+posts.unshift({ id: 10, title: "post 10" });               // 2 ページ目を読む前に新着が 1 件
+const o2 = byOffset(3), c2 = byCursor(c1.at(-1));
+console.log("（新着 1 件）");
+console.log("2 ページ目      オフセット:", o2.join(","), "  カーソル:", c2.join(","));
+console.log(\`\\nオフセットだと id \${o2[0]} が 2 回表示された（削除が起きると逆に読み飛ばす）\`);
+console.log("カーソルは「どこまで読んだか」で続きを取るので重複しない。大きなオフセットは DB でも遅い（読み飛ばす分も数える）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "GraphQL",
+      titleHtml: "GraphQL — 欲しい形をクライアントが書く",
+      leadHtml: "REST で画面を作ると、「ユーザー」「そのユーザーの投稿」「投稿ごとのコメント数」と何本も呼ぶ（<strong>アンダーフェッチ</strong>）か、要らない項目まで全部返ってくる（<strong>オーバーフェッチ</strong>）ことがあります。<strong>GraphQL</strong> は、クライアントが必要な項目を木の形で書いたクエリを 1 回送り、その形のまま JSON が返ります。サーバー側は項目ごとの <strong>リゾルバ</strong>で組み立てるので、素朴に書くと DB への問い合わせが爆発する <strong>N+1 問題</strong>に注意が必要です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "リゾルバと N+1 問題、DataLoader による解決",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "graphql-n1.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "n1",
+              label: "N+1 とバッチ化",
+              code: `// クエリ: { posts { title author { name } } }
+const db = {
+  posts: [{ id: 1, title: "A", authorId: 10 }, { id: 2, title: "B", authorId: 11 }, { id: 3, title: "C", authorId: 10 }, { id: 4, title: "D", authorId: 12 }],
+  users: { 10: { name: "Alice" }, 11: { name: "Bob" }, 12: { name: "Carol" } },
+};
+let queries = [];
+const sql = {
+  allPosts: async () => { queries.push("SELECT * FROM posts"); return db.posts; },
+  userById: async (id) => { queries.push(\`SELECT * FROM users WHERE id = \${id}\`); return db.users[id]; },
+  usersByIds: async (ids) => { queries.push(\`SELECT * FROM users WHERE id IN (\${ids.join(", ")})\`); return ids.map((id) => db.users[id]); },
+};
+
+// 素朴なリゾルバ: 投稿ごとに author を 1 件ずつ引く
+async function naive() {
+  const posts = await sql.allPosts();
+  return Promise.all(posts.map(async (p) => ({ title: p.title, author: { name: (await sql.userById(p.authorId)).name } })));
+}
+// DataLoader の考え方: 同じタイミングで頼まれた id を集めて、まとめて 1 回で引く
+function createLoader(batchFn) {
+  let pending = null;
+  return (id) => {
+    if (!pending) {
+      pending = { ids: new Set(), promise: null };
+      pending.promise = Promise.resolve().then(async () => {   // いまの処理が一段落するまで待ってから
+        const ids = [...pending.ids]; pending = null;
+        const rows = await batchFn(ids);
+        return new Map(ids.map((id, i) => [id, rows[i]]));
+      });
+    }
+    pending.ids.add(id);
+    const p = pending.promise;
+    return p.then((map) => map.get(id));
+  };
+}
+async function batched() {
+  const load = createLoader(sql.usersByIds);
+  const posts = await sql.allPosts();
+  return Promise.all(posts.map(async (p) => ({ title: p.title, author: { name: (await load(p.authorId)).name } })));
+}
+for (const [name, fn] of [["素朴なリゾルバ", naive], ["DataLoader", batched]]) {
+  queries = [];
+  const data = await fn();
+  console.log(\`\${name}: SQL \${queries.length} 回\`);
+  queries.forEach((q) => console.log("   " + q));
+}
+console.log("\\n返る JSON はどちらも同じ:", JSON.stringify((await batched()).slice(0, 2)), "…");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "gRPC と Protocol Buffers",
+      titleHtml: "gRPC と Protocol Buffers — 型付きのバイナリで速く",
+      leadHtml: "gRPC は、<code>.proto</code> ファイルにサービスとメッセージの型を書き、そこから各言語のクライアントとサーバーのコードを生成して使います。通信は HTTP/2 の上で、データは <strong>Protocol Buffers</strong> というバイナリ形式です。Protocol Buffers は項目名を送らず <strong>番号（フィールド番号）</strong>だけを送り、整数は小さいほど短くなる <strong>varint</strong> で詰めるので、JSON よりずっと小さくなります。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: ".proto の定義と、REST での同じ API",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "REST（OpenAPI の要点）",
+          rightTitle: "gRPC（user.proto）",
+          lang: "go",
+          tabs: [
+            {
+              id: "proto", label: "ユーザー取得", summary: "型からコードを生成する",
+              left: [
+                { t: "GET /users/{id}", d: "" },
+                { t: "200 application/json", d: "" },
+                { t: "{ \"id\": 150, \"name\": \"Alice\", \"active\": true }", d: "" }
+              ],
+              right: [
+                { t: "syntax = \"proto3\";", d: "add" },
+                { t: "message User {", d: "add" },
+                { t: "  int32 id = 1;        // = の右はフィールド番号（型名ではない）", d: "add" },
+                { t: "  string name = 2;", d: "add" },
+                { t: "  bool active = 3;", d: "add" },
+                { t: "}", d: "add" },
+                { t: "message GetUserRequest { int32 id = 1; }", d: "add" },
+                { t: "service UserService {", d: "add" },
+                { t: "  rpc GetUser(GetUserRequest) returns (User);", d: "add" },
+                { t: "}", d: "add" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "Protocol Buffers を手でエンコードする",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "protobuf.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "encode",
+              label: "varint とタグ",
+              code: `// varint: 7 ビットずつ下位から並べ、続きがあれば最上位ビットを 1 にする
+function varint(n) {
+  const out = [];
+  do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n);
+  return out;
+}
+// タグ = (フィールド番号 << 3) | ワイヤタイプ（0: varint, 2: 長さ付き）
+const tag = (field, wire) => varint((field << 3) | wire);
+const hex = (a) => a.map((b) => b.toString(16).padStart(2, "0")).join(" ");
+
+const user = { id: 150, name: "Alice", active: true };
+const bytes = [
+  ...tag(1, 0), ...varint(user.id),                                   // int32 id = 1
+  ...tag(2, 2), ...varint(new TextEncoder().encode(user.name).length), ...new TextEncoder().encode(user.name),   // string name = 2
+  ...tag(3, 0), ...varint(user.active ? 1 : 0),                       // bool active = 3
+];
+console.log("150 の varint:", hex(varint(150)), "（公式ドキュメントの例と同じ 96 01）");
+console.log("エンコード結果:", hex(bytes), \`→ \${bytes.length} バイト\`);
+const json = JSON.stringify(user);
+console.log(\`同じ内容の JSON: \${json} → \${new TextEncoder().encode(json).length} バイト\`);
+
+// デコード: タグを読み、ワイヤタイプに従って値を読む（知らない番号は読み飛ばせる → 互換性）
+function readVarint(buf, pos) { let n = 0, shift = 0, b; do { b = buf[pos++]; n |= (b & 0x7f) << shift; shift += 7; } while (b & 0x80); return [n, pos]; }
+let pos = 0;
+const decoded = {};
+while (pos < bytes.length) {
+  let key; [key, pos] = readVarint(bytes, pos);
+  const field = key >> 3, wire = key & 7;
+  if (wire === 0) { let v; [v, pos] = readVarint(bytes, pos); decoded[field] = v; }
+  else { let len; [len, pos] = readVarint(bytes, pos); decoded[field] = new TextDecoder().decode(new Uint8Array(bytes.slice(pos, pos + len))); pos += len; }
+}
+console.log("デコード（番号 → 値）:", JSON.stringify(decoded), "← 項目名は .proto から生成したコードが知っている");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "互換性とエラー",
+      titleHtml: "互換性・バージョン・エラーの返し方",
+      leadHtml: "API は一度公開すると、使っている側を壊さずに変え続ける必要があります。基本は <strong>足すのは良いが、消す・意味を変えるのはダメ</strong>。Protocol Buffers ではフィールド番号が実体なので、<strong>番号を再利用しない</strong>ことが鉄則です。エラーはステータスコードと、機械が読める形の本文（HTTP API なら RFC 9457 の Problem Details など）で返します。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "変更が互換かどうか",
+          tag: { text: "整理", kind: "" },
+          headers: ["変更", "REST / JSON", "Protocol Buffers"],
+          rows: [
+            ["項目を追加", "○（クライアントは知らない項目を無視するよう作る）", "○（古いコードは知らない番号を読み飛ばす）"],
+            ["項目を削除", "×（使っている側が壊れる）", "番号を reserved にして再利用を禁止すれば可"],
+            ["項目名を変更", "×", "○（送られるのは番号だけ。ただし JSON 変換では名前が変わる）"],
+            ["型を変更", "×", "×（互換な組み合わせは一部だけ）"],
+            ["必須の引数を追加", "×", "proto3 には必須という概念が無い（未設定は既定値）"]
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "エラーの返し方",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "分かりにくい",
+          rightTitle: "Problem Details（RFC 9457）",
+          lang: "json",
+          tabs: [
+            {
+              id: "problem", label: "422 の本文", summary: "Content-Type: application/problem+json",
+              left: [
+                { t: "HTTP/1.1 200 OK", d: "del" },
+                { t: "{ \"success\": false, \"error\": \"invalid\" }", d: "del" }
+              ],
+              right: [
+                { t: "HTTP/1.1 422 Unprocessable Content", d: "add" },
+                { t: "Content-Type: application/problem+json", d: "add" },
+                { t: "{", d: "" },
+                { t: "  \"type\": \"https://api.example.com/problems/invalid-email\",", d: "add" },
+                { t: "  \"title\": \"メールアドレスの形式が正しくありません\",", d: "add" },
+                { t: "  \"status\": 422,", d: "add" },
+                { t: "  \"detail\": \"'alice@' はドメインがありません\",", d: "add" },
+                { t: "  \"instance\": \"/users/signup\"", d: "add" },
+                { t: "}", d: "" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "レート制限",
+      titleHtml: "レート制限 — トークンバケット",
+      leadHtml: "API を守るため、利用者ごとに「1 秒に何回まで」と制限します。よく使われるのが <strong>トークンバケット</strong>: バケツに一定の速さでトークンが貯まり（上限あり）、リクエストのたびに 1 枚使う。トークンが無ければ <strong>429 Too Many Requests</strong> を返し、<code>Retry-After</code> ヘッダで待つべき秒数を伝えます。上限まで貯めておけるので、<strong>短い連打（バースト）は許しつつ、平均の速さは抑えられる</strong>のが特長です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "トークンバケットのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "token-bucket.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "bucket",
+              label: "バーストと平均",
+              code: `// 1 秒に RATE 枚補充、最大 CAPACITY 枚まで貯まる
+const RATE = 2, CAPACITY = 5;
+let tokens = CAPACITY, last = 0;
+
+function allow(t) {
+  tokens = Math.min(CAPACITY, tokens + (t - last) * RATE);   // 経過時間ぶん補充
+  last = t;
+  if (tokens >= 1) { tokens -= 1; return { ok: true }; }
+  return { ok: false, retryAfter: Math.ceil((1 - tokens) / RATE) };
+}
+// t=0 に 8 回連打 → 少し間を空けて t=3 に 4 回
+const requests = [0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3];
+for (const t of requests) {
+  const r = allow(t);
+  console.log(\`t=\${t}s \${r.ok ? "200 OK" : \`429 Too Many Requests（Retry-After: \${r.retryAfter}）\`}  残り \${tokens.toFixed(1)} 枚\`);
+}
+console.log("\\n最初の 5 回はバーストとして通り、6 回目から断られる。3 秒後には 2 枚 × 3 秒 = 6 枚分が補充されるが、上限の 5 枚で止まる");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "レート制限の設計",
+          cards: [
+            { title: "単位とアルゴリズム", items: [
+              "誰ごとに数えるか: API キー・ユーザー・IP（共有の IP の背後にいる大勢を巻き込まないよう注意）",
+              "<strong>固定ウィンドウ</strong>（毎分 0 秒でリセット）は単純だが、境目をまたぐと 2 倍通る",
+              "<strong>スライディングウィンドウ</strong>・<strong>トークンバケット</strong>は境目の問題が無い",
+              "複数台のサーバーで数えるなら、Redis などの共有の場所でカウントする"
+            ] },
+            { title: "クライアント側の作法", items: [
+              "429 を受けたら <code>Retry-After</code> に従って待つ",
+              "再試行は指数バックオフ＋ジッターで",
+              "一覧の取得はまとめて（バッチ API・ページサイズを大きく）、呼び出し回数自体を減らす"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "REST・GraphQL・gRPC・互換性・レート制限の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "API 理解度クイズ",
+          questions: [
+            { q: "Q1. タイムアウトしたとき、そのまま再送しても安全なのは？", options: ["POST /orders", "PUT /users/42（丸ごと置き換え）", "PATCH で「残高を 100 増やす」", "どれも危険"], ans: 1, exp: "PUT は冪等なので、何回送っても 1 回と同じ状態になります。POST や「増やす」PATCH は重複の危険があります。" },
+            { q: "Q2. 新着が頻繁に入る一覧で、ページをめくると同じ項目が 2 回出る。原因になりやすいのは？", options: ["カーソル方式", "オフセット方式", "GraphQL", "gRPC"], ans: 1, exp: "先頭に新着が入ると、オフセットの位置がずれます。「最後に見た ID より後」で取るカーソル方式なら重複しません。" },
+            { q: "Q3. GraphQL の N+1 問題とは？", options: ["クエリが N+1 行になる", "親 1 回＋子の件数 N 回の問い合わせが発生する", "スキーマが N+1 個必要", "エラーが N+1 件出る"], ans: 1, exp: "リゾルバが子を 1 件ずつ引くためです。DataLoader のように同じタイミングの要求をまとめて解決します。" },
+            { q: "Q4. Protocol Buffers のメッセージで、送られないものは？", options: ["フィールド番号", "値", "項目名", "文字列の長さ"], ans: 2, exp: "項目名は .proto から生成したコードが知っているので、送るのは番号とワイヤタイプと値だけです。" },
+            { q: "Q5. .proto から項目を削除するときの鉄則は？", options: ["番号を詰める", "その番号を reserved にして二度と使わない", "番号を別の項目に再利用する", "型を string にする"], ans: 1, exp: "古いクライアントが同じ番号を別の意味で解釈してしまうので、番号は再利用しません。" },
+            { q: "Q6. レート制限を超えたときに返すステータスとヘッダは？", options: ["403 と Location", "429 と Retry-After", "503 と ETag", "400 と Allow"], ans: 1, exp: "429 Too Many Requests と、何秒後に再試行してよいかを示す Retry-After です。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & ツール チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["何回送っても同じ結果", "GET・PUT・DELETE", "冪等"],
+            ["最後に見た位置から続きを取る", "", "カーソルページネーション"],
+            ["子を 1 件ずつ引いてしまう", "GraphQL", "N+1 問題"],
+            ["同じタイミングの要求をまとめる", "GraphQL", "DataLoader"],
+            ["型からコードを生成", "gRPC", "protoc --go_out=. --go-grpc_out=. user.proto"],
+            ["gRPC を手で呼ぶ", "grpcurl", "grpcurl -plaintext -d '{\"id\": 150}' localhost:50051 UserService/GetUser"],
+            ["REST API の仕様書", "", "OpenAPI"],
+            ["機械が読めるエラー本文", "RFC 9457", "application/problem+json"],
+            ["回数制限を超えた", "HTTP", "429 Too Many Requests"],
+            ["何秒後に再試行", "HTTP", "Retry-After: 30"],
+            ["バーストを許すレート制限", "", "トークンバケット"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
