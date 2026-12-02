@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SQL 入門 — データに「何が欲しいか」を伝える言語</title>
+  <meta name="description" content="SELECT の実行順・JOIN・GROUP BY とウィンドウ関数・CTE・NULL の 3 値論理と落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // SQL はブラウザ内に DB が無いため、プリセットごとに「SQLite で実際に実行した結果」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n")[0]));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のクエリの結果です）\n\n" + near.out;
+        return note + "このデモは書き換えたクエリまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const SQL_NOTE = "-- サンプル出力（SQLite 3.50 に下のサンプルデータを入れ、sqlite3 -header -column で実際に実行した結果です）\n\n";
+    const SQL_SCHEMA = `-- サンプルデータ（どのタブでも共通）
+-- depts:  (1, dev) (2, sales) (3, hr)
+-- users:  (1, Ann, dept 1) (2, Bob, dept 2) (3, Carol, dept 1) (4, Dave, dept NULL)
+-- orders: (1, Ann, 1200, 2026-11-01) (2, Ann, 800, 2026-11-15) (3, Bob, 300, 2026-11-03)
+--         (4, Carol, 1500, 2026-11-20) (5, Carol, 200, 2026-12-01) (6, Bob, 900, 2026-12-02)
+`;
+    const SQL_ORDERS = [
+      { id: 1, name: "Ann", amount: 1200, ordered_on: "2026-11-01" },
+      { id: 2, name: "Ann", amount: 800, ordered_on: "2026-11-15" },
+      { id: 3, name: "Bob", amount: 300, ordered_on: "2026-11-03" },
+      { id: 4, name: "Carol", amount: 1500, ordered_on: "2026-11-20" },
+      { id: 5, name: "Carol", amount: 200, ordered_on: "2026-12-01" },
+      { id: 6, name: "Bob", amount: 900, ordered_on: "2026-12-02" }
+    ];
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "SQL 入門 — データに「何が欲しいか」を伝える言語",
+        badge: "Language",
+        storageKey: "tg_lang_sql_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#fbbf24",
+        sidebarNote: "クエリの結果はサンプル出力です（SQLite で実際に実行した結果を表示）。第 2 章のビルダーは結果をその場で計算します。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <ellipse cx="16" cy="7" rx="11" ry="4" fill="url(#gsql)"/>
+          <path d="M5 7v18c0 2.2 4.9 4 11 4s11-1.8 11-4V7" fill="url(#gsql)" opacity=".75"/>
+          <path d="M5 14c0 2.2 4.9 4 11 4s11-1.8 11-4M5 20c0 2.2 4.9 4 11 4s11-1.8 11-4" stroke="#0b0d12" stroke-width="1.4" opacity=".5"/>
+          <defs><linearGradient id="gsql" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "SQL とは",
+          titleHtml: "SQL とは — 手順ではなく「欲しい結果」を書く",
+          leadHtml: "SQL はリレーショナルデータベースに問い合わせるための言語です。最大の特徴は<strong>宣言的</strong>であること。「どうやって探すか」ではなく「<strong>どんな結果が欲しいか</strong>」を書き、探し方（インデックスを使うか、どの順で結合するか）はデータベースが決めます。ISO で標準化されていますが、<strong>製品ごとに方言</strong>があります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "主なデータベースと方言の違い",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["項目", "SQLite", "PostgreSQL", "MySQL", "SQL Server"],
+              rows: [
+                ["<strong>形態</strong>", "ライブラリ（1 ファイル）", "サーバー", "サーバー", "サーバー"],
+                ["<strong>件数の制限</strong>", "<code>LIMIT 10</code>", "<code>LIMIT 10</code>", "<code>LIMIT 10</code>", "<code>TOP 10</code> / <code>OFFSET ... FETCH</code>"],
+                ["<strong>文字列の連結</strong>", "<code>a || b</code>", "<code>a || b</code>", "<code>CONCAT(a, b)</code>", "<code>a + b</code> / <code>CONCAT</code>"],
+                ["<strong>自動採番</strong>", "<code>INTEGER PRIMARY KEY</code>", "<code>GENERATED ... AS IDENTITY</code>", "<code>AUTO_INCREMENT</code>", "<code>IDENTITY(1,1)</code>"],
+                ["<strong>型の厳しさ</strong>", "ゆるい（列の型は目安）", "厳しい", "設定次第", "厳しい"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "SQL の 4 つの文",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "dql", title: "SELECT", sub: "取り出す",
+                  detailTitle: "問い合わせ（クエリ）", badge: "一番よく使う",
+                  descHtml: "どの表から・どの条件で・どの列を・どの順で取り出すかを書きます。",
+                  lang: "sql", code: `SELECT name, amount\nFROM orders\nWHERE amount >= 1000\nORDER BY amount DESC;` },
+                { id: "dml", title: "INSERT / UPDATE / DELETE", sub: "書き換える",
+                  detailTitle: "データの追加・更新・削除", badge: "WHERE を忘れない",
+                  descHtml: "UPDATE / DELETE で WHERE を書き忘れると全行が対象になります。",
+                  lang: "sql", code: `INSERT INTO users (name, dept_id) VALUES ('Eve', 2);\nUPDATE users SET dept_id = 3 WHERE name = 'Eve';\nDELETE FROM users WHERE name = 'Eve';` },
+                { id: "ddl", title: "CREATE / ALTER", sub: "表を定義する",
+                  detailTitle: "テーブル・インデックスの定義", badge: "スキーマ",
+                  descHtml: "列の型・主キー・外部キー・制約を定義します。マイグレーションツールが管理することが多い部分です。",
+                  lang: "sql", code: `CREATE TABLE orders (\n  id INTEGER PRIMARY KEY,\n  user_id INTEGER REFERENCES users(id),\n  amount INTEGER NOT NULL CHECK (amount > 0)\n);` },
+                { id: "tcl", title: "BEGIN / COMMIT", sub: "まとめて確定",
+                  detailTitle: "トランザクション", badge: "全部か無しか",
+                  descHtml: "複数の更新を 1 つのまとまりにし、途中で失敗したら ROLLBACK で元に戻します。",
+                  lang: "sql", code: `BEGIN;\nUPDATE accounts SET balance = balance - 100 WHERE id = 1;\nUPDATE accounts SET balance = balance + 100 WHERE id = 2;\nCOMMIT;` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "試す環境",
+              tabs: [
+                { id: "sqlite", label: "SQLite（すぐ試せる）", cmd: "sqlite3 test.db    # macOS には標準で入っている" },
+                { id: "pg", label: "PostgreSQL（Docker）", cmd: "docker run --rm -e POSTGRES_PASSWORD=pw -p 5432:5432 postgres" },
+                { id: "mysql", label: "MySQL（Docker）", cmd: "docker run --rm -e MYSQL_ROOT_PASSWORD=pw -p 3306:3306 mysql" },
+                { id: "duck", label: "DuckDB（分析向け）", cmd: "brew install duckdb && duckdb" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "SELECT の基本",
+          titleHtml: "SELECT — 絞り込み・並べ替え・件数制限",
+          leadHtml: "SELECT 文は書く順番と<strong>実行される順番が違います</strong>。データベースはまず FROM で表を決め、WHERE で行を絞り、GROUP BY でまとめ、SELECT で列を作り、最後に ORDER BY と LIMIT を適用します。下のビルダーでは、条件を切り替えると結果がその場で計算されます。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "クエリ・ビルダー（orders と users を結合した 6 行が対象）",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "order", label: "ORDER BY", options: [
+                  { value: "amount DESC", label: "amount DESC（金額の大きい順）" },
+                  { value: "ordered_on", label: "ordered_on（日付の古い順）" },
+                  { value: "name, amount", label: "name, amount（名前→金額）" }
+                ] }
+              ],
+              flags: [
+                { id: "big", flag: "WHERE amount >= 800", desc: "800 円以上だけ", checked: false },
+                { id: "dec", flag: "WHERE ordered_on >= '2026-12-01'", desc: "12 月以降だけ", checked: false },
+                { id: "group", flag: "GROUP BY name", desc: "人ごとに合計（SUM）", checked: false },
+                { id: "limit", flag: "LIMIT 3", desc: "先頭 3 行だけ", checked: false }
+              ],
+              build: (st) => {
+                let rows = SQL_ORDERS.slice();
+                const where = [];
+                if (st.big) { where.push("o.amount >= 800"); rows = rows.filter(r => r.amount >= 800); }
+                if (st.dec) { where.push("o.ordered_on >= '2026-12-01'"); rows = rows.filter(r => r.ordered_on >= "2026-12-01"); }
+                let cols;
+                if (st.group) {
+                  const m = new Map();
+                  rows.forEach(r => m.set(r.name, (m.get(r.name) || 0) + r.amount));
+                  rows = [...m].map(([name, amount]) => ({ name, total: amount, amount }));
+                  cols = ["name", "total"];
+                } else cols = ["id", "name", "amount", "ordered_on"];
+                const order = st.group && st.order === "ordered_on" ? "name" : st.order;
+                const cmp = {
+                  "amount DESC": (a, b) => b.amount - a.amount,
+                  "ordered_on": (a, b) => a.ordered_on < b.ordered_on ? -1 : 1,
+                  "name": (a, b) => a.name < b.name ? -1 : 1,
+                  "name, amount": (a, b) => a.name === b.name ? a.amount - b.amount : (a.name < b.name ? -1 : 1)
+                }[order];
+                rows.sort(cmp);
+                if (st.limit) rows = rows.slice(0, 3);
+                const orderSql = st.group ? (order === "amount DESC" ? "total DESC" : order === "name, amount" ? "name" : "name") : order;
+                const sql = [
+                  st.group ? "SELECT u.name, SUM(o.amount) AS total" : "SELECT o.id, u.name, o.amount, o.ordered_on",
+                  "FROM orders AS o JOIN users AS u ON u.id = o.user_id",
+                  where.length ? "WHERE " + where.join(" AND ") : null,
+                  st.group ? "GROUP BY u.name" : null,
+                  "ORDER BY " + orderSql,
+                  st.limit ? "LIMIT 3" : null
+                ].filter(Boolean);
+                const w = cols.map(c => Math.max(c.length, ...rows.map(r => String(r[c]).length)));
+                const line = (vals) => vals.map((v, i) => String(v).padEnd(w[i])).join("  ");
+                const table = rows.length ? [line(cols), line(w.map(n => "-".repeat(n))), ...rows.map(r => line(cols.map(c => r[c])))].join("\n") : "（0 行）";
+                const note = st.group && st.order === "ordered_on" ? "<div style=\"color:var(--accent-warm); margin-top:6px;\">GROUP BY した後は ordered_on がグループ内で 1 つに決まりません。PostgreSQL などではエラー、SQLite はグループ内の任意の 1 行の値を使うので、ここでは name 順にしています</div>" : "";
+                return { tokens: sql, plain: sql.join("\n"), previewHtml: `<strong>結果（${rows.length} 行）:</strong><pre style="margin:6px 0 0; font-family:var(--mono); font-size:0.8rem;">${table}</pre>${note}` };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "書く順番と実行される順番",
+              tag: { text: "重要", kind: "" },
+              headers: ["実行順", "句", "することと、ここで起きがちな誤解"],
+              rows: [
+                ["1", "<code>FROM</code> / <code>JOIN</code>", "対象の表を決めて結合する"],
+                ["2", "<code>WHERE</code>", "行を絞る。SELECT で付けた別名（AS）はまだ使えない"],
+                ["3", "<code>GROUP BY</code>", "行をまとめる"],
+                ["4", "<code>HAVING</code>", "まとめた後の条件（<code>SUM(...) &gt; 1000</code> など）"],
+                ["5", "<code>SELECT</code>", "列や式を計算する"],
+                ["6", "<code>ORDER BY</code>", "並べ替える。ここでは SELECT の別名が使える"],
+                ["7", "<code>LIMIT</code> / <code>OFFSET</code>", "件数を切る（ORDER BY が無いと順番は保証されない）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "JOIN",
+          titleHtml: "JOIN — 表をつなぐ",
+          leadHtml: "正規化されたデータベースでは、情報は複数の表に分かれています。<strong>JOIN</strong> は「この列が等しい行同士をつなぐ」操作です。<code>JOIN</code>（INNER）は両方に相手がいる行だけ、<code>LEFT JOIN</code> は左の表の行を全部残し、相手がいなければ NULL で埋めます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "query.sql",
+              lang: "sql",
+              runLabel: "▶ sqlite3 で実行（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(SQL_NOTE),
+              presets: [
+                {
+                  id: "join", label: "INNER と LEFT",
+                  code: `SELECT u.name, d.name AS dept
+FROM users AS u
+JOIN depts AS d ON d.id = u.dept_id;
+
+SELECT u.name, d.name AS dept
+FROM users AS u
+LEFT JOIN depts AS d ON d.id = u.dept_id;
+
+SELECT d.name AS dept, COUNT(u.id) AS members
+FROM depts AS d
+LEFT JOIN users AS u ON u.dept_id = d.id
+GROUP BY d.name
+ORDER BY members DESC;`,
+                  out: `name   dept\n-----  -----\nAnn    dev\nBob    sales\nCarol  dev\n\nname   dept\n-----  -----\nAnn    dev\nBob    sales\nCarol  dev\nDave\n\ndept   members\n-----  -------\ndev    2\nsales  1\nhr     0\n\n-- 1 つ目: 部署が NULL の Dave は消える（INNER JOIN）\n-- 2 つ目: LEFT JOIN なら Dave も残り、dept は NULL（空欄）\n-- 3 つ目: 誰もいない hr も 0 人として出る。COUNT(*) にすると 1 になってしまう点に注意`
+                },
+                {
+                  id: "schema", label: "サンプルデータ",
+                  code: SQL_SCHEMA + `
+CREATE TABLE depts (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER REFERENCES depts(id));
+CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), amount INTEGER, ordered_on TEXT);`,
+                  out: `（テーブル作成とデータ投入のみ。出力なし）`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "JOIN の種類",
+              tag: { text: "一覧", kind: "" },
+              headers: ["種類", "残る行", "使いどころ"],
+              rows: [
+                ["<code>[INNER] JOIN</code>", "両方に相手がいる行だけ", "注文とその顧客など、必ず対応がある関係"],
+                ["<code>LEFT [OUTER] JOIN</code>", "左は全部。相手が無ければ NULL", "「注文が 0 件の顧客」も含めたい"],
+                ["<code>RIGHT JOIN</code>", "右は全部", "LEFT JOIN の左右を入れ替えた物（LEFT で書くのが普通）"],
+                ["<code>FULL OUTER JOIN</code>", "両方全部", "2 つの一覧の突き合わせ（SQLite は 3.39 から対応）"],
+                ["<code>CROSS JOIN</code>", "全組み合わせ", "日付 × 商品の表を作るなど"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "集計とウィンドウ関数",
+          titleHtml: "集計 — GROUP BY・HAVING・ウィンドウ関数",
+          leadHtml: "<code>GROUP BY</code> は行を<strong>まとめて 1 行にする</strong>集計です。一方<strong>ウィンドウ関数</strong>（<code>OVER (...)</code>）は、行を減らさずに「同じグループ内の累計」や「順位」を各行に付けます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "query.sql",
+              lang: "sql",
+              runLabel: "▶ sqlite3 で実行（サンプル出力）",
+              run: sampleRun(SQL_NOTE),
+              presets: [
+                {
+                  id: "group", label: "GROUP BY と HAVING",
+                  code: `SELECT u.name, COUNT(*) AS orders, SUM(o.amount) AS total, AVG(o.amount) AS avg
+FROM orders AS o
+JOIN users AS u ON u.id = o.user_id
+GROUP BY u.name
+HAVING SUM(o.amount) > 1000
+ORDER BY total DESC;
+
+SELECT substr(ordered_on, 1, 7) AS month, SUM(amount) AS total
+FROM orders GROUP BY month ORDER BY month;`,
+                  out: `name   orders  total  avg\n-----  ------  -----  ------\nAnn    2       2000   1000.0\nCarol  2       1700   850.0\nBob    2       1200   600.0\n\nmonth    total\n-------  -----\n2026-11  3800\n2026-12  1100\n\n-- WHERE は集計前の行に、HAVING は集計後のグループに効く`
+                },
+                {
+                  id: "window", label: "ウィンドウ関数",
+                  code: `SELECT o.id, u.name, o.amount,
+       SUM(o.amount) OVER (PARTITION BY o.user_id ORDER BY o.ordered_on) AS running_total,
+       RANK() OVER (ORDER BY o.amount DESC) AS rank
+FROM orders AS o JOIN users AS u ON u.id = o.user_id
+ORDER BY o.id;`,
+                  out: `id  name   amount  running_total  rank\n--  -----  ------  -------------  ----\n1   Ann    1200    1200           2\n2   Ann    800     2000           4\n3   Bob    300     300            5\n4   Carol  1500    1500           1\n5   Carol  200     1700           6\n6   Bob    900     1200           3\n\n-- 行は 6 行のまま。PARTITION BY ごと（人ごと）の日付順の累計と、全体での金額順位が付いた`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "サブクエリと CTE",
+          titleHtml: "サブクエリと WITH（CTE）",
+          leadHtml: "クエリの結果は表として扱えるので、<strong>クエリの中にクエリ</strong>を書けます。<code>WITH 名前 AS (...)</code>（共通テーブル式、CTE）を使うと、途中結果に名前を付けて上から順に読める形にできます。<code>WITH RECURSIVE</code> で再帰（連番・木構造の展開）も書けます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "query.sql",
+              lang: "sql",
+              runLabel: "▶ sqlite3 で実行（サンプル出力）",
+              run: sampleRun(SQL_NOTE),
+              presets: [
+                {
+                  id: "cte", label: "WITH と再帰",
+                  code: `WITH user_totals AS (
+  SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id
+)
+SELECT u.name, t.total
+FROM user_totals AS t JOIN users AS u ON u.id = t.user_id
+WHERE t.total > (SELECT AVG(total) FROM user_totals);
+
+WITH RECURSIVE n(i) AS (
+  SELECT 1
+  UNION ALL
+  SELECT i + 1 FROM n WHERE i < 5
+)
+SELECT group_concat(i, ',') AS seq FROM n;`,
+                  out: `name   total\n-----  -----\nAnn    2000\nCarol  1700\n\nseq\n---------\n1,2,3,4,5\n\n-- 1 つ目: 人ごとの合計の平均（1633.3…）より多い人。( ) の中はスカラーサブクエリ\n-- 2 つ目: 1 から始めて i < 5 の間 i + 1 を足していく再帰`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "同じ処理を SQL とアプリのコードで",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "アプリ側で計算（JavaScript）",
+              rightTitle: "SQL で計算",
+              lang: "sql",
+              tabs: [
+                {
+                  id: "agg", label: "人ごとの合計", summary: "全件を取り出さずに DB で集計",
+                  left: [
+                    { t: "const orders = await db.all(\"SELECT * FROM orders\");  // 全件転送", d: "del" },
+                    { t: "const totals = {};", d: "del" },
+                    { t: "for (const o of orders) totals[o.user_id] = (totals[o.user_id] ?? 0) + o.amount;", d: "del" }
+                  ],
+                  right: [
+                    { t: "SELECT user_id, SUM(amount) AS total", d: "add" },
+                    { t: "FROM orders", d: "add" },
+                    { t: "GROUP BY user_id;", d: "add" }
+                  ]
+                },
+                {
+                  id: "n1", label: "N+1 問題", summary: "ループで 1 件ずつ問い合わせない",
+                  left: [
+                    { t: "for (const u of users) {", d: "del" },
+                    { t: "  u.orders = await db.all(\"SELECT * FROM orders WHERE user_id = ?\", u.id);", d: "del" },
+                    { t: "}  // ユーザー数 + 1 回のクエリ", d: "del" }
+                  ],
+                  right: [
+                    { t: "SELECT u.id, u.name, o.id AS order_id, o.amount", d: "add" },
+                    { t: "FROM users AS u", d: "add" },
+                    { t: "LEFT JOIN orders AS o ON o.user_id = u.id;   -- 1 回で済む", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "NULL と落とし穴",
+          titleHtml: "NULL と SQL の落とし穴",
+          leadHtml: "SQL の NULL は「値が無い」ではなく「<strong>不明</strong>」です。NULL との比較は真でも偽でもない <strong>UNKNOWN</strong> になり、WHERE では「真の行だけ残す」ので、NULL の行は静かに消えます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "query.sql",
+              lang: "sql",
+              runLabel: "▶ sqlite3 で実行（サンプル出力）",
+              run: sampleRun(SQL_NOTE),
+              presets: [
+                {
+                  id: "null", label: "NULL の 3 値論理",
+                  code: `SELECT NULL = NULL AS eq, NULL IS NULL AS is_null, 1 + NULL AS plus;
+SELECT COUNT(*) AS all_rows, COUNT(dept_id) AS non_null FROM users;
+SELECT name FROM users WHERE dept_id <> 1;
+SELECT name FROM users WHERE id NOT IN (SELECT dept_id FROM users);
+SELECT 7 / 2 AS int_div, 7 / 2.0 AS real_div, 'a' || 'b' AS concat;`,
+                  out: `eq  is_null  plus\n--  -------  ----\n    1\n\nall_rows  non_null\n--------  --------\n4         3\n\nname\n----\nBob\n\nint_div  real_div  concat\n-------  --------  ------\n3        3.5       ab\n\n-- ① NULL = NULL は NULL（空欄）。NULL の判定は IS NULL\n-- ② COUNT(列) は NULL を数えない\n-- ③ dept_id <> 1 に Dave（NULL）は含まれない\n-- ④ NOT IN の中に NULL が 1 つでもあると、結果は 0 行（何も表示されない）→ NOT EXISTS を使う\n-- ⑤ 整数同士の割り算は切り捨て（PostgreSQL も同じ、MySQL は 3.5000）`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "事故を防ぐ習慣",
+              cards: [
+                { title: "クエリの書き方", items: [
+                  "UPDATE / DELETE は先に同じ WHERE で SELECT して対象を確認",
+                  "NULL かもしれない列の比較は <code>IS NULL</code> / <code>COALESCE(col, 0)</code>",
+                  "<code>NOT IN (サブクエリ)</code> より <code>NOT EXISTS</code>",
+                  "順番が必要なら必ず <code>ORDER BY</code>（無いと DB の都合の順）"
+                ] },
+                { title: "アプリから使うとき", items: [
+                  "値は文字列連結せずプレースホルダ（<code>?</code> / <code>$1</code>）で渡す（SQL インジェクション対策）",
+                  "ループの中でクエリを投げない（N+1 問題）",
+                  "<code>SELECT *</code> より必要な列だけ",
+                  "遅いクエリは <code>EXPLAIN</code> で実行計画を見る"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; SQL チートシート",
+          leadHtml: "ここまでの確認と、よく使う構文の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "SQL 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>WHERE col = NULL</code> で NULL の行は取れる？", options: ["取れる", "取れない（IS NULL を使う）", "エラーになる", "全行が取れる"], ans: 1,
+                  exp: "NULL との = 比較は UNKNOWN になり、WHERE で真にならないので 0 行です。" },
+                { q: "Q2. 集計した結果（SUM など）で絞り込むのは？", options: ["WHERE", "HAVING", "ORDER BY", "LIMIT"], ans: 1,
+                  exp: "WHERE は集計前の行、HAVING は GROUP BY した後のグループに効きます。" },
+                { q: "Q3. 部署に誰もいなくても部署名を全部出したい。depts を左にして使う JOIN は？", options: ["INNER JOIN", "LEFT JOIN", "CROSS JOIN", "JOIN しない"], ans: 1,
+                  exp: "LEFT JOIN は左の表の行をすべて残し、相手がいなければ NULL で埋めます。" },
+                { q: "Q4. 行を減らさずに、人ごとの累計を各行に付けるには？", options: ["GROUP BY", "ウィンドウ関数（SUM(...) OVER (PARTITION BY ...)）", "DISTINCT", "UNION"], ans: 1,
+                  exp: "ウィンドウ関数は集計結果を各行に付け、行数は変わりません。" },
+                { q: "Q5. ユーザー入力を SQL に入れる安全な方法は？", options: ["文字列連結", "プレースホルダ（パラメータ化クエリ）", "シングルクォートを 2 つにするだけ", "入力を大文字にする"], ans: 1,
+                  exp: "プレースホルダならドライバが値として扱うので、SQL インジェクションを防げます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "SQL チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "SQL（クリックでコピー）",
+              rows: [
+                ["行を取り出す", "条件・並べ替え・件数", "SELECT * FROM orders WHERE amount > 500 ORDER BY amount DESC LIMIT 10;"],
+                ["重複を除く", "DISTINCT", "SELECT DISTINCT dept_id FROM users;"],
+                ["結合", "INNER JOIN", "SELECT u.name, o.amount FROM orders o JOIN users u ON u.id = o.user_id;"],
+                ["相手がいなくても残す", "LEFT JOIN", "SELECT d.name, u.name FROM depts d LEFT JOIN users u ON u.dept_id = d.id;"],
+                ["集計", "GROUP BY", "SELECT user_id, SUM(amount) FROM orders GROUP BY user_id;"],
+                ["集計後に絞る", "HAVING", "SELECT user_id FROM orders GROUP BY user_id HAVING COUNT(*) >= 2;"],
+                ["順位", "ウィンドウ関数", "SELECT id, RANK() OVER (ORDER BY amount DESC) FROM orders;"],
+                ["途中結果に名前", "CTE", "WITH t AS (SELECT ...) SELECT * FROM t;"],
+                ["NULL を既定値に", "COALESCE", "SELECT COALESCE(dept_id, 0) FROM users;"],
+                ["条件分岐", "CASE", "SELECT CASE WHEN amount >= 1000 THEN 'big' ELSE 'small' END FROM orders;"],
+                ["存在しない物", "NOT EXISTS", "SELECT * FROM users u WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id);"],
+                ["実行計画", "EXPLAIN", "EXPLAIN QUERY PLAN SELECT * FROM orders WHERE user_id = 1;"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
