@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>確率的データ構造の仕組み（ブルームフィルタ・HyperLogLog・Count-Min Sketch）</title>
+  <meta name="description" content="少しの誤差でメモリを節約する考え方・ブルームフィルタの偽陽性・HyperLogLog のユニーク数推定・Count-Min Sketch・リザーバーサンプリングを、実際に動かして誤差を測る" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "確率的データ構造の仕組み 実践ガイド",
+    badge: "Computer · Sketches",
+    storageKey: "tg_hw_sketch_v1",
+    defaultTheme: "dark",
+    accent: "#14b8a6",
+    accentWarm: "#eab308",
+    sidebarNote: "ブルームフィルタ・HyperLogLog・Count-Min Sketch・リザーバーサンプリングを、ページ内で実際に動かして誤差を測ります。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gsk)"/>
+      <path d="M6 22h4v-6H6zM12 22h4V10h-4zM18 22h4v-9h-4zM24 22h2v-4h-2z" fill="#0b0d12"/>
+      <defs><linearGradient id="gsk" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#14b8a6"/><stop offset="1" stop-color="#eab308"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "少しの誤差で大きな節約",
+      titleHtml: "少しの誤差と引き換えに、メモリを桁違いに節約する",
+      leadHtml: "「この URL は見たことがあるか」「今日のユニークユーザーは何人か」「どの検索語が一番多いか」。データが何十億件にもなると、全部を覚えておくのはメモリ的に大変です。<strong>確率的データ構造</strong>は、ハッシュ関数をうまく使い、<strong>答えに少しの誤差（しかも誤差の大きさが分かっている）</strong>を許す代わりに、使うメモリを数百分の 1 以下にします。データベース・キャッシュ・ネットワーク機器・ブラウザなど、身近な所で使われています。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "代表的な確率的データ構造",
+          tag: { text: "整理", kind: "" },
+          headers: ["名前", "答える問い", "誤差の性質", "使われている所"],
+          rows: [
+            ["<strong>ブルームフィルタ</strong>", "この要素は集合に入っているか", "「入っていない」は確実。「入っている」は誤りがありうる", "LSM ツリーのデータベース（RocksDB・Cassandra）で無駄な読み込みを避ける"],
+            ["<strong>HyperLogLog</strong>", "異なる要素はいくつあるか", "標準誤差は 1% 前後（メモリ量で決まる）", "Redis の PFCOUNT・BigQuery の APPROX_COUNT_DISTINCT"],
+            ["<strong>Count-Min Sketch</strong>", "この要素は何回出てきたか", "多めに見積もることはあるが、少なく見積もることは無い", "よく出る検索語・通信量の多い IP の検出"],
+            ["<strong>リザーバーサンプリング</strong>", "長さの分からない流れから公平に k 個選ぶ", "選ばれる確率が全要素で等しい", "ログの抽出・統計"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "正確に数えるといくらかかるか",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "memory.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "mem",
+              label: "1 億件の URL",
+              code: `const n = 1e8;                 // 1 億件
+const avgUrlBytes = 60;        // URL の平均の長さ（仮定）
+const exact = n * (avgUrlBytes + 40);          // 文字列 + ハッシュ表の管理用の領域（概算）
+const bloomBits = Math.ceil((-n * Math.log(0.01)) / Math.LN2 ** 2);   // 偽陽性 1% のブルームフィルタ
+const hll = 16384 * 6 / 8;                     // Redis の HyperLogLog（16384 個 × 6 ビット）
+const fmt = (b) => b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e3).toFixed(1) + " KB";
+console.log(\`全部覚える（ハッシュ表）       : \${fmt(exact)}\`);
+console.log(\`ブルームフィルタ（偽陽性 1%）  : \${fmt(bloomBits / 8)}（1 件あたり \${(bloomBits / n).toFixed(1)} ビット）\`);
+console.log(\`HyperLogLog（件数を数えるだけ）: \${fmt(hll)}（件数が 1 億でも 100 億でも同じ）\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ブルームフィルタ",
+      titleHtml: "ブルームフィルタ — 「絶対に無い」を高速に答える",
+      leadHtml: "<strong>ブルームフィルタ</strong>は、m ビットの配列と k 個のハッシュ関数でできています。要素を追加するときは、k 個のハッシュ値の位置のビットを 1 にします。調べるときは、k 個の位置が <strong>全部 1 なら「たぶんある」</strong>、<strong>1 つでも 0 なら「絶対に無い」</strong>と答えます。他の要素が立てたビットと偶然重なると「無いのにある」と答える <strong>偽陽性</strong>が起きますが、その確率は m・k・要素数 n から計算できます。要素の削除はできません（削除したい場合はカウンタを使う Counting Bloom Filter などを使います）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ブルームフィルタを作って偽陽性を測る",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "bloom.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "bloom",
+              label: "理論値と実測",
+              code: `// 32 ビットのハッシュ（FNV-1a + MurmurHash3 の仕上げ処理）
+function hash32(str, seed) {
+  let h = 2166136261 ^ seed;
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  return h >>> 0;
+}
+class Bloom {
+  constructor(m, k) { this.m = m; this.k = k; this.bits = new Uint8Array(Math.ceil(m / 8)); }
+  *positions(x) { const h1 = hash32(x, 0), h2 = (hash32(x, 0x9747b28c) | 1) >>> 0; for (let i = 0; i < this.k; i++) yield (h1 + i * h2) % this.m; }
+  add(x) { for (const p of this.positions(x)) this.bits[p >> 3] |= 1 << (p & 7); }
+  has(x) { for (const p of this.positions(x)) if (!(this.bits[p >> 3] & (1 << (p & 7)))) return false; return true; }
+}
+const n = 10000;
+for (const bitsPerItem of [5, 10, 15]) {
+  const m = n * bitsPerItem;
+  const k = Math.max(1, Math.round((m / n) * Math.LN2));           // 最適なハッシュの数
+  const bf = new Bloom(m, k);
+  for (let i = 0; i < n; i++) bf.add("user-" + i);
+  let fp = 0;
+  for (let i = 0; i < 100000; i++) if (bf.has("other-" + i)) fp++;   // 入れていない要素で調べる
+  const theory = (1 - Math.exp((-k * n) / m)) ** k;
+  console.log(\`1 件あたり \${String(bitsPerItem).padStart(2)} ビット, k=\${k}: 偽陽性 実測 \${(fp / 1000).toFixed(2)}%  理論 \${(theory * 100).toFixed(2)}%\`);
+}
+const bf = new Bloom(100000, 7); bf.add("user-1");
+console.log("\\n入れた要素:", bf.has("user-1"), "（偽陰性は決して起きない）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "HyperLogLog",
+      titleHtml: "HyperLogLog — 12 KB で何十億件のユニーク数を数える",
+      leadHtml: "コインを投げて、表が続く最長の回数を記録するとします。「10 回連続で表」を見たなら、およそ 2<sup>10</sup> 回くらい投げたのだろう、と推測できます。<strong>HyperLogLog</strong> はこれをハッシュ値で行います。各要素のハッシュ値の <strong>先頭に 0 が何個続くか</strong>を見て、その最大値から異なる要素の数を推定します。1 つだけでは誤差が大きいので、ハッシュ値の先頭のビットで m 個の箱に振り分けてそれぞれ記録し、調和平均でまとめます。標準誤差は約 1.04 / √m で、Redis（m = 16384）なら約 0.81% です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "HyperLogLog で数える",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "hyperloglog.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "hll",
+              label: "1024 個の箱",
+              code: `function hash32(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  return h >>> 0;
+}
+const b = 10, m = 1 << b;                         // 先頭 10 ビットで 1024 個の箱に分ける
+const registers = new Uint8Array(m);
+function add(x) {
+  const h = hash32(x);
+  const idx = h >>> (32 - b);                     // 先頭 b ビット = 箱の番号
+  const rest = (h << b) >>> 0;                    // 残りのビット
+  const rank = rest === 0 ? 32 - b + 1 : Math.clz32(rest) + 1;   // 先頭の 0 の数 + 1
+  if (rank > registers[idx]) registers[idx] = rank;
+}
+function estimate() {
+  const alpha = 0.7213 / (1 + 1.079 / m);
+  const z = registers.reduce((s, r) => s + 2 ** -r, 0);
+  let e = (alpha * m * m) / z;
+  const zeros = registers.filter((r) => r === 0).length;
+  if (e < 2.5 * m && zeros) e = m * Math.log(m / zeros);   // 少ないときの補正（空の箱の割合から推定）
+  return e;
+}
+let added = 0;
+for (const target of [1000, 10000, 100000, 1000000]) {
+  for (; added < target; added++) { add("visitor-" + added); if (added % 3 === 0) add("visitor-" + added); }   // 同じ人の重複アクセスも混ぜる
+  const e = estimate();
+  console.log(\`本当のユニーク数 \${target.toLocaleString().padStart(9)}  推定 \${Math.round(e).toLocaleString().padStart(9)}  誤差 \${(((e - target) / target) * 100).toFixed(2).padStart(6)}%\`);
+}
+console.log(\`\\n使ったメモリ: \${m} バイト（理論上の標準誤差 \${((1.04 / Math.sqrt(m)) * 100).toFixed(1)}%）。2 つの HLL は箱ごとの最大値を取るだけで合体できる\`);`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "redis-hll",
+          runtimeLabel: "redis-cli（出力は例）",
+          initialExpanded: [],
+          welcomeCommand: "redis-cli PFADD visitors:2025-01-01 alice bob carol alice",
+          welcomeButtonLabel: "▶ Redis で数える",
+          initialFiles: { "README.md": "# Redis の HyperLogLog\n\nPFADD で追加、PFCOUNT で推定数、PFMERGE で合体します。\n件数が増えても 1 つのキーは最大約 12 KB です。出力は例です。" },
+          commands: [
+            {
+              cmd: "redis-cli PFADD visitors:2025-01-01 alice bob carol alice", step: "STEP 1", stepLabel: "PFADD", desc: "追加。内部の箱が更新されたら 1",
+              output: ["(integer) 1"]
+            },
+            {
+              cmd: "redis-cli PFCOUNT visitors:2025-01-01", step: "STEP 2", stepLabel: "PFCOUNT", desc: "ユニーク数の推定（重複した alice は 1 人と数える）",
+              output: ["(integer) 3"]
+            },
+            {
+              cmd: "redis-cli PFADD visitors:2025-01-02 bob dave && redis-cli PFMERGE visitors:week visitors:2025-01-01 visitors:2025-01-02 && redis-cli PFCOUNT visitors:week", step: "STEP 3", stepLabel: "PFMERGE", desc: "日ごとの HLL を合体して、週のユニーク数（bob の重複は数えない）",
+              output: ["(integer) 1", "OK", "(integer) 4"]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Count-Min Sketch",
+      titleHtml: "Count-Min Sketch — 回数を少ないメモリで数える",
+      leadHtml: "<strong>Count-Min Sketch</strong> は、d 行 × w 列のカウンタの表です。要素が来るたびに、行ごとに違うハッシュ関数で列を選び、そのカウンタを 1 増やします。回数を知りたいときは、d 個のカウンタの <strong>最小値</strong>を答えます。他の要素と同じカウンタを共有すると多めに数えてしまいますが、全部の行で衝突する可能性は低いので、最小値を取れば真の値に近くなります。<strong>少なく見積もることは決して無い</strong>のが特徴で、「よく出てくるもの（ヘビーヒッター）」を見つけるのに向いています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "よく出る検索語を数える",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "count-min.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cms",
+              label: "4 行 × 200 列",
+              code: `function hash32(str, seed) {
+  let h = 2166136261 ^ seed;
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13;
+  return h >>> 0;
+}
+const d = 4, w = 200;
+const table = Array.from({ length: d }, () => new Uint32Array(w));
+const add = (x) => { for (let r = 0; r < d; r++) table[r][hash32(x, r * 0x9e3779b9) % w]++; };
+const query = (x) => Math.min(...table.map((row, r) => row[hash32(x, r * 0x9e3779b9) % w]));
+
+// 検索語の流れ: 少数の人気語 + 大量のまれな語（ジップの法則っぽい分布）
+const truth = new Map();
+let seed = 5;
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+for (let i = 0; i < 100000; i++) {
+  const word = "word-" + Math.floor(1 / (rand() + 0.0005));   // 小さい番号ほどよく出る
+  add(word);
+  truth.set(word, (truth.get(word) ?? 0) + 1);
+}
+console.log(\`異なる語の数: \${truth.size}（カウンタは \${d * w} 個だけ）\`);
+const top = [...truth.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+for (const [word, count] of top) console.log(\`  \${word.padEnd(8)} 本当 \${String(count).padStart(6)}  推定 \${String(query(word)).padStart(6)}\`);
+const rare = [...truth.entries()].filter(([, c]) => c === 1).slice(0, 3);
+for (const [word, count] of rare) console.log(\`  \${word.padEnd(10)} 本当 \${count}  推定 \${query(word)}\${query(word) > count ? " ← 他の語との衝突で多めに見積もられた" : ""}\`);
+console.log("\\n推定は必ず本当の値以上。人気語は相対的な誤差が小さく、上位を見つける用途に向く");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "リザーバーサンプリング",
+      titleHtml: "リザーバーサンプリング — 終わりの分からない流れから公平に選ぶ",
+      leadHtml: "ログの流れから無作為に 100 件だけ残したい。でも全部で何件来るかは分からない。<strong>リザーバーサンプリング</strong>は、最初の k 件をそのまま箱に入れ、i 件目（i > k）が来たら <strong>確率 k / i で箱の中のランダムな 1 件と入れ替える</strong>だけで、最後にどの要素も同じ確率 k / n で箱に残ることが保証されます。必要なメモリは k 件分だけです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "公平に選ばれているか確かめる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "reservoir.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "reservoir",
+              label: "10 件から 3 件を 10 万回",
+              code: `// アルゴリズム R
+function reservoir(stream, k) {
+  const box = [];
+  let i = 0;
+  for (const x of stream) {
+    i++;
+    if (box.length < k) box.push(x);
+    else { const j = Math.floor(Math.random() * i); if (j < k) box[j] = x; }   // 確率 k/i で入れ替え
+  }
+  return box;
+}
+const n = 10, k = 3, trials = 100000;
+const counts = new Array(n).fill(0);
+for (let t = 0; t < trials; t++) for (const x of reservoir(Array.from({ length: n }, (_, i) => i), k)) counts[x]++;
+console.log(\`各要素が選ばれた割合（理論値 k/n = \${(k / n).toFixed(3)}）\`);
+counts.forEach((c, i) => console.log(\`  要素 \${i}: \${(c / trials).toFixed(3)} \${"▮".repeat(Math.round((c / trials) * 50))}\`));
+console.log("\\n最初に来た要素も最後に来た要素も同じ確率。流れの長さを事前に知る必要が無い");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "ブルームフィルタ・HyperLogLog・Count-Min Sketch・リザーバーサンプリングの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "確率的データ構造 理解度クイズ",
+          questions: [
+            { q: "Q1. ブルームフィルタが「無い」と答えたとき、それは？", options: ["確実に無い", "たぶん無い", "たぶんある", "分からない"], ans: 0, exp: "入れた要素のビットは必ず全部 1 なので、0 が 1 つでもあれば入れていないと確定します。" },
+            { q: "Q2. ブルームフィルタの偽陽性を減らす方法は？", options: ["ハッシュ関数を 1 つにする", "1 要素あたりのビット数（m / n）を増やし、k を最適に選ぶ", "要素を増やす", "削除する"], ans: 1, exp: "1 要素あたり約 10 ビットで偽陽性は約 1% になります。" },
+            { q: "Q3. HyperLogLog が見ているのは？", options: ["要素の文字数", "ハッシュ値の先頭に 0 が何個続くか", "要素の追加時刻", "要素の合計"], ans: 1, exp: "0 が長く続く値を見たなら、それだけ多くの異なる要素があったと推定します。" },
+            { q: "Q4. Redis の HyperLogLog の標準誤差は約？", options: ["0.81%", "10%", "0%", "50%"], ans: 0, exp: "16384 個の箱で 1.04 / √16384 ≒ 0.81% です。" },
+            { q: "Q5. Count-Min Sketch の推定値の性質は？", options: ["本当の値より小さくなることがある", "本当の値以上（多めに見積もることはあるが、少なくはならない）", "常に正確", "ランダム"], ans: 1, exp: "衝突は加算にしか働かず、最小値を取るので真の値以上になります。" },
+            { q: "Q6. リザーバーサンプリングで i 件目の要素を箱に入れる確率は？", options: ["1/2", "k / i", "1 / k", "i / k"], ans: 1, exp: "この確率で入れ替えると、最終的に全要素が同じ確率 k / n で残ります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["ブルームフィルタの偽陽性率", "", "(1 − e^(−kn/m))^k"],
+            ["最適なハッシュ関数の数", "", "k = (m / n) · ln 2"],
+            ["HyperLogLog の標準誤差", "", "1.04 / √m"],
+            ["Redis でユニーク数を追加", "", "PFADD key a b c"],
+            ["Redis でユニーク数を推定", "", "PFCOUNT key"],
+            ["Redis で HLL を合体", "", "PFMERGE dest key1 key2"],
+            ["Redis のブルームフィルタ", "Redis Stack / Redis 8", "BF.ADD key item"],
+            ["BigQuery の近似ユニーク数", "SQL", "SELECT APPROX_COUNT_DISTINCT(user_id) FROM events"],
+            ["PostgreSQL の近似件数", "統計情報から", "SELECT reltuples FROM pg_class WHERE relname = 'events';"],
+            ["長さ不明の流れから k 件", "", "リザーバーサンプリング（アルゴリズム R）"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
