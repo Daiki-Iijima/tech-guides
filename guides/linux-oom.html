@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>メモリ不足と OOM killer</title>
+  <meta name="description" content="メモリが尽きた時の流れ、oom_score の計算ツール、コンテナで OOM を起こしてログで確かめる、oom_score_adj と MemoryMax で守る・閉じ込める" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- カーネルの oom_badness と /proc/PID/oom_score の計算をそのまま再現する ----
+    // points = RSS + swap + ページテーブル + oom_score_adj × 全ページ / 1000
+    // /proc/PID/oom_score = (1000 + points × 1000 / 全ページ) × 2 / 3   （adj = -1000 は対象外で 0）
+    const oomRun = (code) => {
+      let total = null; const procs = [];
+      for (const raw of code.split("\n")) {
+        const line = raw.replace(/#.*/, "").trim();
+        if (!line) continue;
+        const t = line.match(/^MemTotal\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(G|M)i?B?$/i);
+        if (t) { total = Number(t[1]) * (t[2].toUpperCase() === "G" ? 1024 : 1); continue; }
+        const p = line.match(/^(\S+)\s+(\d+(?:\.\d+)?)\s*(G|M)i?B?(?:\s+adj\s*=?\s*(-?\d+))?$/i);
+        if (p) procs.push({ name: p[1], mem: Number(p[2]) * (p[3].toUpperCase() === "G" ? 1024 : 1), adj: Math.max(-1000, Math.min(1000, Number(p[4] || 0))) });
+      }
+      if (!total) return "MemTotal 8G のように全体のメモリ（＋ swap）を書いてください";
+      const rows = procs.map(p => {
+        if (p.adj === -1000) return { ...p, points: -Infinity, score: 0 };
+        const points = p.mem + p.adj * total / 1000;
+        return { ...p, points, score: Math.trunc((1000 + Math.trunc(points * 1000 / total)) * 2 / 3) };
+      });
+      const out = [`メモリ ＋ swap: ${total} MiB`, "", "プロセス        使用量      oom_score_adj  oom_score"];
+      for (const r of rows) out.push(`${r.name.padEnd(15)} ${(r.mem + " MiB").padStart(10)}  ${String(r.adj).padStart(13)}  ${String(r.score).padStart(9)}${r.adj === -1000 ? "  （-1000 = 殺されない）" : ""}`);
+      const victim = rows.filter(r => r.points > -Infinity).sort((a, b) => b.points - a.points)[0];
+      out.push("", victim ? `→ メモリが尽きたら、最初に殺されるのは ${victim.name}（oom_score が一番高い）` : "→ 殺せるプロセスが無い（全部 -1000）→ カーネルは panic することもある");
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "メモリ不足と OOM killer",
+        badge: "Linux · OOM",
+        storageKey: "tg_linux_oom_v1",
+        defaultTheme: "dark",
+        accent: "#ef4444",
+        accentWarm: "#f59e0b",
+        sidebarNote: "oom_score の計算はカーネルの式（proc_oom_score）をブラウザ内で再現しています（Linux 7.2 のコンテナで oom_score_adj 0 → 666、500 → 1000 になることを確認）。カーネルのログはサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgom)"/>
+          <rect x="8" y="9" width="16" height="14" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M12 13l8 6M20 13l-8 6" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgom" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#ef4444"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "メモリが尽きると",
+          titleHtml: "メモリが尽きると何が起きるか",
+          leadHtml: "Linux はメモリが足りなくなると、まず <strong>ページキャッシュを捨て</strong>、次に <strong>swap に追い出し</strong>、それでも足りないと <strong>OOM killer（Out Of Memory killer）がプロセスを 1 つ選んで強制終了</strong> します。突然プロセスが消えた・終了コードが 137 だった、という時は OOM を疑います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "段階",
+              tag: { text: "流れ", kind: "" },
+              highlightCol: 0,
+              headers: ["段階", "起きること", "見える症状"],
+              rows: [
+                ["1. キャッシュを捨てる", "ファイルのキャッシュ（buff/cache）を手放す", "ほぼ無し。ディスクの読み込みが少し増える"],
+                ["2. swap に追い出す", "使われていないメモリをディスクへ", "動きが重くなる（vmstat の si / so が増える）"],
+                ["3. 回収に追われる", "キャッシュの取り合いでディスクを読み続ける", "マウスも動かないほど固まる（スラッシング）"],
+                ["4. OOM killer", "oom_score が一番高いプロセスを SIGKILL", "プロセスが消える。終了コード 137（128 + 9）"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "OOM の種類",
+              cards: [
+                {
+                  title: "システム全体",
+                  items: [
+                    "マシン全体のメモリ ＋ swap が尽きた",
+                    "ログ: <code>Out of memory: Killed process …</code>",
+                    "どのプロセスでも選ばれうる"
+                  ]
+                },
+                {
+                  title: "cgroup（コンテナ・systemd のサービス）",
+                  items: [
+                    "<code>docker run --memory</code> や <code>MemoryMax=</code> の上限に達した",
+                    "ログ: <code>Memory cgroup out of memory: Killed process …</code>",
+                    "その cgroup の中のプロセスだけが選ばれる",
+                    "Kubernetes の <code>OOMKilled</code> もこれ"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "誰が選ばれるか",
+          titleHtml: "oom_score — 誰が殺されるか",
+          leadHtml: "OOM killer は、<strong>使っているメモリが多い</strong> プロセスほど選びます。<code>oom_score_adj</code>（-1000〜1000）で調整でき、<strong>-1000 なら絶対に選ばれません</strong>。下にメモリの量とプロセスを書いて実行すると、カーネルと同じ式で <code>/proc/PID/oom_score</code> を計算します（ブラウザ内で計算）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "processes.txt",
+              lang: "bash",
+              runLabel: "▶ 計算する",
+              autoRunInitial: true,
+              presets: [
+                { id: "web", label: "Web サーバー", code: "MemTotal 8G\n# 名前  使用量  adj\npostgres   2G\njava       4G\nnginx      50M\nsshd       10M adj -1000" },
+                { id: "protect", label: "DB を守る", code: "MemTotal 8G\npostgres   2G adj -500\njava       4G\nbatch      1G adj 500" },
+                { id: "small", label: "使用量は小さいが…", code: "MemTotal 16G\nchrome     3G\nbuild-job  200M adj 1000" }
+              ],
+              run: oomRun
+            },
+            {
+              type: "comparison-table",
+              heading: "/proc で見る",
+              tag: { text: "ファイル", kind: "" },
+              highlightCol: 0,
+              headers: ["ファイル", "意味"],
+              rows: [
+                ["<code>/proc/PID/oom_score</code>", "今の点数（高いほど先に殺される）。小さなプロセスで adj 0 なら 666 前後"],
+                ["<code>/proc/PID/oom_score_adj</code>", "調整値（-1000〜1000）。root なら書き換えられる"],
+                ["<code>choom -p PID</code>", "両方を表示・変更（util-linux）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "起こして調べる",
+          titleHtml: "OOM を起こして、ログで確かめる",
+          leadHtml: "メモリの上限を付けたコンテナでわざとメモリを使い切ると、cgroup の OOM を安全に試せます。※ 終了コードは実際に実行した結果、カーネルのログはサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "oom-lab",
+              runtimeLabel: "実行結果＋サンプル出力",
+              initialFiles: {},
+              welcomeCommand: "cat /proc/self/oom_score /proc/self/oom_score_adj",
+              welcomeButtonLabel: "▶ 自分の点数",
+              commands: [
+                { cmd: "cat /proc/self/oom_score /proc/self/oom_score_adj", step: "STEP 1", stepLabel: "点数", desc: "小さなプロセスで adj 0 の時（実際の出力）", output: lines("666\n0") },
+                { cmd: "echo 500 > /proc/self/oom_score_adj; cat /proc/self/oom_score", step: "STEP 2", stepLabel: "adj", desc: "adj を 500 に上げると 1000（実際の出力）", output: lines("1000") },
+                { cmd: "docker run --rm --memory 128m --memory-swap 128m ubuntu:24.04 bash -c 'x=$(head -c 300M /dev/zero | tr \"\\0\" a)'; echo \"exit=$?\"", step: "STEP 3", stepLabel: "起こす", desc: "128 MiB の上限で 300 MiB を使おうとする → 137（実際の出力）", output: lines("exit=137") },
+                { cmd: "sudo journalctl -k | grep -i 'out of memory'", step: "STEP 4", stepLabel: "ログ", desc: "カーネルのログ（どのプロセスがどれだけ使っていたか）", output: lines("Dec 02 12:58:10 web01 kernel: Memory cgroup out of memory: Killed process 48211 (bash) total-vm:309412kB, anon-rss:129876kB, file-rss:1280kB, shmem-rss:0kB, UID:0 pgtables:300kB oom_score_adj:0") },
+                { cmd: "docker inspect -f '{{.State.OOMKilled}} {{.State.ExitCode}}' myapp", desc: "コンテナが OOM で落ちたかどうか（--rm を付けずに動かした場合）", output: lines("true 137") },
+                { cmd: "sudo dmesg -T | grep -A3 'invoked oom-killer'", desc: "誰がメモリを要求した時に OOM が起きたか（殺されたのとは別のこともある）", output: lines("[Wed Dec  2 12:58:10 2026] tr invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0\n…") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "守る設定",
+          titleHtml: "大事なプロセスを守る・暴走を閉じ込める",
+          leadHtml: "対策は 2 方向です。<strong>大事なプロセスを選ばれにくくする</strong> ことと、<strong>メモリを食いがちな物に上限を付けて、その中だけで OOM を起こさせる</strong> ことです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "systemd のサービスで",
+              tag: { text: "設定", kind: "diff" },
+              leftTitle: "既定",
+              rightTitle: "調整後",
+              lang: "ini",
+              tabs: [
+                {
+                  id: "protect", label: "守る",
+                  summary: "sudo systemctl edit postgresql で override を作る",
+                  left: [
+                    { t: "[Service]", d: "" }
+                  ],
+                  right: [
+                    { t: "[Service]", d: "" },
+                    { t: "OOMScoreAdjust=-500", d: "add" }
+                  ]
+                },
+                {
+                  id: "limit", label: "閉じ込める",
+                  summary: "このサービスだけで OOM が起きる（他は巻き込まれない）",
+                  left: [
+                    { t: "[Service]", d: "" },
+                    { t: "ExecStart=/usr/local/bin/batch-job", d: "" }
+                  ],
+                  right: [
+                    { t: "[Service]", d: "" },
+                    { t: "ExecStart=/usr/local/bin/batch-job", d: "" },
+                    { t: "MemoryHigh=1500M      # ここを超えると回収を強めて遅くする", d: "add" },
+                    { t: "MemoryMax=2G          # ここを超えると OOM", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "その他の対策",
+              cards: [
+                {
+                  title: "予防",
+                  items: [
+                    "少しでも swap を用意する（急なピークの緩衝材）",
+                    "Java・Node.js はヒープの上限を設定する（<code>-Xmx</code>、<code>--max-old-space-size</code>）",
+                    "コンテナには必ず <code>--memory</code> を付ける",
+                    "<code>free -h</code> の available を監視する"
+                  ]
+                },
+                {
+                  title: "早めに止める",
+                  items: [
+                    "<strong>systemd-oomd</strong>（Ubuntu 22.04 以降のデスクトップで有効）: メモリの圧迫（PSI）を見て、固まる前に cgroup ごと止める",
+                    "<code>cat /proc/pressure/memory</code> で圧迫の度合い（PSI）",
+                    "<code>oomctl</code> で systemd-oomd の状態",
+                    "<code>sshd</code> を -1000 にしておくと、固まっても入れることが多い"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "調べる手順",
+          titleHtml: "「プロセスが突然消えた」時の手順",
+          leadHtml: "OOM で殺されたプロセスは自分ではログを残せません（SIGKILL は受け取れない）。<strong>カーネルのログ</strong> を見るのが確実です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "確かめる順番",
+              tag: { text: "手順", kind: "diff" },
+              leftTitle: "症状",
+              rightTitle: "コマンド",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "steps", label: "手順",
+                  summary: "OOM かどうか → 誰が使っていたか → 上限は妥当か",
+                  left: [
+                    { t: "# サービスが突然落ちた / exit code 137", d: "del" }
+                  ],
+                  right: [
+                    { t: "sudo journalctl -k --since '1 hour ago' | grep -i 'out of memory'", d: "add" },
+                    { t: "systemctl status myapp       # Main process exited, status=9/KILL など", d: "add" },
+                    { t: "systemctl show myapp -p MemoryMax -p MemoryCurrent -p MemoryPeak", d: "add" },
+                    { t: "free -h && cat /proc/pressure/memory", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; OOM チートシート",
+          leadHtml: "OOM killer の仕組みを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "OOM クイズ",
+              questions: [
+                {
+                  q: "Q1. 終了コード 137 の意味は？",
+                  options: ["正常終了", "SIGKILL（9）で殺された（128 + 9）", "ファイルが無い", "権限エラー"],
+                  ans: 1,
+                  exp: "OOM killer は SIGKILL を送ります。"
+                },
+                {
+                  q: "Q2. 絶対に OOM killer に選ばれない oom_score_adj は？",
+                  options: ["0", "-1000", "1000", "-1"],
+                  ans: 1,
+                  exp: "-1000 は対象外です。乱用すると他の大事なプロセスが殺されます。"
+                },
+                {
+                  q: "Q3. コンテナが OOM で落ちたかを確かめるには？",
+                  options: ["docker ps", "docker inspect の State.OOMKilled", "docker images", "ping"],
+                  ans: 1,
+                  exp: "カーネルのログの Memory cgroup out of memory でも確認できます。"
+                },
+                {
+                  q: "Q4. OOM で殺されたプロセスのアプリのログに何も残っていない理由は？",
+                  options: ["ログの設定ミス", "SIGKILL は受け取れず、後片付けができないから", "ディスクが満杯", "時計のずれ"],
+                  ans: 1,
+                  exp: "カーネルのログ（journalctl -k）を見ます。"
+                },
+                {
+                  q: "Q5. バッチ処理が暴走しても他のサービスを巻き込まないようにするには？",
+                  options: ["swap を消す", "そのサービスに MemoryMax を付ける", "oom_score_adj を -1000 に", "再起動する"],
+                  ans: 1,
+                  exp: "上限を超えると、その cgroup の中だけで OOM が起きます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "OOM チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["OOM のログ", "", "sudo journalctl -k | grep -i 'out of memory'"],
+                ["点数", "", "cat /proc/PID/oom_score"],
+                ["調整値", "", "cat /proc/PID/oom_score_adj"],
+                ["調整する", "util-linux", "sudo choom -p PID -n -500"],
+                ["メモリの空き", "", "free -h"],
+                ["メモリの圧迫", "PSI", "cat /proc/pressure/memory"],
+                ["サービスの上限と使用量", "", "systemctl show myapp -p MemoryMax -p MemoryCurrent"],
+                ["サービスを守る", "override", "sudo systemctl edit myapp   # OOMScoreAdjust=-500"],
+                ["コンテナに上限", "", "docker run --memory 512m myimage"],
+                ["OOM で落ちたか", "", "docker inspect -f '{{.State.OOMKilled}}' myapp"],
+                ["systemd-oomd", "", "oomctl"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
