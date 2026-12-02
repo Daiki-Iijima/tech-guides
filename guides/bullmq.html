@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BullMQ 実践ガイド — Redis で動くジョブキュー</title>
+  <meta name="description" content="メール送信や画像処理などの重い仕事を API から切り離す BullMQ を、Queue と Worker・リトライ・遅延・定期実行の実際の動きで学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "BullMQ 実践ガイド",
+        badge: "BullMQ 6",
+        storageKey: "tg_bullmq_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#fb923c",
+        sidebarNote: "ログは bullmq 6.7.10 + ioredis + Redis 7（Docker）で実際に取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gbq)"/>
+          <rect x="7" y="10" width="5" height="12" rx="1.2" fill="#0b0d12"/>
+          <rect x="13.5" y="10" width="5" height="12" rx="1.2" fill="#0b0d12" opacity="0.7"/>
+          <rect x="20" y="10" width="5" height="12" rx="1.2" fill="#0b0d12" opacity="0.45"/>
+          <defs><linearGradient id="gbq" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "ジョブキューとは",
+          titleHtml: "ジョブキューとは — 重い仕事は「あとでやる」",
+          leadHtml: "ユーザー登録の API の中でウェルカムメールを送ると、メールサーバーが遅いだけで API の応答も遅くなります。<strong>ジョブキュー</strong> を使うと、API は「メールを送る」という <strong>ジョブを積むだけ</strong> ですぐ応答し、別プロセスの <strong>ワーカー</strong> がジョブを取り出して実行します。BullMQ は Redis を使う Node.js の定番ジョブキューで、<strong>リトライ・遅延実行・定期実行・優先度・並列数の制御</strong> を備えています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "API の中で直接やる場合との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "API の中で直接実行", "BullMQ に積む"],
+              rows: [
+                ["<strong>応答時間</strong>", "外部サービスの遅さがそのまま乗る", "積むだけなので速い"],
+                ["<strong>失敗したら</strong>", "その場でエラー（再実行は自分で）", "回数と間隔を指定して自動リトライ"],
+                ["<strong>サーバーが落ちたら</strong>", "処理中の仕事は消える", "ジョブは Redis に残り、復帰後に再開"],
+                ["<strong>負荷の調整</strong>", "リクエスト数に比例", "ワーカーの並列数・台数で調整"],
+                ["<strong>定期実行</strong>", "cron を別に用意", "Job Scheduler で cron 式を登録"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "BullMQ の 4 つの部品",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "queue", title: "Queue", sub: "ジョブを積む",
+                  detailTitle: "名前付きのキューにジョブを追加", badge: "queue.add()",
+                  descHtml: "API サーバーなどから <code>queue.add(ジョブ名, データ, オプション)</code> で積みます。データは JSON にできる値。",
+                  lang: "ts",
+                  code: `const queue = new Queue("email", { connection });\nawait queue.add("welcome", { to: "aiko@example.com" });`
+                },
+                {
+                  id: "worker", title: "Worker", sub: "ジョブを処理する",
+                  detailTitle: "取り出して関数を実行", badge: "concurrency",
+                  descHtml: "関数が値を返せば完了（completed）、例外を投げれば失敗（failed）。別プロセス・別サーバーで動かせます。",
+                  lang: "ts",
+                  code: `new Worker("email", async (job) => {\n  await sendMail(job.data.to);\n  return { sent: true };\n}, { connection, concurrency: 2 });`
+                },
+                {
+                  id: "opts", title: "ジョブのオプション", sub: "attempts / backoff / delay …",
+                  detailTitle: "失敗時や実行タイミングを指定", badge: "ジョブごとに",
+                  descHtml: "<code>attempts</code>（試行回数）、<code>backoff</code>（待ち時間）、<code>delay</code>（遅延）、<code>priority</code>（優先度）など。",
+                  lang: "ts",
+                  code: `await queue.add("welcome", data, {\n  attempts: 3,\n  backoff: { type: "exponential", delay: 200 },\n});`
+                },
+                {
+                  id: "redis", title: "Redis", sub: "状態の置き場所",
+                  detailTitle: "キューの状態はすべて Redis に", badge: "ioredis / node-redis",
+                  descHtml: "待機中・実行中・完了・失敗・遅延のジョブは Redis に保存されます。BullMQ 6 では Redis クライアントを自分で選んで入れます（<code>ioredis</code> など）。",
+                  lang: "bash",
+                  code: `docker run -d -p 6379:6379 redis:7-alpine\nnpm install bullmq ioredis`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm（ioredis）", cmd: "npm install bullmq ioredis" },
+                { id: "redis", label: "Redis を起動（Docker）", cmd: "docker run -d --name redis -p 6379:6379 redis:7-alpine" },
+                { id: "noderedis", label: "node-redis を使う", cmd: "npm install bullmq redis" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "Queue と Worker",
+          titleHtml: "Queue と Worker を動かす",
+          leadHtml: "3 つのジョブを積みます。1 つ目は普通に成功、2 つ目は最初の 2 回失敗してリトライで成功、3 つ目は 500ms 遅延させます。出力は実際に Redis 7 と BullMQ 6.7 で動かしたログです（左の数字は開始からの経過時間）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "jobs",
+              runtimeLabel: "BullMQ 6.7",
+              welcomeCommand: "docker run -d --name redis -p 6379:6379 redis:7-alpine",
+              welcomeButtonLabel: "▶ Redis を起動",
+              initialFiles: { "package.json": JSON.stringify({ name: "jobs", type: "module" }, null, 2) },
+              commands: [
+                {
+                  cmd: "docker run -d --name redis -p 6379:6379 redis:7-alpine", step: "STEP 1", stepLabel: "Redis",
+                  desc: "Redis をコンテナで起動",
+                  output: [`<span class="tok-com">3f2a9c1e…（コンテナ ID）</span>`]
+                },
+                {
+                  cmd: "npm install bullmq ioredis", step: "STEP 2", stepLabel: "install",
+                  desc: "BullMQ と Redis クライアントを入れる",
+                  openFile: "package.json",
+                  output: [``, `added packages`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"jobs","type":"module"}');
+                    p.dependencies = { bullmq: "^6.7.10", ioredis: "^6.1.0" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code jobs.js", step: "STEP 3", stepLabel: "jobs.js",
+                  desc: "Queue と Worker を書く（自動で書き込まれます）",
+                  openFile: "jobs.js",
+                  output: [`<span class="tok-com">jobs.js を作成しました</span>`],
+                  mutate: (files) => files.set("jobs.js", `import { Queue, Worker } from "bullmq";\n\nconst connection = { host: "127.0.0.1", port: 6379 };\nconst queue = new Queue("email", { connection });\n\nconst worker = new Worker("email", async (job) => {\n  console.log(\`worker: \${job.name} #\${job.id} attempt \${job.attemptsMade + 1}\`, JSON.stringify(job.data));\n  if (job.data.to === "bad@example.com" && job.attemptsMade < 2) {\n    throw new Error("SMTP timeout");   // わざと 2 回失敗\n  }\n  return { sent: true };\n}, { connection, concurrency: 2 });\n\nworker.on("completed", (job, result) => console.log(\`completed #\${job.id}\`, JSON.stringify(result)));\nworker.on("failed", (job, err) => console.log(\`failed #\${job.id} (attemptsMade=\${job.attemptsMade}):\`, err.message));\n\nawait queue.add("welcome", { to: "aiko@example.com" });\nawait queue.add("welcome", { to: "bad@example.com" }, {\n  attempts: 3,\n  backoff: { type: "exponential", delay: 200 },\n});\nawait queue.add("reminder", { to: "ben@example.com" }, { delay: 500 });`)
+                },
+                {
+                  cmd: "node jobs.js", step: "STEP 4", stepLabel: "実行",
+                  desc: "Worker がジョブを処理する様子",
+                  openFile: "jobs.js",
+                  output: [
+                    `  10ms worker: welcome #1 attempt 1 {"to":"aiko@example.com"}`,
+                    `  10ms worker: welcome #2 attempt 1 {"to":"bad@example.com"}`,
+                    `<span style="color:#f87171;">  11ms failed #2 (attemptsMade=1): SMTP timeout</span>`,
+                    `<span style="color:#34d399;">  13ms completed #1 {"sent":true}</span>`,
+                    ` 312ms worker: welcome #2 attempt 2 {"to":"bad@example.com"}   <span class="tok-com">← 約 200ms 後に再試行</span>`,
+                    `<span style="color:#f87171;"> 312ms failed #2 (attemptsMade=2): SMTP timeout</span>`,
+                    ` 523ms worker: reminder #3 attempt 1 {"to":"ben@example.com"}   <span class="tok-com">← delay 500ms</span>`,
+                    `<span style="color:#34d399;"> 524ms completed #3 {"sent":true}</span>`,
+                    ` 736ms worker: welcome #2 attempt 3 {"to":"bad@example.com"}   <span class="tok-com">← 約 400ms 後（指数的に延びる）</span>`,
+                    `<span style="color:#34d399;"> 737ms completed #2 {"sent":true}</span>`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "ジョブの一生",
+          titleHtml: "ジョブの状態とリトライをシミュレーターで見る",
+          leadHtml: "ジョブは <code>waiting</code> → <code>active</code> → <code>completed</code> / <code>failed</code> と状態を移り、遅延や再試行待ちの間は <code>delayed</code> にいます。下は BullMQ の <strong>指数バックオフ（delay × 2^(試行回数-1)）</strong> と並列数の動きを再現したシミュレーター（ブラウザで実行）です。<code>attempts</code> や <code>failUntil</code> を変えてみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "lifecycle-sim.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "retry",
+                  label: "リトライ",
+                  code: `// 1 つのジョブの一生を時間付きで再現
+    const opts = { attempts: 3, backoff: { type: "exponential", delay: 200 } };
+    const failUntil = 2;   // 何回目まで失敗するか（3 以上にすると最終的に failed）
+
+    let t = 0;
+    const log = (state, msg = "") => console.log(String(t).padStart(5) + "ms", state.padEnd(10), msg);
+    log("waiting", "queue.add()");
+    for (let attempt = 1; attempt <= opts.attempts; attempt++) {
+      log("active", \`attempt \${attempt}\`);
+      if (attempt > failUntil) { log("completed", "returnvalue: { sent: true }"); break; }
+      if (attempt === opts.attempts) { log("failed", \`最終的に失敗（attemptsMade=\${attempt}）\`); break; }
+      const wait = opts.backoff.type === "exponential" ? opts.backoff.delay * 2 ** (attempt - 1) : opts.backoff.delay;
+      log("delayed", \`失敗 → \${wait}ms 待って再試行\`);
+      t += wait;
+    }`
+                },
+                {
+                  id: "concurrency",
+                  label: "並列数",
+                  code: `// concurrency の違い: 6 個のジョブ（各 100ms）を処理する時間
+    function simulate(concurrency, jobs = 6, cost = 100) {
+      const slots = Array(concurrency).fill(0);       // 各スロットが空く時刻
+      const timeline = [];
+      for (let i = 1; i <= jobs; i++) {
+        const s = slots.indexOf(Math.min(...slots));
+        timeline.push(\`#\${i}: \${slots[s]}〜\${slots[s] + cost}ms (slot \${s + 1})\`);
+        slots[s] += cost;
+      }
+      return { total: Math.max(...slots), timeline };
+    }
+    for (const c of [1, 2, 3]) {
+      const r = simulate(c);
+      console.log(\`concurrency: \${c} → 全部で \${r.total}ms\`);
+      console.log("  " + r.timeline.join("\\n  "));
+    }
+    console.log("\\n→ I/O 待ちが多い仕事（メール・API 呼び出し）は concurrency を上げると速くなる");`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "ジョブの状態",
+              tag: { text: "早見表", kind: "" },
+              headers: ["状態", "意味", "取得"],
+              rows: [
+                ["<code>waiting</code>", "ワーカーに取られるのを待っている", "<code>queue.getWaiting()</code>"],
+                ["<code>active</code>", "ワーカーが処理中", "<code>queue.getActive()</code>"],
+                ["<code>delayed</code>", "<code>delay</code> または再試行の待ち時間中", "<code>queue.getDelayed()</code>"],
+                ["<code>completed</code>", "成功（戻り値は <code>job.returnvalue</code>）", "<code>queue.getCompleted()</code>"],
+                ["<code>failed</code>", "試行回数を使い切って失敗", "<code>queue.getFailed()</code>"],
+                ["件数", "まとめて数える", "<code>queue.getJobCounts(\"waiting\", \"failed\", …)</code>"]
+              ]
+            }
+          ]
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "API から積む",
+          titleHtml: "API サーバーからジョブを積む",
+          leadHtml: "API はジョブを積んだら <strong>202 Accepted</strong> とジョブ ID だけ返し、状態は別の API で確認できるようにするのが定番です。右から送ってみましょう（Worker の処理を進めるには「状態確認」を何度か押します）。",
+          blocks: (() => {
+            let jobs = {};
+            let nextId = 1;
+            const J = "application/json; charset=utf-8";
+            const r = (routeId, label, status, body) => ({ routeId, routeLabel: label, status, contentType: J, body: JSON.stringify(body, null, 2), isJson: true });
+            return [
+              {
+                type: "api-tester",
+                filename: "server.ts",
+                lang: "ts",
+                initialPresetIndex: null,
+                codeBlocks: [
+                  { id: null, code: `const emailQueue = new Queue("email", { connection });\n` },
+                  { id: "signup", code: `app.post("/signup", async (req, res) => {\n  const user = await createUser(req.body);\n  const job = await emailQueue.add("welcome", { to: user.email }, { attempts: 3 });\n  res.status(202).json({ userId: user.id, jobId: job.id });   // すぐ返す\n});\n` },
+                  { id: "status", code: `app.get("/jobs/:id", async (req, res) => {\n  const job = await emailQueue.getJob(req.params.id);\n  if (!job) return res.status(404).json({ error: "job not found" });\n  res.json({ id: job.id, state: await job.getState(), attemptsMade: job.attemptsMade, returnvalue: job.returnvalue });\n});\n` },
+                  { id: "counts", code: `app.get("/jobs", async (req, res) => {\n  res.json(await emailQueue.getJobCounts("waiting", "active", "completed", "failed", "delayed"));\n});` }
+                ],
+                presets: [
+                  { method: "POST", path: "/signup", label: "POST /signup" },
+                  { method: "GET", path: "/jobs/1", label: "状態確認 /jobs/1" },
+                  { method: "GET", path: "/jobs", label: "GET /jobs（件数）" },
+                  { method: "GET", path: "/jobs/99", label: "GET /jobs/99" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const p = path.split("?")[0];
+                  const m = p.match(/^\/jobs\/(\d+)$/);
+                  const flow = ["waiting", "active", "completed"];
+                  if (method === "POST" && p === "/signup") {
+                    const id = String(nextId++);
+                    jobs[id] = { step: 0 };
+                    return r("signup", `emailQueue.add("welcome") → 202`, 202, { userId: 100 + Number(id), jobId: id });
+                  }
+                  if (method === "GET" && m) {
+                    const j = jobs[m[1]];
+                    if (!j) return r("status", "getJob → undefined", 404, { error: "job not found" });
+                    const state = flow[Math.min(j.step, 2)];
+                    j.step++;
+                    return r("status", `job.getState() → ${state}`, 200, { id: m[1], state, attemptsMade: state === "completed" ? 1 : 0, returnvalue: state === "completed" ? { sent: true } : null });
+                  }
+                  if (method === "GET" && p === "/jobs") {
+                    const c = { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0 };
+                    Object.values(jobs).forEach(j => c[flow[Math.min(Math.max(j.step - 1, 0), 2)]]++);
+                    return r("counts", "getJobCounts", 200, c);
+                  }
+                  return r("status", "ルートなし", 404, { error: "not found" });
+                }
+              }
+            ];
+          })()
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "オプションと定期実行",
+          titleHtml: "ジョブのオプションと定期実行",
+          leadHtml: "<code>queue.add</code> の第 3 引数でジョブごとの振る舞いを決めます。下で組み合わせを選ぶと、コードと動きの説明が出ます。毎日 9 時のような定期実行は <strong>Job Scheduler</strong>（<code>upsertJobScheduler</code>）で登録します。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "queue.add オプションビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "backoff", label: "失敗時の待ち方", options: [{ value: "exponential", label: "exponential（倍々）" }, { value: "fixed", label: "fixed（一定）" }, { value: "none", label: "リトライしない" }] }
+              ],
+              flags: [
+                { id: "delay", flag: "delay", desc: "5 分後に実行", checked: false },
+                { id: "priority", flag: "priority", desc: "優先度 1（数字が小さいほど先）", checked: false },
+                { id: "jobId", flag: "jobId", desc: "同じ ID のジョブを重複して積まない", checked: false },
+                { id: "remove", flag: "removeOnComplete", desc: "完了したジョブを最新 1000 件だけ残す", checked: true }
+              ],
+              build: (st) => {
+                const o = [];
+                if (st.backoff !== "none") o.push("attempts: 5", `backoff: { type: "${st.backoff}", delay: 1000 }`);
+                if (st.delay) o.push("delay: 5 * 60 * 1000");
+                if (st.priority) o.push("priority: 1");
+                if (st.jobId) o.push('jobId: `welcome-${user.id}`   // ":" は使えない');
+                if (st.remove) o.push("removeOnComplete: { count: 1000 }");
+                const code = `await queue.add("welcome", { to }, {\n  ${o.join(",\n  ")}\n});`;
+                const waits = st.backoff === "exponential" ? "1s → 2s → 4s → 8s" : st.backoff === "fixed" ? "1s → 1s → 1s → 1s" : "—";
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return {
+                  tokens: ["queue.add(", ...o.map(x => x.split(":")[0]), ")"],
+                  plain: code,
+                  previewHtml: `<pre style="margin:0 0 8px; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code)}</pre><strong>再試行の間隔:</strong> ${waits}${st.jobId ? "<br>同じ jobId がキューにある間は add しても新しいジョブは作られない" : ""}`
+                };
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "定期実行とイベント",
+              tag: { text: "コード", kind: "diff" },
+              leftTitle: "従来のやり方",
+              rightTitle: "BullMQ",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "cron",
+                  label: "定期実行",
+                  summary: "Job Scheduler（cron 式）",
+                  left: [
+                    { t: "// サーバーの crontab に書く / node-cron を各サーバーで動かす", d: "" },
+                    { t: "cron.schedule(\"0 9 * * *\", sendDailyReport);   // 複数台だと重複", d: "del" }
+                  ],
+                  right: [
+                    { t: 'await queue.upsertJobScheduler("daily-report",', d: "add" },
+                    { t: '  { pattern: "0 9 * * *" },          // 毎日 9:00', d: "add" },
+                    { t: '  { name: "report", data: {} },', d: "add" },
+                    { t: ");", d: "add" },
+                    { t: "// 何台で動かしても 1 回だけ積まれる。upsert なので何度呼んでも 1 つ", d: "" }
+                  ]
+                },
+                {
+                  id: "shutdown",
+                  label: "終了処理",
+                  summary: "処理中のジョブを待って止める",
+                  left: [
+                    { t: "process.on(\"SIGTERM\", () => process.exit(0));   // 処理中のジョブが中断", d: "del" }
+                  ],
+                  right: [
+                    { t: 'process.on("SIGTERM", async () => {', d: "add" },
+                    { t: "  await worker.close();   // 処理中のジョブが終わるのを待つ", d: "add" },
+                    { t: "  process.exit(0);", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "ジョブキューの考え方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "BullMQ 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. BullMQ がジョブの状態を保存している場所は？",
+                  options: ["Node.js のメモリ", "Redis", "ファイル", "ブラウザ"],
+                  ans: 1,
+                  exp: "すべて Redis に保存されるので、プロセスが落ちてもジョブは消えず、複数のワーカーで分担できます。"
+                },
+                {
+                  q: "Q2. Worker の関数が例外を投げ、まだ試行回数が残っているとき、ジョブは？",
+                  options: ["completed", "削除される", "待ち時間の間 delayed になり、その後再試行", "すぐ failed"],
+                  ans: 2,
+                  exp: "<code>backoff</code> の時間だけ待ってから再び実行されます。"
+                },
+                {
+                  q: "Q3. <code>backoff: { type: \"exponential\", delay: 200 }</code> の 1 回目と 2 回目の待ち時間は？",
+                  options: ["200ms, 200ms", "200ms, 400ms", "100ms, 200ms", "200ms, 600ms"],
+                  ans: 1,
+                  exp: "指数バックオフは delay × 2^(試行回数-1) で倍々に延びます。"
+                },
+                {
+                  q: "Q4. メール送信を API で受けたときの典型的な応答は？",
+                  options: ["送信完了まで待って 200", "ジョブを積んで 202 Accepted とジョブ ID", "500", "204"],
+                  ans: 1,
+                  exp: "受け付けたことだけを返し、結果はジョブの状態として確認できるようにします。"
+                },
+                {
+                  q: "Q5. 「毎日 9 時に 1 回だけ」実行したいときに使うのは？",
+                  options: ["setInterval", "queue.upsertJobScheduler（cron 式）", "delay: 86400000", "concurrency: 1"],
+                  ans: 1,
+                  exp: "Job Scheduler に cron 式を登録すると、ワーカーが何台あっても 1 回だけ積まれます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "BullMQ チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["インストール", "", "npm install bullmq ioredis"],
+                ["キュー", "", "const queue = new Queue(\"email\", { connection });"],
+                ["ジョブを積む", "", "await queue.add(\"welcome\", { to });"],
+                ["リトライ付き", "", "{ attempts: 3, backoff: { type: \"exponential\", delay: 1000 } }"],
+                ["遅延", "", "{ delay: 60_000 }"],
+                ["ワーカー", "", "new Worker(\"email\", async (job) => { … }, { connection, concurrency: 5 });"],
+                ["完了イベント", "", "worker.on(\"completed\", (job, result) => { … });"],
+                ["失敗イベント", "", "worker.on(\"failed\", (job, err) => { … });"],
+                ["状態", "", "await job.getState()"],
+                ["件数", "", "await queue.getJobCounts(\"waiting\", \"failed\")"],
+                ["定期実行", "", "await queue.upsertJobScheduler(\"daily\", { pattern: \"0 9 * * *\" }, { name: \"report\" });"],
+                ["終了", "", "await worker.close();"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
