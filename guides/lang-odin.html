@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Odin 入門 — context とアロケータ、データ指向の C 代替を触って理解</title>
+  <meta name="description" content="ゲームやツール開発で注目される C の代替言語 Odin を、odin run とビルド、配列演算と複数戻り値、タグ付き共用体と or_return、context アロケータとリーク検出、#soa、スレッドのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Odin を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Odin を実行できません。Odin dev-2026-11 でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Odin 入門ガイド",
+        badge: "Odin dev-2026",
+        storageKey: "tg_lang_odin_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#f472b6",
+        sidebarNote: "Odin の実行結果はすべて Odin（dev-2026-11 版）で実際にコンパイル・実行したサンプル出力です。Odin は 1.0 前で、毎月の dev リリースで更新されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="13.5" fill="url(#godin)"/>
+          <circle cx="16" cy="16" r="6.5" stroke="#0b0d12" stroke-width="3"/>
+          <path d="M22 6 10 26" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="godin" x1="3" y1="3" x2="29" y2="29"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Odin とは・位置づけ",
+          titleHtml: "Odin とは — 「C をもう一度、現代的に」",
+          leadHtml: "Odin は Ginger Bill（Bill Hall）が 2016 年ごろから開発している、<strong>C の代替を目指すシンプルな手続き型言語</strong>です。GC は無く、メモリは手動管理ですが、<strong>すべての確保が暗黙の <code>context</code> に入ったアロケータを通る</strong>仕組みで、アロケータの差し替えやリーク検出が簡単にできます。配列演算・構造体の SoA 変換などデータ指向の機能があり、ゲーム・グラフィックス・ツール開発で使われています（VFX ツールの JangaFX など）。<strong>1.0 前</strong>で、毎月の dev リリースで更新されています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C・Zig・Go との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Odin", "C", "Zig", "Go"],
+              rows: [
+                ["<strong>メモリ</strong>", "手動 + 暗黙の context アロケータ", "手動 malloc/free", "手動 + アロケータを明示的に渡す", "GC"],
+                ["<strong>後片付け</strong>", "<code>defer</code>", "なし（goto など）", "<code>defer</code> / <code>errdefer</code>", "<code>defer</code>"],
+                ["<strong>エラー</strong>", "複数戻り値 + <code>or_return</code>", "戻り値と errno", "エラー共用体", "複数戻り値"],
+                ["<strong>ジェネリクス</strong>", "パラメトリック多相（<code>$T</code>）", "マクロ", "comptime", "ジェネリクス"],
+                ["<strong>データ指向</strong>", "配列演算・<code>#soa</code>・ビットセット", "なし", "一部", "なし"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Odin の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "context", title: "context", sub: "暗黙に引き継がれる環境", detailTitle: "アロケータを呼び出し先全体で差し替え", badge: "第 4 章", descHtml: "<code>context.allocator</code> を変えると、その先で呼ばれる関数の確保がすべて新しいアロケータを通ります。", lang: "odin", code: `context.allocator = mem.tracking_allocator(&track)\nwork()  // work の中の make/new も追跡される` },
+                { id: "defer", title: "defer", sub: "後片付けを確保の隣に", detailTitle: "スコープ終了時に実行", badge: "第 4 章", descHtml: "<code>defer delete(nums)</code> を確保の直後に書けば、どこから抜けても解放されます。", lang: "odin", code: `nums := make([dynamic]int)\ndefer delete(nums)` },
+                { id: "union", title: "共用体と or_return", sub: "型安全な分岐とエラー", detailTitle: "switch v in s", badge: "第 3 章", descHtml: "<code>union</code> はタグ付き共用体。<code>or_return</code> は最後の戻り値がエラーならそのまま返します。", lang: "odin", code: `n := parse_age(s) or_return` },
+                { id: "soa", title: "データ指向", sub: "配列演算・#soa", detailTitle: "キャッシュに優しい並び", badge: "第 5 章", descHtml: "<code>#soa[N]T</code> で構造体の配列を「フィールドごとの配列」に並べ替え。書き方は同じまま。", lang: "odin", code: `particles: #soa[1024]Particle\nparticles[i].x += particles[i].vx` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install odin" },
+                { id: "release", label: "Linux / Windows", cmd: "# https://github.com/odin-lang/Odin/releases から dev 版の zip を取得（LLVM が必要）" },
+                { id: "ver", label: "確認", cmd: "odin version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドの流れ",
+          titleHtml: "ビルドの流れ — ディレクトリ = パッケージ",
+          leadHtml: "Odin は<strong>ディレクトリ単位でパッケージ</strong>を扱い、<code>odin run .</code> でカレントディレクトリの全 .odin ファイルをまとめてコンパイル・実行します。Makefile もパッケージマネージャもありません（必要なライブラリはソースを置くだけ）。コンパイラは LLVM で機械語を生成し、<code>-o:speed</code> で最適化します。raylib や SDL などのバインディングが <code>vendor</code> コレクションとして同梱されています（出力は実機で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "Odin dev-2026-11 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "odin run .",
+              welcomeButtonLabel: "▶ odin run .",
+              initialFiles: {
+                "main.odin": `package main\n\nimport "core:fmt"\n\nUser :: struct {            // :: は定数（型・関数も定数として宣言する）\n\tname: string,\n\tage:  int,\n}\n\ngreet :: proc(u: User) -> string {\n\treturn fmt.tprintf("Hello, %s!", u.name)   // tprintf は一時アロケータを使う\n}\n\nmain :: proc() {\n\tusers := []User{{"alice", 30}, {"bob", 25}}  // := は型推論つきの変数宣言\n\tfor u in users {\n\t\tfmt.println(greet(u))\n\t}\n}`
+              },
+              commands: [
+                { cmd: "odin run .", step: "STEP 1", stepLabel: "run", desc: "ディレクトリ内の全ファイルをコンパイルして実行", output: [`<span style="color:#fde047;">Hello, alice!</span>`, `<span style="color:#fde047;">Hello, bob!</span>`] },
+                { cmd: "odin build . -o:speed -out:hello", step: "STEP 2", stepLabel: "build", desc: "最適化して実行ファイル hello を作る", output: [`<span class="tok-com"># 出力なし。hello（この例で 244,168 バイト）</span>`], mutate: (f) => f.set("hello", "(バイナリ: 実行ファイル。ランタイムも GC も無い)") },
+                { cmd: "./hello", step: "STEP 3", stepLabel: "exec", desc: "実行", output: [`Hello, alice!`, `Hello, bob!`] },
+                { cmd: "odin check .", desc: "コンパイルせずに型チェックだけ", output: [`<span class="tok-com"># 問題が無ければ何も出ない</span>`] },
+                { cmd: "odin version", desc: "バージョン確認", output: [`odin version dev-2026-11:9a6991685`] },
+                { cmd: "cat main.odin", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "コレクション", items: ["<code>core:</code> 標準ライブラリ（fmt・mem・strings・os・thread など）", "<code>vendor:</code> 同梱のバインディング（raylib・SDL2・OpenGL・Vulkan など）", "<code>base:</code> 言語の土台（runtime・intrinsics）", "自作パッケージはディレクトリを置いて <code>import \"mylib\"</code>"] },
+                { title: "よく使うフラグ", items: ["<code>-o:speed</code> / <code>-o:size</code>: 最適化", "<code>-debug</code>: デバッグ情報", "<code>-no-bounds-check</code>: 範囲チェックを外す（既定は有効）", "<code>-target:</code> でクロスコンパイル"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型とエラー",
+          titleHtml: "型 — 配列演算・複数戻り値・共用体・or_return",
+          leadHtml: "Odin の宣言は <code>名前 :: 値</code>（定数。型と関数もこれ）と <code>名前 := 値</code>（変数）。固定長配列は <code>a + b</code> のように<strong>そのまま演算</strong>でき、関数は<strong>複数の値</strong>を返せます。<code>union</code> はタグ付き共用体で、<code>switch v in s</code> で型ごとに分岐します。エラーは最後の戻り値で返し、<code>or_return</code> で簡潔に伝播できます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.odin",
+              lang: "odin",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "basics", label: "配列演算と複数戻り値", code: `package main\n\nimport "core:fmt"\n\nUser :: struct {\n\tname: string,\n\tage:  int,\n}\n\nmain :: proc() {\n\tusers := []User{{"alice", 30}, {"bob", 25}}\n\ta := [3]f32{1, 2, 3}\n\tb := [3]f32{10, 20, 30}\n\tfmt.println(a + b, a * 2)                   // 固定長配列はそのまま演算できる\n\tx, ok := find(users, "carol")\n\tfmt.println(x, ok)\n}\n\nfind :: proc(users: []User, name: string) -> (User, bool) {   // 複数の戻り値\n\tfor u in users do if u.name == name do return u, true\n\treturn {}, false\n}` },
+                { id: "union", label: "union と or_return", code: `package main\n\nimport "core:fmt"\nimport "core:strconv"\n\nCircle :: struct { r: f64 }\nRect   :: struct { w, h: f64 }\nShape  :: union { Circle, Rect }       // タグ付き共用体（直和型）\n\narea :: proc(s: Shape) -> f64 {\n\tswitch v in s {                     // 型で分岐\n\tcase Circle: return 3.14159 * v.r * v.r\n\tcase Rect:   return v.w * v.h\n\t}\n\treturn 0\n}\n\nParse_Error :: enum { None, Empty, Not_A_Number }\n\nparse_age :: proc(s: string) -> (int, Parse_Error) {\n\tif len(s) == 0 do return 0, .Empty\n\tn, ok := strconv.parse_int(s)\n\tif !ok do return 0, .Not_A_Number\n\treturn n, .None\n}\n\ndouble_age :: proc(s: string) -> (result: int, err: Parse_Error) {\n\tn := parse_age(s) or_return         // エラーなら即座に呼び出し元へ返す\n\treturn n * 2, .None\n}\n\nmain :: proc() {\n\tfmt.println(area(Circle{1}), area(Rect{2, 3}))\n\tfor s in ([]string{"21", "", "abc"}) {\n\t\tv, err := double_age(s)\n\t\tfmt.printf("%q -> %v %v\\n", s, v, err)\n\t}\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("or_return") && /double_age :: proc\(s: string\) -> \(int, Parse_Error\)/.test(c), "main.odin(28:7) Error: 'or_return' within a procedure with more than 1 return value requires that the return values are named, allowing for early return\n\n※ or_return を使う関数は、戻り値に名前を付ける必要がある"],
+                ["or_return", "3.14159 6\n\"21\" -> 42 None\n\"\" -> 0 Empty\n\"abc\" -> 0 Not_A_Number"],
+                ["find ::", "[11, 22, 33] [2, 4, 6]\nUser{name = \"\", age = 0} false\n\n※ 見つからないときはゼロ値（{}）と false を返している。Odin の変数は必ずゼロで初期化される"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "C と Odin",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C",
+              rightTitle: "Odin",
+              lang: "odin",
+              tabs: [
+                {
+                  id: "multi", label: "複数の結果を返す", summary: "出力引数が不要",
+                  left: [
+                    { t: "bool find(const User *us, size_t n, const char *name, User *out);", d: "del" },
+                    { t: "User u;", d: "" },
+                    { t: "if (find(users, n, \"carol\", &u)) { ... }", d: "" }
+                  ],
+                  right: [
+                    { t: "find :: proc(users: []User, name: string) -> (User, bool)", d: "add" },
+                    { t: "if u, ok := find(users, \"carol\"); ok { ... }", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "context とメモリ",
+          titleHtml: "メモリ — context アロケータとリーク検出",
+          leadHtml: "Odin の <code>make</code>・<code>new</code>・<code>append</code> などは、<strong>暗黙の引数 <code>context</code> に入っている <code>context.allocator</code></strong> を使ってメモリを確保します。<code>context</code> は呼び出し先へ自動で引き継がれるので、main で<strong>リークを記録するアロケータ</strong>に差し替えるだけで、プログラム全体の解放漏れを見つけられます。一時的な確保には毎フレームまとめて捨てる <code>context.temp_allocator</code> もあります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.odin",
+              lang: "odin",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "track", label: "Tracking_Allocator でリーク検出", code: `package main\n\nimport "core:fmt"\nimport "core:mem"\n\nwork :: proc() {\n\tnums := make([dynamic]int)     // 動的配列（確保は context.allocator）\n\tdefer delete(nums)             // スコープを抜けるときに解放\n\tfor i in 0 ..< 5 do append(&nums, i * i)\n\tfmt.println(nums[:])\n\n\tleaked := new(int)             // free し忘れ\n\tleaked^ = 42\n}\n\nmain :: proc() {\n\t// 全ての確保は context.allocator を通る。リークを検出するアロケータに差し替える\n\ttrack: mem.Tracking_Allocator\n\tmem.tracking_allocator_init(&track, context.allocator)\n\tcontext.allocator = mem.tracking_allocator(&track)\n\n\twork()                         // context は呼び出し先に自動で引き継がれる\n\n\tfor _, entry in track.allocation_map {\n\t\tfmt.printf("leak: %v bytes at %v\\n", entry.size, entry.location)\n\t}\n\tmem.tracking_allocator_destroy(&track)\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["Tracking_Allocator", (c) => /free\(leaked\)/.test(c) ? "[0, 1, 4, 9, 16]" : "[0, 1, 4, 9, 16]\nleak: 8 bytes at main.odin(12:12)\n\n※ new(int) の 8 バイトが解放されていないと、確保した行と列まで報告される。\n   defer free(leaked) を足すとリークは消える。nums は defer delete で解放済みなので出ない"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "主なアロケータ",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["アロケータ", "用途"],
+              rows: [
+                ["<code>context.allocator</code>（既定はヒープ）", "普通の確保。<code>free</code> / <code>delete</code> で解放"],
+                ["<code>context.temp_allocator</code>", "一時的な確保。<code>free_all(context.temp_allocator)</code> でまとめて捨てる（ゲームなら毎フレーム）"],
+                ["<code>mem.Arena</code>", "大きな塊から切り出し、最後に一括解放"],
+                ["<code>mem.Tracking_Allocator</code>", "確保と解放を記録してリーク・二重解放を検出（開発用）"],
+                ["自作アロケータ", "<code>mem.Allocator</code> の手続きを実装すれば差し替えられる"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "データ指向とスレッド",
+          titleHtml: "データ指向と並行処理 — #soa とスレッド",
+          leadHtml: "Odin はデータの並び方を意識した機能を持ちます。<code>#soa[N]T</code> と書くと、構造体の配列（AoS）を<strong>フィールドごとの配列（SoA）</strong>に自動で並べ替え、同じ書き方のままキャッシュ効率の良いメモリ配置にできます。並行処理は <code>core:thread</code> のスレッドと <code>core:sync</code> のアトミック操作・ミューテックスが基本です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.odin",
+              lang: "odin",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "soa", label: "#soa", code: `package main\n\nimport "core:fmt"\n\nParticle :: struct { x, y, vx, vy: f32 }\n\nmain :: proc() {\n\taos: [3]Particle                 // 構造体の配列（Array of Structs）\n\tsoa: #soa[3]Particle             // 同じ書き方のまま「配列の構造体」に並べ替える\n\tfor i in 0 ..< 3 {\n\t\tsoa[i] = Particle{f32(i), 0, 1, 2}\n\t\taos[i] = soa[i]\n\t}\n\tfor i in 0 ..< 3 do soa[i].x += soa[i].vx   // x だけを連続したメモリで処理できる\n\tfmt.println(soa.x[:3], size_of(aos), size_of(soa))\n}` },
+                { id: "thr", label: "スレッドと atomic", code: `package main\n\nimport "core:fmt"\nimport "core:sync"\nimport "core:thread"\n\ncounter: int\n\nworker :: proc() {\n\tfor _ in 0 ..< 100_000 {\n\t\tsync.atomic_add(&counter, 1)\n\t}\n}\n\nmain :: proc() {\n\tthreads: [4]^thread.Thread\n\tfor &t in threads do t = thread.create_and_start(worker)\n\tfor t in threads {\n\t\tthread.join(t)\n\t\tthread.destroy(t)\n\t}\n\tfmt.println("counter =", counter)\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["#soa", "[1, 2, 3] 48 48\n\n※ 大きさは同じ 48 バイト（4 フィールド × 4 バイト × 3 個）。違うのは並び方:\n   AoS は x y vx vy x y vx vy …、SoA は x x x y y y vx vx vx … の順で、x だけを読むループが速くなる"],
+                ["atomic_add", "counter = 400000\n\n※ sync.atomic_add を counter += 1 にすると、データ競合で 400000 未満になりうる（コンパイラは止めない）"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "並行処理の道具",
+              cards: [
+                { title: "core:thread / core:sync", items: ["<code>thread.create_and_start(proc)</code> / <code>thread.join</code>", "<code>thread.Pool</code>: スレッドプールにタスクを投げる", "<code>sync.Mutex</code> / <code>sync.atomic_*</code> / <code>sync.Wait_Group</code>", "スレッドごとに context（とアロケータ）を持てる"] },
+                { title: "注意点", items: ["データ競合の検査はコンパイラには無い", "temp_allocator はスレッドごと", "非同期 I/O の標準的な仕組みはまだ発展中", "1.0 前なので標準ライブラリの API が変わることがある"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Odin を選ぶ場面・選ばない場面",
+          leadHtml: "Odin は「C のように全部を自分で制御したいが、もっと書きやすく安全な道具が欲しい」人向けの言語です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Odin の評価"],
+              rows: [
+                ["ゲーム・グラフィックス・ツール", "<strong>向く</strong>: raylib・SDL・Vulkan などが同梱、データ指向の機能"],
+                ["C の置き換え", "<strong>向く</strong>: C の関数を <code>foreign import</code> で直接呼べる"],
+                ["メモリの使い方を細かく管理したい処理", "<strong>向く</strong>: context とアロケータで方針を差し替えられる"],
+                ["Web バックエンド・業務システム", "<strong>不向き</strong>: ライブラリ・エコシステムが小さい"],
+                ["長期の安定性が必要な製品", "<strong>要検討</strong>: 1.0 前"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Zig と Odin のアロケータ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Zig（引数で明示的に渡す）",
+              rightTitle: "Odin（context で暗黙に渡す）",
+              lang: "odin",
+              tabs: [
+                {
+                  id: "alloc", label: "確保の書き方", summary: "明示 vs 暗黙",
+                  left: [
+                    { t: "fn work(allocator: std.mem.Allocator) !void {", d: "" },
+                    { t: "    const buf = try allocator.alloc(u8, 64);", d: "" },
+                    { t: "    defer allocator.free(buf);", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "work :: proc() {", d: "" },
+                    { t: "\tbuf := make([]u8, 64)      // context.allocator を使う", d: "add" },
+                    { t: "\tdefer delete(buf)", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Odin チートシート",
+          leadHtml: "context・defer・union・#soa の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Odin 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>make</code> や <code>new</code> が使うアロケータは？", options: ["常に malloc", "context.allocator", "GC", "スタック"], ans: 1, exp: "context は呼び出し先に引き継がれるので、まとめて差し替えられます。" },
+                { q: "Q2. <code>x :: 5</code> と <code>x := 5</code> の違いは？", options: ["同じ", ":: は定数、:= は変数", ":: は関数専用", ":= は定数"], ans: 1, exp: "型や関数も :: で宣言する定数です。" },
+                { q: "Q3. <code>or_return</code> の働きは？", options: ["値を 2 倍にする", "最後の戻り値がエラー（または false）なら即座に呼び出し元へ返す", "例外を投げる", "ループを抜ける"], ans: 1, exp: "使う関数は戻り値に名前を付ける必要があります。" },
+                { q: "Q4. <code>#soa[N]T</code> の効果は？", options: ["配列を暗号化", "構造体の配列をフィールドごとの配列に並べ替える", "スレッドを作る", "GC を有効にする"], ans: 1, exp: "書き方はそのままでメモリ配置だけが変わります。" },
+                { q: "Q5. Odin のパッケージの単位は？", options: ["ファイル", "ディレクトリ", "関数", "クラス"], ans: 1, exp: "<code>odin run .</code> でディレクトリの全ファイルがまとめてコンパイルされます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Odin チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Odin の書き方（クリックでコピー）",
+              rows: [
+                ["実行", "カレントのパッケージ", "odin run ."],
+                ["最適化ビルド", "speed", "odin build . -o:speed"],
+                ["型チェックだけ", "check", "odin check ."],
+                ["定数 / 変数", ":: と :=", "PI :: 3.14; x := 10"],
+                ["手続き", "proc", "add :: proc(a, b: int) -> int { return a + b }"],
+                ["構造体", "struct", "User :: struct { name: string, age: int }"],
+                ["動的配列", "make + append", "xs := make([dynamic]int); append(&xs, 1)"],
+                ["後片付け", "defer", "defer delete(xs)"],
+                ["タグ付き共用体", "union", "Shape :: union { Circle, Rect }"],
+                ["エラー伝播", "or_return", "n := parse(s) or_return"],
+                ["一時アロケータ", "まとめて解放", "free_all(context.temp_allocator)"],
+                ["スレッド", "core:thread", "t := thread.create_and_start(worker)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
