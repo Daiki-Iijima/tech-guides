@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>メッセージキューの仕組み（ack・再配信・Kafka・背圧）</title>
+  <meta name="description" content="キューで負荷を吸収する・ack と再配信と DLQ・Kafka のパーティションとオフセット・順序と冪等性・背圧を、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "メッセージキューの仕組み 実践ガイド",
+    badge: "Computer · Messaging",
+    storageKey: "tg_hw_queue_v1",
+    defaultTheme: "dark",
+    accent: "#fb7185",
+    accentWarm: "#fbbf24",
+    sidebarNote: "キューの ack と再配信・Kafka のパーティションとオフセット・背圧はページ内のシミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gqq)"/>
+      <rect x="6" y="12" width="5" height="8" rx="1" fill="#0b0d12"/><rect x="13" y="12" width="5" height="8" rx="1" fill="#0b0d12"/><rect x="20" y="12" width="5" height="8" rx="1" fill="#0b0d12" opacity="0.5"/>
+      <defs><linearGradient id="gqq" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb7185"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "なぜキューを挟むか",
+      titleHtml: "メッセージキュー — 「あとでやる」を確実に",
+      leadHtml: "Web リクエストの中で、メール送信・画像の変換・外部 API への通知まで全部やると、遅いうえに、相手が落ちていたら失敗します。<strong>メッセージキュー</strong>を間に挟むと、受け付けた仕事をキューに積んですぐ応答し、別の <strong>ワーカー</strong>が自分のペースで取り出して処理できます。送る側と受ける側を時間的に切り離す（<strong>非同期化・疎結合</strong>）ことで、急な負荷の山も吸収できます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "キューを挟むとうれしいこと",
+          tag: { text: "整理", kind: "" },
+          headers: ["効果", "キューなし", "キューあり"],
+          rows: [
+            ["<strong>応答の速さ</strong>", "メール送信が終わるまで利用者を待たせる", "積んだ時点で応答（処理は裏で）"],
+            ["<strong>相手の障害</strong>", "メールサーバーが落ちるとリクエストも失敗", "キューに溜まり、復旧後に処理される"],
+            ["<strong>負荷の山</strong>", "セール開始の瞬間にサーバーが詰まる", "キューが溜めて、ワーカーは一定のペースで処理"],
+            ["<strong>拡張</strong>", "Web サーバーごと増やす", "遅い処理のワーカーだけ増やせる"],
+            ["<strong>代表的な製品</strong>", "—", "RabbitMQ, Amazon SQS, Apache Kafka, Redis Streams, Google Pub/Sub, NATS"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "負荷の山をキューで吸収する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "buffer.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "spike",
+              label: "セール開始の 10 秒間",
+              code: `// 毎秒届く注文数（セール開始で急増）。ワーカーは毎秒 WORKER_RATE 件だけ処理できる
+const arrivals = [5, 5, 80, 120, 60, 20, 5, 5, 5, 5, 0, 0];
+const WORKER_RATE = 30;
+
+let queue = 0, done = 0;
+arrivals.forEach((n, t) => {
+  queue += n;
+  const processed = Math.min(queue, WORKER_RATE);
+  queue -= processed; done += processed;
+  console.log(\`t=\${String(t).padStart(2)}s 到着 \${String(n).padStart(3)} 処理 \${String(processed).padStart(2)} 待ち \${String(queue).padStart(3)} \${"■".repeat(Math.ceil(queue / 5))}\`);
+});
+console.log(\`\\n全 \${done} 件を処理。キューなしなら、ピークの 120 件/秒を捌けないリクエストは失敗していた\`);
+console.log("代わりに「待ち時間」が延びる。どこまで待てるかで WORKER_RATE（ワーカー数）を決める");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ack と再配信",
+      titleHtml: "ack と再配信 — 「少なくとも 1 回」届ける",
+      leadHtml: "ワーカーがメッセージを受け取ってから処理の途中で落ちたら、その仕事は消えてしまうのでしょうか。多くのキューは、ワーカーが処理を終えて <strong>ack（確認応答）</strong>を返すまでメッセージを消さず、一定時間 ack が来なければ <strong>再配信</strong>します（SQS ではこの時間を可視性タイムアウトと呼ぶ）。これで「失われない」代わりに、<strong>同じメッセージが 2 回届く</strong>ことがあります（<strong>at-least-once</strong>）。だから処理側を <strong>冪等</strong>に作ります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ack・再配信・デッドレターキュー",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "ack.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "redelivery",
+              label: "途中で落ちたら",
+              code: `// メッセージは ack されるまで消えない。ack が無いまま期限が来たら再配信、MAX_RECEIVE 回失敗したら DLQ へ
+const MAX_RECEIVE = 3;
+const queue = [{ id: "m1", body: "メール送信 #1", receives: 0 }, { id: "m2", body: "壊れたデータ", receives: 0 }, { id: "m3", body: "メール送信 #2", receives: 0 }];
+const dlq = [];
+const sent = new Set();                       // 冪等性のための「処理済み ID」
+
+function worker(msg, attempt) {
+  if (msg.body === "壊れたデータ") throw new Error("パースできない");
+  if (msg.id === "m1" && attempt === 1) {     // 送信後、ack を返す前にワーカーが落ちる
+    sent.add(msg.id);
+    throw new Error("ack 前にクラッシュ");
+  }
+  if (sent.has(msg.id)) return "処理済みなのでスキップ（冪等）";
+  sent.add(msg.id);
+  return "送信した";
+}
+
+while (queue.length) {
+  const msg = queue.shift();
+  msg.receives++;
+  try {
+    const r = worker(msg, msg.receives);
+    console.log(\`\${msg.id} \${msg.receives} 回目: \${r} → ack（キューから削除）\`);
+  } catch (e) {
+    if (msg.receives >= MAX_RECEIVE) { dlq.push(msg); console.log(\`\${msg.id} \${msg.receives} 回目: \${e.message} → デッドレターキューへ\`); }
+    else { queue.push(msg); console.log(\`\${msg.id} \${msg.receives} 回目: \${e.message} → ack 無し、期限後に再配信\`); }
+  }
+}
+console.log("\\nDLQ:", dlq.map((m) => m.id).join(", "), "← 人が原因を調べて直してから再投入する");
+console.log("m1 は 2 回届いたが、処理済み ID を見て 2 通目のメールは送らなかった");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "配信の保証",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["保証", "意味", "起きうること", "使いどころ"],
+          rows: [
+            ["<strong>at-most-once</strong>", "最大 1 回（受け取った時点で消す）", "失われることがある", "多少落ちても困らない計測データ"],
+            ["<strong>at-least-once</strong>", "最低 1 回（ack まで消さない）", "重複して届くことがある", "ほとんどの業務処理（冪等にして使う）"],
+            ["<strong>exactly-once</strong>", "ちょうど 1 回", "実現には条件がある（Kafka のトランザクション内など）", "「重複排除＋at-least-once」で実質的に実現することが多い"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "キューとログ（Kafka）",
+      titleHtml: "キュー型とログ型 — RabbitMQ / SQS と Kafka",
+      leadHtml: "RabbitMQ や SQS のような <strong>キュー型</strong>は、処理されたメッセージを消します。<strong>Kafka</strong> のような <strong>ログ型</strong>は、メッセージを追記専用のログとして <strong>一定期間保存し続け</strong>、読む側は「どこまで読んだか」（<strong>オフセット</strong>）を自分で覚えます。だから同じデータを複数のシステムがそれぞれのペースで読めて、過去に巻き戻して読み直すこともできます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "キュー型とログ型",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "キュー型（RabbitMQ, SQS）", "ログ型（Kafka, Redis Streams など）"],
+          rows: [
+            ["<strong>処理後のメッセージ</strong>", "ack したら消える", "保存期間の間は残る"],
+            ["<strong>複数の読み手</strong>", "ワーカーで仕事を分け合う（同じメッセージは 1 人）", "グループごとに全部を読める（分析・検索・通知が別々に）"],
+            ["<strong>読み直し</strong>", "できない", "オフセットを戻せばできる"],
+            ["<strong>順序</strong>", "基本は保証されない（FIFO キューは別）", "パーティションの中では保証"],
+            ["<strong>向いている用途</strong>", "仕事の分配（メール送信・画像変換）", "イベントの記録と配信（行動ログ・変更の連携）"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "Kafka のパーティション・コンシューマグループ・オフセット",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "kafka-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "kafka",
+              label: "キーで振り分けて読む",
+              code: `// トピック "orders" に 3 つのパーティション。キー（ユーザー ID）のハッシュでパーティションが決まる
+const PARTITIONS = 3;
+const log = Array.from({ length: PARTITIONS }, () => []);
+const hash = (s) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0);
+function produce(key, value) {
+  const p = hash(key) % PARTITIONS;
+  log[p].push({ key, value, offset: log[p].length });
+}
+for (const [k, v] of [["alice", "注文1"], ["bob", "注文2"], ["alice", "支払い1"], ["carol", "注文3"], ["bob", "キャンセル2"], ["alice", "発送1"], ["dave", "注文4"], ["erin", "注文5"]]) produce(k, v);
+log.forEach((p, i) => console.log(\`partition \${i}: \${p.map((m) => \`[\${m.offset}] \${m.key}:\${m.value}\`).join("  ")}\`));
+console.log("→ 同じキー（alice）は必ず同じパーティションに入るので、alice の出来事の順番は保たれる");
+
+// コンシューマグループ: 1 つのパーティションはグループ内の 1 人だけが読む。オフセットはグループごと
+const groups = {
+  "メール送信": { members: ["w1", "w2"], offsets: [0, 0, 0] },
+  "分析":       { members: ["a1"],        offsets: [0, 0, 0] },
+};
+for (const [name, g] of Object.entries(groups)) {
+  const assign = log.map((_, p) => g.members[p % g.members.length]);
+  log.forEach((p, i) => { g.offsets[i] = p.length; });            // 全部読んでコミット
+  console.log(\`\\nグループ「\${name}」: \${assign.map((m, p) => \`p\${p}→\${m}\`).join(", ")}  コミット済みオフセット [\${g.offsets}]\`);
+}
+groups["分析"].offsets = [0, 0, 0];
+console.log("\\n分析グループだけオフセットを 0 に戻せば、メール送信に影響せず全履歴を読み直せる");
+console.log("グループ内のメンバー数がパーティション数を超えても、余ったメンバーは何も読まない");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "順序と冪等性",
+      titleHtml: "順序と冪等性 — 並列に処理すると順番は崩れる",
+      leadHtml: "ワーカーを増やして並列に処理すると、「注文 → キャンセル」が「キャンセル → 注文」の順に処理されることがあります。順番が大事なものは、<strong>同じキーを同じパーティション（同じワーカー）に集める</strong>のが定石です。また at-least-once で重複が届く前提なので、<strong>同じメッセージを 2 回処理しても結果が変わらない</strong>（冪等な）処理にしておきます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "並列処理で順番が崩れる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "ordering.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "order",
+              label: "ランダムに振り分け vs キーで振り分け",
+              code: `const events = [
+  { key: "order-1", type: "作成", ms: 30 },
+  { key: "order-1", type: "キャンセル", ms: 5 },
+  { key: "order-2", type: "作成", ms: 10 },
+];
+// 各ワーカーは自分に来たものを順番に処理する。処理時間 ms はメッセージごとに違う
+function run(assign) {
+  const workers = {};
+  events.forEach((e, i) => (workers[assign(e, i)] ??= []).push(e));
+  const finished = [];
+  for (const list of Object.values(workers)) {
+    let t = 0;
+    for (const e of list) { t += e.ms; finished.push({ t, text: \`\${e.key} \${e.type}\` }); }
+  }
+  return finished.sort((a, b) => a.t - b.t).map((f) => \`\${f.text}(t=\${f.t})\`).join(" → ");
+}
+console.log("ばらばらに振り分け:", run((e, i) => "w" + i));
+console.log("キーで振り分け    :", run((e) => (e.key === "order-1" ? "w1" : "w2")));
+console.log("\\n前者では order-1 のキャンセルが作成より先に処理され、存在しない注文をキャンセルしようとしてしまう");`
+            },
+            {
+              id: "idem",
+              label: "冪等な処理に書き換える",
+              code: `// 「在庫を 1 減らす」メッセージが重複して 2 回届いた
+let stock = 10;
+const handleBad = () => { stock -= 1; };                       // 届いた回数だけ減る
+handleBad(); handleBad();
+console.log("冪等でない処理:", stock, "（本当は 9）");
+
+// 方法 1: 処理済みのメッセージ ID を記録して 2 回目は無視（DB の一意制約と同じトランザクションで）
+stock = 10;
+const done = new Set();
+const handleById = (msgId) => { if (done.has(msgId)) return; done.add(msgId); stock -= 1; };
+handleById("msg-77"); handleById("msg-77");
+console.log("ID で重複排除   :", stock);
+
+// 方法 2: 差分ではなく「結果」を送る（何度適用しても同じ）
+stock = 10;
+const handleAbsolute = (newValue) => { stock = newValue; };
+handleAbsolute(9); handleAbsolute(9);
+console.log("結果を送る      :", stock, "（ただし古いメッセージが後から届くと巻き戻るので、バージョン番号と組み合わせる）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "背圧と監視",
+      titleHtml: "背圧と監視 — キューが溜まり続けたら",
+      leadHtml: "キューは負荷の山を吸収してくれますが、<strong>到着ペースが処理ペースを上回り続ける</strong>と、待ちが際限なく伸びてメモリやディスクを使い果たします。監視すべきは <strong>キューの長さ（Kafka ならコンシューマラグ）</strong>と <strong>最も古いメッセージの待ち時間</strong>です。溜まり始めたら、ワーカーを増やす（オートスケール）・受け付けを制限する（<strong>背圧</strong>：送る側を待たせる・429 を返す）のどちらかで釣り合いを取ります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "到着と処理のペースのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "backpressure.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "scale",
+              label: "オートスケールと上限",
+              code: `// 毎秒 50 件ずつ届き続ける。ワーカー 1 台は毎秒 15 件処理。キューの上限は 200 件
+const ARRIVAL = 50, PER_WORKER = 15, LIMIT = 200;
+const AUTOSCALE = true;   // false にすると？
+let workers = 2, queue = 0, rejected = 0;
+
+for (let t = 1; t <= 12; t++) {
+  let incoming = ARRIVAL;
+  if (queue + incoming > LIMIT) { rejected += queue + incoming - LIMIT; incoming = LIMIT - queue; }   // 背圧: 溢れた分は 429 で断る
+  queue += incoming;
+  queue -= Math.min(queue, workers * PER_WORKER);
+  if (AUTOSCALE && queue > 60) workers++;                    // 待ちが閾値を超えたら 1 台増やす（起動に 1 秒かかる想定）
+  console.log(\`t=\${String(t).padStart(2)}s ワーカー \${workers} 台 待ち \${String(queue).padStart(3)} 件 \${"■".repeat(Math.ceil(queue / 10))}\`);
+}
+console.log(\`\\n断った件数: \${rejected}（送る側は時間を置いて再試行する）\`);
+console.log("必要なワーカー数の目安 = 到着ペース ÷ 1 台の処理ペース =", Math.ceil(ARRIVAL / PER_WORKER), "台");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "運用のチェックポイント",
+          cards: [
+            { title: "見る指標", items: [
+              "キューの長さ（SQS の ApproximateNumberOfMessagesVisible、Kafka のコンシューマラグ）",
+              "最も古いメッセージの待ち時間（SQS の ApproximateAgeOfOldestMessage）",
+              "DLQ に入った件数（0 でないなら誰かが調べる）",
+              "ワーカーの処理時間とエラー率"
+            ] },
+            { title: "設計の注意", items: [
+              "メッセージは小さく（大きなファイルはオブジェクトストレージに置き、場所だけを送る）",
+              "再試行は指数バックオフで。毎回すぐ再試行すると、壊れたメッセージがワーカーを占領する",
+              "処理の可視性タイムアウトは、処理時間より十分長くする（短いと処理中に再配信される）",
+              "DB の更新とメッセージ送信を確実に両方行うには、Outbox パターン（DB に送信予定を書いて別プロセスが送る）を使う"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "キュー・ack・Kafka・順序と冪等性・背圧の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "メッセージキュー 理解度クイズ",
+          questions: [
+            { q: "Q1. at-least-once 配信で、処理側が気をつけることは？", options: ["何もしなくてよい", "同じメッセージが 2 回届いても結果が変わらないよう冪等にする", "ack を返さない", "メッセージを暗号化する"], ans: 1, exp: "ack 前に落ちると再配信されるので、重複は必ず起こりうる前提で作ります。" },
+            { q: "Q2. 何度処理しても失敗するメッセージの行き先として一般的なのは？", options: ["無限に再試行", "デッドレターキュー（DLQ）", "削除", "別のトピックにコピー"], ans: 1, exp: "一定回数失敗したら DLQ に隔離し、他のメッセージの処理を止めないようにします。" },
+            { q: "Q3. Kafka で同じユーザーのイベントの順番を保つには？", options: ["パーティションを 1 つにする以外に方法はない", "ユーザー ID をキーにして、同じパーティションに入れる", "コンシューマを増やす", "オフセットを戻す"], ans: 1, exp: "順序はパーティション内で保証されるので、順番が必要な単位をキーにします。" },
+            { q: "Q4. キュー型とログ型（Kafka）の大きな違いは？", options: ["速さ", "ログ型は処理後もメッセージを保存し、読み手が自分の位置（オフセット）を持つ", "ログ型は順序が無い", "キュー型は保存期間が長い"], ans: 1, exp: "複数のグループが独立に全部を読めて、巻き戻して読み直すこともできます。" },
+            { q: "Q5. 毎秒 60 件届き、ワーカー 1 台が毎秒 20 件処理できる。待ちが伸び続けないための最低台数は？", options: ["1 台", "2 台", "3 台", "60 台"], ans: 2, exp: "60 ÷ 20 = 3 台。これを下回るとキューが際限なく伸びます。" },
+            { q: "Q6. 背圧（バックプレッシャー）とは？", options: ["キューを圧縮すること", "処理が追いつかないとき、送る側を待たせたり断ったりして流量を抑えること", "メッセージを暗号化すること", "再起動すること"], ans: 1, exp: "下流の処理能力に合わせて上流の流量を調整し、溢れて全体が倒れるのを防ぎます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["処理が終わったと知らせる", "", "ack（確認応答）"],
+            ["失敗し続けたメッセージの隔離先", "", "デッドレターキュー（DLQ）"],
+            ["最低 1 回届ける", "重複しうる", "at-least-once"],
+            ["どこまで読んだか", "Kafka", "オフセット"],
+            ["仕事を分け合う読み手の集まり", "Kafka", "コンシューマグループ"],
+            ["読み手の遅れ", "監視の要", "コンシューマラグ"],
+            ["送る側を待たせる・断る", "", "背圧（バックプレッシャー）"],
+            ["DB 更新と送信を確実に両方", "", "Outbox パターン"],
+            ["トピックを作る", "Kafka 3.x", "kafka-topics.sh --create --topic orders --partitions 3 --bootstrap-server localhost:9092"],
+            ["グループのラグを見る", "Kafka", "kafka-consumer-groups.sh --describe --group mail --bootstrap-server localhost:9092"],
+            ["キューにメッセージを送る", "AWS CLI", "aws sqs send-message --queue-url <URL> --message-body '{\"id\":1}'"],
+            ["ストリームに追加", "Redis", "XADD orders * user alice item book"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
