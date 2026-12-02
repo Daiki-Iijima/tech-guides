@@ -68,8 +68,8 @@ const sections = CATEGORIES.map(([key, label]) => {
     </section>`;
 }).join("");
 
-const chips = CATEGORIES.filter(([key]) => guides.some((g) => g.category === key))
-  .map(([key, label]) => `<button type="button" class="chip" data-cat="${key}">${label}</button>`).join("");
+const chips = CATEGORIES.map(([key, label]) => [key, label, guides.filter((g) => g.category === key).length]).filter(([, , n]) => n)
+  .map(([key, label, n]) => `<button type="button" class="chip" data-cat="${key}">${label} <span class="chip-n">${n}</span></button>`).join("");
 
 const page = `<!DOCTYPE html>
 <html lang="ja">
@@ -128,6 +128,13 @@ const page = `<!DOCTYPE html>
     .empty { display: none; color: var(--text-muted); text-align: center; padding: 48px 0; }
     footer { border-top: 1px solid var(--border); color: var(--text-subtle); font-size: 0.8rem; padding: 20px 0 32px; }
     footer a { color: var(--text-muted); }
+    .chip-n { font-family: var(--mono); font-size: 0.72rem; opacity: 0.7; }
+    @media (max-width: 640px) {
+      .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: 100%; }
+      .chip { flex-shrink: 0; }
+      .search kbd { display: none; }
+      header.hero { padding-top: 36px; }
+    }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -141,7 +148,7 @@ const page = `<!DOCTYPE html>
   </header>
   <div class="toolbar">
     <div class="wrap">
-      <label class="search"><span aria-hidden="true">🔍</span><input id="q" type="search" placeholder="名前・説明で検索（例: rust, ネットワーク, React）" aria-label="ガイドを検索" autocomplete="off" /><kbd>/</kbd></label>
+      <label class="search"><span aria-hidden="true">🔍</span><input id="q" type="search" placeholder="検索（例: rust, メモリ, ssh）" aria-label="ガイドを検索" autocomplete="off" /><kbd>/</kbd></label>
       <div class="chips" role="group" aria-label="カテゴリで絞り込み"><button type="button" class="chip" data-cat="" aria-pressed="true">すべて</button>${chips}</div>
       <span class="count" id="count" aria-live="polite"></span>
     </div>
