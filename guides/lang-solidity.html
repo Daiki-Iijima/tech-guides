@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solidity 入門 — ブロックチェーン上で動くスマートコントラクト</title>
+  <meta name="description" content="contract と型・Foundry でのテスト・revert とカスタムエラー・イベントと権限・再入攻撃の実演を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // Solidity はブラウザで実行できないため、プリセットごとに「Foundry で実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n").slice(0, 4).join("\n")));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const SOL_NOTE = "// サンプル出力（ブラウザでは動きません。Foundry（forge 1.10.1 / solc 0.8.39）のローカル EVM で実際に実行した結果です）\n\n";
+    const BANK_SOL = `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+contract Bank {
+    address public owner;
+    mapping(address => uint256) public balances;
+
+    event Deposited(address indexed who, uint256 amount);
+    error InsufficientBalance(uint256 requested, uint256 available);
+    error NotOwner();
+
+    constructor() {
+        owner = msg.sender;
+    }
+
+    function deposit() external payable {
+        require(msg.value > 0, "zero deposit");
+        balances[msg.sender] += msg.value;
+        emit Deposited(msg.sender, msg.value);
+    }
+
+    function withdraw(uint256 amount) external {
+        uint256 bal = balances[msg.sender];
+        if (amount > bal) revert InsufficientBalance(amount, bal);
+        balances[msg.sender] = bal - amount; // 先に残高を減らしてから送金（再入攻撃の対策）
+        (bool ok, ) = msg.sender.call{value: amount}("");
+        require(ok, "transfer failed");
+    }
+
+    function sweep() external {
+        if (msg.sender != owner) revert NotOwner();
+        payable(owner).transfer(address(this).balance);
+    }
+}`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Solidity 入門 — ブロックチェーン上で動くスマートコントラクト",
+        badge: "Language",
+        storageKey: "tg_lang_solidity_v1",
+        defaultTheme: "dark",
+        accent: "#a5b4fc",
+        accentWarm: "#94a3b8",
+        sidebarNote: "コードの実行結果はサンプル出力です（Foundry のローカル EVM で実際に実行した結果を表示）。本物のブロックチェーンには一切送信していません。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 2l7 11-7 4-7-4z" fill="#a5b4fc"/><path d="M16 17l7-4-7 17-7-17z" fill="#94a3b8"/>
+          <path d="M9 13l7 4 7-4" stroke="#0b0d12" stroke-width="1" opacity=".5"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Solidity とは",
+          titleHtml: "Solidity とは — EVM で動く契約のプログラム",
+          leadHtml: "Solidity は Ethereum などの <strong>EVM（Ethereum Virtual Machine）</strong>互換ブロックチェーンで動く<strong>スマートコントラクト</strong>を書くための静的型付け言語です。見た目は JavaScript や C++ に似ていますが、実行環境は大きく違います。<strong>一度デプロイしたコードは原則書き換えられず</strong>、処理には<strong>ガス（手数料）</strong>がかかり、コードも状態も<strong>誰でも読めます</strong>。バグがそのまま資産の損失につながるため、テストと安全な書き方が特に重要です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "普通のプログラムとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Solidity（EVM）", "Web サーバーのコード", "Vyper（EVM）"],
+              rows: [
+                ["<strong>実行する所</strong>", "ネットワーク上の全ノードが同じ計算をする", "自分のサーバー", "EVM"],
+                ["<strong>修正</strong>", "デプロイ後は変更不可（プロキシ等の仕組みで切り替えは可能）", "いつでもデプロイし直せる", "変更不可"],
+                ["<strong>実行コスト</strong>", "命令ごとにガス代を利用者が払う", "サーバー代", "ガス"],
+                ["<strong>状態</strong>", "コントラクトのストレージ（全員に公開）", "DB（非公開にできる）", "ストレージ"],
+                ["<strong>言語の傾向</strong>", "C++ / JS 風・機能が多い", "-", "Python 風・機能を絞って安全寄り"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "スマートコントラクトの基本要素",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "contract", title: "contract", sub: "クラスのような単位",
+                  detailTitle: "状態変数と関数を持つ", badge: "アドレスを持つ",
+                  descHtml: "デプロイするとアドレスが割り当てられ、誰でもその公開関数を呼べます。",
+                  lang: "sol", code: `contract Counter {\n    uint256 public number;\n    function increment() public { number++; }\n}` },
+                { id: "msg", title: "msg / block", sub: "呼び出しの文脈",
+                  detailTitle: "誰が・いくら付けて呼んだか", badge: "グローバル変数",
+                  descHtml: "<code>msg.sender</code> は呼び出し元のアドレス、<code>msg.value</code> は一緒に送られた ETH（wei 単位）です。",
+                  lang: "sol", code: `function deposit() external payable {\n    balances[msg.sender] += msg.value;\n}` },
+                { id: "gas", title: "ガス", sub: "計算と保存の手数料",
+                  detailTitle: "特にストレージへの書き込みが高い", badge: "最適化が必要",
+                  descHtml: "処理の重さに応じて手数料がかかります。ストレージ（永続領域）の読み書きは特に高価です。テストで関数ごとのガス量を確認できます。",
+                  lang: "bash", code: `forge test --gas-report` },
+                { id: "tools", title: "開発ツール", sub: "Foundry / Hardhat",
+                  detailTitle: "ローカルの EVM でテスト", badge: "本番に送らず確認",
+                  descHtml: "Foundry（Rust 製、テストも Solidity で書く）と Hardhat（Node.js 製）が定番です。このページの出力はすべて Foundry のローカル EVM で得た物です。",
+                  lang: "bash", code: `forge init my-project\nforge test -vv` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（Foundry）",
+              tabs: [
+                { id: "foundryup", label: "foundryup", cmd: "curl -L https://foundry.paradigm.xyz | bash && foundryup" },
+                { id: "docker", label: "Docker", cmd: "docker run --rm -it ghcr.io/foundry-rs/foundry:latest \"forge --version\"" },
+                { id: "hardhat", label: "Hardhat（Node.js）", cmd: "npm install --save-dev hardhat && npx hardhat --init" },
+                { id: "remix", label: "ブラウザ（Remix IDE）", cmd: "# https://remix.ethereum.org でインストールせずに書いて動かせる" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型と基本の書き方",
+          titleHtml: "型と基本の書き方",
+          leadHtml: "Solidity は静的型付けで、整数は <code>uint256</code>（符号なし 256 ビット）が基本です。<code>address</code>（アカウントやコントラクトのアドレス）、<code>mapping</code>（キーから値へのハッシュ表）など、ブロックチェーン向けの型があります。下は <code>forge init</code> が作る Counter コントラクトです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/Counter.sol",
+              lang: "sol",
+              runLabel: "▶ forge test（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(SOL_NOTE),
+              presets: [
+                {
+                  id: "counter", label: "Counter.sol",
+                  code: `// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.13;
+
+contract Counter {
+    uint256 public number;
+
+    function setNumber(uint256 newNumber) public {
+        number = newNumber;
+    }
+
+    function increment() public {
+        number++;
+    }
+}`,
+                  out: `Compiling 21 files with Solc 0.8.39\nSolc 0.8.39 finished in 1.67s\nCompiler run successful!\n\nRan 2 tests for test/Counter.t.sol:CounterTest\n[PASS] testFuzz_SetNumber(uint256) (runs: 256, μ: 49119, ~: 52553)\n[PASS] test_Increment() (gas: 51847)\nSuite result: ok. 2 passed; 0 failed; 0 skipped; finished in 6.73ms (5.45ms CPU time)\n\nRan 1 test suite in 12.43ms (6.73ms CPU time): 2 tests passed, 0 failed, 0 skipped (2 total tests)\n\n// public な状態変数には自動で読み取り関数 number() が作られる。\n// testFuzz_ は引数をランダムに 256 通り変えて実行するファズテスト（μ は平均ガス、~ は中央値）`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う型とキーワード",
+              tag: { text: "一覧", kind: "" },
+              headers: ["書き方", "意味", "メモ"],
+              rows: [
+                ["<code>uint256</code> / <code>int256</code> / <code>uint8</code>", "符号なし / 符号付き整数", "0.8 以降はあふれると自動で revert"],
+                ["<code>address</code> / <code>address payable</code>", "アドレス / ETH を受け取れるアドレス", "20 バイト"],
+                ["<code>mapping(address =&gt; uint256)</code>", "キー → 値の表", "全キーが 0 で初期化された状態。キー一覧は取れない"],
+                ["<code>public</code> / <code>external</code> / <code>internal</code> / <code>private</code>", "関数の公開範囲", "private でもチェーン上のデータは誰でも読める"],
+                ["<code>view</code> / <code>pure</code>", "状態を読むだけ / 読みもしない", "外部から呼ぶだけならガス不要"],
+                ["<code>payable</code>", "ETH を受け取れる関数", "付けないと ETH 付きの呼び出しは失敗"],
+                ["<code>storage</code> / <code>memory</code> / <code>calldata</code>", "データの置き場所", "storage は永続（高い）、memory は一時、calldata は読み取り専用の引数"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Foundry で開発",
+          titleHtml: "Foundry — 作成・ビルド・テスト",
+          leadHtml: "<strong>Foundry</strong> の <code>forge</code> コマンドでプロジェクトを作り、テストも Solidity で書きます。テストはローカルの EVM で実行されるので、本物のネットワークにもガス代にも触れずに確認できます。下のターミナルで試せます（出力はサンプル）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "counter",
+              runtimeLabel: "forge 1.10 / solc 0.8.39",
+              initialExpanded: ["src", "test"],
+              welcomeCommand: "forge init counter",
+              welcomeButtonLabel: "▶ forge init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "forge init counter", step: "STEP 1", stepLabel: "forge init",
+                  desc: "雛形（src・test・script と forge-std ライブラリ）を作る", openFile: "src/Counter.sol",
+                  output: [`Initializing /Users/you/counter...`, `Installing forge-std in /Users/you/counter/lib/forge-std (url: https://github.com/foundry-rs/forge-std, tag: None)`, `    Installed forge-std`, `    <span style="color:#34d399;">Initialized forge project</span>`],
+                  mutate: (files) => {
+                    files.set("src/Counter.sol", `// SPDX-License-Identifier: UNLICENSED\npragma solidity ^0.8.13;\n\ncontract Counter {\n    uint256 public number;\n\n    function setNumber(uint256 newNumber) public {\n        number = newNumber;\n    }\n\n    function increment() public {\n        number++;\n    }\n}`);
+                    files.set("test/Counter.t.sol", `// SPDX-License-Identifier: UNLICENSED\npragma solidity ^0.8.13;\n\nimport {Test} from "forge-std/Test.sol";\nimport {Counter} from "../src/Counter.sol";\n\ncontract CounterTest is Test {\n    Counter public counter;\n\n    function setUp() public {\n        counter = new Counter();\n        counter.setNumber(0);\n    }\n\n    function test_Increment() public {\n        counter.increment();\n        assertEq(counter.number(), 1);\n    }\n\n    function testFuzz_SetNumber(uint256 x) public {\n        counter.setNumber(x);\n        assertEq(counter.number(), x);\n    }\n}`);
+                    files.set("script/Counter.s.sol", `// デプロイ用のスクリプト（forge script で実行）`);
+                    files.set("foundry.toml", `[profile.default]\nsrc = "src"\nout = "out"\nlibs = ["lib"]`);
+                  }
+                },
+                {
+                  cmd: "forge test", step: "STEP 2", stepLabel: "forge test",
+                  desc: "コンパイルしてテストを実行（必要な solc は自動で取得）", openFile: "test/Counter.t.sol",
+                  output: [`Compiling 21 files with Solc 0.8.39`, `Compiler run successful!`, ``, `Ran 2 tests for test/Counter.t.sol:CounterTest`, `<span style="color:#34d399;">[PASS]</span> testFuzz_SetNumber(uint256) (runs: 256, μ: 49119, ~: 52553)`, `<span style="color:#34d399;">[PASS]</span> test_Increment() (gas: 51847)`, `Suite result: <span style="color:#34d399;">ok</span>. 2 passed; 0 failed; 0 skipped`]
+                },
+                {
+                  cmd: "forge build --sizes", step: "STEP 3", stepLabel: "build --sizes",
+                  desc: "バイトコードの大きさを確認（上限は 24KB）",
+                  output: [`Compiler run successful!`, ``, `╭----------+------------------+-------------------+--------------------+---------------------╮`, `| Contract | Runtime Size (B) | Initcode Size (B) | Runtime Margin (B) | Initcode Margin (B) |`, `+============================================================================================+`, `| Counter  | 481              | 509               | 24,095             | 48,643              |`, `╰----------+------------------+-------------------+--------------------+---------------------╯`]
+                },
+                { cmd: "cat foundry.toml", desc: "設定ファイルを表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "エラー・イベント・権限",
+          titleHtml: "エラー・イベント・アクセス制御",
+          leadHtml: "条件を満たさないときは <code>require</code> やカスタムエラー（<code>revert InsufficientBalance(...)</code>）で<strong>処理全体を取り消し（revert）</strong>ます。取り消されると、その呼び出しで行った状態の変更はすべて無かったことになります。<code>event</code> は外部（フロントエンドなど）に通知するためのログです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/Bank.sol",
+              lang: "sol",
+              runLabel: "▶ forge test（サンプル出力）",
+              run: sampleRun(SOL_NOTE),
+              presets: [
+                {
+                  id: "bank", label: "Bank.sol とテスト結果",
+                  code: BANK_SOL,
+                  out: `$ forge test --match-contract BankTest -vv\nRan 5 tests for test/Bank.t.sol:BankTest\n[PASS] test_DepositAndWithdraw() (gas: 112967)\nLogs:\n  alice wei: 9400000000000000000\n\n[PASS] test_OverflowReverts() (gas: 5191)\n[PASS] test_RevertWhen_NotOwner() (gas: 34323)\n[PASS] test_RevertWhen_Overdraw() (gas: 89301)\n[PASS] test_UncheckedWraps() (gas: 319)\nSuite result: ok. 5 passed; 0 failed; 0 skipped; finished in 1.27ms (568.90µs CPU time)\n\n// テストでは vm.prank(alice) で呼び出し元を偽装し、vm.expectRevert で「失敗すること」を確かめている。\n// 1 ETH = 10^18 wei。alice は 10 ETH から 1 預けて 0.4 引き出したので 9.4 ETH`
+                },
+                {
+                  id: "fail", label: "預金なしで引き出すと",
+                  code: `// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Test} from "forge-std/Test.sol";
+import {Bank} from "../src/Bank.sol";
+
+contract FailTest is Test {
+    function test_WithdrawWithoutDeposit() public {
+        Bank bank = new Bank();
+        bank.withdraw(1 ether);
+    }
+}`,
+                  out: `Ran 1 test for test/Fail.t.sol:FailTest\n[FAIL: InsufficientBalance(1000000000000000000 [1e18], 0)] test_WithdrawWithoutDeposit() (gas: 566743)\nSuite result: FAILED. 0 passed; 1 failed; 0 skipped; finished in 357.26µs (173.94µs CPU time)\n\nRan 1 test suite in 3.44ms (357.26µs CPU time): 0 tests passed, 1 failed, 0 skipped (1 total tests)\n\n// カスタムエラーは引数付きで返るので、原因（要求 1e18 wei、残高 0）が分かる`
+                },
+                {
+                  id: "compile", label: "コンパイルエラーの例",
+                  code: `    function test_OverflowReverts() public {
+        uint8 x = 255;
+        vm.expectRevert(stdError.arithmeticError);   // stdError を import し忘れている
+        this.addOne(x);
+    }`,
+                  out: `Error: Compiler run failed:\nError (7576): Undeclared identifier.\n  --> test/Bank.t.sol:47:25:\n   |\n47 |         vm.expectRevert(stdError.arithmeticError);\n   |                         ^^^^^^^^\n\n// import {Test, console, stdError} from "forge-std/Test.sol"; にすると通る`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "エラーの書き方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "require + 文字列",
+              rightTitle: "カスタムエラー（0.8.4 以降）",
+              lang: "sol",
+              tabs: [
+                {
+                  id: "err", label: "残高不足", summary: "原因の値を返せて、ガスも安い",
+                  left: [
+                    { t: "require(amount <= bal, \"insufficient balance\");", d: "del" }
+                  ],
+                  right: [
+                    { t: "error InsufficientBalance(uint256 requested, uint256 available);", d: "add" },
+                    { t: "if (amount > bal) revert InsufficientBalance(amount, bal);", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "落とし穴: 再入攻撃",
+          titleHtml: "落とし穴 — 再入攻撃（リエントランシー）",
+          leadHtml: "ETH を送金すると、<strong>受け取り側がコントラクトならそのコードが実行されます</strong>。送金してから残高を減らすコードだと、受け取り側がその途中で<strong>もう一度 withdraw を呼び直し</strong>、残高が減る前に何度も引き出せてしまいます。2016 年の The DAO 事件で知られる、最も有名な脆弱性です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "test/Reentrancy.t.sol",
+              lang: "sol",
+              runLabel: "▶ forge test -vv（サンプル出力）",
+              run: sampleRun(SOL_NOTE),
+              presets: [
+                {
+                  id: "reentrancy", label: "脆弱な銀行を攻撃",
+                  code: `// 送金してから残高を減らす、脆弱な銀行
+contract VulnerableBank {
+    mapping(address => uint256) public balances;
+
+    function deposit() external payable { balances[msg.sender] += msg.value; }
+
+    function withdraw() external {
+        uint256 bal = balances[msg.sender];
+        (bool ok, ) = msg.sender.call{value: bal}("");   // ここで相手のコードが動く
+        require(ok, "transfer failed");
+        balances[msg.sender] = 0;                         // 減らすのが遅い
+    }
+}
+
+contract Attacker {
+    VulnerableBank target;
+    constructor(VulnerableBank t) { target = t; }
+
+    function attack() external payable {
+        target.deposit{value: msg.value}();
+        target.withdraw();
+    }
+
+    receive() external payable {
+        if (address(target).balance >= 1 ether) target.withdraw();   // 送金を受けた瞬間にもう一度引き出す
+    }
+}
+
+contract ReentrancyTest is Test {
+    function test_DrainVulnerableBank() public {
+        VulnerableBank bank = new VulnerableBank();
+        vm.deal(address(this), 11 ether);
+        bank.deposit{value: 10 ether}();           // 他の利用者の預金 10 ETH
+
+        Attacker attacker = new Attacker(bank);
+        attacker.attack{value: 1 ether}();         // 1 ETH だけ預けて攻撃
+
+        console.log("bank balance (ETH):", address(bank).balance / 1 ether);
+        console.log("attacker balance (ETH):", address(attacker).balance / 1 ether);
+    }
+}`,
+                  out: `Ran 1 test for test/Reentrancy.t.sol:ReentrancyTest\n[PASS] test_DrainVulnerableBank() (gas: 748206)\nLogs:\n  bank balance (ETH): 0\n  attacker balance (ETH): 11\n\n// 1 ETH しか預けていない攻撃者が、他人の 10 ETH まで全額引き出した。\n// 対策: 「確認 → 状態の更新 → 外部呼び出し」の順に書く（Checks-Effects-Interactions）。\n// 第 4 章の Bank.withdraw はこの順番なので、同じ攻撃は 2 回目の withdraw が InsufficientBalance で失敗する`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "安全に書くためのチェックリスト",
+              cards: [
+                { title: "書き方", items: [
+                  "確認 → 状態更新 → 外部呼び出しの順（Checks-Effects-Interactions）",
+                  "必要なら OpenZeppelin の ReentrancyGuard（<code>nonReentrant</code>）",
+                  "権限チェックは <code>msg.sender</code> で。<code>tx.origin</code> は使わない",
+                  "<code>unchecked</code> は、あふれないことを証明できる所だけ"
+                ] },
+                { title: "設計と運用", items: [
+                  "実績のあるライブラリ（OpenZeppelin Contracts）を使う",
+                  "ファズテスト・不変条件テスト・静的解析（Slither など）を回す",
+                  "<code>block.timestamp</code> や公開された取引内容は操作・先回りされうる前提で",
+                  "本番前に第三者の監査。デプロイ後は直せない"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Solidity / Foundry チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方・コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Solidity 理解度クイズ",
+              questions: [
+                { q: "Q1. 関数を呼び出したアドレスを表すのは？", options: ["tx.origin", "msg.sender", "address(this)", "block.coinbase"], ans: 1,
+                  exp: "<code>msg.sender</code> は直接の呼び出し元です。<code>address(this)</code> はコントラクト自身。" },
+                { q: "Q2. Solidity 0.8 で <code>uint8 x = 255; x + 1</code> を計算すると？", options: ["0 になる", "256 になる", "revert（パニック）する", "コンパイルエラー"], ans: 2,
+                  exp: "0.8 以降は算術のあふれを自動で検査し、revert します。あふれを許すなら <code>unchecked { }</code>。" },
+                { q: "Q3. revert すると、その呼び出しで行った状態の変更は？", options: ["そのまま残る", "すべて取り消される", "半分だけ残る", "次のブロックで取り消される"], ans: 1,
+                  exp: "トランザクション（またはその呼び出し）での変更はすべて元に戻ります。" },
+                { q: "Q4. 再入攻撃を防ぐ基本の書き方は？", options: ["送金してから残高を減らす", "残高を減らしてから送金する", "送金を 2 回に分ける", "private 変数にする"], ans: 1,
+                  exp: "状態の更新を外部呼び出しより先に行います（Checks-Effects-Interactions）。" },
+                { q: "Q5. <code>private</code> な状態変数の中身は？", options: ["誰にも読めない", "コントラクトの外の関数からは読めないが、チェーン上のデータとしては誰でも読める", "暗号化されている", "所有者だけが読める"], ans: 1,
+                  exp: "private はコード上のアクセス制限で、ブロックチェーンの保存データ自体は公開されています。秘密は置かないこと。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Solidity / Foundry チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド / 書き方（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "forge", "forge init my-project"],
+                ["ビルド", "コンパイル", "forge build"],
+                ["テスト", "ログ付き", "forge test -vv"],
+                ["ガスの一覧", "関数ごと", "forge test --gas-report"],
+                ["ローカルノード", "テスト用チェーン", "anvil"],
+                ["コントラクトを呼ぶ", "読み取り", "cast call <address> \"number()(uint256)\""],
+                ["REPL", "Solidity を対話実行", "chisel"],
+                ["権限チェック", "カスタムエラー", "if (msg.sender != owner) revert NotOwner();"],
+                ["イベント", "通知ログ", "emit Deposited(msg.sender, msg.value);"],
+                ["送金", "低レベル呼び出し", "(bool ok, ) = to.call{value: amount}(\"\"); require(ok);"],
+                ["テストで呼び出し元を偽装", "cheatcode", "vm.prank(alice);"],
+                ["失敗を期待", "cheatcode", "vm.expectRevert(Bank.NotOwner.selector);"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
