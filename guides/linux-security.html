@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>サーバーを守る — 更新・SSH・fail2ban・AppArmor</title>
+  <meta name="description" content="公開サーバーで最初にやること（対策チェック付き）、unattended-upgrades、fail2ban、AppArmor と SELinux、使っていない入口を減らす" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const MEASURES = [
+      { id: "upd", flag: "自動セキュリティ更新", risk: "公開済みの脆弱性が放置される（攻撃の多くは既知の穴を狙う）" },
+      { id: "key", flag: "SSH は鍵認証だけ", risk: "パスワードの総当たりで侵入される" },
+      { id: "root", flag: "root の直接ログイン禁止", risk: "ユーザー名が分かっている root が狙われ、ログに誰の操作かも残らない" },
+      { id: "fw", flag: "ファイアウォールで必要なポートだけ", risk: "うっかり 0.0.0.0 で待ち受けた DB や管理画面が外から見える" },
+      { id: "f2b", flag: "fail2ban", risk: "ログが総当たりの試行で埋まり、本当の異常に気づきにくい" },
+      { id: "svc", flag: "サービスは専用ユーザーで", risk: "アプリの脆弱性 = サーバー全体の乗っ取りになる" },
+      { id: "mac", flag: "AppArmor / SELinux を有効のまま", risk: "乗っ取られたプロセスが本来触らないファイルまで触れる" },
+      { id: "backup", flag: "別の場所へのバックアップ", risk: "ランサムウェアや操作ミスで戻せなくなる" }
+    ];
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "サーバーを守る — 更新・SSH・fail2ban・AppArmor",
+        badge: "Linux · Security",
+        storageKey: "tg_linux_security_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#fb923c",
+        sidebarNote: "fail2ban・unattended-upgrades の出力は Ubuntu 24.04 で実行した結果を元にしたサンプル出力です。AppArmor・SELinux の数値は例です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgsec)"/>
+          <path d="M16 6l9 3.5v6c0 5.5-4 9.5-9 11-5-1.5-9-5.5-9-11v-6z" fill="#0b0d12"/>
+          <path d="M12 16l3 3 5-6" stroke="#f87171" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxgsec" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "守りの全体像",
+          titleHtml: "インターネットに出したサーバーで最初にやること",
+          leadHtml: "インターネットに公開したサーバーには、数分で SSH の総当たりや既知の脆弱性のスキャンが届きます。特別な技術より、<strong>更新を止めない・入口を減らす・入口を固める・被害を広げない・戻せるようにする</strong> の基本を漏れなくやるのが一番効きます。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "対策チェック — 外すと何が起きるか",
+              tag: { text: "ライブ", kind: "live" },
+              flags: MEASURES.map(m => ({ id: m.id, flag: m.flag, desc: m.risk, checked: ["upd", "key", "fw"].includes(m.id) })),
+              build: (st) => {
+                const done = MEASURES.filter(m => st[m.id]), todo = MEASURES.filter(m => !st[m.id]);
+                return {
+                  tokens: [`${done.length} / ${MEASURES.length}`],
+                  plain: todo.map(m => m.flag).join("\n"),
+                  previewHtml: `<strong>${done.length} / ${MEASURES.length} 済み</strong>${todo.length ? `<br><span style="color:#f87171;">残っているリスク:</span><br>${todo.map(m => `・<strong>${escH(m.flag)}</strong> が無い → ${escH(m.risk)}`).join("<br>")}` : `<br><span style="color:var(--accent-green);">基本は揃っています。あとは定期的に見直し、ログを見る習慣を。</span>`}`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "守りの 5 つの層",
+              tag: { text: "構成", kind: "" },
+              headers: ["層", "やること", "この解説の章"],
+              rows: [
+                ["<strong>穴をふさぐ</strong>", "セキュリティ更新を自動で入れる", "自動更新"],
+                ["<strong>入口を減らす</strong>", "使わないサービスを止め、ファイアウォールで必要なポートだけ開ける", "入口を減らす"],
+                ["<strong>入口を固める</strong>", "SSH は鍵だけ・root ログイン禁止・総当たりを止める", "SSH と fail2ban"],
+                ["<strong>被害を広げない</strong>", "専用ユーザー・AppArmor / SELinux で、乗っ取られても触れる範囲を狭く", "AppArmor と SELinux"],
+                ["<strong>戻せるようにする</strong>", "別の場所へのバックアップと、ログの確認", "（tar・rsync とログの解説）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "自動更新",
+          titleHtml: "セキュリティ更新を自動で入れる — unattended-upgrades",
+          leadHtml: "Ubuntu Server には <code>unattended-upgrades</code> が入っていて、既定で <strong>セキュリティ更新を毎日自動で入れます</strong>。止めていないか、カーネル更新の後に再起動が要るかを確かめる習慣をつけます。Fedora / RHEL では <code>dnf-automatic</code> が同じ役割です。※ 出力は Ubuntu 24.04 での実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "apt.conf.d",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: {
+                "20auto-upgrades": "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n",
+                "50unattended-upgrades": "Unattended-Upgrade::Allowed-Origins {\n\t\"${distro_id}:${distro_codename}\";\n\t\"${distro_id}:${distro_codename}-security\";\n\t\"${distro_id}ESMApps:${distro_codename}-apps-security\";\n\t\"${distro_id}ESM:${distro_codename}-infra-security\";\n};\n//Unattended-Upgrade::Automatic-Reboot \"false\";\n//Unattended-Upgrade::Automatic-Reboot-Time \"02:00\";\n"
+              },
+              commands: [
+                { cmd: "cat 20auto-upgrades", step: "STEP 1", stepLabel: "有効か", desc: "1 なら毎日 目録の更新と自動更新を行う" },
+                { cmd: "sudo unattended-upgrade --dry-run -d 2>&1 | grep -E 'Allowed origins|Packages that will be upgraded'", step: "STEP 2", stepLabel: "試す", desc: "どの配布元から、何が入るか（実際には入れない）", output: lines("Allowed origins are: o=Ubuntu,a=noble, o=Ubuntu,a=noble-security, o=UbuntuESMApps,a=noble-apps-security, o=UbuntuESM,a=noble-infra-security\nPackages that will be upgraded: libc-bin libc6") },
+                { cmd: "ls /var/run/reboot-required* && cat /var/run/reboot-required.pkgs", step: "STEP 3", stepLabel: "再起動要る？", desc: "カーネルや libc の更新後は、このファイルができる", output: lines("/var/run/reboot-required  /var/run/reboot-required.pkgs\nlinux-image-6.8.0-50-generic\nlibc6") },
+                {
+                  cmd: "sudo sed -i 's|^//Unattended-Upgrade::Automatic-Reboot \"false\";|Unattended-Upgrade::Automatic-Reboot \"true\";|; s|^//\\(Unattended-Upgrade::Automatic-Reboot-Time\\)|\\1|' 50unattended-upgrades", step: "STEP 4", stepLabel: "自動再起動",
+                  desc: "必要な時だけ深夜 2 時に自動で再起動する（止まって困るサーバーでは手動のままに）", openFile: "50unattended-upgrades", output: [],
+                  mutate: (files) => files.set("50unattended-upgrades", files.get("50unattended-upgrades").replace('//Unattended-Upgrade::Automatic-Reboot "false";', 'Unattended-Upgrade::Automatic-Reboot "true";').replace('//Unattended-Upgrade::Automatic-Reboot-Time', 'Unattended-Upgrade::Automatic-Reboot-Time'))
+                },
+                { cmd: "tail -n 3 /var/log/unattended-upgrades/unattended-upgrades.log", desc: "実際に何を入れたかの記録", output: lines("2026-12-02 06:21:14,113 INFO Allowed origins are: o=Ubuntu,a=noble, o=Ubuntu,a=noble-security, …\n2026-12-02 06:21:16,802 INFO Packages that will be upgraded: openssl libssl3t64\n2026-12-02 06:21:31,447 INFO All upgrades installed") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "SSH と fail2ban",
+          titleHtml: "SSH を固め、総当たりを fail2ban で止める",
+          leadHtml: "SSH の設定（鍵だけ・root 禁止）は SSH の解説で扱いました。そのうえで <strong>fail2ban</strong> は、ログを見張って <strong>短時間に何度も失敗した IP をファイアウォールで一定時間ブロック</strong> します。鍵認証だけにしていれば侵入はされませんが、ログの雑音と負荷を減らせます。※ 出力は fail2ban 1.0.2 での実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "fail2ban",
+              runtimeLabel: "サンプル出力 · fail2ban 1.0.2",
+              initialFiles: {},
+              welcomeCommand: "sudo apt install fail2ban",
+              welcomeButtonLabel: "▶ インストール",
+              commands: [
+                { cmd: "sudo apt install fail2ban", step: "STEP 1", stepLabel: "install", desc: "インストール（Ubuntu では sshd の監視が既定で有効）", output: lines("Setting up fail2ban (1.0.2-3ubuntu0.1) ...") },
+                {
+                  cmd: "sudo code /etc/fail2ban/jail.local", step: "STEP 2", stepLabel: "jail.local", desc: "設定は jail.conf ではなく jail.local に書く（パッケージ更新で上書きされない）",
+                  openFile: "jail.local", output: [],
+                  mutate: (files) => files.set("jail.local", "[DEFAULT]\n# 自分の IP は対象外に\nignoreip = 127.0.0.1/8 ::1 192.168.1.0/24\n\n[sshd]\nenabled  = true\nmaxretry = 3\nfindtime = 10m\nbantime  = 1h\n")
+                },
+                { cmd: "sudo systemctl restart fail2ban", step: "STEP 3", stepLabel: "restart", desc: "反映", output: [] },
+                { cmd: "sudo fail2ban-client status sshd", step: "STEP 4", stepLabel: "status", desc: "10 分以内に 3 回失敗した IP がブロックされている", output: lines("Status for the jail: sshd\n|- Filter\n|  |- Currently failed:\t1\n|  |- Total failed:\t4\n|  `- File list:\t/var/log/auth.log\n`- Actions\n   |- Currently banned:\t1\n   |- Total banned:\t1\n   `- Banned IP list:\t203.0.113.7") },
+                { cmd: "sudo fail2ban-client set sshd unbanip 203.0.113.7", desc: "間違えてブロックされた IP を外す", output: lines("1") },
+                { cmd: "sudo journalctl -u ssh --since today | grep -c 'Failed password'", desc: "今日の失敗の数（公開サーバーでは数百〜数千もよくある）", output: lines("1284") }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "jail の主な設定",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["設定", "意味"],
+              rows: [
+                ["<code>maxretry</code>", "この回数失敗したらブロック"],
+                ["<code>findtime</code>", "数える期間（この間に maxretry 回）"],
+                ["<code>bantime</code>", "ブロックする時間（<code>-1</code> で無期限）"],
+                ["<code>ignoreip</code>", "絶対にブロックしない IP（自分の事務所など）"],
+                ["<code>backend</code>", "ログの読み方（systemd なら journal から）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "AppArmor と SELinux",
+          titleHtml: "強制アクセス制御 — 乗っ取られても触れる範囲を狭く",
+          leadHtml: "通常の権限（rwx）は「ユーザーが誰か」で決まります。<strong>AppArmor</strong>（Ubuntu・Debian・openSUSE）と <strong>SELinux</strong>（Fedora・RHEL）は、それとは別に <strong>プログラムごと</strong> に触ってよいファイルや操作を決め、root で動くプロセスでもはみ出せないようにします。「動かないから無効にする」の前に、ログを見て必要な許可だけ足します。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "AppArmor と SELinux",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["項目", "AppArmor", "SELinux"],
+              rows: [
+                ["<strong>使っているディストリ</strong>", "Ubuntu・Debian・openSUSE", "Fedora・RHEL・Rocky・Alma"],
+                ["<strong>考え方</strong>", "プログラムの <strong>パス</strong> ごとにプロファイル（どのファイルを読める・書ける）", "すべてのファイルとプロセスに <strong>ラベル</strong>（タイプ）を付け、タイプ同士の許可を決める"],
+                ["<strong>状態を見る</strong>", "<code>sudo aa-status</code>", "<code>getenforce</code> / <code>sestatus</code>"],
+                ["<strong>モード</strong>", "enforce（拒否）/ complain（記録だけ）", "Enforcing / Permissive（記録だけ）/ Disabled"],
+                ["<strong>拒否のログ</strong>", "<code>journalctl -k | grep apparmor=\"DENIED\"</code>", "<code>sudo ausearch -m avc -ts recent</code>"],
+                ["<strong>よくある対処</strong>", "プロファイルにパスを足す / <code>aa-complain</code> で調べる", "<code>restorecon</code> でラベルを直す / <code>semanage</code> でポートやパスを登録"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "aa", label: "aa-status", code: "sudo aa-status | head -n 4" },
+                { id: "aadeny", label: "AppArmor の拒否", code: "sudo journalctl -k --no-pager | grep 'apparmor=\"DENIED\"' | tail -n 1" },
+                { id: "se", label: "getenforce", code: "getenforce\nls -Z /var/www/html/index.html" },
+                { id: "sefix", label: "SELinux のラベル直し", code: "# /srv/www に置いたら nginx が 403 → ラベルが違う\nls -Zd /srv/www\nsudo semanage fcontext -a -t httpd_sys_content_t '/srv/www(/.*)?'\nsudo restorecon -Rv /srv/www" }
+              ],
+              run: sampleRun([
+                ["aa-status", "apparmor module is loaded.\n119 profiles are loaded.\n24 profiles are in enforce mode.\n   /usr/bin/man\n\n（数は環境で変わる）"],
+                ["DENIED", "Dec 02 12:30:11 devbox kernel: audit: type=1400 audit(1764646211.402:88): apparmor=\"DENIED\" operation=\"open\" class=\"file\" profile=\"/usr/sbin/mysqld\" name=\"/data/mysql/ibdata1\" pid=2210 comm=\"mysqld\" requested_mask=\"r\" denied_mask=\"r\" fsuid=113 ouid=113\n\n→ データの場所を /data に移したので、mysqld のプロファイルが許していない場所を読もうとした。\n  /etc/apparmor.d/local/usr.sbin.mysqld にパスを足して apparmor_parser -r で読み直す。"],
+                ["getenforce", "Enforcing\nunconfined_u:object_r:httpd_sys_content_t:s0 /var/www/html/index.html"],
+                ["restorecon", "drwxr-xr-x. 2 root root unconfined_u:object_r:var_t:s0 6 Dec  2 12:31 /srv/www\nRelabeled /srv/www from unconfined_u:object_r:var_t:s0 to unconfined_u:object_r:httpd_sys_content_t:s0\nRelabeled /srv/www/index.html from unconfined_u:object_r:var_t:s0 to unconfined_u:object_r:httpd_sys_content_t:s0\n\n→ nginx（httpd_t）は httpd_sys_content_t のファイルしか読めない。mv で持ってきたファイルは元のラベルのままなので注意。"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "入口を減らす",
+          titleHtml: "使っていない入口を減らす",
+          leadHtml: "守る物が少ないほど安全です。<strong>外から届くポート</strong> と <strong>自動で起動するサービス</strong> を一覧にし、知らない物・使っていない物を止めます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "ss", label: "待ち受けポート", code: "sudo ss -ltnup | grep -v '127.0.0' " },
+                { id: "enabled", label: "自動起動", code: "systemctl list-unit-files --type=service --state=enabled --no-pager | head -n 8" },
+                { id: "disable", label: "止める", code: "sudo systemctl disable --now cups.service\nsudo apt purge telnetd" },
+                { id: "suid", label: "setuid の確認", code: "# 権限昇格に使われうるファイルの一覧（見慣れない物がないか）\nfind / -xdev -perm -4000 -type f 2>/dev/null | head -n 5" }
+              ],
+              run: sampleRun([
+                ["ss -ltnup", "Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp   LISTEN 0      4096         0.0.0.0:22        0.0.0.0:*     users:((\"sshd\",pid=812,fd=3))\ntcp   LISTEN 0      511          0.0.0.0:80        0.0.0.0:*     users:((\"nginx\",pid=901,fd=6))\ntcp   LISTEN 0      4096         0.0.0.0:6379      0.0.0.0:*     users:((\"redis-server\",pid=955,fd=6))\n\n→ ⚠ Redis が 0.0.0.0 で待っている。認証なしの Redis が外から見えると乗っ取りの入口になる。\n  bind 127.0.0.1 にするか、ファイアウォールで閉じる。"],
+                ["list-unit-files", "UNIT FILE                          STATE   PRESET\napparmor.service                   enabled enabled\ncron.service                       enabled enabled\ncups.service                       enabled enabled\nnginx.service                      enabled enabled\nredis-server.service               enabled enabled\nssh.service                        enabled enabled\nunattended-upgrades.service        enabled enabled"],
+                ["disable", "Removed \"/etc/systemd/system/multi-user.target.wants/cups.service\".\n…\nThe following packages will be REMOVED:\n  telnetd*"],
+                ["perm -4000", "/usr/bin/passwd\n/usr/bin/sudo\n/usr/bin/mount\n/usr/bin/su\n/usr/bin/chsh"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "checklist",
+              heading: "定期的に見るもの",
+              cards: [
+                {
+                  title: "毎週〜毎月",
+                  items: [
+                    "<code>sudo ss -ltnup</code> … 知らないポートが増えていないか",
+                    "<code>last</code> / <code>sudo lastb | head</code> … 誰がいつ入ったか・失敗",
+                    "<code>getent group sudo</code> … 管理者が増えていないか",
+                    "<code>cat /var/run/reboot-required</code> … 再起動待ちの更新"
+                  ]
+                },
+                {
+                  title: "やってはいけない",
+                  items: [
+                    "「動かないから」AppArmor / SELinux / ファイアウォールを丸ごと無効にする",
+                    "<code>chmod 777</code> で権限エラーを消す",
+                    "DB や Redis を認証なしで 0.0.0.0 に公開する",
+                    "使い終わった検証用のサービスやユーザーを残す"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; サーバー防御チートシート",
+          leadHtml: "サーバーを守る基本を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "サーバー防御クイズ",
+              questions: [
+                {
+                  q: "Q1. Ubuntu でセキュリティ更新を自動で入れている仕組みは？",
+                  options: ["cron の apt upgrade", "unattended-upgrades", "fail2ban", "snapd"],
+                  ans: 1,
+                  exp: "/etc/apt/apt.conf.d/20auto-upgrades で有効になっています。"
+                },
+                {
+                  q: "Q2. fail2ban がすることは？",
+                  options: ["パスワードを強くする", "ログを見張り、何度も失敗した IP を一定時間ブロック", "SSH を暗号化", "ウイルスを消す"],
+                  ans: 1,
+                  exp: "ファイアウォールのルールを一時的に足してブロックします。"
+                },
+                {
+                  q: "Q3. RHEL で /srv/www に置いた HTML を nginx が 403 で返す。権限は 644 で問題ない。原因として考えられるのは？",
+                  options: ["DNS", "SELinux のラベル（タイプ）が httpd_sys_content_t でない", "ポート番号", "IPv6"],
+                  ans: 1,
+                  exp: "semanage fcontext で登録して restorecon でラベルを付け直します。"
+                },
+                {
+                  q: "Q4. AppArmor で拒否されて動かない。最初にすべきことは？",
+                  options: ["AppArmor を無効にする", "ログの DENIED を見て、必要なパスだけ許可を足す", "root で動かす", "chmod 777"],
+                  ans: 1,
+                  exp: "どのプロファイルが何を拒否したかがログに出ます。"
+                },
+                {
+                  q: "Q5. ss で Redis が 0.0.0.0:6379 で待っていた。対応は？",
+                  options: ["そのままで良い", "bind 127.0.0.1 にするか、ファイアウォールで閉じる", "ポート番号を変えるだけ", "再起動"],
+                  ans: 1,
+                  exp: "外から使う必要が無いサービスは、ループバックだけで待たせるのが基本です。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "サーバー防御チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["自動更新の設定", "", "cat /etc/apt/apt.conf.d/20auto-upgrades"],
+                ["自動更新を試す", "", "sudo unattended-upgrade --dry-run -d"],
+                ["再起動が要るか", "", "cat /var/run/reboot-required.pkgs"],
+                ["fail2ban の状態", "", "sudo fail2ban-client status sshd"],
+                ["ブロック解除", "", "sudo fail2ban-client set sshd unbanip 203.0.113.7"],
+                ["AppArmor の状態", "", "sudo aa-status"],
+                ["AppArmor の拒否", "", "sudo journalctl -k | grep 'apparmor=\"DENIED\"'"],
+                ["SELinux の状態", "", "getenforce"],
+                ["SELinux の拒否", "", "sudo ausearch -m avc -ts recent"],
+                ["ラベルを直す", "", "sudo restorecon -Rv /srv/www"],
+                ["外向きのポート", "", "sudo ss -ltnup"],
+                ["自動起動のサービス", "", "systemctl list-unit-files --type=service --state=enabled"],
+                ["ログイン失敗", "", "sudo lastb | head"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
