@@ -6,6 +6,7 @@
   <title>BullMQ 実践ガイド — Redis で動くジョブキュー</title>
   <meta name="description" content="メール送信や画像処理などの重い仕事を API から切り離す BullMQ を、Queue と Worker・リトライ・遅延・定期実行の実際の動きで学ぶ。" />
   <meta name="guide-category" content="web-framework" />
+  <meta name="guide-rewrite" content="2">
   <link rel="stylesheet" href="../assets/guide.css" />
 </head>
 </head>
@@ -80,24 +81,20 @@
         {
           navTitle: "ジョブキューとは",
           titleHtml: "ジョブキューとは — 重い仕事は「あとでやる」",
-          leadHtml: "ユーザー登録の API の中でウェルカムメールを送ると、メールサーバーが遅いだけで API の応答も遅くなります。<strong>ジョブキュー</strong> を使うと、API は「メールを送る」という <strong>ジョブを積むだけ</strong> ですぐ応答し、別プロセスの <strong>ワーカー</strong> がジョブを取り出して実行します。BullMQ は Redis を使う Node.js の定番ジョブキューで、<strong>リトライ・遅延実行・定期実行・優先度・並列数の制御</strong> を備えています。",
+          leadHtml: "BullMQ は、時間のかかる仕事を API から切り離せる、Redis を使った Node.js のジョブキューです。",
           blocks: [
             {
-              type: "comparison-table",
-              heading: "API の中で直接やる場合との違い",
-              tag: { text: "比較", kind: "diff" },
-              highlightCol: 2,
-              headers: ["項目", "API の中で直接実行", "BullMQ に積む"],
-              rows: [
-                ["<strong>応答時間</strong>", "外部サービスの遅さがそのまま乗る", "積むだけなので速い"],
-                ["<strong>失敗したら</strong>", "その場でエラー（再実行は自分で）", "回数と間隔を指定して自動リトライ"],
-                ["<strong>サーバーが落ちたら</strong>", "処理中の仕事は消える", "ジョブは Redis に残り、復帰後に再開"],
-                ["<strong>負荷の調整</strong>", "リクエスト数に比例", "ワーカーの並列数・台数で調整"],
-                ["<strong>定期実行</strong>", "cron を別に用意", "Job Scheduler で cron 式を登録"]
-              ]
+              type: "diagram",
+              steps: [{ label: "登録 API", sub: "依頼を登録して応答" }, { label: "Queue", sub: "Redis に仕事を保存" }, { label: "Worker", sub: "別プロセスでメールを送信" }],
+              arrows: ["積む", "取り出す"]
+            },
+            {
+              type: "callout", variant: "tip", title: "応答を外部サービスから切り離す",
+              html: "登録 API が直接ウェルカムメールを送ると、メールサーバーの遅さが応答時間に乗ります。BullMQ にはリトライ、遅延・定期実行、優先度、並列数の制御もあります。"
             },
             {
               type: "pillars",
+              guideSteps: ["Queue と Worker のカードを切り替えます。", "送信先を登録するコードと、取り出して送信するコードを見比べます。"],
               heading: "BullMQ の 4 つの部品",
               tag: { text: "構成", kind: "" },
               items: [
@@ -132,6 +129,20 @@
               ]
             },
             {
+              type: "comparison-table",
+              heading: "API の中で直接やる場合との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "API の中で直接実行", "BullMQ に積む"],
+              rows: [
+                ["<strong>応答時間</strong>", "外部サービスの遅さがそのまま乗る", "積むだけなので速い"],
+                ["<strong>失敗したら</strong>", "その場でエラー（再実行は自分で）", "回数と間隔を指定して自動リトライ"],
+                ["<strong>サーバーが落ちたら</strong>", "処理中の仕事は消える", "ジョブは Redis に残り、復帰後に再開"],
+                ["<strong>負荷の調整</strong>", "リクエスト数に比例", "ワーカーの並列数・台数で調整"],
+                ["<strong>定期実行</strong>", "cron を別に用意", "Job Scheduler で cron 式を登録"]
+              ]
+            },
+            {
               type: "install",
               heading: "インストール",
               tabs: [
@@ -147,10 +158,15 @@
         {
           navTitle: "Queue と Worker",
           titleHtml: "Queue と Worker を動かす",
-          leadHtml: "3 つのジョブを積みます。1 つ目は普通に成功、2 つ目は最初の 2 回失敗してリトライで成功、3 つ目は 500ms 遅延させます。出力は実際に Redis 7 と BullMQ 6.7 で動かしたログです（左の数字は開始からの経過時間）。",
+          leadHtml: "すぐ成功するジョブ、再試行で成功するジョブ、遅延して実行するジョブをキューに積みます。",
           blocks: [
             {
+              type: "callout", variant: "tip", title: "ログの見方",
+              html: "Redis 7 と BullMQ 6.7 の実測ログです。左は開始からの経過時間で、2 つ目は最初の 2 回が失敗、3 つ目は 500ms 遅延します。"
+            },
+            {
               type: "vsc-workbench",
+              guideSteps: ["Redis の起動から順にコマンドを実行します。", "ターミナルで 3 種類のジョブの結果と時刻を見比べます。"],
               workspaceName: "jobs",
               runtimeLabel: "BullMQ 6.7",
               welcomeCommand: "docker run -d --name redis -p 6379:6379 redis:7-alpine",
@@ -206,38 +222,38 @@
         {
           navTitle: "ジョブの一生",
           titleHtml: "ジョブの状態とリトライをシミュレーターで見る",
-          leadHtml: "ジョブは <code>waiting</code> → <code>active</code> → <code>completed</code> / <code>failed</code> と状態を移り、遅延や再試行待ちの間は <code>delayed</code> にいます。下は BullMQ の <strong>指数バックオフ（delay × 2^(試行回数-1)）</strong> と並列数の動きを再現したシミュレーター（ブラウザで実行）です。<code>attempts</code> や <code>failUntil</code> を変えてみましょう。",
+          leadHtml: "ジョブは待機から実行へ進み、成功か失敗で終わります。ブラウザで再試行と並列数の違いを試します。",
           blocks: [
             {
+              type: "diagram",
+              steps: [{ label: "waiting", sub: "待機" }, { label: "active", sub: "実行" }, { label: "completed / failed", sub: "終了" }],
+              caption: "遅延実行や再試行までの待ち時間は delayed になります。"
+            },
+            {
+              type: "callout", variant: "tip", title: "指数バックオフの待ち時間",
+              html: "このシミュレーターでは <code>delay × 2^(試行回数-1)</code> で待ち時間を計算します。"
+            },
+            {
               type: "code-playground",
+              guideSteps: ["「リトライ」で <code>attempts</code> や <code>failUntil</code> を変え、待ち時間と最終状態を確認します。", "「並列数」でスロットの数を変え、すべて終わるまでの時間を比べます。"],
               filename: "lifecycle-sim.js",
               lang: "js",
               runLabel: "▶ 実行",
               autoRunInitial: true,
-              presets: [
-                {
-                  id: "retry",
-                  label: "リトライ",
-                  code: `// 1 つのジョブの一生を時間付きで再現
-    const opts = { attempts: 3, backoff: { type: "exponential", delay: 200 } };
-    const failUntil = 2;   // 何回目まで失敗するか（3 以上にすると最終的に failed）
+              hiddenPrefix: `function retry(opts, failUntil) {
+      let t = 0;
+      const log = (state, msg = "") => console.log(String(t).padStart(5) + "ms", state.padEnd(10), msg);
+      log("waiting", "queue.add()");
+      for (let attempt = 1; attempt <= opts.attempts; attempt++) {
+        log("active", \`attempt \${attempt}\`);
+        if (attempt > failUntil) { log("completed", "returnvalue: { sent: true }"); break; }
+        if (attempt === opts.attempts) { log("failed", \`最終的に失敗（attemptsMade=\${attempt}）\`); break; }
+        const wait = opts.backoff.type === "exponential" ? opts.backoff.delay * 2 ** (attempt - 1) : opts.backoff.delay;
+        log("delayed", \`失敗 → \${wait}ms 待って再試行\`);
+        t += wait;
+      }
+    }
 
-    let t = 0;
-    const log = (state, msg = "") => console.log(String(t).padStart(5) + "ms", state.padEnd(10), msg);
-    log("waiting", "queue.add()");
-    for (let attempt = 1; attempt <= opts.attempts; attempt++) {
-      log("active", \`attempt \${attempt}\`);
-      if (attempt > failUntil) { log("completed", "returnvalue: { sent: true }"); break; }
-      if (attempt === opts.attempts) { log("failed", \`最終的に失敗（attemptsMade=\${attempt}）\`); break; }
-      const wait = opts.backoff.type === "exponential" ? opts.backoff.delay * 2 ** (attempt - 1) : opts.backoff.delay;
-      log("delayed", \`失敗 → \${wait}ms 待って再試行\`);
-      t += wait;
-    }`
-                },
-                {
-                  id: "concurrency",
-                  label: "並列数",
-                  code: `// concurrency の違い: 6 個のジョブ（各 100ms）を処理する時間
     function simulate(concurrency, jobs = 6, cost = 100) {
       const slots = Array(concurrency).fill(0);       // 各スロットが空く時刻
       const timeline = [];
@@ -248,6 +264,22 @@
       }
       return { total: Math.max(...slots), timeline };
     }
+
+`,
+              presets: [
+                {
+                  id: "retry",
+                  label: "リトライ",
+                  code: `// 1 つのジョブの一生を時間付きで再現
+    const opts = { attempts: 3, backoff: { type: "exponential", delay: 200 } };
+    const failUntil = 2;   // 何回目まで失敗するか（3 以上にすると最終的に failed）
+
+    retry(opts, failUntil);`
+                },
+                {
+                  id: "concurrency",
+                  label: "並列数",
+                  code: `// concurrency の違い: 6 個のジョブ（各 100ms）を処理する時間
     for (const c of [1, 2, 3]) {
       const r = simulate(c);
       console.log(\`concurrency: \${c} → 全部で \${r.total}ms\`);
@@ -278,7 +310,7 @@
         {
           navTitle: "API から積む",
           titleHtml: "API サーバーからジョブを積む",
-          leadHtml: "API はジョブを積んだら <strong>202 Accepted</strong> とジョブ ID だけ返し、状態は別の API で確認できるようにするのが定番です。右から送ってみましょう（Worker の処理を進めるには「状態確認」を何度か押します）。",
+          leadHtml: "API はジョブの登録後に 202 とジョブ ID を返し、状態は別の API で確認できるようにします。",
           blocks: (() => {
             let jobs = {};
             let nextId = 1;
@@ -286,7 +318,12 @@
             const r = (routeId, label, status, body) => ({ routeId, routeLabel: label, status, contentType: J, body: JSON.stringify(body, null, 2), isJson: true });
             return [
               {
+                type: "callout", variant: "tip", title: "デモで処理を進めるには",
+                html: "「状態確認」を押すたびに Worker の処理が進むので、同じジョブを何度か確認してください。"
+              },
+              {
                 type: "api-tester",
+                guideSteps: ["「POST /signup」を送り、応答の 202 とジョブ ID を見ます。", "「状態確認 /jobs/1」を繰り返し送り、状態の変化を追います。"],
                 filename: "server.ts",
                 lang: "ts",
                 initialPresetIndex: null,
@@ -334,10 +371,15 @@
         {
           navTitle: "オプションと定期実行",
           titleHtml: "ジョブのオプションと定期実行",
-          leadHtml: "<code>queue.add</code> の第 3 引数でジョブごとの振る舞いを決めます。下で組み合わせを選ぶと、コードと動きの説明が出ます。毎日 9 時のような定期実行は <strong>Job Scheduler</strong>（<code>upsertJobScheduler</code>）で登録します。",
+          leadHtml: "<code>queue.add</code> の第 3 引数で、ジョブごとの実行タイミングやリトライを設定します。",
           blocks: [
             {
+              type: "callout", variant: "tip", title: "決まった時刻に実行する場合",
+              html: "毎日 9 時などの定期実行は Job Scheduler の <code>upsertJobScheduler</code> で登録します。"
+            },
+            {
               type: "flag-builder",
+              guideSteps: ["失敗時の待ち方と遅延の有無を選びます。", "生成されたオプションと、動きの説明を見比べます。"],
               heading: "queue.add オプションビルダー",
               tag: { text: "ライブ", kind: "live" },
               selects: [
@@ -368,6 +410,7 @@
             },
             {
               type: "code-compare",
+              guideSteps: ["定期実行とイベントのタブを切り替えます。", "左右のコードで BullMQ が担当する処理を確認します。"],
               heading: "定期実行とイベント",
               tag: { text: "コード", kind: "diff" },
               leftTitle: "従来のやり方",
