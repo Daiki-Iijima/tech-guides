@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ファイル共有 — NFS と Samba</title>
+  <meta name="description" content="NFS と SMB の違い、/etc/exports の書き方（判定ツール付き）と root_squash、NFS のマウント、Samba で Windows・macOS と共有、よくあるトラブル" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- /etc/exports の 1 行を本当に解釈して、そのクライアントに何が許されるかを判定する ----
+    const inCidr4 = (ip, cidr) => {
+      const [net, bits = "32"] = cidr.split("/");
+      const toN = (a) => a.split(".").reduce((n, o) => n * 256 + Number(o), 0) >>> 0;
+      const mask = Number(bits) === 0 ? 0 : (0xffffffff << (32 - Number(bits))) >>> 0;
+      return ((toN(ip) & mask) >>> 0) === ((toN(net) & mask) >>> 0);
+    };
+    const CLIENTS = [
+      { ip: "192.168.1.20", user: "dev（UID 1000）", uid: 1000 },
+      { ip: "192.168.1.20", user: "root（UID 0）", uid: 0 },
+      { ip: "192.168.2.5", user: "dev（UID 1000）", uid: 1000 },
+      { ip: "10.0.0.9", user: "dev（UID 1000）", uid: 1000 }
+    ];
+    const exportsRun = (code) => {
+      const out = [];
+      for (const raw of code.split("\n")) {
+        const line = raw.replace(/#.*/, "").trim();
+        if (!line) continue;
+        const [path, ...specs] = line.split(/\s+/);
+        out.push(line);
+        // 「(オプション)」だけの指定は全員（*）向け、かっこの無いホストは既定値（ro）
+        const rules = specs.map(sp => {
+          if (sp.startsWith("(")) return { host: "*", opts: sp.slice(1, -1).split(",").filter(Boolean) };
+          const m = sp.match(/^([^()]+)(?:\(([^)]*)\))?$/);
+          return m ? { host: m[1], opts: m[2] === undefined ? ["ro"] : m[2].split(",").filter(Boolean) } : null;
+        }).filter(Boolean);
+        // exports(5): 1 台の指定 → ネットワーク → ワイルドカード（*）の順に優先
+        const rank = (h) => (h === "*" ? 2 : h.includes("/") ? 1 : 0);
+        if (specs.some(s => /^\(/.test(s))) out.push("  ⚠ 「ホスト (オプション)」と間に空白がある → オプションが「全員」に付き、ホストには既定値（ro）が付く。空白を入れない");
+        for (const c of CLIENTS) {
+          const r = rules.filter(x => x.host === "*" || (x.host.includes("/") ? inCidr4(c.ip, x.host) : x.host === c.ip)).sort((a, b) => rank(a.host) - rank(b.host))[0];
+          if (!r) { out.push(`  ✗ ${c.ip.padEnd(13)} ${c.user.padEnd(14)} → マウントできない（許可された相手ではない）`); continue; }
+          const rw = r.opts.includes("rw");
+          const squash = c.uid === 0 && !r.opts.includes("no_root_squash");
+          out.push(`  ✓ ${c.ip.padEnd(13)} ${c.user.padEnd(14)} → ${rw ? "読み書き" : "読み取りだけ"}${c.uid === 0 ? (squash ? "（root は nobody 扱い: root_squash）" : "（root のまま ⚠ no_root_squash）") : `（サーバー側でも UID ${c.uid} として扱われる）`}`);
+        }
+        out.push("");
+      }
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ファイル共有 — NFS と Samba",
+        badge: "Linux · Share",
+        storageKey: "tg_linux_fileshare_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#818cf8",
+        sidebarNote: "Samba の出力は Ubuntu 24.04（Samba 4.19）で実際に実行した結果を元にしたサンプル出力です。/etc/exports の判定はブラウザ内で計算しています。NFS の出力は実行例です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgfs)"/>
+          <path d="M6 11h8l2 2h10v11H6z" fill="#0b0d12"/>
+          <path d="M12 19h8M17 16l3 3-3 3" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxgfs" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "NFS と Samba",
+          titleHtml: "ネットワーク越しにディレクトリを共有する",
+          leadHtml: "別のマシンのディレクトリを、自分のディレクトリのようにマウントして使う仕組みです。<strong>Linux 同士なら NFS</strong>、<strong>Windows や macOS と共有するなら Samba（SMB）</strong> がまず候補になります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "NFS と SMB（Samba）",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["項目", "NFS", "SMB / Samba"],
+              rows: [
+                ["<strong>得意な相手</strong>", "Linux・Unix 同士", "Windows・macOS・Linux"],
+                ["<strong>誰として扱うか</strong>", "クライアントの <strong>UID / GID の数字</strong> をそのまま信じる（v3・v4 の既定）", "ユーザー名とパスワードでログイン"],
+                ["<strong>サーバー</strong>", "カーネルの nfsd（<code>nfs-kernel-server</code>）", "<code>smbd</code>（Samba）"],
+                ["<strong>設定</strong>", "<code>/etc/exports</code>", "<code>/etc/samba/smb.conf</code>"],
+                ["<strong>ポート</strong>", "2049（NFSv4）", "445"],
+                ["<strong>Windows から</strong>", "使えるが一般的ではない", "エクスプローラーで <code>\\\\server\\share</code>"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "共有の前に決めること",
+              cards: [
+                {
+                  title: "考えること",
+                  items: [
+                    "誰（どのマシン・どのユーザー）に見せるか",
+                    "読み取りだけか、書き込みも許すか",
+                    "UID がマシン間でそろっているか（NFS）",
+                    "インターネットには絶対に公開しない（社内 LAN・VPN の中で）"
+                  ]
+                },
+                {
+                  title: "代わりになるもの",
+                  items: [
+                    "一回だけファイルを渡す → <code>scp</code> / <code>rsync</code>",
+                    "ファイルを同期したい → Syncthing・クラウドストレージ",
+                    "SSH だけで手軽にマウント → <code>sshfs</code>",
+                    "大量のデータをアプリから → オブジェクトストレージ（S3 互換）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "NFS サーバー",
+          titleHtml: "NFS — /etc/exports で公開する",
+          leadHtml: "<code>/etc/exports</code> の 1 行は <code>公開するディレクトリ 相手(オプション) 相手(オプション)…</code> です。<strong>相手とかっこの間に空白を入れない</strong> のが最大の落とし穴です。下の行を書き換えて実行すると、4 種類のクライアントがどう扱われるかを判定します（ブラウザ内で計算）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "/etc/exports",
+              lang: "bash",
+              runLabel: "▶ 判定する",
+              autoRunInitial: true,
+              presets: [
+                { id: "lan", label: "LAN に読み書き", code: "/srv/nfs/share  192.168.1.0/24(rw,sync,no_subtree_check)" },
+                { id: "two", label: "相手ごとに変える", code: "/srv/nfs/share  192.168.1.0/24(rw,sync,no_subtree_check) 192.168.2.0/24(ro,sync,no_subtree_check)" },
+                { id: "space", label: "空白の罠", code: "# かっこの前に空白 → 誰でも読み書きできてしまう\n/srv/nfs/share  192.168.1.0/24 (rw,sync,no_subtree_check)" },
+                { id: "root", label: "no_root_squash", code: "# クライアントの root をサーバーでも root として扱う（危険）\n/srv/nfs/backup  192.168.1.20(rw,sync,no_root_squash,no_subtree_check)" }
+              ],
+              run: exportsRun
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "nfs-server",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: {},
+              welcomeCommand: "sudo apt install nfs-kernel-server",
+              welcomeButtonLabel: "▶ インストール",
+              commands: [
+                { cmd: "sudo apt install nfs-kernel-server", step: "STEP 1", stepLabel: "install", desc: "サーバーを入れる", output: lines("…\nSetting up nfs-kernel-server (1:2.6.4-3ubuntu5.1) ...") },
+                { cmd: "sudo mkdir -p /srv/nfs/share && sudo chown nobody:nogroup /srv/nfs/share", step: "STEP 2", stepLabel: "ディレクトリ", desc: "公開するディレクトリ", output: [] },
+                { cmd: "echo '/srv/nfs/share 192.168.1.0/24(rw,sync,no_subtree_check)' | sudo tee -a /etc/exports", step: "STEP 3", stepLabel: "exports", desc: "公開の設定", openFile: "exports", output: lines("/srv/nfs/share 192.168.1.0/24(rw,sync,no_subtree_check)"), mutate: (files) => files.set("exports", "# /etc/exports\n/srv/nfs/share 192.168.1.0/24(rw,sync,no_subtree_check)\n") },
+                { cmd: "sudo exportfs -ra && sudo exportfs -v", step: "STEP 4", stepLabel: "exportfs", desc: "設定を読み直し、実際に公開されている内容を確認（既定のオプションも表示される）", output: lines("/srv/nfs/share\n\t\t192.168.1.0/24(sync,wdelay,hide,no_subtree_check,sec=sys,rw,secure,root_squash,no_all_squash)") },
+                { cmd: "sudo ufw allow from 192.168.1.0/24 to any port nfs", desc: "ファイアウォールで LAN だけ許可", output: lines("Rule added") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "NFS クライアント",
+          titleHtml: "NFS をマウントする",
+          leadHtml: "クライアントには <code>nfs-common</code> を入れ、普通のファイルシステムと同じように <code>mount</code> します。<strong>サーバーとクライアントで同じ人の UID がそろっている</strong> ことが、権限で困らないための前提です。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "nfs-client",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: {},
+              welcomeCommand: "sudo apt install nfs-common",
+              welcomeButtonLabel: "▶ インストール",
+              commands: [
+                { cmd: "sudo apt install nfs-common", step: "STEP 1", stepLabel: "install", desc: "クライアントの道具", output: lines("Setting up nfs-common (1:2.6.4-3ubuntu5.1) ...") },
+                { cmd: "showmount -e 192.168.1.10", step: "STEP 2", stepLabel: "showmount", desc: "サーバーが何を公開しているか", output: lines("Export list for 192.168.1.10:\n/srv/nfs/share 192.168.1.0/24") },
+                { cmd: "sudo mkdir -p /mnt/share && sudo mount -t nfs 192.168.1.10:/srv/nfs/share /mnt/share", step: "STEP 3", stepLabel: "mount", desc: "マウント", output: [] },
+                { cmd: "df -h /mnt/share && findmnt -t nfs4", step: "STEP 4", stepLabel: "確認", desc: "NFSv4 でマウントされた", output: lines("Filesystem                    Size  Used Avail Use% Mounted on\n192.168.1.10:/srv/nfs/share   98G   21G   72G  23% /mnt/share\nTARGET     SOURCE                      FSTYPE OPTIONS\n/mnt/share 192.168.1.10:/srv/nfs/share nfs4   rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,hard,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=192.168.1.20,local_lock=none,addr=192.168.1.10") },
+                { cmd: "sudo touch /mnt/share/by-root", desc: "root_squash なので、クライアントの root はサーバーでは nobody。所有者の決まったディレクトリには書けない", output: [errL("touch: cannot touch '/mnt/share/by-root': Permission denied")] },
+                { cmd: "echo '192.168.1.10:/srv/nfs/share /mnt/share nfs defaults,_netdev,nofail 0 0' | sudo tee -a /etc/fstab", desc: "起動時にも（_netdev = ネットワークが上がってから）", output: lines("192.168.1.10:/srv/nfs/share /mnt/share nfs defaults,_netdev,nofail 0 0") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Samba",
+          titleHtml: "Samba — Windows・macOS と共有する",
+          leadHtml: "Samba は Windows のファイル共有（SMB）を Linux で話すサーバーです。Linux のユーザーとは別に <strong>Samba 用のパスワード</strong> を <code>smbpasswd</code> で設定します。※ 出力は Ubuntu 24.04（Samba 4.19）で実際に実行した結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "samba",
+              runtimeLabel: "サンプル出力 · Samba 4.19",
+              initialFiles: {},
+              welcomeCommand: "sudo apt install samba",
+              welcomeButtonLabel: "▶ インストール",
+              commands: [
+                { cmd: "sudo apt install samba", step: "STEP 1", stepLabel: "install", desc: "サーバー", output: lines("…\nSetting up samba (2:4.19.5+dfsg-4ubuntu9.8) ...") },
+                {
+                  cmd: "sudo tee -a /etc/samba/smb.conf", step: "STEP 2", stepLabel: "smb.conf", desc: "共有を足す（[名前] がエクスプローラーに出る名前）", openFile: "smb.conf", output: [],
+                  mutate: (files) => files.set("smb.conf", "[share]\n   path = /srv/share\n   read only = no\n   valid users = dev\n")
+                },
+                { cmd: "testparm -s 2>/dev/null | tail -n 4", step: "STEP 3", stepLabel: "testparm", desc: "文法チェックと、解釈された結果", output: lines("[share]\n\tpath = /srv/share\n\tread only = No\n\tvalid users = dev") },
+                { cmd: "sudo smbpasswd -a dev && sudo systemctl restart smbd", step: "STEP 4", stepLabel: "smbpasswd", desc: "dev に Samba 用のパスワードを設定（Linux のユーザーが先に必要）", output: lines("New SMB password:\nRetype new SMB password:\nAdded user dev.") },
+                { cmd: "smbclient -L localhost -U dev", step: "STEP 5", stepLabel: "一覧", desc: "共有の一覧を確認", output: lines("Password for [WORKGROUP\\dev]:\n\n\tSharename       Type      Comment\n\t---------       ----      -------\n\tprint$          Disk      Printer Drivers\n\tshare           Disk\n\tIPC$            IPC       IPC Service (devbox server (Samba, Ubuntu))\nSMB1 disabled -- no workgroup available") },
+                { cmd: "smbclient //localhost/share -U dev -c 'put hello.txt; ls'", desc: "ファイルを置いて一覧", output: lines("putting file hello.txt as \\hello.txt (60000.0 kb/s) (average inf kb/s)\n  .                                   D        0  Wed Dec  2 12:31:37 2026\n  ..                                  D        0  Wed Dec  2 12:31:37 2026\n  hello.txt                           A        6  Wed Dec  2 12:31:37 2026") },
+                { cmd: "sudo mount -t cifs //192.168.1.10/share /mnt/smb -o username=dev,uid=$(id -u),gid=$(id -g)", desc: "Linux から SMB をマウント（cifs-utils パッケージ）", output: [] }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "各 OS からの開き方",
+              tag: { text: "接続", kind: "" },
+              headers: ["OS", "SMB（Samba）", "NFS"],
+              rows: [
+                ["<strong>Windows</strong>", "エクスプローラーのアドレス欄に <code>\\\\192.168.1.10\\share</code>", "「NFS クライアント」機能を追加すれば可"],
+                ["<strong>macOS</strong>", "Finder → サーバへ接続 → <code>smb://192.168.1.10/share</code>", "<code>nfs://192.168.1.10/srv/nfs/share</code>"],
+                ["<strong>Linux</strong>", "<code>mount -t cifs</code> / ファイルマネージャーで <code>smb://</code>", "<code>mount -t nfs</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "トラブル",
+          titleHtml: "よくあるトラブル",
+          leadHtml: "共有のトラブルは「ネットワーク」「サーバーの公開設定」「ファイルの権限」のどこかです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "症状と対処",
+              tag: { text: "対処", kind: "diff" },
+              leftTitle: "症状",
+              rightTitle: "確かめること",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "perm", label: "Permission denied（NFS）",
+                  summary: "UID の数字がサーバーとクライアントで違う",
+                  left: [
+                    { t: "# クライアントの dev は UID 1000", d: "del" },
+                    { t: "# サーバーの /srv/nfs/share の持ち主は UID 1001", d: "del" }
+                  ],
+                  right: [
+                    { t: "id dev                       # 両方のマシンで確認", d: "add" },
+                    { t: "ls -ln /srv/nfs/share        # 数字で持ち主を見る", d: "add" },
+                    { t: "# UID をそろえる / all_squash,anonuid=1001 で 1 人にまとめる", d: "" }
+                  ]
+                },
+                {
+                  id: "hang", label: "ls が固まる（NFS）",
+                  summary: "サーバーが落ちると hard マウントは待ち続ける",
+                  left: [
+                    { t: "ls /mnt/share   # 返ってこない", d: "del" }
+                  ],
+                  right: [
+                    { t: "ping 192.168.1.10           # サーバーは生きているか", d: "add" },
+                    { t: "sudo umount -f -l /mnt/share # 強制・遅延アンマウント", d: "add" },
+                    { t: "# 自動マウント（systemd の automount: x-systemd.automount）も検討", d: "" }
+                  ]
+                },
+                {
+                  id: "smb", label: "Windows から入れない（Samba）",
+                  summary: "Samba のパスワードとファイアウォール",
+                  left: [
+                    { t: "# 「アクセスできません」", d: "del" }
+                  ],
+                  right: [
+                    { t: "sudo pdbedit -L              # Samba のユーザーがいるか", d: "add" },
+                    { t: "sudo ufw allow from 192.168.1.0/24 to any app Samba", d: "add" },
+                    { t: "sudo tail /var/log/samba/log.smbd", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ファイル共有チートシート",
+          leadHtml: "NFS と Samba を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ファイル共有クイズ",
+              questions: [
+                {
+                  q: "Q1. Windows の PC と共有するなら？",
+                  options: ["NFS", "Samba（SMB）", "sshfs だけ", "FTP"],
+                  ans: 1,
+                  exp: "Windows のファイル共有は SMB です。"
+                },
+                {
+                  q: "Q2. /etc/exports の <code>192.168.1.0/24 (rw)</code>（間に空白）の問題は？",
+                  options: ["問題ない", "rw が全員（*）に付き、192.168.1.0/24 は読み取りだけになる", "文法エラーで起動しない", "IPv6 になる"],
+                  ans: 1,
+                  exp: "空白で別の指定と解釈されます。ホストとかっこは続けて書きます。"
+                },
+                {
+                  q: "Q3. NFS の root_squash の意味は？",
+                  options: ["root だけが使える", "クライアントの root をサーバーでは nobody として扱う", "圧縮する", "root のパスワードを要求"],
+                  ans: 1,
+                  exp: "クライアントの root がサーバーのファイルを自由にできないようにする既定の設定です。"
+                },
+                {
+                  q: "Q4. NFS で Permission denied。まず確かめるのは？",
+                  options: ["Samba のパスワード", "サーバーとクライアントの UID の数字がそろっているか", "DNS", "ディスクの空き"],
+                  ans: 1,
+                  exp: "NFS（sec=sys）は UID の数字で判断します。ls -ln で数字を見ます。"
+                },
+                {
+                  q: "Q5. Samba で、Linux のユーザー dev とは別に必要なのは？",
+                  options: ["何もいらない", "smbpasswd -a dev で Samba 用のパスワード", "Windows のアカウント", "root のパスワード"],
+                  ans: 1,
+                  exp: "Samba は独自のパスワードデータベースを持っています。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ファイル共有チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["NFS サーバー", "", "sudo apt install nfs-kernel-server"],
+                ["公開を反映", "", "sudo exportfs -ra"],
+                ["公開の確認", "", "sudo exportfs -v"],
+                ["公開されている物を見る", "クライアント", "showmount -e 192.168.1.10"],
+                ["NFS をマウント", "", "sudo mount -t nfs 192.168.1.10:/srv/nfs/share /mnt/share"],
+                ["fstab", "NFS", "192.168.1.10:/srv/nfs/share /mnt/share nfs defaults,_netdev,nofail 0 0"],
+                ["Samba", "", "sudo apt install samba"],
+                ["設定の確認", "", "testparm -s"],
+                ["Samba のパスワード", "", "sudo smbpasswd -a dev"],
+                ["共有の一覧", "", "smbclient -L localhost -U dev"],
+                ["SMB をマウント", "Linux", "sudo mount -t cifs //192.168.1.10/share /mnt/smb -o username=dev"],
+                ["数字で持ち主を見る", "", "ls -ln"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
