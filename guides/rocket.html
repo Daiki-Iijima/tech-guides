@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rocket 実践ガイド — 型で守る宣言的な Rust Web フレームワーク</title>
+  <meta name="description" content="Rust の Web フレームワーク Rocket（0.5）を、ルート属性・forward と rank・リクエストガード・起動時チェックのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Rocket 実践ガイド",
+        badge: "Rust · Rocket 0.5",
+        storageKey: "tg_rocket_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#fb923c",
+        sidebarNote: "Rust のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#rg1)"/>
+          <path d="M16 6c4 3 5 8 3 13h-6c-2-5-1-10 3-13zM13 19l-3 4h4M19 19l3 4h-4" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+          <defs><linearGradient id="rg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Rocket の全体像",
+          titleHtml: "Rocket とは — 「間違った使い方を起動前に止める」フレームワーク",
+          leadHtml: "Rocket は <strong>属性マクロでルートを宣言する</strong> Rust の Web フレームワーク。引数の型がそのまま「受け取り条件」になり、条件に合わなければ次のルートへ回す（forward）仕組みや、設定漏れを<strong>起動時に検出して起動を止める</strong>仕組み（sentinel）を持ちます。安定版は 0.5 系（0.5.4）で、0.6 は RC 段階です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "axum・Actix Web との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Rocket 0.5", "axum", "Actix Web"],
+              rows: [
+                ["<strong>ルート</strong>", "<code>#[get(\"/hello/&lt;name&gt;\")]</code> + <code>routes![]</code>", "<code>.route(\"/hello/{name}\", get(h))</code>", "<code>#[get(\"/hello/{name}\")]</code> + <code>.service()</code>"],
+                ["<strong>型が合わない時</strong>", "次のルートへ forward → 最後は 422 など", "400", "404"],
+                ["<strong>ボディ</strong>", "<code>data = \"&lt;user&gt;\"</code> + <code>Json&lt;T&gt;</code>", "<code>Json&lt;T&gt;</code> 引数", "<code>web::Json&lt;T&gt;</code> 引数"],
+                ["<strong>共有状態</strong>", "<code>.manage(x)</code> / <code>&amp;State&lt;T&gt;</code>", "<code>.with_state</code>", "<code>.app_data</code>"],
+                ["<strong>状態の登録漏れ</strong>", "<strong>起動時に止まる</strong>（sentinel）", "コンパイルエラー", "実行時に 500"],
+                ["<strong>設定</strong>", "<code>Rocket.toml</code> + <code>ROCKET_*</code> 環境変数", "コードで", "コードで"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Rocket の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "route", title: "ルート属性", sub: "#[get] / #[post] ...",
+                  detailTitle: "パスの &lt;名前&gt; と関数の引数を対応させる", badge: "型変換は自動",
+                  descHtml: "<code>&lt;age&gt;</code> を <code>age: u8</code> で受ければ、文字列から <code>u8</code> への変換も Rocket がやります。<code>&lt;path..&gt;</code> は残りの区間すべて。",
+                  lang: "rust",
+                  code: `#[get("/hello/<name>/<age>")]\nfn hello(name: &str, age: u8) -> String {\n    format!("Hello, {} year old named {}!", age, name)\n}`
+                },
+                {
+                  id: "guard", title: "リクエストガード", sub: "FromRequest",
+                  detailTitle: "引数に置くだけで認証などを強制", badge: "型 = 条件",
+                  descHtml: "<code>FromRequest</code> を実装した型を引数に置くと、その条件を満たしたリクエストだけがハンドラに届きます。API キーやログインユーザーの確認をハンドラの外に出せます。",
+                  lang: "rust",
+                  code: `#[get("/admin")]\nfn admin(user: AdminUser) -> &'static str {\n    "管理画面" // AdminUser が取れた時だけ呼ばれる\n}`
+                },
+                {
+                  id: "launch", title: "#[launch]", sub: "main を書かない",
+                  detailTitle: "Rocket インスタンスを返すだけ", badge: "mount / manage / attach",
+                  descHtml: "<code>#[launch]</code> を付けた関数が <code>Rocket&lt;Build&gt;</code> を返すと、それが main になります。<code>.mount()</code> でルート、<code>.manage()</code> で共有状態、<code>.attach()</code> でフェアリング（ミドルウェア相当）を登録します。",
+                  lang: "rust",
+                  code: `#[launch]\nfn rocket() -> _ {\n    rocket::build()\n        .mount("/", routes![index, hello])\n        .manage(HitCount::default())\n}`
+                },
+                {
+                  id: "config", title: "設定", sub: "Rocket.toml / ROCKET_*",
+                  detailTitle: "プロファイル別の設定ファイル", badge: "debug / release",
+                  descHtml: "ポートやボディ上限などは <code>Rocket.toml</code> の <code>[default]</code> / <code>[debug]</code> / <code>[release]</code> に書くか、<code>ROCKET_PORT=8080</code> のような環境変数で上書きします。",
+                  lang: "toml",
+                  code: `[default]\naddress = "0.0.0.0"\nport = 8000\n\n[release]\nport = 80\nlimits = { json = "2 MiB" }`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "依存の追加",
+              tabs: [
+                { id: "min", label: "最小", cmd: "cargo add rocket@0.5" },
+                { id: "json", label: "JSON も", cmd: "cargo add rocket@0.5 --features json" },
+                { id: "tpl", label: "テンプレート", cmd: "cargo add rocket_dyn_templates --features tera" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最小アプリ",
+          titleHtml: "Hello, world! と起動ログ",
+          leadHtml: "Rocket は起動時に<strong>設定・ルート一覧・フェアリング</strong>を絵文字付きで表示します。<strong>出力は実際に実行した時のサンプル</strong>（一部省略）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-rocket",
+              runtimeLabel: "Rust + Rocket 0.5",
+              initialExpanded: ["src"],
+              welcomeCommand: "cargo init",
+              welcomeButtonLabel: "▶ cargo init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "cargo init",
+                  step: "STEP 1", stepLabel: "init",
+                  desc: "バイナリクレートを作る",
+                  openFile: "Cargo.toml",
+                  output: [`    <span style="color:#34d399;">Creating</span> binary (application) package`],
+                  mutate: (f) => {
+                    f.set("Cargo.toml", `[package]\nname = "hello-rocket"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\n`);
+                    f.set("src/main.rs", `fn main() {\n    println!("Hello, world!");\n}\n`);
+                  }
+                },
+                {
+                  cmd: "cargo add rocket@0.5 --features json",
+                  step: "STEP 2", stepLabel: "cargo add",
+                  desc: "Rocket 0.5 を JSON 機能付きで追加",
+                  openFile: "Cargo.toml",
+                  output: [`    <span style="color:#34d399;">Updating</span> crates.io index`, `      <span style="color:#34d399;">Adding</span> rocket v0.5.4 to dependencies`, `             Features:`, `             + json`, `             <span class="tok-com">...</span>`],
+                  mutate: (f) => {
+                    f.set("Cargo.toml", `[package]\nname = "hello-rocket"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\nrocket = { version = "0.5.4", features = ["json"] }\n`);
+                  }
+                },
+                {
+                  cmd: "code src/main.rs",
+                  step: "STEP 3", stepLabel: "main.rs",
+                  desc: "公式 Getting Started と同じ形",
+                  openFile: "src/main.rs",
+                  output: [`<span class="tok-com">src/main.rs を書き換えました</span>`],
+                  mutate: (f) => {
+                    f.set("src/main.rs", `#[macro_use] extern crate rocket;\n\n#[get("/")]\nfn index() -> &'static str {\n    "Hello, world!"\n}\n\n#[get("/hello/<name>/<age>")]\nfn hello(name: &str, age: u8) -> String {\n    format!("Hello, {} year old named {}!", age, name)\n}\n\n#[launch]\nfn rocket() -> _ {\n    rocket::build().mount("/", routes![index, hello])\n}\n`);
+                  }
+                },
+                {
+                  cmd: "cargo run",
+                  step: "STEP 4", stepLabel: "run",
+                  desc: "起動（既定は 127.0.0.1:8000）",
+                  openFile: "src/main.rs",
+                  output: [
+                    `🔧 Configured for debug.`,
+                    `   >> address: 127.0.0.1`,
+                    `   >> port: 8000`,
+                    `   >> workers: 8`,
+                    `   >> <span class="tok-com">...（limits・keep-alive・tls など）</span>`,
+                    `📬 Routes:`,
+                    `   >> (index) GET /`,
+                    `   >> (hello) GET /hello/&lt;name&gt;/&lt;age&gt;`,
+                    `📡 Fairings:`,
+                    `   >> Shield (liftoff, response, singleton)`,
+                    `<span style="color:#34d399;">🚀 Rocket has launched from http://127.0.0.1:8000</span>`
+                  ]
+                },
+                {
+                  cmd: "curl localhost:8000/hello/Aiko/28",
+                  step: "STEP 5", stepLabel: "curl",
+                  desc: "動的パスを叩く",
+                  output: [`<span style="color:#34d399;">Hello, 28 year old named Aiko!</span>`, `<span class="tok-com"># サーバー側:</span>`, `GET /hello/Aiko/28:`, `   >> Matched: (hello) GET /hello/&lt;name&gt;/&lt;age&gt;`, `   >> Outcome: Success(200 OK)`, `   >> Response succeeded.`]
+                },
+                { cmd: "cat src/main.rs", desc: "src/main.rs を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "forward と rank",
+          titleHtml: "型が合わなければ次のルートへ — forward と rank",
+          leadHtml: "同じパス形のルートを複数置き、<code>rank</code>（小さいほど先）で試す順番を決めます。型変換に失敗したルートは<strong>次のルートに forward</strong>し、全部だめなら最後の forward のステータス（パラメータの変換失敗なら 422）のエラーになります。応答は <code>Accept: application/json</code> の時の既定エラー形式で表示しています。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "src/main.rs",
+              lang: "rust",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: "usize", code: `#[get("/user/<id>")]\nfn user(id: usize) -> String { format!("usize: {id}") }` },
+                { id: "isize", code: `#[get("/user/<id>", rank = 2)]\nfn user_int(id: isize) -> String { format!("isize: {id}") }` },
+                { id: "str", code: `#[get("/user/<id>", rank = 3)]\nfn user_str(id: &str) -> String { format!("str: {id}") }` },
+                { id: "age", code: `\n#[get("/age/<n>")]\nfn age(n: u8) -> String { format!("age {n}") } // 他に /age/<n> は無い` },
+                { id: "files", code: `\n#[get("/files/<path..>")]\nfn files(path: PathBuf) -> String { format!("{}", path.display()) }` },
+                { id: null, code: `\n#[launch]\nfn rocket() -> _ {\n    rocket::build().mount("/", routes![user, user_int, user_str, age, files])\n}` },
+                { id: "nf", code: `// 該当なし → 404 catcher` }
+              ],
+              presets: [
+                { method: "GET", path: "/user/123", label: "/user/123" },
+                { method: "GET", path: "/user/-5", label: "/user/-5" },
+                { method: "GET", path: "/user/Bob", label: "/user/Bob" },
+                { method: "GET", path: "/age/30", label: "/age/30" },
+                { method: "GET", path: "/age/300", label: "/age/300" },
+                { method: "GET", path: "/files/css/site.css", label: "/files/css/site.css" },
+                { method: "GET", path: "/nope", label: "/nope" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const t = (routeId, routeLabel, status, body) => ({ routeId, routeLabel, status, contentType: "text/plain; charset=utf-8", body, isJson: false });
+                const err = (routeId, routeLabel, code, reason, description) => ({ routeId, routeLabel, status: code, contentType: "application/json", body: JSON.stringify({ error: { code, reason, description } }, null, 2), isJson: true });
+                let m;
+                if (method === "GET" && (m = path.match(/^\/user\/([^/]+)$/))) {
+                  if (/^\d+$/.test(m[1])) return t("usize", "user [rank 既定]", 200, `usize: ${m[1]}`);
+                  if (/^-\d+$/.test(m[1])) return t("isize", "user → forward → user_int [2]", 200, `isize: ${m[1]}`);
+                  return t("str", "user → user_int → user_str [3]", 200, `str: ${decodeURIComponent(m[1])}`);
+                }
+                if (method === "GET" && (m = path.match(/^\/age\/([^/]+)$/))) {
+                  if (/^\d+$/.test(m[1]) && Number(m[1]) <= 255) return t("age", "age", 200, `age ${m[1]}`);
+                  return err("age", "age → forward（次が無い）", 422, "Unprocessable Entity", "The request was well-formed but was unable to be followed due to semantic errors.");
+                }
+                if (method === "GET" && (m = path.match(/^\/files\/(.+)$/))) return t("files", "files", 200, m[1]);
+                return err("nf", "404 catcher", 404, "Not Found", "The requested resource could not be found.");
+              }
+            },
+            {
+              type: "checklist",
+              heading: "forward のポイント",
+              cards: [
+                {
+                  title: "動き",
+                  items: [
+                    "<code>/user/123</code> は <code>usize</code> に変換できるので 1 番目で成功",
+                    "<code>/user/-5</code> は usize で失敗 → rank 2 の isize で成功",
+                    "<code>/age/300</code> は u8（0〜255）に入らず、次のルートも無いので 422"
+                  ]
+                },
+                {
+                  title: "forward させたくない時",
+                  items: [
+                    "引数を <code>Result&lt;u8, &amp;str&gt;</code> や <code>Option&lt;u8&gt;</code> にすると、失敗もハンドラに届く",
+                    "同じ形のルートが同じ rank だと<strong>起動時に衝突エラー</strong>になる",
+                    "独自のエラー画面は <code>#[catch(404)]</code> + <code>.register(\"/\", catchers![…])</code>"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "リクエストガード & State",
+          titleHtml: "リクエストガードと、起動前に止まる State",
+          leadHtml: "ガード型を引数に置くと、その条件を満たしたリクエストだけがハンドラに届きます。また <code>&amp;State&lt;T&gt;</code> を使うのに <code>.manage()</code> を忘れると、Rocket は<strong>リクエストを受ける前に起動を中止</strong>します。プリセットで確認しましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/main.rs",
+              lang: "rust",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "guard", label: "API キーのガード", code: `struct ApiKey<'r>(&'r str);\n\n#[rocket::async_trait]\nimpl<'r> FromRequest<'r> for ApiKey<'r> {\n    type Error = ();\n    async fn from_request(req: &'r Request<'_>) -> request::Outcome<Self, ()> {\n        match req.headers().get_one("x-api-key") {\n            Some(k) if k == "secret" => Outcome::Success(ApiKey(k)),\n            _ => Outcome::Error((Status::Unauthorized, ())),\n        }\n    }\n}\n\n#[get("/sensitive")]\nfn sensitive(_key: ApiKey<'_>) -> &'static str {\n    "Sensitive data."\n}` },
+                { id: "state", label: "State を使う", code: `struct HitCount { count: AtomicUsize }\n\n#[get("/count")]\nfn count(hits: &State<HitCount>) -> String {\n    let n = hits.count.fetch_add(1, Ordering::Relaxed) + 1;\n    format!("visits: {n}")\n}\n\n#[launch]\nfn rocket() -> _ {\n    rocket::build()\n        .mount("/", routes![count])\n        .manage(HitCount { count: AtomicUsize::new(0) })\n}` },
+                { id: "nostate", label: "manage を忘れる", code: `struct HitCount { count: AtomicUsize }\n\n#[get("/count")]\nfn count(hits: &State<HitCount>) -> String {\n    let n = hits.count.fetch_add(1, Ordering::Relaxed) + 1;\n    format!("visits: {n}")\n}\n\n#[launch]\nfn rocket() -> _ {\n    rocket::build()\n        .mount("/", routes![count])\n        // .manage(...) を忘れた\n}` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力\n";
+                if (code.includes("FromRequest")) return h + "$ curl localhost:8000/sensitive\nHTTP/1.1 401 Unauthorized   （既定の 401 catcher）\n\n$ curl -H 'x-api-key: secret' localhost:8000/sensitive\nHTTP/1.1 200 OK\nSensitive data.";
+                if (/^\s*\/\/ \.manage/m.test(code) || !code.includes(".manage(")) return h + "$ cargo run\n🔧 Configured for debug.\n   >> ...\nError: Rocket failed to launch due to aborting sentinels:\n   >> &rocket::State<HitCount> (src/main.rs:4:17)\nthread 'main' panicked at ... aborting due to sentinel-triggered abort(s)\n\n→ リクエストが来る前（起動時）に「State が登録されていない」と分かる";
+                return h + "$ curl localhost:8000/count\nvisits: 1\n$ curl localhost:8000/count\nvisits: 2";
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "JSON を受け取る",
+          titleHtml: "データガード <code>Json&lt;T&gt;</code>",
+          leadHtml: "ボディは <code>data = \"&lt;引数名&gt;\"</code> で指定したデータガードで受け取ります。JSON を書き換えて送ると、<strong>Rocket の応答のサンプル</strong>が出ます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "request.json",
+              lang: "json",
+              runLabel: "▶ POST /todo",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "正しい入力", code: `{\n  "title": "Rocket を試す",\n  "done": false\n}` },
+                { id: "missing", label: "done 無し", code: `{\n  "title": "Rocket を試す"\n}` },
+                { id: "type", label: "型違い", code: `{\n  "title": "Rocket を試す",\n  "done": "no"\n}` },
+                { id: "broken", label: "壊れた JSON", code: `{\n  "title": "Rocket を試す",\n` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（Accept: application/json）\n// #[derive(Deserialize)] #[serde(crate = \"rocket::serde\")]\n// struct Todo<'r> { title: &'r str, done: bool }\n// #[post(\"/todo\", data = \"<todo>\")]\n// fn new(todo: Json<Todo<'_>>) -> Status { Status::Created }\n\n";
+                const e422 = JSON.stringify({ error: { code: 422, reason: "Unprocessable Entity", description: "The request was well-formed but was unable to be followed due to semantic errors." } }, null, 2);
+                let v;
+                try { v = JSON.parse(code); } catch (e) { return h + "HTTP/1.1 422 Unprocessable Entity\n" + e422 + "\n\n→ Rocket の Json は構文エラーも型エラーも 422（Parse エラー）。\n  ボディが上限（既定 json = 1 MiB）を超えると 413"; }
+                if (typeof v.title !== "string" || typeof v.done !== "boolean") return h + "HTTP/1.1 422 Unprocessable Entity\n" + e422 + "\n\nサーバーログ: Data guard `Json < Todo >` failed: Parse(…, " + (v.done === undefined ? "missing field `done`" : "invalid type: string \"" + v.done + "\", expected a boolean") + " …)";
+                return h + "HTTP/1.1 201 Created";
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "フォームも同じ考え方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "JSON",
+              rightTitle: "HTML フォーム（検証つき）",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "form", label: "Json と Form", summary: "data ガードを差し替えるだけ",
+                  left: [
+                    { t: "#[derive(Deserialize)]", d: "" },
+                    { t: "#[serde(crate = \"rocket::serde\")]", d: "" },
+                    { t: "struct Todo<'r> { title: &'r str, done: bool }", d: "" },
+                    { t: "", d: "" },
+                    { t: "#[post(\"/todo\", data = \"<todo>\")]", d: "" },
+                    { t: "fn new(todo: Json<Todo<'_>>) -> Status { Status::Created }", d: "del" }
+                  ],
+                  right: [
+                    { t: "#[derive(FromForm)]", d: "add" },
+                    { t: "struct Todo<'r> {", d: "" },
+                    { t: "    #[field(validate = len(1..))]", d: "add" },
+                    { t: "    title: &'r str,", d: "" },
+                    { t: "    done: bool,", d: "" },
+                    { t: "}", d: "" },
+                    { t: "#[post(\"/todo\", data = \"<todo>\")]", d: "" },
+                    { t: "fn new(todo: Form<Todo<'_>>) -> Status { Status::Created }", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "設定 & テスト",
+          titleHtml: "設定の上書きとテスト",
+          leadHtml: "Rocket の設定は <code>Rocket.toml</code> → 環境変数 <code>ROCKET_*</code> の順に上書きされます。起動コマンドをビルダーで組み立て、テストの書き方も確認しましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "起動設定ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "profile", label: "プロファイル", options: [{ value: "debug", label: "debug（cargo run）" }, { value: "release", label: "release（--release）" }] },
+                { id: "port", label: "ROCKET_PORT", options: [{ value: "", label: "既定 8000" }, { value: "8080", label: "8080" }, { value: "3000", label: "3000" }] }
+              ],
+              flags: [
+                { id: "addr", flag: "ROCKET_ADDRESS=0.0.0.0", desc: "全インターフェースで待ち受け（コンテナで必須）", checked: false },
+                { id: "colors", flag: "ROCKET_CLI_COLORS=false", desc: "ログの色と絵文字を消す（ログ収集向け）", checked: false },
+                { id: "log", flag: "ROCKET_LOG_LEVEL=critical", desc: "ログを最小限に", checked: false }
+              ],
+              build: (st) => {
+                const env = [];
+                if (st.addr) env.push("ROCKET_ADDRESS=0.0.0.0");
+                if (st.port) env.push(`ROCKET_PORT=${st.port}`);
+                if (st.colors) env.push("ROCKET_CLI_COLORS=false");
+                if (st.log) env.push("ROCKET_LOG_LEVEL=critical");
+                const tokens = [...env, "cargo", "run"];
+                if (st.profile === "release") tokens.push("--release");
+                const host = st.addr ? "0.0.0.0" : "127.0.0.1";
+                return {
+                  tokens,
+                  plain: tokens.join(" "),
+                  previewHtml: `<strong>起動ログ:</strong> <code>${st.colors ? "" : "🔧 "}Configured for ${st.profile}.</code> → <code>${st.colors ? "" : "🚀 "}Rocket has launched from http://${host}:${st.port || "8000"}</code>`
+                };
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "ローカルクライアントでテスト",
+              tag: { text: "テスト", kind: "" },
+              leftTitle: "src/main.rs",
+              rightTitle: "src/tests.rs",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "t", label: "blocking Client", summary: "ネットワークを使わずにリクエストを流す",
+                  left: [
+                    { t: "#[get(\"/\")]", d: "" },
+                    { t: "fn index() -> &'static str { \"Hello, world!\" }", d: "" },
+                    { t: "", d: "" },
+                    { t: "#[launch]", d: "" },
+                    { t: "fn rocket() -> _ {", d: "" },
+                    { t: "    rocket::build().mount(\"/\", routes![index])", d: "" },
+                    { t: "}", d: "" },
+                    { t: "#[cfg(test)] mod tests;", d: "add" }
+                  ],
+                  right: [
+                    { t: "use super::rocket;", d: "" },
+                    { t: "use rocket::local::blocking::Client;", d: "add" },
+                    { t: "use rocket::http::Status;", d: "" },
+                    { t: "#[test]", d: "" },
+                    { t: "fn hello_world() {", d: "" },
+                    { t: "    let client = Client::tracked(rocket()).expect(\"valid rocket\");", d: "add" },
+                    { t: "    let res = client.get(uri!(super::index)).dispatch();", d: "add" },
+                    { t: "    assert_eq!(res.status(), Status::Ok);", d: "" },
+                    { t: "    assert_eq!(res.into_string().unwrap(), \"Hello, world!\");", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Rocket チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Rocket 理解度クイズ",
+              questions: [
+                { q: "Q1. Rocket でパスの一部を引数 name で受けるルートは？", options: ["#[get(\"/hello/:name\")]", "#[get(\"/hello/{name}\")]", "#[get(\"/hello/<name>\")]", "#[get(\"/hello/$name\")]"], ans: 2, exp: "Rocket は <code>&lt;name&gt;</code>。axum / Actix Web は <code>{name}</code> です。" },
+                { q: "Q2. #[get(\"/age/<n>\")] fn age(n: u8) に /age/300 が来て、他に該当ルートが無いと？", options: ["n = 255 で呼ばれる", "panic", "forward され、最後は 422 になる", "200 で空の本文"], ans: 2, exp: "変換に失敗したルートは forward します。次が無ければ、最後の forward のステータス（パラメータ変換失敗は 422）の catcher が応答します。" },
+                { q: "Q3. &State<T> を使っているのに .manage() を忘れたら？", options: ["コンパイルエラー", "起動時に sentinel が起動を中止する", "リクエスト時に 500", "None が渡る"], ans: 1, exp: "Rocket の sentinel が起動前に検出し、「aborting sentinels」として起動を止めます。" },
+                { q: "Q4. 認証のような共通チェックを型で表すのは？", options: ["フェアリング", "リクエストガード（FromRequest）", "catcher", "Rocket.toml"], ans: 1, exp: "ガード型を引数に置くと、その条件を満たしたリクエストだけがハンドラに届きます。" },
+                { q: "Q5. ポートを 8080 にする最も手早い方法は？", options: ["ソースを書き換えて再コンパイル", "ROCKET_PORT=8080 cargo run", "cargo run -p 8080", "PORT=8080"], ans: 1, exp: "<code>ROCKET_</code> で始まる環境変数が Rocket.toml より優先されます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Rocket 0.5 チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["依存追加", "JSON 付き", "cargo add rocket@0.5 --features json"],
+                ["マクロ読み込み", "main.rs 冒頭", "#[macro_use] extern crate rocket;"],
+                ["ルート", "動的パス", "#[get(\"/hello/<name>\")]"],
+                ["残り全部", "PathBuf で", "#[get(\"/files/<path..>\")]"],
+                ["優先順位", "小さいほど先", "#[get(\"/user/<id>\", rank = 2)]"],
+                ["ボディ", "データガード", "#[post(\"/todo\", data = \"<todo>\")]"],
+                ["起動", "main の代わり", "#[launch] fn rocket() -> _ { rocket::build() }"],
+                ["ルート登録", "", ".mount(\"/\", routes![index, hello])"],
+                ["共有状態", "", ".manage(state) / hits: &State<HitCount>"],
+                ["エラー画面", "", "#[catch(404)] fn not_found() -> &'static str { \"nope\" }"],
+                ["catcher 登録", "", ".register(\"/\", catchers![not_found])"],
+                ["ポート変更", "", "ROCKET_PORT=8080 cargo run"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
