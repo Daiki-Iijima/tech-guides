@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Linux のパーミッション — rwx・所有者・sudo</title>
+  <meta name="description" content="rwx と 3 つの立場、chmod の数字と記号（計算機付き）、ディレクトリの権限、アクセス判定ラボ、sudo と特殊ビット" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- アクセス判定（本物の Linux と同じ順番で判定する） ----
+    // shortcut: ACL・ケーパビリティ・SELinux/AppArmor は考えない
+    const judgeAccess = (code) => {
+      const get = (key) => { const m = code.match(new RegExp("^\\s*" + key + "\\s*:\\s*(.+)$", "m")); return m ? m[1].trim() : null; };
+      const file = get("file"), user = get("user"), groupsRaw = get("groups");
+      if (!file || !user) return "file: と user: の行が必要です。\n例:\nfile: -rw-r----- alice devs report.txt\nuser: bob\ngroups: bob devs";
+      const parts = file.split(/\s+/);
+      const [mode, owner, group, ...nameParts] = parts;
+      if (!/^[-dlcbsp][rwxsStT-]{9}$/.test(mode || "")) return `モード "${mode}" が読めません。-rw-r--r-- のような 10 文字で書いてください。`;
+      const name = nameParts.join(" ") || "(名前なし)";
+      const groups = (groupsRaw || user).split(/[\s,]+/).filter(Boolean);
+      const isDir = mode[0] === "d";
+      const cls = user === "root" ? "root" : user === owner ? "owner" : groups.includes(group) ? "group" : "other";
+      const slice = { owner: mode.slice(1, 4), group: mode.slice(4, 7), other: mode.slice(7, 10) };
+      const bits = cls === "root" ? "rw" + (/[xst]/.test(mode.slice(1)) || isDir ? "x" : "-") : slice[cls];
+      const has = (i, ch) => bits[i] === ch || (ch === "x" && /[xst]/.test(bits[i]));
+      const can = { r: has(0, "r"), w: has(1, "w"), x: has(2, "x") };
+      const label = { root: "root（所有者・権限ビットを無視。ただし実行は x がどこかに 1 つ必要）", owner: `所有者 ${owner} 本人 → 1〜3 文字目 "${slice.owner}" だけを見る`, group: `所有グループ ${group} のメンバー → 4〜6 文字目 "${slice.group}" だけを見る`, other: `所有者でもグループでもない → 7〜9 文字目 "${slice.other}" を見る` }[cls];
+      const yes = (b) => (b ? "✓ できる" : "✗ できない");
+      const verbs = isDir
+        ? [["r 一覧 (ls)", can.r], ["w 中にファイルを作る・消す (x も必要)", can.w && can.x], ["x 中に入る・中のファイルに触る (cd)", can.x]]
+        : [["r 読む (cat)", can.r], ["w 書き換える", can.w], ["x 実行する (./file)", can.x]];
+      const out = [
+        `対象: ${isDir ? "ディレクトリ" : "ファイル"} ${name}  (所有者 ${owner} / グループ ${group})`,
+        `誰として: ${user}  所属グループ: ${groups.join(", ")}`,
+        `判定に使う枠: ${label}`,
+        "",
+        ...verbs.map(([v, ok]) => `  ${yes(ok)}  ${v}`)
+      ];
+      if (cls === "owner" && slice.owner.replace(/-/g, "").length < Math.max(slice.group.replace(/-/g, "").length, slice.other.replace(/-/g, "").length))
+        out.push("", "※ 所有者の枠が他より狭くても、所有者は「所有者の枠」しか見ません（group/other の権限は使えない）。");
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Linux のパーミッション — rwx・所有者・sudo",
+        badge: "Linux 04",
+        storageKey: "tg_linux_permissions_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "アクセス判定と chmod 計算はブラウザ内で本当に計算しています。ターミナルの出力は Ubuntu 24.04 での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxg4)"/>
+          <rect x="10" y="15" width="12" height="9" rx="2" fill="#0b0d12"/>
+          <path d="M12 15v-3a4 4 0 0 1 8 0v3" stroke="#0b0d12" stroke-width="2.4" fill="none"/>
+          <defs><linearGradient id="lxg4" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "3 つの立場 × rwx",
+          titleHtml: "パーミッションの基本 — 「誰が」×「何をできるか」",
+          leadHtml: "Linux のファイルには必ず <strong>所有者（user）</strong> と <strong>所有グループ（group）</strong> があり、<strong>所有者・グループ・その他（other）</strong> の 3 つの立場ごとに <strong>r（読む）・w（書く）・x（実行）</strong> を許可するかどうかを持っています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "<code>-rwxr-x---</code> の読み方",
+              tag: { text: "読み方", kind: "" },
+              highlightCol: 1,
+              headers: ["位置", "文字", "意味"],
+              rows: [
+                ["1 文字目", "<code>-</code>", "種類（<code>-</code> ファイル / <code>d</code> ディレクトリ / <code>l</code> リンク）"],
+                ["2〜4 文字目", "<code>rwx</code>", "<strong>所有者</strong> は読む・書く・実行できる"],
+                ["5〜7 文字目", "<code>r-x</code>", "<strong>グループ</strong> のメンバーは読む・実行できる（書けない）"],
+                ["8〜10 文字目", "<code>---</code>", "<strong>その他</strong> の人は何もできない"],
+                ["数字で書くと", "<code>750</code>", "r=4・w=2・x=1 を足す: 4+2+1=7、4+0+1=5、0"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "登場人物",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "user", title: "ユーザー", sub: "UID で区別",
+                  detailTitle: "人もサービスも「ユーザー」", badge: "/etc/passwd",
+                  descHtml: "ログインする人だけでなく、<code>www-data</code>（Web サーバー）や <code>postgres</code> のような <strong>サービス用ユーザー</strong> もいます。カーネルが見ているのは名前ではなく数字の <strong>UID</strong> です。",
+                  lang: "bash",
+                  code: `id\n# uid=1000(dev) gid=1000(dev) groups=1000(dev),27(sudo),100(users)`
+                },
+                {
+                  id: "group", title: "グループ", sub: "GID で区別",
+                  detailTitle: "まとめて権限を渡す単位", badge: "/etc/group",
+                  descHtml: "ユーザーは複数のグループに入れます。チームで共有するディレクトリは、グループ所有にしてグループに書き込みを許可するのが定石です。",
+                  lang: "bash",
+                  code: `groups\n# dev sudo users\nsudo usermod -aG docker dev   # docker グループに追加（再ログインで有効）`
+                },
+                {
+                  id: "root", title: "root", sub: "UID 0",
+                  detailTitle: "権限チェックを素通りする特別なユーザー", badge: "管理者",
+                  descHtml: "root は読み書きの権限ビットを無視できます。普段は一般ユーザーで作業し、必要な時だけ <code>sudo</code> で root として実行します。",
+                  lang: "bash",
+                  code: `sudo whoami\n# root`
+                },
+                {
+                  id: "proc", title: "プロセス", sub: "誰として動くか",
+                  detailTitle: "権限は「プロセスの持ち主」で決まる", badge: "実効 UID",
+                  descHtml: "ファイルを開くのはいつもプロセスです。nginx のワーカーが <code>www-data</code> で動いていれば、<code>www-data</code> が読めないファイルは配信できません。",
+                  lang: "bash",
+                  code: `ps -o user,pid,comm -C nginx\n# USER       PID COMMAND\n# root       812 nginx\n# www-data   813 nginx`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ls -l と chmod",
+          titleHtml: "統合ターミナルで <code>ls -l</code> を読み、<code>chmod</code> で直す",
+          leadHtml: "よくある場面: 書いたシェルスクリプトが「Permission denied」で動かない、秘密の .env を他人に読まれたくない。※ 出力はシミュレーション（Ubuntu 24.04 でのサンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "app",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: {
+                "deploy.sh": "#!/bin/bash\necho deploy start\n",
+                "secret.env": "SECRET=abc\n"
+              },
+              commands: [
+                {
+                  cmd: "ls -l", step: "STEP 1", stepLabel: "ls -l",
+                  desc: "作ったばかりのファイルの権限（umask 0002 なので 664）",
+                  output: lines("total 8\n-rw-rw-r-- 1 dev dev 30 Dec  2 11:20 deploy.sh\n-rw-rw-r-- 1 dev dev 11 Dec  2 11:20 secret.env")
+                },
+                {
+                  cmd: "./deploy.sh", step: "STEP 2", stepLabel: "実行失敗",
+                  desc: "x が無いので実行できない",
+                  output: [errL("bash: ./deploy.sh: Permission denied")]
+                },
+                {
+                  cmd: "chmod +x deploy.sh && ./deploy.sh", step: "STEP 3", stepLabel: "chmod +x",
+                  desc: "全員に x を足して実行",
+                  output: [okL("deploy start")]
+                },
+                {
+                  cmd: "chmod 600 secret.env", step: "STEP 4", stepLabel: "chmod 600",
+                  desc: "自分だけ読み書きできるようにする（秘密の鍵や .env の定番）",
+                  output: []
+                },
+                {
+                  cmd: "stat -c '%a %A %U:%G %n' deploy.sh secret.env", step: "STEP 5", stepLabel: "stat",
+                  desc: "数字と記号の両方で確認",
+                  output: lines("775 -rwxrwxr-x dev:dev deploy.sh\n600 -rw------- dev:dev secret.env")
+                },
+                {
+                  cmd: "chown root secret.env",
+                  desc: "所有者を変えられるのは root だけ",
+                  output: [errL("chown: changing ownership of 'secret.env': Operation not permitted")]
+                },
+                {
+                  cmd: "sudo chown www-data:www-data secret.env && ls -l secret.env",
+                  desc: "sudo で所有者とグループを変える（所有者:グループ）",
+                  output: lines("[sudo] password for dev: \n-rw------- 1 www-data www-data 11 Dec  2 11:20 secret.env")
+                },
+                { cmd: "umask", desc: "新しいファイルから「引く」権限（0002 → 666-002=664）", output: lines("0002") },
+                { cmd: "id", desc: "自分の UID とグループ", output: lines("uid=1000(dev) gid=1000(dev) groups=1000(dev),27(sudo),100(users)") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "chmod 計算機",
+          titleHtml: "chmod 計算機 — 数字と記号を行き来する",
+          leadHtml: "チェックを付け外しすると、<code>chmod</code> に渡す 3 桁の数字と <code>ls -l</code> の見え方が同時に変わります（ブラウザ内で計算）。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "chmod 計算機",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "kind", label: "対象", options: [{ value: "file", label: "ファイル" }, { value: "dir", label: "ディレクトリ" }] }
+              ],
+              flags: [
+                { id: "ur", flag: "所有者 r (4)", desc: "所有者が読める", checked: true },
+                { id: "uw", flag: "所有者 w (2)", desc: "所有者が書ける", checked: true },
+                { id: "ux", flag: "所有者 x (1)", desc: "所有者が実行 / 中に入れる", checked: false },
+                { id: "gr", flag: "グループ r (4)", desc: "グループが読める", checked: true },
+                { id: "gw", flag: "グループ w (2)", desc: "グループが書ける", checked: false },
+                { id: "gx", flag: "グループ x (1)", desc: "グループが実行 / 中に入れる", checked: false },
+                { id: "or", flag: "その他 r (4)", desc: "その他が読める", checked: true },
+                { id: "ow", flag: "その他 w (2)", desc: "その他が書ける（ほぼ使わない）", checked: false },
+                { id: "ox", flag: "その他 x (1)", desc: "その他が実行 / 中に入れる", checked: false }
+              ],
+              build: (st) => {
+                const digit = (p) => (st[p + "r"] ? 4 : 0) + (st[p + "w"] ? 2 : 0) + (st[p + "x"] ? 1 : 0);
+                const sym = (p) => (st[p + "r"] ? "r" : "-") + (st[p + "w"] ? "w" : "-") + (st[p + "x"] ? "x" : "-");
+                const oct = `${digit("u")}${digit("g")}${digit("o")}`;
+                const isDir = st.kind === "dir";
+                const name = isDir ? "shared/" : "file.txt";
+                const symbolic = `u=${sym("u").replace(/-/g, "")},g=${sym("g").replace(/-/g, "")},o=${sym("o").replace(/-/g, "")}`;
+                const known = { "644": "普通のファイルの定番", "600": "秘密鍵・.env の定番（自分だけ）", "755": "実行ファイル・公開ディレクトリの定番", "700": "自分専用ディレクトリ（~/.ssh など）", "775": "グループで共有するディレクトリ", "664": "グループで共有するファイル", "777": "誰でも何でもできる（ほぼ常に間違い）", "666": "誰でも書ける（危険）", "400": "読むだけ（自分も書けない）" };
+                const warn = [];
+                if (st.ow) warn.push("その他に w は危険です（誰でも書き換えられる）");
+                if (isDir && ["u", "g", "o"].some(p => st[p + "r"] && !st[p + "x"])) warn.push("ディレクトリは r だけでは中のファイルに触れません。r と x はセットで付けます");
+                return {
+                  tokens: ["chmod", oct, name],
+                  plain: `chmod ${oct} ${name}`,
+                  previewHtml: `<strong>ls -l の見え方:</strong> <code>${isDir ? "d" : "-"}${sym("u")}${sym("g")}${sym("o")}</code> &nbsp;|&nbsp; <strong>記号で書くと:</strong> <code>chmod ${symbolic} ${name}</code>${known[oct] ? `<br><span style="color:var(--accent-green);">${oct} = ${known[oct]}</span>` : ""}${warn.length ? `<br><span style="color:#f87171;">⚠ ${warn.join(" / ")}</span>` : ""}`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "記号モードの書き方",
+              tag: { text: "記号", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>chmod +x run.sh</code>", "全員に x を足す（umask の範囲で）"],
+                ["<code>chmod u+x,g-w file</code>", "所有者に x を足し、グループから w を引く"],
+                ["<code>chmod o= file</code>", "その他の権限を全部消す"],
+                ["<code>chmod -R g+rwX shared/</code>", "再帰的に。大文字 X は「ディレクトリと、既に誰かが実行できるファイル」だけに x"],
+                ["<code>chmod --reference=a b</code>", "a と同じ権限を b に付ける"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "アクセス判定ラボ",
+          titleHtml: "アクセス判定ラボ — その人は読める？",
+          leadHtml: "カーネルは <strong>root か → 所有者か → グループのメンバーか → その他</strong> の順に調べ、<strong>最初に当てはまった 1 つの枠だけ</strong> を使います。下の 3 行を書き換えて実行すると、その順番どおりに判定します（ブラウザ内で計算。ACL や SELinux は考えません）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "access.txt",
+              lang: "bash",
+              runLabel: "▶ 判定する",
+              autoRunInitial: true,
+              presets: [
+                { id: "group", label: "グループで読む", code: "file: -rw-r----- alice devs report.txt\nuser: bob\ngroups: bob devs" },
+                { id: "other", label: "他人", code: "file: -rw-r----- alice devs report.txt\nuser: carol\ngroups: carol" },
+                { id: "trap", label: "所有者の落とし穴", code: "# 所有者だけ書けない設定。alice 本人は？\nfile: -r--rw-rw- alice devs notes.txt\nuser: alice\ngroups: alice devs" },
+                { id: "dir", label: "ディレクトリ", code: "# r はあるが x が無いディレクトリ\nfile: dr--r--r-- alice devs docs\nuser: bob\ngroups: bob devs" },
+                { id: "root", label: "root", code: "file: -rw------- alice alice id_ed25519\nuser: root\ngroups: root" }
+              ],
+              run: judgeAccess
+            },
+            {
+              type: "comparison-table",
+              heading: "ディレクトリの rwx は意味が違う",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["ビット", "ファイル", "ディレクトリ"],
+              rows: [
+                ["<strong>r</strong>", "中身を読める", "中のファイル名を一覧できる（<code>ls</code>）"],
+                ["<strong>w</strong>", "中身を書き換えられる", "中にファイルを作る・消す・名前を変える（x も必要）"],
+                ["<strong>x</strong>", "プログラムとして実行できる", "中に入る（<code>cd</code>）・中のファイルにアクセスする"],
+                ["<strong>注意</strong>", "ファイルを消せるかは <strong>ファイルではなくディレクトリの w</strong> で決まる", "<code>/tmp</code> は誰でも w があるので sticky ビットで他人のファイルを守る"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "sudo",
+          titleHtml: "<code>sudo</code> — 必要な時だけ root になる",
+          leadHtml: "<code>sudo</code> は「許可されたユーザーが、別のユーザー（既定は root）としてコマンドを 1 つ実行する」仕組みです。誰が何をできるかは <code>/etc/sudoers</code> に書かれていて、Ubuntu では <code>sudo</code> グループ、Fedora / RHEL では <code>wheel</code> グループのメンバーが全権を持ちます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "basic", label: "sudo の基本", code: "whoami\nsudo whoami\nsudo -l" },
+                { id: "denied", label: "権限が無い人", code: "# sudo グループに入っていないユーザー guest で\nsudo apt update" },
+                { id: "user", label: "別ユーザーとして", code: "# postgres ユーザーとして psql を実行\nsudo -u postgres psql -c 'select current_user;'" },
+                { id: "visudo", label: "権限を足す", code: "# 必ず visudo で編集（文法エラーを保存前に検出）\nsudo visudo -f /etc/sudoers.d/deploy\n# 中身:\n# deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart myapp" }
+              ],
+              run: sampleRun([
+                ["sudo -l", "dev\n[sudo] password for dev: \nroot\nMatching Defaults entries for dev on devbox:\n    env_reset, mail_badpass, secure_path=/usr/local/sbin\\:/usr/local/bin\\:/usr/sbin\\:/usr/bin\\:/sbin\\:/bin\\:/snap/bin, use_pty\n\nUser dev may run the following commands on devbox:\n    (ALL : ALL) ALL\n\n→ パスワードは一定時間（Ubuntu の既定は 15 分）覚えられるので、2 回目は聞かれません。"],
+                ["apt update", "[sudo] password for guest: \nguest is not in the sudoers file.\n\n→ 管理者に sudo グループへ追加してもらう: sudo usermod -aG sudo guest\n  （sudo のバージョンにより \"This incident will be reported.\" が続くこともあります）"],
+                ["postgres", " current_user \n--------------\n postgres\n(1 row)"],
+                ["visudo", "（エディタが開く。保存時に文法チェックされ、問題が無ければ有効になる）\n\n→ deploy ユーザーは myapp の再起動だけをパスワード無しで実行できる。\n  全権（ALL）ではなく、必要なコマンドだけを渡すのが安全です。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "code-compare",
+              heading: "su と sudo",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "su（root のパスワードで root になる）",
+              rightTitle: "sudo（自分のパスワードで 1 コマンドだけ）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "cmp", label: "使い方",
+                  summary: "root のパスワードを共有しなくて済み、ログも残る",
+                  left: [
+                    { t: "su -", d: "del" },
+                    { t: "Password:            # root のパスワード", d: "del" },
+                    { t: "apt update           # 以降ずっと root", d: "del" },
+                    { t: "exit", d: "del" }
+                  ],
+                  right: [
+                    { t: "sudo apt update      # 自分のパスワード", d: "add" },
+                    { t: "sudo -i              # どうしても root のシェルが要る時", d: "add" },
+                    { t: "journalctl _COMM=sudo  # 誰が何を実行したか残る", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "特殊ビットと umask",
+          titleHtml: "特殊ビット（setuid・setgid・sticky）と <code>umask</code>",
+          leadHtml: "rwx の他に 3 つの特殊ビットがあり、<code>ls -l</code> では x の位置に <code>s</code> や <code>t</code> として現れます。また新しいファイルの権限は <code>umask</code> で決まります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "特殊ビット",
+              tag: { text: "特殊", kind: "" },
+              headers: ["ビット", "数字", "見え方", "効果", "実例"],
+              rows: [
+                ["<strong>setuid</strong>", "4000", "<code>-rwsr-xr-x</code>", "実行すると <strong>ファイルの所有者</strong> の権限で動く", "<code>/usr/bin/passwd</code>（root しか書けない /etc/shadow を一般ユーザーが更新できる）"],
+                ["<strong>setgid</strong>", "2000", "<code>drwxrwsr-x</code>", "ディレクトリに付けると、中に作ったファイルがそのディレクトリのグループになる", "チーム共有ディレクトリ"],
+                ["<strong>sticky</strong>", "1000", "<code>drwxrwxrwt</code>", "ディレクトリに w があっても、<strong>自分のファイルしか消せない</strong>", "<code>/tmp</code>"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "special", label: "特殊ビットを見る", code: "ls -l /usr/bin/passwd /etc/shadow\nls -ld /tmp" },
+                { id: "shared", label: "共有ディレクトリを作る", code: "sudo mkdir /srv/team\nsudo chgrp devs /srv/team\nsudo chmod 2775 /srv/team\nls -ld /srv/team" },
+                { id: "umask", label: "umask の計算", code: "umask\ntouch f.txt; mkdir d\nls -ld f.txt d\numask 077\ntouch private.txt\nls -l private.txt" }
+              ],
+              run: sampleRun([
+                ["passwd", "-rw-r----- 1 root shadow   1024 Nov 20 09:05 /etc/shadow\n-rwsr-xr-x 1 root root   72056 May 30  2024 /usr/bin/passwd\ndrwxrwxrwt 12 root root 4096 Dec  2 11:00 /tmp"],
+                ["2775", "drwxrwsr-x 2 root devs 4096 Dec  2 11:45 /srv/team"],
+                ["umask", "0002\ndrwxrwxr-x 2 dev dev 4096 Dec  2 11:45 d\n-rw-rw-r-- 1 dev dev    0 Dec  2 11:45 f.txt\n-rw------- 1 dev dev 0 Dec  2 11:45 private.txt\n\n→ ファイルは 666、ディレクトリは 777 から umask を引いた値になります。\n  666 - 002 = 664 / 777 - 002 = 775 / 666 - 077 = 600"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; パーミッション チートシート",
+          leadHtml: "rwx・所有者・sudo を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "パーミッション クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>chmod 640 report.txt</code> の結果の見え方は？",
+                  options: ["<code>-rw-r-----</code>", "<code>-rwxr-----</code>", "<code>-rw-rw----</code>", "<code>-r--r-----</code>"],
+                  ans: 0,
+                  exp: "6=4+2（rw）、4（r）、0（なし）です。"
+                },
+                {
+                  q: "Q2. シェルスクリプトを <code>./run.sh</code> で実行したら Permission denied。まずやることは？",
+                  options: ["<code>sudo ./run.sh</code>", "<code>chmod +x run.sh</code>", "<code>chmod 777 run.sh</code>", "<code>chown root run.sh</code>"],
+                  ans: 1,
+                  exp: "実行ビットが無いのが原因です。777 は誰でも書き換えられるので避けます。"
+                },
+                {
+                  q: "Q3. <code>-r--rw-rw- alice devs</code> のファイルに、devs のメンバーである alice 本人は書き込める？",
+                  options: ["書ける（グループの w があるから）", "書けない（所有者の枠だけを見るから）", "root なら書ける", "場合による"],
+                  ans: 1,
+                  exp: "所有者に当てはまった時点で所有者の枠（r--）だけが使われます。"
+                },
+                {
+                  q: "Q4. ファイルを <strong>消せる</strong> かどうかを決めるのは？",
+                  options: ["そのファイルの w", "そのファイルの x", "入っているディレクトリの w（と x）", "所有者だけが消せる"],
+                  ans: 2,
+                  exp: "削除はディレクトリの中身（名前の一覧）を書き換える操作なので、ディレクトリの w と x で決まります。"
+                },
+                {
+                  q: "Q5. <code>/tmp</code> で他人のファイルを消せないのはなぜ？",
+                  options: ["/tmp が読み取り専用だから", "sticky ビットが付いているから", "setuid のため", "root しか使えないから"],
+                  ans: 1,
+                  exp: "<code>drwxrwxrwt</code> の t が sticky ビットです。"
+                },
+                {
+                  q: "Q6. 特定のユーザーにだけ特定のコマンドの sudo を許可したい。正しい編集方法は？",
+                  options: ["<code>sudo nano /etc/sudoers</code>", "<code>sudo visudo -f /etc/sudoers.d/名前</code>", "<code>chmod 777 /etc/sudoers</code>", "<code>su</code> でパスワードを教える"],
+                  ans: 1,
+                  exp: "visudo は保存前に文法をチェックします。sudoers を壊すと sudo 自体が使えなくなります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "パーミッション チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["権限を見る", "記号で", "ls -l"],
+                ["数字で見る", "stat", "stat -c '%a %A %U:%G %n' *"],
+                ["実行可能にする", "全員に x", "chmod +x run.sh"],
+                ["秘密ファイル", "自分だけ", "chmod 600 .env"],
+                ["SSH ディレクトリ", "自分だけ入れる", "chmod 700 ~/.ssh"],
+                ["再帰的に", "ディレクトリにだけ x", "chmod -R u=rwX,go=rX public/"],
+                ["所有者を変える", "所有者:グループ", "sudo chown www-data:www-data file"],
+                ["グループだけ変える", "chgrp", "sudo chgrp devs file"],
+                ["自分は誰", "UID とグループ", "id"],
+                ["グループに追加", "再ログインで有効", "sudo usermod -aG docker $USER"],
+                ["root として 1 回", "sudo", "sudo command"],
+                ["別ユーザーとして", "-u", "sudo -u postgres psql"],
+                ["許可を確認", "自分が sudo で何をできるか", "sudo -l"],
+                ["sudoers を編集", "文法チェック付き", "sudo visudo -f /etc/sudoers.d/name"],
+                ["既定の権限", "新規ファイルから引く値", "umask"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
