@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Standard ML 入門 — 型推論とモジュールの原点になった関数型言語</title>
+  <meta name="description" content="OCaml・F#・Haskell などに影響を与えた Standard ML を、全プログラム最適化コンパイラ MLton でのビルド、型推論とパターンマッチ、シグネチャとストラクチャ、ref と GC、Concurrent ML のチャネルのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは SML を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Standard ML を実行できません。MLton 20241230 でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"hello.sml": "val () = print \"Hello, Standard ML!\\n\"", "types.sml": "(* 型は書かなくても推論される *)\nfun square x = x * x\nfun map f [] = []\n  | map f (x :: xs) = f x :: map f xs\n\ndatatype shape = Circle of real | Rect of real * real\n\nfun area (Circle r) = 3.14159 * r * r\n  | area (Rect (w, h)) = w * h\n\nval () = print (Int.toString (square 7) ^ \"\\n\")\nval () = print (String.concatWith \" \" (map Int.toString (map square [1, 2, 3])) ^ \"\\n\")\nval () = print (Real.toString (area (Rect (2.0, 3.0))) ^ \"\\n\")", "bad.sml": "fun square x = x * x\nval y = square 2.5 + 1", "match.sml": "datatype shape = Circle of real | Rect of real * real\n\nfun area (Circle r) = 3.14159 * r * r\n\nval () = print (Real.toString (area (Rect (2.0, 3.0))) ^ \"\\n\")", "modules.sml": "(* シグネチャ = モジュールの型（公開する部分） *)\nsignature STACK =\nsig\n  type 'a t\n  val empty : 'a t\n  val push : 'a * 'a t -> 'a t\n  val pop : 'a t -> ('a * 'a t) option\nend\n\n(* ストラクチャ = 実装。:> で中身（リストであること）を隠す *)\nstructure Stack :> STACK =\nstruct\n  type 'a t = 'a list\n  val empty = []\n  fun push (x, s) = x :: s\n  fun pop [] = NONE\n    | pop (x :: s) = SOME (x, s)\nend\n\nval s = Stack.push (3, Stack.push (2, Stack.push (1, Stack.empty)))\nval () = case Stack.pop s of\n             SOME (x, _) => print (\"top = \" ^ Int.toString x ^ \"\\n\")\n           | NONE => print \"empty\\n\"", "mem.sml": "(* 値は不変。変更したいときは ref（変更可能なセル）を明示的に使う *)\nval counter = ref 0\nfun incr () = counter := !counter + 1\nval () = (incr (); incr (); incr ())\nval () = print (\"counter = \" ^ Int.toString (!counter) ^ \"\\n\")\n\n(* 大量のリストを作っては捨てる。メモリは GC が回収する *)\nfun loop 0 acc = acc\n  | loop n acc = loop (n - 1) (acc + length (List.tabulate (1000, fn i => i)))\nval () = print (\"total = \" ^ Int.toString (loop 10000 0) ^ \"\\n\")", "chan.sml": "(* Concurrent ML: 軽量スレッドとチャネルで値を受け渡す *)\nfun main () =\n  let\n    val ch : int CML.chan = CML.channel ()\n    fun producer () = List.app (fn i => CML.send (ch, i * i)) [1, 2, 3, 4, 5]\n    val _ = CML.spawn producer\n    val total = List.foldl (fn (_, acc) => acc + CML.recv ch) 0 [1, 2, 3, 4, 5]\n  in\n    print (\"sum of squares = \" ^ Int.toString total ^ \"\\n\")\n  end\n\nval _ = RunCML.doit (main, NONE)", "chan.mlb": "$(SML_LIB)/basis/basis.mlb\n$(SML_LIB)/cml/cml.mlb\nchan.sml"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Standard ML 入門ガイド",
+        badge: "SML '97",
+        storageKey: "tg_lang_sml_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#facc15",
+        sidebarNote: "SML の実行結果はすべて MLton 20241230（macOS arm64）で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gsml)"/>
+          <path d="M9 22l4-12 3 8 3-8 4 12" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <defs><linearGradient id="gsml" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#facc15"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "SML とは・位置づけ",
+          titleHtml: "Standard ML とは — 型推論の ML 系言語の標準",
+          leadHtml: "ML は Robin Milner らが 1970 年代に定理証明系 LCF のために作った言語で、その標準化版が <strong>Standard ML（SML）</strong>です（1990 年に定義、1997 年に改訂）。<strong>型を書かなくても推論される静的型付け</strong>（Hindley–Milner 型推論）、<strong>代数的データ型とパターンマッチ</strong>、<strong>シグネチャとストラクチャによるモジュール</strong>を持ち、OCaml・F#・Haskell・Rust などの設計に大きな影響を与えました。言語仕様が形式的に定義されていることも特徴で、教育や研究（コンパイラ・証明支援系）で使われています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "OCaml・Haskell・F# との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Standard ML", "OCaml", "Haskell", "F#"],
+              rows: [
+                ["<strong>評価</strong>", "正格", "正格", "遅延", "正格"],
+                ["<strong>副作用</strong>", "どこでも書ける（ref・print）", "どこでも書ける", "IO 型に閉じ込める", "どこでも書ける"],
+                ["<strong>モジュール</strong>", "シグネチャ・ストラクチャ・ファンクタ", "同系統（より拡張）", "型クラス中心", ".NET の名前空間"],
+                ["<strong>仕様</strong>", "形式的定義（The Definition of SML）", "実装が仕様", "Haskell 2010 報告書", "実装が仕様"],
+                ["<strong>主な処理系</strong>", "MLton・SML/NJ・Poly/ML", "ocaml", "GHC", ".NET"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "SML の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "infer", title: "型推論", sub: "Hindley–Milner", detailTitle: "型を書かずに静的検査", badge: "第 3 章", descHtml: "<code>fun square x = x * x</code> と書くだけで、型 <code>int -&gt; int</code> が推論されます。", lang: "sml", code: `fun square x = x * x` },
+                { id: "adt", title: "データ型とパターン", sub: "datatype と case", detailTitle: "取りこぼしは警告", badge: "第 3 章", descHtml: "<code>datatype</code> で選択肢を定義し、パターンマッチで分解します。漏れがあるとコンパイラが警告します。", lang: "sml", code: `datatype shape = Circle of real | Rect of real * real` },
+                { id: "mod", title: "モジュール", sub: "signature / structure / functor", detailTitle: "実装を隠す", badge: "第 4 章", descHtml: "シグネチャで公開するものを決め、<code>:&gt;</code> で中身の型を隠せます。ファンクタはモジュールを受け取るモジュールです。", lang: "sml", code: `structure Stack :> STACK = struct ... end` },
+                { id: "cml", title: "Concurrent ML", sub: "チャネルと軽量スレッド", detailTitle: "同期をイベントとして扱う", badge: "第 5 章", descHtml: "SML/NJ と MLton に付属する CML は、チャネルによる通信を「イベント」として組み合わせられる並行処理ライブラリです。", lang: "sml", code: `CML.send (ch, 42)` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "mlton", label: "MLton（macOS）", cmd: "brew install mlton" },
+                { id: "smlnj", label: "SML/NJ（対話環境）", cmd: "# https://www.smlnj.org/ からインストーラを入手。sml コマンドで REPL" },
+                { id: "deb", label: "Ubuntu / Debian", cmd: "sudo apt install mlton smlnj" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "MLton でビルド",
+          titleHtml: "ビルドの流れ — MLton の全プログラム最適化",
+          leadHtml: "MLton は<strong>プログラム全体（標準ライブラリも含む）を一度にコンパイル</strong>して最適化する SML コンパイラで、速い実行ファイルを作ります。その代わりコンパイルは遅めで、対話環境はありません（試すときは SML/NJ や Poly/ML の REPL を使う）。複数ファイルは <code>.mlb</code>（ML Basis）ファイルにまとめます。この環境（arm64）では C コードを経由して cc でコンパイルしていました（出力は MLton 20241230 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "sml-demo",
+              runtimeLabel: "MLton 20241230 · arm64 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "mlton hello.sml",
+              welcomeButtonLabel: "▶ mlton hello.sml",
+              initialFiles: { "hello.sml": SRC["hello.sml"], "chan.mlb": SRC["chan.mlb"], "chan.sml": SRC["chan.sml"] },
+              commands: [
+                { cmd: "mlton hello.sml", step: "STEP 1", stepLabel: "build", desc: "コンパイル（拡張子を除いた hello ができる）", output: [`<span class="tok-com"># 出力なし。hello（約 126 KB）ができた</span>`], mutate: (f) => f.set("hello", "(バイナリ: 実行ファイル)") },
+                { cmd: "./hello", step: "STEP 2", stepLabel: "run", desc: "実行", output: [`<span style="color:#fde047;">Hello, Standard ML!</span>`] },
+                { cmd: "mlton -verbose 1 hello.sml", step: "STEP 3", stepLabel: "phases", desc: "コンパイルの段階を表示", output: [`MLton 20241230 starting`, `   Compile SML starting`, `   Compile SML finished in 0.64 + 0.43 (40% GC)`, `   Compile and Assemble starting`, `   Compile and Assemble finished in 0.18 + 0.00 (0% GC)`, `   Link starting`, `   Link finished in 0.08 + 0.00 (0% GC)`, `MLton 20241230 finished in 0.91 + 0.43 (32% GC)`] },
+                { cmd: "mlton chan.mlb && ./chan", step: "STEP 4", stepLabel: "mlb", desc: ".mlb で CML ライブラリと一緒にビルド", openFile: "chan.mlb", output: [`sum of squares = 55`], mutate: (f) => f.set("chan", "(バイナリ: 実行ファイル)") },
+                { cmd: "mlton", desc: "バージョン確認（引数なし）", output: [`MLton 20241230`] },
+                { cmd: "cat chan.sml", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "処理系の選び方",
+              cards: [
+                { title: "主な処理系", items: ["<strong>MLton</strong>: 全プログラム最適化。速い実行ファイル", "<strong>SML/NJ</strong>: 対話環境（REPL）と CML。教育でよく使われる", "<strong>Poly/ML</strong>: 証明支援系 Isabelle や HOL4 の土台", "標準ライブラリ（Basis Library）は処理系間で共通"] },
+                { title: "知っておくこと", items: ["<code>.mlb</code> にファイルとライブラリを並べる", "<code>val () = ...</code> はトップレベルで副作用を実行する書き方", "文字列連結は <code>^</code>、負の数は <code>~1</code>", "整数と実数は別の演算（<code>Real.fromInt</code> で明示的に変換）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型推論とパターン",
+          titleHtml: "型推論とパターンマッチ",
+          leadHtml: "SML の関数は型を書かずに定義でき、コンパイラが型を推論します。<code>int</code> と <code>real</code> は<strong>暗黙に変換されない</strong>ので、混ぜるとコンパイルエラーです。<code>datatype</code> で定義した型をパターンマッチで分解するとき、<strong>ケースの取りこぼしは警告</strong>になり、実行時にそのケースが来ると <code>Match</code> 例外になります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "types.sml",
+              lang: "sml",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "types", label: "推論と datatype", code: SRC["types.sml"] },
+                { id: "bad", label: "int と real を混ぜる", code: SRC["bad.sml"] },
+                { id: "match", label: "ケースの取りこぼし", code: SRC["match.sml"] }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /square 2\.5 \+ 1/.test(c), "Error: bad.sml 2.9-2.22.\n  Function applied to incorrect argument.\n    expects: _ * [real]\n    but got: _ * [int]\n    in: (square 2.5) + 1\n\n※ square 2.5 は real、1 は int。+ は同じ型どうしでしか使えない（1.0 と書くか Real.fromInt で変換）"],
+                [(c) => !/\| area \(Rect/.test(c) && c.includes("datatype shape"), "Warning: match.sml 3.5-3.37.\n  Function is not exhaustive.\n    missing pattern: Rect _\n    in: fun area (Circle r) = (3.14159  *  r  *  r)\nunhandled exception: Match\n\n※ コンパイルは通るが警告が出る。実行して Rect が来ると Match 例外で止まる"],
+                ["datatype shape", "49\n1 4 9\n6\n\n※ Real.toString 6.0 は「6」と表示される。map も自分で定義した多相関数（型 ('a -> 'b) -> 'a list -> 'b list が推論される）"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "OCaml と SML",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "OCaml",
+              rightTitle: "Standard ML",
+              lang: "sml",
+              tabs: [
+                {
+                  id: "fun", label: "関数とパターン", summary: "ほぼ同じ考え方",
+                  left: [
+                    { t: "type shape = Circle of float | Rect of float * float", d: "" },
+                    { t: "let area = function", d: "" },
+                    { t: "  | Circle r -> 3.14159 *. r *. r", d: "" },
+                    { t: "  | Rect (w, h) -> w *. h", d: "" }
+                  ],
+                  right: [
+                    { t: "datatype shape = Circle of real | Rect of real * real", d: "" },
+                    { t: "fun area (Circle r) = 3.14159 * r * r", d: "" },
+                    { t: "  | area (Rect (w, h)) = w * h", d: "" },
+                    { t: "(* * は int と real で共用（オーバーロード）。OCaml は *. と分ける *)", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "モジュールとメモリ",
+          titleHtml: "モジュール・ref・GC",
+          leadHtml: "SML のモジュールは<strong>シグネチャ（インターフェース）</strong>と<strong>ストラクチャ（実装）</strong>からなり、<code>:&gt;</code>（不透明な適合）を使うと、利用側からは中身の型（ここではリスト）が見えなくなります。値は基本的に<strong>不変</strong>で、変更が必要なときは <code>ref</code> セルを明示的に使います（<code>!r</code> で読む、<code>r := v</code> で書く）。メモリは GC が回収します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "modules.sml",
+              lang: "sml",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "modules", label: "シグネチャとストラクチャ", code: SRC["modules.sml"] },
+                { id: "mem", label: "ref と GC", code: SRC["mem.sml"] }
+              ],
+              run: (code) => sampleRun(code, [
+                ["signature STACK", "top = 3\n\n※ :> STACK なので、外から Stack.t がリストだとは分からない（[] を直接渡すと型エラー）"],
+                ["ref 0", "counter = 3\ntotal = 10000000\n\n※ 1000 要素のリストを 10000 回作って捨てたが、GC が回収するので問題なく終わる"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "変更可能なもの",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>val r = ref 0</code>", "変更可能なセルを作る"],
+                ["<code>!r</code>", "中身を読む"],
+                ["<code>r := 5</code>", "中身を書き換える"],
+                ["<code>Array.array (10, 0)</code>", "変更可能な配列"],
+                ["<code>val x = 1</code>", "不変の束縛（再代入はできない。同名で新しく束縛するだけ）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Concurrent ML",
+          titleHtml: "並行処理 — Concurrent ML のチャネル",
+          leadHtml: "SML の標準（Basis Library）にはスレッドがありませんが、SML/NJ と MLton には <strong>Concurrent ML（CML）</strong>が付属します。<code>CML.spawn</code> で軽量スレッドを起動し、<code>CML.send</code> / <code>CML.recv</code> でチャネル越しに値を受け渡します（送受信は相手が来るまで待つ同期通信）。CML は送受信を「イベント」という値として扱い、<code>choose</code> などで組み合わせられるのが特徴で。MLton の CML は 1 つの OS スレッドの上で動きます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "chan.sml",
+              lang: "sml",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "chan", label: "spawn とチャネル", code: SRC["chan.sml"] }
+              ],
+              run: (code) => sampleRun(code, [
+                ["CML.channel", "sum of squares = 55\n\n※ producer が 1, 4, 9, 16, 25 を送り、main が 5 回受け取って合計。ビルドは mlton chan.mlb"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Go と CML",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Go",
+              rightTitle: "Concurrent ML",
+              lang: "sml",
+              tabs: [
+                {
+                  id: "chan", label: "チャネル", summary: "よく似た考え方",
+                  left: [
+                    { t: "ch := make(chan int)", d: "" },
+                    { t: "go func() { ch <- 42 }()", d: "" },
+                    { t: "v := <-ch", d: "" }
+                  ],
+                  right: [
+                    { t: "val ch = CML.channel ()", d: "" },
+                    { t: "val _ = CML.spawn (fn () => CML.send (ch, 42))", d: "" },
+                    { t: "val v = CML.recv ch", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "SML を学ぶ意味",
+          leadHtml: "SML を仕事で使う機会は限られますが、<strong>型推論・代数的データ型・モジュール</strong>という、現代の多くの言語に取り入れられた考え方の原型を、小さく整った言語で学べます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "SML の評価"],
+              rows: [
+                ["関数型プログラミング・型推論を学ぶ", "<strong>非常に向く</strong>: 言語が小さく仕様が明確"],
+                ["コンパイラ・言語処理系の教育", "<strong>向く</strong>: 教科書『Modern Compiler Implementation in ML』など"],
+                ["証明支援系（Isabelle・HOL4）", "<strong>向く</strong>: 実装言語として使われている"],
+                ["業務アプリ・Web", "<strong>不向き</strong>: ライブラリが少ない。OCaml / F# の方が現実的"],
+                ["他の選択肢", "OCaml（実用）、F#（.NET）、Haskell（純粋・遅延）"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Rust と SML",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Rust",
+              rightTitle: "Standard ML",
+              lang: "sml",
+              tabs: [
+                {
+                  id: "opt", label: "Option", summary: "ML から受け継いだ考え方",
+                  left: [
+                    { t: "match stack.pop() {", d: "" },
+                    { t: "    Some(x) => println!(\"top = {}\", x),", d: "" },
+                    { t: "    None => println!(\"empty\"),", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "case Stack.pop s of", d: "" },
+                    { t: "    SOME (x, _) => print (\"top = \" ^ Int.toString x ^ \"\\n\")", d: "" },
+                    { t: "  | NONE => print \"empty\\n\"", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Standard ML チートシート",
+          leadHtml: "型推論・パターン・モジュール・CML の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Standard ML 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>fun square x = x * x</code> の型注釈は？", options: ["必須", "書かなくても推論される", "実行時に決まる", "real 固定"], ans: 1, exp: "Hindley–Milner 型推論で int -> int になります。" },
+                { q: "Q2. <code>2.5 + 1</code> は？", options: ["3.5", "コンパイルエラー（real と int）", "3", "実行時エラー"], ans: 1, exp: "暗黙の型変換はありません。" },
+                { q: "Q3. パターンマッチで Rect のケースを書き忘れると？", options: ["コンパイルエラー", "警告。実行時に Rect が来ると Match 例外", "何も起きない", "0 を返す"], ans: 1, exp: "MLton は Function is not exhaustive を警告します。" },
+                { q: "Q4. <code>structure S :&gt; SIG</code> の :&gt; の効果は？", options: ["継承", "シグネチャに書かれていない中身（型の実体）を隠す", "高速化", "並列化"], ans: 1, exp: "不透明な適合（opaque ascription）です。" },
+                { q: "Q5. MLton の特徴は？", options: ["REPL が中心", "プログラム全体をまとめて最適化する", "JVM で動く", "インタプリタ"], ans: 1, exp: "全プログラム最適化で速い実行ファイルを作ります。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Standard ML チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "SML の書き方（クリックでコピー）",
+              rows: [
+                ["ビルド", "mlton", "mlton main.sml && ./main"],
+                ["複数ファイル", ".mlb", "mlton app.mlb"],
+                ["関数", "fun", "fun add (a, b) = a + b"],
+                ["無名関数", "fn", "fn x => x + 1"],
+                ["パターン", "| で並べる", "fun len [] = 0 | len (_ :: xs) = 1 + len xs"],
+                ["データ型", "datatype", "datatype t = A | B of int"],
+                ["場合分け", "case", "case opt of SOME x => x | NONE => 0"],
+                ["局所定義", "let", "let val x = 1 in x + 1 end"],
+                ["変更可能なセル", "ref", "val r = ref 0  val () = r := !r + 1"],
+                ["表示", "print", "print (Int.toString 42 ^ \"\\n\")"],
+                ["型変換", "Real.fromInt", "Real.fromInt 3 + 0.5"],
+                ["モジュール", "structure", "structure S :> SIG = struct ... end"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
