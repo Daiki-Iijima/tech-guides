@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hangfire 実践ガイド — .NET のバックグラウンドジョブ</title>
+  <meta name="description" content=".NET のバックグラウンドジョブ基盤 Hangfire を、Enqueue（すぐ）・Schedule（あとで）・Recurring（定期）の 3 種類のジョブ、ストレージ、自動リトライ、ダッシュボードを ASP.NET Core での実際の出力で理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Hangfire 実践ガイド",
+        badge: "C# · Hangfire 1.8",
+        storageKey: "tg_hangfire_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#fbbf24",
+        sidebarNote: "C# のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（Hangfire 1.8.25 + Hangfire.InMemory 1.0.0 / .NET 9 で取得）。3 章の JS シミュレーターは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#hfg1)"/>
+          <circle cx="16" cy="16" r="8" stroke="#0b0d12" stroke-width="2.4"/>
+          <path d="M16 11v5l3 3" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="hfg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Hangfire の全体像",
+          titleHtml: "Hangfire とは — 重い処理をリクエストの外で確実に実行する",
+          leadHtml: "Hangfire は .NET の<strong>バックグラウンドジョブ</strong>基盤。メール送信やレポート作成のような時間のかかる処理を、<strong>ジョブとしてストレージ（SQL Server・Redis・PostgreSQL など）に保存</strong>し、別のワーカーが取り出して実行します。プロセスが落ちてもジョブは消えず、失敗すれば<strong>自動でリトライ</strong>され、状態は<strong>ダッシュボード</strong>で確認できます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "3 種類のジョブ + ダッシュボード",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "enqueue", title: "Enqueue", sub: "すぐ実行（fire-and-forget）",
+                  detailTitle: "キューに積んで即返す", badge: "BackgroundJob.Enqueue",
+                  descHtml: "呼んだ側はジョブ ID を受け取ってすぐ処理を続け、ワーカーが空き次第実行します。",
+                  lang: "cs",
+                  code: `var id = jobs.Enqueue<EmailService>(s => s.SendWelcome(name));`
+                },
+                {
+                  id: "schedule", title: "Schedule", sub: "あとで実行（delayed）",
+                  detailTitle: "時間を指定して実行", badge: "BackgroundJob.Schedule",
+                  descHtml: "<code>TimeSpan</code> か <code>DateTimeOffset</code> で実行時刻を指定します。",
+                  lang: "cs",
+                  code: `jobs.Schedule<EmailService>(s => s.SendReminder(name), TimeSpan.FromSeconds(2));`
+                },
+                {
+                  id: "recurring", title: "Recurring", sub: "定期実行",
+                  detailTitle: "CRON 式で繰り返す", badge: "RecurringJob.AddOrUpdate",
+                  descHtml: "ID と CRON 式で登録します。同じ ID で登録し直すと更新になります。",
+                  lang: "cs",
+                  code: `RecurringJob.AddOrUpdate<EmailService>("daily-report", s => s.DailyReport(), Cron.Daily(9));`
+                },
+                {
+                  id: "dashboard", title: "ダッシュボード", sub: "/hangfire",
+                  detailTitle: "ジョブの状態を Web で見る", badge: "再実行・削除も",
+                  descHtml: "成功・失敗・予定・定期ジョブの一覧や例外の詳細を確認し、手動で再実行できます。既定ではローカルからのアクセスだけ許可されます。",
+                  lang: "cs",
+                  code: `app.MapHangfireDashboard("/hangfire");`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "他の手段との比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Hangfire", "BackgroundService（標準）", "Quartz.NET"],
+              rows: [
+                ["<strong>ジョブの保存</strong>", "ストレージに永続化", "なし（メモリ上）", "ストアで永続化可"],
+                ["<strong>リトライ</strong>", "自動（既定 10 回）", "自前", "自前"],
+                ["<strong>得意</strong>", "「この処理をあとでやって」を手軽に", "常駐するループ処理", "複雑なスケジュール"],
+                ["<strong>UI</strong>", "ダッシュボード付き", "なし", "別途"],
+                ["<strong>ライセンス</strong>", "LGPL（無償）+ 有償の Pro", "MIT", "Apache 2.0"]
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "core", label: "本体", cmd: "dotnet add package Hangfire.Core && dotnet add package Hangfire.AspNetCore" },
+                { id: "mem", label: "学習用ストレージ", cmd: "dotnet add package Hangfire.InMemory" },
+                { id: "sql", label: "本番ストレージ例", cmd: "dotnet add package Hangfire.SqlServer（PostgreSQL なら Hangfire.PostgreSql）" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "動かしてみる",
+          titleHtml: "Minimal API からジョブを登録する",
+          leadHtml: "API を呼ぶとジョブを登録して <strong>202 Accepted</strong> をすぐ返し、ジョブはサーバー内のワーカーが実行します。<strong>応答とコンソール出力は実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "app",
+              runtimeLabel: "ASP.NET Core + Hangfire",
+              initialExpanded: [],
+              welcomeCommand: "dotnet new web -o app",
+              welcomeButtonLabel: "▶ dotnet new web を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "dotnet new web -o app",
+                  step: "STEP 1", stepLabel: "new",
+                  desc: "空の Web アプリ",
+                  openFile: "Program.cs",
+                  output: [`テンプレート "ASP.NET Core (空)" が正常に作成されました。`],
+                  mutate: (f) => { f.set("Program.cs", `var builder = WebApplication.CreateBuilder(args);\nvar app = builder.Build();\n\napp.MapGet("/", () => "Hello World!");\n\napp.Run();\n`); }
+                },
+                {
+                  cmd: "dotnet add package Hangfire.AspNetCore && dotnet add package Hangfire.InMemory",
+                  step: "STEP 2", stepLabel: "add package",
+                  desc: "Hangfire とメモリ上のストレージ（学習用）",
+                  openFile: "app.csproj",
+                  output: [`info : PackageReference for package 'Hangfire.AspNetCore' version '1.8.25' added`, `info : PackageReference for package 'Hangfire.InMemory' version '1.0.0' added`],
+                  mutate: (f) => { f.set("app.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web">\n  <ItemGroup>\n    <PackageReference Include="Hangfire.AspNetCore" Version="1.8.25" />\n    <PackageReference Include="Hangfire.Core" Version="1.8.25" />\n    <PackageReference Include="Hangfire.InMemory" Version="1.0.0" />\n  </ItemGroup>\n</Project>\n`); }
+                },
+                {
+                  cmd: "code Program.cs",
+                  step: "STEP 3", stepLabel: "コード",
+                  desc: "サーバー登録・ジョブ・ダッシュボード",
+                  openFile: "Program.cs",
+                  output: [`<span class="tok-com">Program.cs を書き換えました</span>`],
+                  mutate: (f) => { f.set("Program.cs", `using Hangfire;\n\nvar builder = WebApplication.CreateBuilder(args);\nbuilder.Services.AddHangfire(c => c.UseInMemoryStorage());\nbuilder.Services.AddHangfireServer(o => { o.WorkerCount = 2; o.SchedulePollingInterval = TimeSpan.FromSeconds(1); });\nbuilder.Services.AddSingleton<EmailService>();\nvar app = builder.Build();\n\napp.MapPost("/signup/{name}", (string name, IBackgroundJobClient jobs) =>\n{\n    var id = jobs.Enqueue<EmailService>(s => s.SendWelcome(name));\n    return Results.Accepted(value: new { jobId = id });\n});\napp.MapPost("/remind/{name}", (string name, IBackgroundJobClient jobs) =>\n{\n    var id = jobs.Schedule<EmailService>(s => s.SendReminder(name), TimeSpan.FromSeconds(2));\n    return Results.Accepted(value: new { jobId = id, runAfter = "2s" });\n});\napp.MapHangfireDashboard("/hangfire");\nRecurringJob.AddOrUpdate<EmailService>("daily-report", s => s.DailyReport(), Cron.Daily(9));\napp.Run("http://localhost:5099");\n\npublic class EmailService\n{\n    public void SendWelcome(string name) => Console.WriteLine($"[job] welcome mail -> {name} at {DateTime.Now:HH:mm:ss.f}");\n    public void SendReminder(string name) => Console.WriteLine($"[job] reminder -> {name} at {DateTime.Now:HH:mm:ss.f}");\n    public void DailyReport() => Console.WriteLine("[job] daily report");\n}\n`); }
+                },
+                {
+                  cmd: "dotnet run",
+                  step: "STEP 4", stepLabel: "run",
+                  desc: "起動ログ（抜粋）",
+                  output: [`Now listening on: http://localhost:5099`, `Starting Hangfire Server using job storage: 'In-Memory Storage'`, `Using the following options for Hangfire Server:`, `    Worker count: 2`, `    Listening queues: 'default'`, `    Schedule polling interval: 00:00:01`, `… all the dispatchers started`]
+                },
+                {
+                  cmd: "curl -X POST localhost:5099/signup/aiko",
+                  step: "STEP 5", stepLabel: "Enqueue",
+                  desc: "すぐ 202 が返り、ジョブは裏で実行",
+                  output: [`<span style="color:#34d399;">{"jobId":"1"}</span>`, `<span class="tok-com">（サーバー側）[job] welcome mail -> aiko at 12:55:12.4</span>`]
+                },
+                {
+                  cmd: "curl -X POST localhost:5099/remind/ren",
+                  step: "STEP 6", stepLabel: "Schedule",
+                  desc: "2 秒後に実行される",
+                  output: [`<span style="color:#34d399;">{"jobId":"2","runAfter":"2s"}</span>`, `<span class="tok-com">（サーバー側）[job] reminder -> ren at 12:55:14.8</span>`]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "大事な性質",
+              cards: [
+                {
+                  title: "ジョブに保存されるもの",
+                  items: [
+                    "メソッドの<strong>種類・名前・引数</strong>がシリアライズされて保存される（ラムダの中身そのものではない）",
+                    "引数は小さく（ID などに）。大きなオブジェクトを渡さない",
+                    "実行時は DI から <code>EmailService</code> を取り出して呼ぶ"
+                  ]
+                },
+                {
+                  title: "設計の注意",
+                  items: [
+                    "ジョブは<strong>2 回以上実行されうる</strong>ので冪等に作る（同じメールを二重送信しない工夫）",
+                    "InMemory ストレージはプロセスが落ちると消える。本番は SQL Server / Redis などに",
+                    "Web とワーカーを別プロセスに分けることもできる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "状態とリトライ",
+          titleHtml: "ジョブの状態遷移と自動リトライ",
+          leadHtml: "ジョブは <strong>Enqueued → Processing → Succeeded</strong> のように状態を移ります。2 回失敗して 3 回目に成功するジョブを登録した<strong>実際の履歴</strong>と、同じ動きの<strong>シミュレーター</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "実測: 状態の履歴（新しい順）",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "ジョブ",
+              rightTitle: "MonitoringApi の History とログ",
+              lang: "cs",
+              tabs: [
+                {
+                  id: "ok", label: "Enqueue / Schedule", summary: "すぐ / あとで",
+                  left: [
+                    { t: "jobs.Enqueue<EmailService>(s => s.SendWelcome(\"aiko\"));        // job 1", d: "" },
+                    { t: "jobs.Schedule<EmailService>(s => s.SendReminder(\"ren\"),", d: "" },
+                    { t: "    TimeSpan.FromSeconds(2));                                     // job 2", d: "" }
+                  ],
+                  right: [
+                    { t: "job 1: [\"Succeeded\",\"Processing\",\"Enqueued\"]", d: "add" },
+                    { t: "job 2: [\"Succeeded\",\"Processing\",\"Enqueued\",\"Scheduled\"]", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// Schedule は Scheduled から始まり、時刻が来ると Enqueued に移る", d: "" }
+                  ]
+                },
+                {
+                  id: "retry", label: "自動リトライ", summary: "[AutomaticRetry(Attempts = 2)]",
+                  left: [
+                    { t: "[AutomaticRetry(Attempts = 2, DelaysInSeconds = new[] { 1, 1 })]", d: "add" },
+                    { t: "public void Flaky()", d: "" },
+                    { t: "{", d: "" },
+                    { t: "    flaky++;", d: "" },
+                    { t: "    Console.WriteLine($\"[job] flaky attempt {flaky}\");", d: "" },
+                    { t: "    if (flaky < 3) throw new InvalidOperationException(\"smtp timeout\");", d: "del" },
+                    { t: "    Console.WriteLine(\"[job] flaky ok\");", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "[job] flaky attempt 1", d: "" },
+                    { t: "Failed to process the job '3': an exception occurred. Retry attempt 1 of 2 will be performed in 00:00:01.", d: "del" },
+                    { t: "[job] flaky attempt 2", d: "" },
+                    { t: "Failed to process the job '3': an exception occurred. Retry attempt 2 of 2 will be performed in 00:00:01.", d: "del" },
+                    { t: "[job] flaky attempt 3", d: "" },
+                    { t: "[job] flaky ok", d: "add" },
+                    { t: "", d: "" },
+                    { t: "History: [\"Succeeded\",\"Processing\",\"Enqueued\",\"Scheduled\",\"Failed\",", d: "" },
+                    { t: "          \"Processing\",\"Enqueued\",\"Scheduled\",\"Failed\",\"Processing\", …]", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "job-states-sim.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "sim", label: "状態遷移のシミュレーター",
+                  code: `// Hangfire のジョブの状態遷移（簡易版）
+function runJob(name, failTimes, retryAttempts, scheduled = false) {
+  const history = [];
+  if (scheduled) history.push("Scheduled");
+  let attempt = 0;
+  while (true) {
+    history.push("Enqueued", "Processing");
+    attempt++;
+    if (attempt <= failTimes) {
+      history.push("Failed");
+      if (attempt > retryAttempts) { console.log(name + ": 失敗のまま（リトライ回数を使い切った）"); break; }
+      history.push("Scheduled");  // 待ち時間のあと再び Enqueued へ
+      continue;
+    }
+    history.push("Succeeded");
+    break;
+  }
+  console.log(name.padEnd(22), history.join(" → "));
+}
+runJob("Enqueue", 0, 10);
+runJob("Schedule", 0, 10, true);
+runJob("2 回失敗 / リトライ 2", 2, 2);
+runJob("3 回失敗 / リトライ 2", 3, 2);
+console.log("\\n既定の AutomaticRetry は 10 回。使い切ると Failed のまま残り、ダッシュボードから再実行できる");`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "本番に向けて",
+          titleHtml: "ストレージ・ダッシュボード・定期ジョブ",
+          leadHtml: "本番では永続ストレージを選び、ダッシュボードには認可を付けます。CRON 式を組み立ててみましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "定期ジョブ（RecurringJob）ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "when", label: "いつ", options: [{ value: "minutely", label: "毎分" }, { value: "hourly", label: "毎時 0 分" }, { value: "daily9", label: "毎日 9:00" }, { value: "weekly", label: "毎週月曜 9:00" }, { value: "custom", label: "平日 18:30（CRON 直書き）" }] }
+              ],
+              flags: [
+                { id: "tz", flag: "TimeZone = Tokyo", desc: "日本時間で解釈する（既定は UTC）", checked: true }
+              ],
+              build: (st) => {
+                const cron = { minutely: "Cron.Minutely()", hourly: "Cron.Hourly()", daily9: "Cron.Daily(9)", weekly: "Cron.Weekly(DayOfWeek.Monday, 9)", custom: "\"30 18 * * 1-5\"" }[st.when];
+                const expr = { minutely: "* * * * *", hourly: "0 * * * *", daily9: "0 9 * * *", weekly: "0 9 * * 1", custom: "30 18 * * 1-5" }[st.when];
+                const lines = [`RecurringJob.AddOrUpdate<ReportService>(`, `    "report",`, `    s => s.Run(),`, `    ${cron}${st.tz ? "," : ");"}`];
+                if (st.tz) lines.push(`    new RecurringJobOptions { TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Tokyo") });`);
+                return { tokens: lines, plain: lines.join("\n"), previewHtml: `<strong>CRON 式:</strong> <code>${expr}</code>（分 時 日 月 曜日）<br>${st.tz ? "日本時間で実行" : "<span style=\"color:var(--text-muted)\">UTC で解釈される（日本時間の 9 時にしたいなら注意）</span>"}` };
+              }
+            },
+            {
+              type: "checklist",
+              heading: "本番のチェックリスト",
+              cards: [
+                {
+                  title: "設定",
+                  items: [
+                    "ストレージは SQL Server / Redis / PostgreSQL など永続のものに",
+                    "ダッシュボードは <code>Authorization</code> フィルターで管理者だけに（既定はローカルのみ）",
+                    "キューを分けて（<code>[Queue(\"critical\")]</code>）重要なジョブを優先"
+                  ]
+                },
+                {
+                  title: "ジョブの書き方",
+                  items: [
+                    "引数は ID など小さな値にし、ジョブの中で最新の状態を読み直す",
+                    "冪等にする（二重実行されても困らない）",
+                    "<code>CancellationToken</code> を引数に取ると、停止時にキャンセルを受け取れる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Hangfire チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Hangfire 理解度クイズ",
+              questions: [
+                { q: "Q1. 「今すぐ裏でやって」に使うのは？", options: ["Schedule", "Enqueue", "RecurringJob", "Task.Run"], ans: 1, exp: "Enqueue はキューに積んですぐ返ります。" },
+                { q: "Q2. Schedule したジョブの最初の状態は（実測）？", options: ["Enqueued", "Scheduled", "Processing", "Succeeded"], ans: 1, exp: "Scheduled → Enqueued → Processing → Succeeded と移りました。" },
+                { q: "Q3. ジョブとしてストレージに保存されるのは？", options: ["ラムダの中身のコード", "メソッドの種類・名前・引数", "スレッド", "HTTP リクエスト"], ans: 1, exp: "実行時に DI からインスタンスを取り出してメソッドを呼びます。引数は小さく。" },
+                { q: "Q4. [AutomaticRetry(Attempts = 2)] で 2 回失敗したジョブは（実測）？", options: ["Failed のまま", "3 回目で成功した", "無限にリトライ", "削除された"], ans: 1, exp: "Retry attempt 1 of 2, 2 of 2 の後、3 回目で成功しました。" },
+                { q: "Q5. ジョブを冪等に作るべき理由は？", options: ["速くなるから", "2 回以上実行されることがあるから", "ダッシュボードの都合", "必要ない"], ans: 1, exp: "リトライやプロセス停止で同じジョブが再実行されることがあります。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Hangfire チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["登録", "", "builder.Services.AddHangfire(c => c.UseSqlServerStorage(cs));"],
+                ["サーバー", "", "builder.Services.AddHangfireServer();"],
+                ["すぐ", "", "jobs.Enqueue<EmailService>(s => s.SendWelcome(userId));"],
+                ["あとで", "", "jobs.Schedule<EmailService>(s => s.SendReminder(userId), TimeSpan.FromHours(1));"],
+                ["定期", "", "RecurringJob.AddOrUpdate<ReportService>(\"report\", s => s.Run(), Cron.Daily(9));"],
+                ["続けて", "", "BackgroundJob.ContinueJobWith(parentId, () => Console.WriteLine(\"next\"));"],
+                ["リトライ設定", "", "[AutomaticRetry(Attempts = 3)]"],
+                ["キュー", "", "[Queue(\"critical\")]"],
+                ["ダッシュボード", "", "app.MapHangfireDashboard(\"/hangfire\");"],
+                ["定期ジョブ削除", "", "RecurringJob.RemoveIfExists(\"report\");"],
+                ["学習用", "", "c.UseInMemoryStorage()"],
+                ["状態を見る", "", "JobStorage.Current.GetMonitoringApi().JobDetails(id)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
