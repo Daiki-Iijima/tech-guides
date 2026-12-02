@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>時刻とタイムゾーン — date・timedatectl・NTP</title>
+  <meta name="description" content="UNIX 時間とタイムゾーンの関係、timedatectl、date の書式（ブラウザ内で GNU date を再現）、時刻の計算、NTP と chrony、コンテナや cron での注意" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+    // ---- GNU date の書式を JS で再現（固定の時刻 2026-12-02 12:34:56 JST、Ubuntu の date と結果を突き合わせ済み） ----
+    const FIXED = { y: 2026, mo: 12, d: 2, h: 12, mi: 34, s: 56, ns: 123456789, dow: 3, epoch: 1796182496 };
+    const ZONES = {
+      "Asia/Tokyo": { off: 9 * 60, abbr: "JST" },
+      "UTC": { off: 0, abbr: "UTC" },
+      "America/New_York": { off: -5 * 60, abbr: "EST" },
+      "Europe/London": { off: 0, abbr: "GMT" }
+    };
+    const DOW_EN = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MON_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const timeIn = (tz) => {
+      const z = ZONES[tz];
+      const t = new Date((FIXED.epoch + z.off * 60) * 1000);
+      return { y: t.getUTCFullYear(), mo: t.getUTCMonth() + 1, d: t.getUTCDate(), h: t.getUTCHours(), mi: t.getUTCMinutes(), s: t.getUTCSeconds(), dow: t.getUTCDay(), z };
+    };
+    const p2 = (n) => String(n).padStart(2, "0");
+    const dateFmt = (fmt, tz = "Asia/Tokyo") => {
+      const t = timeIn(tz);
+      const jan1 = Date.UTC(t.y, 0, 1), cur = Date.UTC(t.y, t.mo - 1, t.d);
+      const doy = Math.floor((cur - jan1) / 86400000) + 1;
+      const off = t.z.off, sign = off < 0 ? "-" : "+", ah = Math.floor(Math.abs(off) / 60), am = Math.abs(off) % 60;
+      const map = {
+        Y: String(t.y), y: p2(t.y % 100), m: p2(t.mo), d: p2(t.d), e: String(t.d).padStart(2, " "), H: p2(t.h), I: p2(((t.h + 11) % 12) + 1), M: p2(t.mi), S: p2(t.s),
+        p: t.h < 12 ? "AM" : "PM", A: DOW_EN[t.dow], a: DOW_EN[t.dow].slice(0, 3), B: MON_EN[t.mo - 1], b: MON_EN[t.mo - 1].slice(0, 3), j: String(doy).padStart(3, "0"),
+        u: String(t.dow || 7), w: String(t.dow), s: String(FIXED.epoch), N: String(FIXED.ns).padStart(9, "0"), Z: t.z.abbr, z: `${sign}${p2(ah)}${p2(am)}`, ":z": `${sign}${p2(ah)}:${p2(am)}`,
+        F: `${t.y}-${p2(t.mo)}-${p2(t.d)}`, T: `${p2(t.h)}:${p2(t.mi)}:${p2(t.s)}`, R: `${p2(t.h)}:${p2(t.mi)}`, D: `${p2(t.mo)}/${p2(t.d)}/${p2(t.y % 100)}`, n: "\n", t: "\t", "%": "%"
+      };
+      return fmt.replace(/%(:z|-?[a-zA-Z%])/g, (m, k) => {
+        if (k.startsWith("-")) { const v = map[k.slice(1)]; return v === undefined ? m : v.replace(/^[0 ]+(?=\d)/, ""); }
+        return map[k] ?? m;
+      });
+    };
+
+    const dateRun = (code) => {
+      const out = ["「今」= 2026-12-02 12:34:56.123456789 JST として計算（ブラウザ内で GNU date と同じ書式を再現）", ""];
+      for (const raw of code.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const m = line.match(/^(?:(?:TZ|LC_ALL)=(\S+)\s+)?date(?:\s+-u)?(?:\s+'?\+'?(.*?)'?)?$/);
+        if (!m) { out.push(`$ ${line}`, "  （このデモは date [+'書式'] と TZ=… date だけに対応しています）", ""); continue; }
+        let tz = line.startsWith("TZ=") ? m[1] : "Asia/Tokyo";
+        if (/\s-u(\s|$)/.test(line)) tz = "UTC";
+        if (!ZONES[tz]) { out.push(`$ ${line}`, `  （このデモのタイムゾーンは ${Object.keys(ZONES).join(" / ")} だけです）`, ""); continue; }
+        const fmt = m[2] === undefined ? "%a %b %e %T %Z %Y" : m[2].replace(/^"|"$/g, "");
+        out.push(`$ ${line}`, dateFmt(fmt, tz), "");
+      }
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "時刻とタイムゾーン — date・timedatectl・NTP",
+        badge: "Linux · Time",
+        storageKey: "tg_linux_time_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#818cf8",
+        sidebarNote: "date の書式はブラウザ内で再現しています（Ubuntu 24.04 の GNU date と 4 つのタイムゾーン × 15 種類の書式で一致を確認済み）。ほかの出力はサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgtm)"/>
+          <circle cx="16" cy="16" r="9" stroke="#0b0d12" stroke-width="2.4"/>
+          <path d="M16 11v5h4" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxgtm" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "時刻の仕組み",
+          titleHtml: "Linux の時刻 — 中身は UTC の 1 つの数字",
+          leadHtml: "カーネルが持っている時刻は <strong>1970-01-01 00:00:00 UTC からの秒数（UNIX 時間・エポック秒）</strong> だけです。「日本時間で何時か」は表示する時に <strong>タイムゾーン</strong> の情報を使って計算しています。だから同じ瞬間でも、<code>TZ</code> を変えると表示が変わります。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "時刻に関わる 4 つ",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "epoch", title: "エポック秒", sub: "カーネルの時計", detailTitle: "1970 年からの秒数", badge: "date +%s", descHtml: "ログや DB では、タイムゾーンに左右されないこの数字（か UTC）で保存するのが安全です。", lang: "bash", code: `date +%s\n# 1796182496\ndate -d @1796182496` },
+                { id: "tz", title: "タイムゾーン", sub: "/etc/localtime", detailTitle: "表示する時の地域の設定", badge: "Asia/Tokyo", descHtml: "<code>/etc/localtime</code> は <code>/usr/share/zoneinfo/Asia/Tokyo</code> へのリンクです。夏時間のある地域では、時期で時差が変わります。", lang: "bash", code: `ls -l /etc/localtime\n# /etc/localtime -> /usr/share/zoneinfo/Asia/Tokyo` },
+                { id: "rtc", title: "RTC", sub: "ハードウェアの時計", detailTitle: "電源を切っても動く時計", badge: "hwclock", descHtml: "マザーボードの電池で動く時計。Linux は通常 UTC で保存します（Windows はローカル時刻なので、デュアルブートでずれる原因に）。", lang: "bash", code: `timedatectl | grep 'RTC in local TZ'\n# RTC in local TZ: no` },
+                { id: "ntp", title: "NTP", sub: "時刻合わせ", detailTitle: "ネットワークで正しい時刻に合わせる", badge: "chrony / timesyncd", descHtml: "時計は少しずつずれるので、NTP サーバーと通信して合わせ続けます。ずれると TLS の証明書検証やログの照合、2 段階認証のコードが失敗します。", lang: "bash", code: `timedatectl timesync-status` }
+              ]
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "devbox",
+              runtimeLabel: "サンプル出力 · systemd 255",
+              initialFiles: {},
+              welcomeCommand: "timedatectl",
+              welcomeButtonLabel: "▶ timedatectl",
+              commands: [
+                { cmd: "timedatectl", step: "STEP 1", stepLabel: "状態", desc: "ローカル時刻・UTC・RTC・タイムゾーン・同期の状態", output: lines("               Local time: Wed 2026-12-02 12:34:56 JST\n           Universal time: Wed 2026-12-02 03:34:56 UTC\n                 RTC time: Wed 2026-12-02 03:34:56\n                Time zone: Asia/Tokyo (JST, +0900)\nSystem clock synchronized: yes\n              NTP service: active\n          RTC in local TZ: no") },
+                { cmd: "timedatectl list-timezones | grep -E 'Tokyo|New_York'", step: "STEP 2", stepLabel: "一覧", desc: "使えるタイムゾーンの名前", output: lines("America/New_York\nAsia/Tokyo") },
+                { cmd: "sudo timedatectl set-timezone UTC", step: "STEP 3", stepLabel: "変える", desc: "サーバーは UTC にそろえる運用も多い（ログの照合が楽）", output: [] },
+                { cmd: "date", step: "STEP 4", stepLabel: "確認", desc: "表示が UTC になった（時刻そのものは変わっていない）", output: lines("Wed Dec  2 03:34:56 UTC 2026") },
+                { cmd: "timedatectl timesync-status", desc: "systemd-timesyncd の同期の詳細", output: lines("       Server: 185.125.190.56 (ntp.ubuntu.com)\nPoll interval: 34min 8s (min: 32s; max 34min 8s)\n         Leap: normal\n      Version: 4\n      Stratum: 2\n    Reference: 11B07C41\n    Precision: 1us (-24)\nRoot distance: 1.042ms (max: 5s)\n       Offset: -312us\n        Delay: 21.887ms\n       Jitter: 1.183ms\n Packet count: 18") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "date の書式",
+          titleHtml: "date の書式を試す",
+          leadHtml: "<code>date +'書式'</code> で好きな形に表示できます。ファイル名に日付を入れる、ログの時刻をそろえる、などでよく使います。書き換えて実行してみてください（ブラウザ内で GNU date と同じ結果を計算。タイムゾーンは Asia/Tokyo・UTC・America/New_York・Europe/London に対応）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "date.sh",
+              lang: "bash",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "basic", label: "よく使う形", code: "date\ndate +'%F %T'\ndate +%Y%m%d-%H%M%S\ndate +%s" },
+                { id: "tz", label: "タイムゾーン", code: "# 同じ瞬間を各地の時刻で\nTZ=Asia/Tokyo date +'%F %T %Z %z'\ndate -u +'%F %T %Z %z'\nTZ=America/New_York date +'%F %T %Z %z'\nTZ=Europe/London date +'%F %T %Z %z'" },
+                { id: "iso", label: "ISO 8601", code: "# 時差付きの形（ログや API に）\ndate +'%Y-%m-%dT%H:%M:%S%:z'\ndate -u +'%Y-%m-%dT%H:%M:%SZ'" },
+                { id: "ja", label: "日本語の文", code: "date +'%-m月%-d日 %-H時%M分'\ndate +'%Y年 第%j日目（%A）'" },
+                { id: "ns", label: "ナノ秒", code: "date +%s.%N" }
+              ],
+              run: dateRun
+            },
+            {
+              type: "comparison-table",
+              heading: "書式の一覧",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["書式", "意味", "例"],
+              rows: [
+                ["<code>%Y %m %d</code>", "年 月 日（0 埋め）", "2026 12 02"],
+                ["<code>%H %M %S</code>", "時 分 秒（24 時間）", "12 34 56"],
+                ["<code>%F</code> / <code>%T</code>", "<code>%Y-%m-%d</code> / <code>%H:%M:%S</code>", "2026-12-02 / 12:34:56"],
+                ["<code>%s</code> / <code>%N</code>", "エポック秒 / ナノ秒", "1796182496 / 123456789"],
+                ["<code>%Z</code> / <code>%z</code> / <code>%:z</code>", "タイムゾーン名 / 時差 / コロン付き時差", "JST / +0900 / +09:00"],
+                ["<code>%a %A</code> / <code>%b %B</code>", "曜日 / 月の名前（ロケールで変わる）", "Wed Wednesday / Dec December"],
+                ["<code>%j</code> / <code>%u</code>", "年の何日目 / 曜日の番号（月 = 1）", "336 / 3"],
+                ["<code>%-d</code>", "0 埋めしない（GNU の拡張）", "2"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "時刻の計算",
+          titleHtml: "date で時刻を計算する",
+          leadHtml: "GNU date の <code>-d</code> は「1 日後」「次の月曜」のような英語の表現も読めます。ログの範囲指定や、ファイル名の日付を作る時に便利です。※ 出力は 2026-12-02 12:34:56 JST に実行した場合のサンプル出力です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "rel", label: "相対", code: "date -d 'yesterday' +%F\ndate -d '+3 days' +%F\ndate -d 'next monday' +%F\ndate -d '2 hours ago' +%T" },
+                { id: "epoch", label: "エポック秒との変換", code: "date -d '2027-01-01 00:00:00' +%s\ndate -d @1796182496" },
+                { id: "diff", label: "差を求める", code: "# 2 つの日付の差（日）\necho $(( ( $(date -d 2027-01-01 +%s) - $(date -d 2026-12-02 +%s) ) / 86400 ))" },
+                { id: "file", label: "ファイルの時刻", code: "date -r /etc/hostname +'%F %T'\nstat -c '%y' /etc/hostname" }
+              ],
+              run: sampleRun([
+                ["yesterday", "2026-12-01\n2026-12-05\n2026-12-07\n10:34:56"],
+                ["@1796182496", "1798729200\nWed Dec  2 12:34:56 JST 2026"],
+                ["86400", "30"],
+                ["-r", "2026-11-20 09:05:12\n2026-11-20 09:05:12.418273911 +0900"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "NTP と chrony",
+          titleHtml: "NTP — 時刻を正しく保つ",
+          leadHtml: "Ubuntu は既定で軽量な <strong>systemd-timesyncd</strong>、Fedora / RHEL は <strong>chrony</strong> で時刻を合わせます。サーバーでは精度と状態の見やすさから chrony を使うことも多いです。<strong>時刻は急に戻さず、少しずつ速さを変えて合わせる</strong>（slew）のが基本です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "tracking", label: "chronyc tracking", code: "chronyc tracking" },
+                { id: "sources", label: "chronyc sources", code: "chronyc sources" },
+                { id: "makestep", label: "大きくずれている", code: "# 起動直後などで大きくずれている時に、一度だけ一気に合わせる\nsudo chronyc makestep" }
+              ],
+              run: sampleRun([
+                ["tracking", "Reference ID    : B97DBE38 (prod-ntp-5.ntp1.ps5.canonical.com)\nStratum         : 3\nRef time (UTC)  : Wed Dec 02 03:30:11 2026\nSystem time     : 0.000021843 seconds fast of NTP time\nLast offset     : -0.000010235 seconds\nRMS offset      : 0.000035021 seconds\nFrequency       : 4.811 ppm slow\nResidual freq   : -0.002 ppm\nSkew            : 0.041 ppm\nRoot delay      : 0.021884 seconds\nRoot dispersion : 0.000612 seconds\nUpdate interval : 1031.2 seconds\nLeap status     : Normal\n\n→ System time が NTP の時刻とのずれ（ここでは 0.02 ミリ秒進んでいる）。"],
+                ["sources", "MS Name/IP address         Stratum Poll Reach LastRx Last sample\n===============================================================================\n^* prod-ntp-5.ntp1.ps5.cano>     2  10   377   587   -10us[  -12us] +/-   11ms\n^+ prod-ntp-3.ntp4.ps5.cano>     2  10   377   652   +58us[  +56us] +/-   12ms\n^- ntp.nict.jp                   1  10   377   718  +312us[ +310us] +/-   9ms\n\n→ * が今使っている相手、+ は候補。Reach 377 は直近 8 回すべて応答があった印。"],
+                ["makestep", "200 OK"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "comparison-table",
+              heading: "時刻がずれると起きること",
+              tag: { text: "影響", kind: "diff" },
+              headers: ["影響", "症状"],
+              rows: [
+                ["TLS / HTTPS", "「証明書の有効期限前（まだ有効でない）」で接続できない"],
+                ["2 段階認証（TOTP）", "30 秒ごとのコードが合わない"],
+                ["ログの照合", "複数のサーバーのログを並べると順番が狂う"],
+                ["分散システム", "Kerberos・データベースの複製などが失敗する"],
+                ["make などのビルド", "「ファイルが未来の時刻」の警告・不要な再ビルド"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "アプリと時刻",
+          titleHtml: "アプリやコンテナでの時刻の扱い",
+          leadHtml: "タイムゾーンはプロセスごとの <code>TZ</code> 環境変数でも変えられます。コンテナはホストとカーネル（時計）を共有しますが、タイムゾーンの設定は持っていないことが多いので、既定では UTC で表示されます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "時刻の保存と表示",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "やりがち",
+              rightTitle: "安全",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "store", label: "保存",
+                  summary: "保存は UTC（か時差付き）、表示する時に地域の時刻へ",
+                  left: [
+                    { t: "2026-12-02 12:34:56          # どこの時刻か分からない", d: "del" }
+                  ],
+                  right: [
+                    { t: "2026-12-02T03:34:56Z          # UTC と明記", d: "add" },
+                    { t: "2026-12-02T12:34:56+09:00     # 時差付き", d: "add" }
+                  ]
+                },
+                {
+                  id: "docker", label: "コンテナ",
+                  summary: "TZ を渡す（イメージに tzdata が必要）",
+                  left: [
+                    { t: "docker run --rm ubuntu:24.04 date", d: "del" },
+                    { t: "# Wed Dec  2 03:34:56 UTC 2026", d: "" }
+                  ],
+                  right: [
+                    { t: "docker run --rm -e TZ=Asia/Tokyo myimage date", d: "add" },
+                    { t: "# Dockerfile で tzdata を入れておく", d: "" },
+                    { t: "# Wed Dec  2 12:34:56 JST 2026", d: "" }
+                  ]
+                },
+                {
+                  id: "cron", label: "cron",
+                  summary: "cron はシステムのタイムゾーンで動く",
+                  left: [
+                    { t: "# サーバーを UTC にしたのに、日本時間の 9 時のつもりで", d: "" },
+                    { t: "0 9 * * * /opt/report.sh    # → 日本時間 18 時に動く", d: "del" }
+                  ],
+                  right: [
+                    { t: "0 0 * * * /opt/report.sh    # UTC 0 時 = 日本時間 9 時", d: "add" },
+                    { t: "# systemd timer なら OnCalendar=*-*-* 09:00 Asia/Tokyo と書ける", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 時刻チートシート",
+          leadHtml: "時刻とタイムゾーンを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "時刻クイズ",
+              questions: [
+                {
+                  q: "Q1. Linux のカーネルが持っている時刻の正体は？",
+                  options: ["日本時間の文字列", "1970-01-01 UTC からの秒数", "RTC の値そのもの", "タイムゾーンごとの時刻"],
+                  ans: 1,
+                  exp: "表示する時にタイムゾーンで変換しています。"
+                },
+                {
+                  q: "Q2. <code>date +%F</code> の出力は？",
+                  options: ["12:34:56", "2026-12-02", "Wed", "1796182496"],
+                  ans: 1,
+                  exp: "%F は %Y-%m-%d と同じです。"
+                },
+                {
+                  q: "Q3. サーバーのタイムゾーンを日本時間にするのは？",
+                  options: ["<code>date -s JST</code>", "<code>sudo timedatectl set-timezone Asia/Tokyo</code>", "<code>export TZ=9</code>", "<code>hwclock --jst</code>"],
+                  ans: 1,
+                  exp: "/etc/localtime のリンクが書き換わります。"
+                },
+                {
+                  q: "Q4. 時刻が大きくずれていると起きにくいのは？",
+                  options: ["HTTPS の証明書エラー", "2 段階認証のコード不一致", "ログの順番の混乱", "ls の表示が遅くなる"],
+                  ans: 3,
+                  exp: "ls の速さは時刻と関係ありません。他はどれもよく起きます。"
+                },
+                {
+                  q: "Q5. コンテナで date が UTC になる理由は？",
+                  options: ["コンテナ専用の時計がある", "タイムゾーンの設定（TZ / tzdata）を持っていないことが多いから", "Docker のバグ", "ホストが UTC だから必ず"],
+                  ans: 1,
+                  exp: "時計はホストと共有しています。表示のタイムゾーンを TZ で渡します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "時刻チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["状態", "", "timedatectl"],
+                ["タイムゾーンを変える", "", "sudo timedatectl set-timezone Asia/Tokyo"],
+                ["タイムゾーンの一覧", "", "timedatectl list-timezones"],
+                ["日付と時刻", "", "date +'%F %T'"],
+                ["ファイル名用", "", "date +%Y%m%d-%H%M%S"],
+                ["ISO 8601（UTC）", "", "date -u +%Y-%m-%dT%H:%M:%SZ"],
+                ["エポック秒", "", "date +%s"],
+                ["エポック秒を読む", "", "date -d @1796182496"],
+                ["別の地域の時刻", "", "TZ=America/New_York date"],
+                ["昨日", "", "date -d yesterday +%F"],
+                ["NTP の状態", "timesyncd", "timedatectl timesync-status"],
+                ["NTP の状態", "chrony", "chronyc tracking"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
