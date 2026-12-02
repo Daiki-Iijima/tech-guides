@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ディスク管理 — パーティション・LVM・swap</title>
+  <meta name="description" content="デバイス名の読み方、パーティション作成・mkfs・mount・fstab、LVM の PV/VG/LV（容量計算機付き）、lvextend で容量を増やす、swap ファイル" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- LVM の容量計算（エクステント 4 MiB 単位。lvm2 と同じ丸め・表示で計算） ----
+    const PE = 4;
+    const lvmSize = (mib) => {
+      const fmt = (v, unit) => { const r = Math.round(v * 100) / 100; return `${r > v + 1e-9 ? "<" : ""}${r.toFixed(2)}${unit}`; };
+      return mib >= 1024 ? fmt(mib / 1024, "g") : fmt(mib, "m");
+    };
+    const lvmCalc = ({ disks, lvs }) => {
+      const pvs = disks.map((gib, i) => ({ name: `/dev/sd${"bcd"[i]}`, pe: Math.floor((gib * 1024 - 1) / PE) }));
+      const total = pvs.reduce((s, p) => s + p.pe, 0);
+      let used = 0; const out = [];
+      for (const lv of lvs) {
+        const want = lv.percentFree ? Math.floor((total - used) * lv.percentFree / 100) : Math.ceil(lv.mib / PE);
+        if (used + want > total) { out.push({ ...lv, error: `Volume group "vgdata" has insufficient free space (${total - used} extents): ${want} required.` }); continue; }
+        used += want; out.push({ ...lv, pe: want });
+      }
+      return { pvs, total, used, lvs: out };
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ディスク管理 — パーティション・LVM・swap",
+        badge: "Linux · Disk",
+        storageKey: "tg_linux_disk_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "LVM の計算はブラウザ内で lvm2 と同じ丸め方で計算しています。ターミナルの出力は Ubuntu 24.04（lvm2・e2fsprogs 1.47）で実行した結果を元にしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgk)"/>
+          <ellipse cx="16" cy="10" rx="8" ry="3" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M8 10v12c0 1.7 3.6 3 8 3s8-1.3 8-3V10M8 16c0 1.7 3.6 3 8 3s8-1.3 8-3" stroke="#0b0d12" stroke-width="2.2"/>
+          <defs><linearGradient id="lxgk" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ディスクの見方",
+          titleHtml: "ディスク → パーティション → ファイルシステム → マウント",
+          leadHtml: "新しいディスクを使えるようにするには、<strong>① パーティションで区切る → ② ファイルシステムを作る（フォーマット）→ ③ マウントする → ④ fstab に書いて起動時にも</strong> の 4 段階があります。LVM を挟むと、後から大きさを変えられるようになります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "デバイス名の読み方",
+              tag: { text: "名前", kind: "" },
+              highlightCol: 0,
+              headers: ["名前", "何", "パーティション"],
+              rows: [
+                ["<code>/dev/sda</code> <code>/dev/sdb</code>", "SATA / SCSI / USB のディスク（クラウドの一部も）", "<code>/dev/sda1</code> <code>/dev/sda2</code>"],
+                ["<code>/dev/nvme0n1</code>", "NVMe SSD（0 番コントローラの 1 番目の名前空間）", "<code>/dev/nvme0n1p1</code>（p が付く）"],
+                ["<code>/dev/vda</code>", "仮想マシンの virtio ディスク", "<code>/dev/vda1</code>"],
+                ["<code>/dev/mapper/vg-lv</code>", "LVM の論理ボリューム（<code>/dev/vg/lv</code> も同じ物）", "—"],
+                ["<code>/dev/loop0</code>", "ファイルをディスクとして見せた物（snap など）", "—"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "lsblk", label: "lsblk -f", code: "# ディスクの木と、ファイルシステム・UUID・マウント先\nlsblk -f" },
+                { id: "blkid", label: "blkid", code: "sudo blkid /dev/sdb1" },
+                { id: "fdisk", label: "fdisk -l", code: "sudo fdisk -l /dev/sdb" }
+              ],
+              run: sampleRun([
+                ["lsblk", "NAME                  FSTYPE      FSVER    LABEL UUID                                   FSAVAIL FSUSE% MOUNTPOINTS\nsda\n├─sda1                vfat        FAT32          A1B2-C3D4                                 1G     1% /boot/efi\n├─sda2                ext4        1.0            9f2c…                                  1.6G    9% /boot\n└─sda3                LVM2_member LVM2 001       Xk3n…\n  └─ubuntu--vg-ubuntu--lv ext4    1.0            3f1c…                                 41.2G    31% /\nsdb\n\n→ sdb はまだ何も無い新しいディスク。"],
+                ["blkid", "/dev/sdb1: UUID=\"57107ccc-e932-4e78-949d-f8eef1414e8f\" BLOCK_SIZE=\"4096\" TYPE=\"ext4\" PARTLABEL=\"data\" PARTUUID=\"…\""],
+                ["fdisk", "Disk /dev/sdb: 20 GiB, 21474836480 bytes, 41943040 sectors\nDisk model: QEMU HARDDISK\nUnits: sectors of 1 * 512 = 512 bytes\nSector size (logical/physical): 512 bytes / 512 bytes\nI/O size (minimum/optimal): 512 bytes / 512 bytes\nDisklabel type: gpt\nDisk identifier: …\n\nDevice     Start      End  Sectors Size Type\n/dev/sdb1   2048 41940991 41938944  20G Linux filesystem"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "フォーマットとマウント",
+          titleHtml: "新しいディスクを使えるようにする",
+          leadHtml: "2 本目のディスク <code>/dev/sdb</code>（20 GiB）を <code>/data</code> で使えるようにします。<strong>デバイス名を間違えると既存のデータを消す</strong> ので、<code>lsblk</code> で何度も確かめます。※ 出力は実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "etc",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: { "fstab": "# /etc/fstab: static file system information.\n/dev/disk/by-id/dm-uuid-LVM-…  /  ext4  defaults  0 1\nUUID=A1B2-C3D4  /boot/efi  vfat  umask=0077  0 1\n" },
+              commands: [
+                { cmd: "sudo parted -s /dev/sdb mklabel gpt mkpart data ext4 1MiB 100%", step: "STEP 1", stepLabel: "parted", desc: "GPT のパーティション表を作り、全体を 1 つのパーティションに", output: [] },
+                {
+                  cmd: "sudo mkfs.ext4 -L data /dev/sdb1", step: "STEP 2", stepLabel: "mkfs", desc: "ext4 でフォーマット（中身は全部消える）",
+                  output: lines("mke2fs 1.47.0 (5-Feb-2023)\nDiscarding device blocks: done\nCreating filesystem with 5242368 4k blocks and 1310720 inodes\nFilesystem UUID: 57107ccc-e932-4e78-949d-f8eef1414e8f\nSuperblock backups stored on blocks:\n\t32768, 98304, 163840, 229376, 294912, 819200, 884736, 1605632, 2654208,\n\t4096000\n\nAllocating group tables: done\nWriting inode tables: done\nCreating journal (32768 blocks): done\nWriting superblocks and filesystem accounting information: done")
+                },
+                { cmd: "sudo mkdir /data && sudo mount /dev/sdb1 /data && df -h /data", step: "STEP 3", stepLabel: "mount", desc: "マウントして確認", output: lines("Filesystem      Size  Used Avail Use% Mounted on\n/dev/sdb1        20G   24K   19G   1% /data") },
+                {
+                  cmd: "echo 'UUID=57107ccc-e932-4e78-949d-f8eef1414e8f /data ext4 defaults,nofail 0 2' | sudo tee -a /etc/fstab", step: "STEP 4", stepLabel: "fstab",
+                  desc: "起動時にもマウントされるように（名前ではなく UUID で書く。sdb は順番で変わることがある）",
+                  openFile: "fstab", output: lines("UUID=57107ccc-e932-4e78-949d-f8eef1414e8f /data ext4 defaults,nofail 0 2"),
+                  mutate: (files) => files.set("fstab", files.get("fstab") + "UUID=57107ccc-e932-4e78-949d-f8eef1414e8f /data ext4 defaults,nofail 0 2\n")
+                },
+                { cmd: "sudo umount /data && sudo mount -a && findmnt /data", step: "STEP 5", stepLabel: "確認", desc: "fstab から正しくマウントできるか、再起動の前に必ず試す", output: lines("TARGET SOURCE    FSTYPE OPTIONS\n/data  /dev/sdb1 ext4   rw,relatime") },
+                { cmd: "sudo chown dev:dev /data", desc: "作ったばかりのファイルシステムは root の物。使う人に渡す", output: [] }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "LVM の考え方",
+          titleHtml: "LVM — ディスクを束ねて、後から大きさを変える",
+          leadHtml: "LVM（Logical Volume Manager）は、ディスク（<strong>PV</strong>）を束ねた大きな池（<strong>VG</strong>）から、必要な大きさの区画（<strong>LV</strong>）を切り出す仕組みです。Ubuntu Server のインストーラーも既定で LVM を使います。容量は 4 MiB の <strong>エクステント</strong> 単位で管理されます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "3 つの層",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "pv", title: "PV", sub: "Physical Volume", detailTitle: "LVM に参加させたディスク・パーティション", badge: "pvcreate", descHtml: "ディスクの先頭に LVM の管理情報を書き込み、使える状態にします。", lang: "bash", code: `sudo pvcreate /dev/sdb\nsudo pvs` },
+                { id: "vg", title: "VG", sub: "Volume Group", detailTitle: "PV を束ねた池", badge: "vgcreate / vgextend", descHtml: "複数のディスクを 1 つの池にできます。足りなくなったらディスクを足して <code>vgextend</code>。", lang: "bash", code: `sudo vgcreate vgdata /dev/sdb\nsudo vgextend vgdata /dev/sdc` },
+                { id: "lv", title: "LV", sub: "Logical Volume", detailTitle: "池から切り出した区画", badge: "lvcreate / lvextend", descHtml: "普通のパーティションのように mkfs してマウントします。<code>lvextend -r</code> で、マウントしたままファイルシステムごと大きくできます。", lang: "bash", code: `sudo lvcreate -n lvapp -L 10G vgdata\nsudo lvextend -r -L +5G vgdata/lvapp` },
+                { id: "snap", title: "スナップショット", sub: "おまけ", detailTitle: "ある時点の状態を保存", badge: "lvcreate -s", descHtml: "更新の前に取っておき、失敗したら戻す使い方ができます（容量は変更分だけ使う）。", lang: "bash", code: `sudo lvcreate -s -n lvapp-snap -L 2G vgdata/lvapp` }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "LVM 容量計算機",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "disk", label: "ディスク", options: [{ value: "2", label: "2 GiB × 1" }, { value: "20", label: "20 GiB × 1" }, { value: "20,20", label: "20 GiB × 2" }] },
+                { id: "app", label: "lvapp", options: [{ value: "1024", label: "-L 1G" }, { value: "10240", label: "-L 10G" }, { value: "30720", label: "-L 30G" }] }
+              ],
+              flags: [
+                { id: "ext", flag: "lvextend -L +500M", desc: "lvapp を 500 MiB 大きくする", checked: false },
+                { id: "rest", flag: "lvcreate -l 100%FREE -n lvdata", desc: "残りを全部 lvdata に", checked: false }
+              ],
+              build: (st) => {
+                const disks = st.disk.split(",").map(Number);
+                const lvs = [{ name: "lvapp", mib: Number(st.app) + (st.ext ? 500 : 0) }];
+                if (st.rest) lvs.push({ name: "lvdata", percentFree: 100 });
+                const r = lvmCalc({ disks, lvs });
+                const cmds = [`sudo pvcreate ${r.pvs.map(p => p.name).join(" ")}`, `sudo vgcreate vgdata ${r.pvs.map(p => p.name).join(" ")}`, `sudo lvcreate -n lvapp -L ${Number(st.app) / 1024}G vgdata`];
+                if (st.ext) cmds.push("sudo lvextend -r -L +500M vgdata/lvapp");
+                if (st.rest) cmds.push("sudo lvcreate -n lvdata -l 100%FREE vgdata");
+                const rows = [
+                  "  PV        VG     PSize",
+                  ...r.pvs.map(p => `  ${p.name.padEnd(9)} vgdata ${lvmSize(p.pe * PE)}`),
+                  "",
+                  `  VG     #PV #LV VSize     VFree`,
+                  `  vgdata ${String(r.pvs.length).padStart(3)} ${String(r.lvs.filter(l => !l.error).length).padStart(3)} ${lvmSize(r.total * PE).padEnd(9)} ${lvmSize((r.total - r.used) * PE)}`,
+                  "",
+                  "  LV     LSize      エクステント",
+                  ...r.lvs.map(l => l.error ? `  ${l.name.padEnd(6)} ✗ ${l.error}` : `  ${l.name.padEnd(6)} ${lvmSize(l.pe * PE).padEnd(10)} ${l.pe} × 4 MiB`)
+                ];
+                return {
+                  tokens: ["lvm"],
+                  plain: cmds.join("\n"),
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.78rem;">${escH(cmds.join("\n"))}\n\n${escH(rows.join("\n"))}</pre><div style="font-size:0.78rem; color:var(--text-muted); margin-top:6px;">PV の先頭 1 MiB は管理情報に使われ、残りを 4 MiB 単位に切るので、2 GiB のディスクは「&lt;2.00g」と表示されます（&lt; は表示より少し小さいという意味）。</div>`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "容量を増やす",
+          titleHtml: "「ディスクがいっぱい」を LVM で解決する",
+          leadHtml: "VG に空きがあれば <code>lvextend -r</code> の 1 コマンドで、マウントしたまま LV とファイルシステムを大きくできます（<code>-r</code> が中で <code>resize2fs</code> や <code>xfs_growfs</code> を呼ぶ）。空きが無ければディスクを足して <code>vgextend</code> します。※ 出力は実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "devbox",
+              runtimeLabel: "サンプル出力 · lvm2",
+              initialFiles: {},
+              welcomeCommand: "df -h /mnt/app",
+              welcomeButtonLabel: "▶ df -h",
+              commands: [
+                { cmd: "df -h /mnt/app", step: "STEP 1", stepLabel: "df", desc: "今の大きさ", output: lines("Filesystem                Size  Used Avail Use% Mounted on\n/dev/mapper/vgdata-lvapp  974M  901M    6M 100% /mnt/app") },
+                { cmd: "sudo vgs", step: "STEP 2", stepLabel: "vgs", desc: "VG の空き（VFree）を確認", output: lines("  VG     #PV #LV #SN Attr   VSize  VFree \n  vgdata   1   1   0 wz--n- <2.00g 1020.00m") },
+                {
+                  cmd: "sudo lvextend -r -L +500M vgdata/lvapp", step: "STEP 3", stepLabel: "lvextend -r", desc: "LV を 500 MiB 大きくし、ファイルシステムも広げる（マウントしたまま）",
+                  output: lines("  Size of logical volume vgdata/lvapp changed from 1.00 GiB (256 extents) to <1.49 GiB (381 extents).\n  Logical volume vgdata/lvapp successfully resized.\nresize2fs 1.47.0 (5-Feb-2023)\nFilesystem at /dev/mapper/vgdata-lvapp is mounted on /mnt/app; on-line resizing required\nold_desc_blocks = 1, new_desc_blocks = 1\nThe filesystem on /dev/mapper/vgdata-lvapp is now 390144 (4k) blocks long.")
+                },
+                { cmd: "df -h /mnt/app", step: "STEP 4", stepLabel: "確認", desc: "増えた", output: lines("Filesystem                Size  Used Avail Use% Mounted on\n/dev/mapper/vgdata-lvapp  1.5G  901M  510M  64% /mnt/app") },
+                { cmd: "sudo lvs", desc: "LV の一覧", output: lines("  LV    VG     Attr       LSize  Pool Origin Data%  Meta%  Move Log Cpy%Sync Convert\n  lvapp vgdata -wi-ao---- <1.49g") },
+                { cmd: "sudo pvcreate /dev/sdc && sudo vgextend vgdata /dev/sdc", desc: "VG に空きが無い時: ディスクを足して池を広げる", output: lines("  Physical volume \"/dev/sdc\" successfully created.\n  Volume group \"vgdata\" successfully extended") }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "クラウドのディスクを広げた時",
+              cards: [
+                {
+                  title: "LVM の場合（Ubuntu Server の既定）",
+                  items: [
+                    "管理画面でディスクを大きくする",
+                    "パーティションを広げる: <code>sudo growpart /dev/sda 3</code>",
+                    "PV を広げる: <code>sudo pvresize /dev/sda3</code>",
+                    "LV とファイルシステム: <code>sudo lvextend -r -l +100%FREE ubuntu-vg/ubuntu-lv</code>"
+                  ]
+                },
+                {
+                  title: "注意",
+                  items: [
+                    "縮めるのは危険（ext4 はアンマウントが必要、XFS は縮められない）。増やす方向で計画する",
+                    "作業の前にスナップショットやバックアップ",
+                    "<code>-L 10G</code> は「10G にする」、<code>-L +10G</code> は「10G 増やす」",
+                    "<code>-l 100%FREE</code>（小文字 l）はエクステント単位・割合で指定"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "swap とファイルシステム",
+          titleHtml: "swap ファイルの追加とファイルシステムの選び方",
+          leadHtml: "メモリが足りない小さなサーバーでは、ディスクの一部を <strong>swap</strong>（メモリの退避先）にすると OOM killer を避けられることがあります。今は専用パーティションではなく <strong>swap ファイル</strong> が手軽です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "make", label: "swap ファイルを作る", code: "sudo fallocate -l 2G /swapfile\nsudo chmod 600 /swapfile\nsudo mkswap /swapfile\nsudo swapon /swapfile\nswapon --show" },
+                { id: "fstab", label: "起動時にも", code: "echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab" },
+                { id: "swappiness", label: "swappiness", code: "# 0〜200。大きいほど早めに swap を使う（既定 60）\ncat /proc/sys/vm/swappiness\nsudo sysctl vm.swappiness=10" }
+              ],
+              run: sampleRun([
+                ["mkswap", "Setting up swapspace version 1, size = 2 GiB (2147479552 bytes)\nno label, UUID=6b0f1c2e-3d4a-4b5c-8d9e-0f1a2b3c4d5e\nNAME      TYPE  SIZE USED PRIO\n/swapfile file    2G   0B   -2"],
+                ["tee -a", "/swapfile none swap sw 0 0"],
+                ["swappiness", "60\nvm.swappiness = 10\n\n→ 再起動後も残すなら /etc/sysctl.d/99-swappiness.conf に vm.swappiness=10"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "comparison-table",
+              heading: "ファイルシステムの選び方",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "ext4", "XFS", "Btrfs", "ZFS"],
+              rows: [
+                ["<strong>よく見る場所</strong>", "Ubuntu・Debian の既定", "RHEL・Rocky の既定", "Fedora の既定・openSUSE", "大容量ストレージ（Ubuntu は対応）"],
+                ["<strong>大きくする</strong>", "マウントしたまま可", "マウントしたまま可", "可", "可"],
+                ["<strong>小さくする</strong>", "アンマウントすれば可", "不可", "可", "不可（プール）"],
+                ["<strong>スナップショット</strong>", "LVM で", "LVM で", "標準", "標準"],
+                ["<strong>迷ったら</strong>", "まずこれ", "大きなファイル・RHEL 系", "スナップショットを多用", "データ保護重視・メモリ多め"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ディスク管理チートシート",
+          leadHtml: "ディスクを使えるようにする流れと LVM を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ディスク管理クイズ",
+              questions: [
+                {
+                  q: "Q1. 新しいディスクを使えるようにする順番は？",
+                  options: ["mount → mkfs → パーティション", "パーティション → mkfs → mount → fstab", "fstab → mount → mkfs", "mkfs だけ"],
+                  ans: 1,
+                  exp: "区切って、ファイルシステムを作り、マウントし、起動時用に fstab に書きます。"
+                },
+                {
+                  q: "Q2. fstab にデバイスを <code>/dev/sdb1</code> ではなく UUID で書く理由は？",
+                  options: ["速いから", "ディスクの名前（sdb など）は起動ごとの認識順で変わることがあるから", "UUID の方が短いから", "必須の文法だから"],
+                  ans: 1,
+                  exp: "ディスクを足すと sdb と sdc が入れ替わることがあります。UUID は変わりません。"
+                },
+                {
+                  q: "Q3. LVM で LV とファイルシステムを一度に 5 GiB 増やすのは？",
+                  options: ["<code>lvextend -L 5G</code>", "<code>lvextend -r -L +5G vg/lv</code>", "<code>mkfs -L +5G</code>", "<code>pvcreate +5G</code>"],
+                  ans: 1,
+                  exp: "<code>+</code> で増やす量、<code>-r</code> でファイルシステムも広げます。"
+                },
+                {
+                  q: "Q4. VG に空きが無い時、容量を増やすには？",
+                  options: ["lvextend を何度も実行", "ディスクを足して pvcreate → vgextend", "mkfs し直す", "swap を消す"],
+                  ans: 1,
+                  exp: "池（VG）にディスク（PV）を足してから LV を広げます。"
+                },
+                {
+                  q: "Q5. XFS について正しいのは？",
+                  options: ["小さくできる", "大きくはできるが小さくはできない", "Linux で使えない", "スナップショットが標準"],
+                  ans: 1,
+                  exp: "XFS は縮小できません。縮める可能性があるなら計画を立ててから。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ディスク管理チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["ディスクの木", "", "lsblk -f"],
+                ["UUID", "", "sudo blkid"],
+                ["パーティション作成", "GPT・全体", "sudo parted -s /dev/sdb mklabel gpt mkpart data ext4 1MiB 100%"],
+                ["フォーマット", "", "sudo mkfs.ext4 -L data /dev/sdb1"],
+                ["マウント", "", "sudo mount /dev/sdb1 /data"],
+                ["fstab を試す", "", "sudo mount -a && findmnt --verify"],
+                ["PV / VG / LV を見る", "", "sudo pvs; sudo vgs; sudo lvs"],
+                ["LV を作る", "", "sudo lvcreate -n lvapp -L 10G vgdata"],
+                ["LV を広げる", "FS も", "sudo lvextend -r -L +5G vgdata/lvapp"],
+                ["残り全部使う", "", "sudo lvextend -r -l +100%FREE vgdata/lvapp"],
+                ["VG にディスクを足す", "", "sudo vgextend vgdata /dev/sdc"],
+                ["パーティションを広げる", "クラウド", "sudo growpart /dev/sda 3"],
+                ["swap ファイル", "", "sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"],
+                ["swap の状態", "", "swapon --show"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
