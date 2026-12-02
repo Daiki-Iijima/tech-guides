@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>分散システムの仕組み（レプリケーション・CAP・クォーラム・Raft）</title>
+  <meta name="description" content="レプリケーションと遅れ・CAP 定理と一貫性・クォーラム・Raft の合意・論理時計と冪等性を、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "分散システムの仕組み 実践ガイド",
+    badge: "Computer · Distributed",
+    storageKey: "tg_hw_distributed_v1",
+    defaultTheme: "dark",
+    accent: "#60a5fa",
+    accentWarm: "#c084fc",
+    sidebarNote: "レプリケーション・クォーラム・Raft のリーダー選出・論理時計はページ内のシミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gx)"/>
+      <circle cx="16" cy="8" r="3" fill="#0b0d12"/><circle cx="8" cy="22" r="3" fill="#0b0d12"/><circle cx="24" cy="22" r="3" fill="#0b0d12"/>
+      <path d="M14.5 10.5L9.5 19.5M17.5 10.5l5 9M11 22h10" stroke="#0b0d12" stroke-width="1.8" stroke-dasharray="2 2"/>
+      <defs><linearGradient id="gx" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#c084fc"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "分散の難しさ",
+      titleHtml: "分散システム — 一部が壊れても動き続けるために",
+      leadHtml: "1 台のサーバーでは足りない（性能）・1 台が壊れたら困る（可用性）・利用者の近くに置きたい（遅延）とき、複数のコンピュータで 1 つのシステムを作ります。難しさの根っこは、<strong>ネットワークは遅れる・落ちる・分断される</strong>のに、<strong>相手が「遅いだけ」なのか「死んだ」のか区別できない</strong>ことです。有名な「分散コンピューティングの落とし穴」は、初めて分散システムを作る人が置きがちな誤った前提をまとめたものです。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "分散コンピューティングの 8 つの落とし穴（誤った前提）",
+          tag: { text: "整理", kind: "" },
+          headers: ["誤った前提", "現実", "対策の例"],
+          rows: [
+            ["ネットワークは信頼できる", "パケットは落ち、接続は切れる", "タイムアウト・再試行・冪等性"],
+            ["遅延はゼロ", "同じデータセンター内でも往復に時間がかかり、遠いと数十〜数百 ms", "呼び出し回数を減らす・まとめる・キャッシュ"],
+            ["帯域は無限", "大きなデータの転送は詰まる", "圧縮・ページング・必要な分だけ送る"],
+            ["ネットワークは安全", "盗聴・なりすましがある", "TLS・認証"],
+            ["構成は変わらない", "サーバーは入れ替わり、IP は変わる", "サービスディスカバリ・DNS"],
+            ["管理者は 1 人", "チームや組織ごとに設定・更新のタイミングが違う", "互換性を保った段階的な変更"],
+            ["転送コストはゼロ", "シリアライズ・転送には CPU とお金がかかる", "効率的な形式・リージョン間転送を減らす"],
+            ["ネットワークは均質", "機器も OS もバラバラ", "標準プロトコルに従う"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "レプリケーション",
+      titleHtml: "レプリケーション — 同じデータを複数台に持つ",
+      leadHtml: "データを複数のノードにコピーしておけば、1 台壊れても続けられ、読み取りも分散できます。代表的なのは、書き込みを 1 台の <strong>リーダー</strong>が受けて <strong>フォロワー</strong>に流す方式です。フォロワーへの反映を待ってから成功を返す <strong>同期レプリケーション</strong>は安全だが遅く、待たない <strong>非同期レプリケーション</strong>は速いが、リーダーが落ちると最新の書き込みを失うことがあります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "非同期レプリケーションの遅れとフェイルオーバー",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "replication.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "async",
+              label: "リーダーが落ちると",
+              code: `// リーダーへの書き込みは、REPLICATION_LAG ティック後にフォロワーへ届く
+const SYNC = false;            // true にすると、フォロワーに届くまで成功を返さない
+const REPLICATION_LAG = 3;
+const leader = [], follower = [], inflight = [];
+let t = 0;
+
+function write(value) {
+  leader.push(value);
+  if (SYNC) { follower.push(value); console.log(\`t=\${t} write \${value}: フォロワーにも書いてから成功を返す（遅い）\`); }
+  else { inflight.push({ value, arrive: t + REPLICATION_LAG }); console.log(\`t=\${t} write \${value}: リーダーに書いた時点で成功を返す\`); }
+}
+function tick() {
+  t++;
+  while (inflight.length && inflight[0].arrive <= t) follower.push(inflight.shift().value);
+}
+for (const v of ["注文1", "注文2", "注文3", "注文4"]) { write(v); tick(); }
+console.log(\`\\nt=\${t} ここでリーダーが故障。フォロワーを新リーダーに昇格（フェイルオーバー）\`);
+console.log("旧リーダーにあったデータ:", leader.join(", "));
+console.log("新リーダーにあるデータ  :", follower.join(", ") || "（なし）");
+const lost = leader.filter((v) => !follower.includes(v));
+console.log(lost.length ? \`失われた書き込み: \${lost.join(", ")}（利用者には「成功」と返していたのに！）\` : "失われた書き込みは無い");`
+            },
+            {
+              id: "ryw",
+              label: "書いたのに読めない",
+              code: `// 書き込みはリーダー、読み取りはフォロワーに振り分ける構成。反映が遅れると…
+const leader = { name: "Alice" };
+const follower = { name: "Alice" };
+const LAG_MS = 500;
+let now = 0;
+const pending = [];
+
+function updateName(name) { leader.name = name; pending.push({ apply: now + LAG_MS, name }); }
+function readFromFollower() {
+  while (pending.length && pending[0].apply <= now) follower.name = pending.shift().name;
+  return follower.name;
+}
+updateName("Alice Smith");
+now += 50;  console.log(\`50ms 後にプロフィールを再表示: \${readFromFollower()}  ← 自分の変更が見えない\`);
+now += 600; console.log(\`650ms 後: \${readFromFollower()}\`);
+console.log("\\n対策: 自分が直近に書いたデータはリーダーから読む（read-your-writes）、反映位置を待ってから読む など");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CAP と一貫性",
+      titleHtml: "CAP 定理 — 分断されたら、一貫性か可用性かを選ぶ",
+      leadHtml: "ネットワークが <strong>分断（Partition）</strong>されてノード同士が連絡できなくなったとき、システムは <strong>一貫性（Consistency: 全員が最新の同じ値を見る）</strong>と <strong>可用性（Availability: どのノードも応答を返す）</strong>のどちらかを諦めるしかない、というのが <strong>CAP 定理</strong>です。分断は避けられないので、実際の選択は「分断時にエラーを返して正しさを守る（CP）」か「古いかもしれない値でも返し続ける（AP）」かになります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ネットワーク分断のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "partition.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cap",
+              label: "CP と AP",
+              code: `// 3 ノード。ノード C だけが分断されて A・B と連絡できない
+const MODE = "CP";   // "AP" も試す
+const nodes = { A: 10, B: 10, C: 10 };            // 在庫の値
+const reachable = { A: ["A", "B"], B: ["A", "B"], C: ["C"] };
+const MAJORITY = 2;
+
+function write(at, value) {
+  const peers = reachable[at];
+  if (MODE === "CP" && peers.length < MAJORITY) return \`\${at} への書き込み: エラー（過半数と連絡できない）\`;
+  for (const p of peers) nodes[p] = value;        // 連絡できる相手にだけ反映
+  return \`\${at} への書き込み: 成功（\${peers.join(", ")} に反映）\`;
+}
+function read(at) {
+  if (MODE === "CP" && reachable[at].length < MAJORITY) return \`\${at} から読む: エラー\`;
+  return \`\${at} から読む: \${nodes[at]}\`;
+}
+console.log(\`モード \${MODE}\`);
+console.log(write("A", 9));
+console.log(read("A"));
+console.log(read("C"));
+console.log(write("C", 7));
+console.log("各ノードの値:", JSON.stringify(nodes));
+console.log(MODE === "CP"
+  ? "→ C は応答できないが、値の食い違いは起きない（銀行の残高などに向く）"
+  : "→ どのノードも応答するが値が食い違う。分断が直った後に、どちらを正とするか調停が要る（SNS の いいね数 などに向く）");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "一貫性のモデル（強い順）",
+          tag: { text: "整理", kind: "" },
+          headers: ["モデル", "保証", "例"],
+          rows: [
+            ["<strong>線形化可能性（強い一貫性）</strong>", "全員が、最新の 1 つの値を見る（1 台しか無いかのように振る舞う）", "etcd・ZooKeeper の書き込み、Spanner"],
+            ["<strong>因果一貫性</strong>", "原因と結果の順番は全員が同じに見る（返信が元の投稿より先に見えない）", "一部の分散 DB・CRDT を使うアプリ"],
+            ["<strong>read-your-writes</strong>", "少なくとも自分が書いた値は自分に見える", "セッション単位の保証"],
+            ["<strong>結果整合性</strong>", "書き込みが止まれば、いずれ全員が同じ値になる", "DNS・Amazon S3 の旧仕様・多くのキャッシュ"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クォーラム",
+      titleHtml: "クォーラム — 書き込み W 台・読み取り R 台で重ならせる",
+      leadHtml: "N 台にコピーを持つとき、書き込みは <strong>W 台</strong>に成功したら完了、読み取りは <strong>R 台</strong>に聞いて一番新しい値を採用する、という方式です。<strong>W + R &gt; N</strong> なら、読み取りで聞く R 台の中に必ず最新の書き込みを持つノードが 1 台以上含まれます（鳩の巣原理）。W と R を変えると、速さ・耐障害性・一貫性のバランスを調整できます。Cassandra や DynamoDB 系のデータベースがこの考え方を使っています。",
+      blocks: [
+        {
+          type: "flag-builder",
+          heading: "N・W・R を選んで性質を確かめる",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "n", label: "N（コピー数）", options: [{ value: "3", label: "3" }, { value: "5", label: "5" }] },
+            { id: "w", label: "W（書き込み）", options: [{ value: "2", label: "2" }, { value: "1", label: "1" }, { value: "3", label: "3" }, { value: "4", label: "4" }, { value: "5", label: "5" }] },
+            { id: "r", label: "R（読み取り）", options: [{ value: "2", label: "2" }, { value: "1", label: "1" }, { value: "3", label: "3" }, { value: "4", label: "4" }, { value: "5", label: "5" }] }
+          ],
+          flags: [
+            { id: "sim", flag: "--simulate", desc: "ランダムな書き込み・読み取りを 1000 回試して、古い値を読んだ回数を数える", checked: true }
+          ],
+          build: (st) => {
+            const n = Number(st.n), w = Math.min(Number(st.w), n), r = Math.min(Number(st.r), n);
+            const tokens = ["quorum", `--n=${n}`, `--w=${w}`, `--r=${r}`];
+            if (st.sim) tokens.push("--simulate");
+            const overlap = w + r > n;
+            let stale = 0;
+            if (st.sim) {
+              let seed = 12345;
+              const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+              const pick = (k) => { const ids = [...Array(n).keys()]; for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; } return ids.slice(0, k); };
+              for (let i = 0; i < 1000; i++) {
+                const version = new Array(n).fill(0);
+                for (const id of pick(w)) version[id] = 1;          // 最新の書き込みは W 台にだけ届いた
+                if (Math.max(...pick(r).map((id) => version[id])) === 0) stale++;
+              }
+            }
+            const color = overlap ? "var(--accent-green)" : "#f87171";
+            return {
+              tokens,
+              plain: tokens.join(" "),
+              previewHtml: `<strong>W + R = ${w + r}</strong> ${overlap ? "&gt;" : "≦"} N = ${n} → <span style="color:${color}; font-weight:700;">${overlap ? "読み取りは必ず最新の書き込みと重なる" : "古い値を読むことがある"}</span><br><strong>書き込みが成功し続けられる故障台数:</strong> ${n - w} 台 &nbsp;|&nbsp; <strong>読み取り:</strong> ${n - r} 台<br>${st.sim ? `<strong>1000 回中 古い値を読んだ回数:</strong> <span style="font-family:var(--mono);">${stale}</span><br>` : ""}<span style="color:var(--text-muted); font-size:0.8rem;">よく使う形: N=3, W=2, R=2（1 台壊れても読み書きでき、常に重なる）。W=1 は書き込みが速いが、読み取りを R=N にしないと重ならない</span>`
+            };
+          }
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "合意と Raft",
+      titleHtml: "合意アルゴリズム Raft — 過半数で 1 つに決める",
+      leadHtml: "複数のノードで「次の操作は何か」を 1 つに決めて、全員が同じ順番で実行すれば、同じ状態を保てます（<strong>複製状態機械</strong>）。これを故障に耐えながら決めるのが <strong>合意アルゴリズム</strong>で、<strong>Raft</strong> は理解しやすさを重視して設計されたものです。etcd（Kubernetes の設定の保存先）や Consul などで使われています。要点は 3 つ: ① <strong>リーダー選出</strong>（任期 term ごとに過半数の票で 1 人）、② <strong>ログ複製</strong>（リーダーが操作を配り、過半数が保存したら確定）、③ 過半数が生きていれば動き続ける（5 台なら 2 台まで故障可）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "Raft のリーダー選出とログ確定のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "raft-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "election",
+              label: "選出と確定",
+              code: `// 5 ノード。DOWN に入れたノードは応答しない。値を変えて試そう
+const NODES = ["n1", "n2", "n3", "n4", "n5"];
+let DOWN = new Set(["n5"]);
+const MAJORITY = Math.floor(NODES.length / 2) + 1;
+let term = 0, leader = null;
+const logs = Object.fromEntries(NODES.map((n) => [n, []]));
+let commitIndex = 0;
+
+function election(candidate) {
+  term++;
+  const votes = NODES.filter((n) => !DOWN.has(n)).length;   // 生きているノードは全員この候補に投票すると単純化
+  console.log(\`term \${term}: \${candidate} が立候補 → \${votes} 票 / 過半数 \${MAJORITY}\`);
+  if (votes >= MAJORITY) { leader = candidate; console.log(\`  \${candidate} がリーダーに\`); }
+  else { leader = null; console.log("  過半数に届かず、リーダー不在（書き込みを受け付けられない）"); }
+}
+function propose(cmd) {
+  if (!leader) return console.log(\`propose "\${cmd}": リーダーがいないので失敗\`);
+  const acks = NODES.filter((n) => !DOWN.has(n));
+  for (const n of acks) logs[n].push(\`\${term}:\${cmd}\`);
+  if (acks.length >= MAJORITY) { commitIndex = logs[leader].length; console.log(\`propose "\${cmd}": \${acks.length} 台が保存 → 確定 (commitIndex=\${commitIndex})\`); }
+  else console.log(\`propose "\${cmd}": \${acks.length} 台しか保存できず未確定\`);
+}
+
+election("n1");
+propose("x=1"); propose("y=2");
+console.log("\\nリーダー n1 が故障"); DOWN.add("n1");
+election("n2");                       // タイムアウトした誰かが立候補（Raft ではランダムな待ち時間で衝突を避ける）
+propose("x=3");
+console.log("\\nさらに n2 も故障（残り 2 台）"); DOWN.add("n2");
+election("n3");
+propose("y=4");
+console.log("\\n各ノードのログ:"); for (const n of NODES) console.log(\`  \${n}\${DOWN.has(n) ? "(停止)" : "      "} \${logs[n].join(" ")}\`);`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "合意の実際",
+          cards: [
+            { title: "台数の選び方", items: [
+              "過半数が必要なので、台数は奇数にする（4 台でも耐えられる故障は 3 台と同じ 1 台）",
+              "3 台で 1 台、5 台で 2 台、7 台で 3 台まで故障に耐える",
+              "台数を増やすほど、書き込みごとに待つ相手が増えて遅くなる"
+            ] },
+            { title: "どこで使われているか", items: [
+              "<strong>etcd</strong>（Raft）: Kubernetes のクラスタの状態の保存",
+              "<strong>ZooKeeper</strong>（Zab）: Kafka（旧構成）・Hadoop などの調整役",
+              "<strong>分散 DB</strong>: CockroachDB・TiKV などは Raft でデータの範囲ごとに複製",
+              "リーダーの「任期 (term)」が古いノードの命令は無視される → 分断から戻った旧リーダーが勝手に書けない"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "時計・順序・冪等性",
+      titleHtml: "時計と順序、そして「2 回届いても大丈夫」",
+      leadHtml: "各サーバーの時計は少しずつずれるので、<strong>時刻だけでは「どちらが先か」を決められません</strong>。そこで、出来事の因果関係だけを数える <strong>論理時計（ランポート時計）</strong>が使われます。また、ネットワークでは「返事が来ない＝失敗」とは限らないので、再送すると同じ要求が 2 回届くことがあります。何度実行しても結果が同じになるよう <strong>冪等</strong>に作るのが、分散システムの基本の作法です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ランポート時計と冪等キー",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "clocks.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "lamport",
+              label: "ランポート時計",
+              code: `// 規則: 何かするたびに +1。メッセージには自分の値を付け、受け取ったら max(自分, 届いた値) + 1
+const clock = { A: 0, B: 0, C: 0 };
+const event = (p, what) => { clock[p]++; console.log(\`\${p}[\${clock[p]}] \${what}\`); };
+const send = (from, to, what) => {
+  clock[from]++;
+  const stamp = clock[from];
+  console.log(\`\${from}[\${stamp}] \${to} へ送信「\${what}」\`);
+  clock[to] = Math.max(clock[to], stamp) + 1;
+  console.log(\`\${to}[\${clock[to]}] 受信「\${what}」\`);
+};
+event("A", "投稿を書く");
+send("A", "B", "投稿");
+event("C", "別の作業（A とは無関係）");
+send("B", "C", "投稿への返信");
+console.log("\\n返信の受信 (C の値) は、元の投稿 (A の値) より必ず大きい → 因果の順番が保たれる");
+console.log("ただし値の大小だけでは「無関係（同時）」かどうかは分からない。それを見分けるのがベクトル時計");`
+            },
+            {
+              id: "idempotency",
+              label: "冪等キーで二重決済を防ぐ",
+              code: `// 決済 API。応答がタイムアウトしたのでクライアントが再送した（サーバーには 2 回届く）
+const processed = new Map();   // 冪等キー → 前回の結果
+let balance = 10000;
+
+function charge(amount, idempotencyKey) {
+  if (idempotencyKey && processed.has(idempotencyKey)) {
+    return \`（再送を検知）前回の結果を返す: \${processed.get(idempotencyKey)}\`;
+  }
+  balance -= amount;
+  const result = \`\${amount} 円を決済、残高 \${balance} 円\`;
+  if (idempotencyKey) processed.set(idempotencyKey, result);
+  return result;
+}
+console.log("キー無し 1 回目:", charge(3000));
+console.log("キー無し 再送  :", charge(3000), "← 二重に引き落とされた");
+
+balance = 10000;
+const key = "order-42-try";  // クライアントが要求ごとに作る一意の値（UUID など）
+console.log("キーあり 1 回目:", charge(3000, key));
+console.log("キーあり 再送  :", charge(3000, key));
+console.log("\\n再試行は指数バックオフ＋ジッター（1s, 2s, 4s… にランダムな揺らぎ）で、一斉再送による負荷集中を避ける");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "レプリケーション・CAP・クォーラム・合意・冪等性の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "分散システム 理解度クイズ",
+          questions: [
+            { q: "Q1. 非同期レプリケーションでリーダーが故障すると起こりうることは？", options: ["何も起きない", "成功を返した直近の書き込みが、昇格したフォロワーに無く失われる", "読み取りが速くなる", "全データが消える"], ans: 1, exp: "フォロワーへの反映を待たずに成功を返しているため、反映前の書き込みは失われることがあります。" },
+            { q: "Q2. CAP 定理で、ネットワーク分断中に CP を選んだシステムの振る舞いは？", options: ["古い値でも必ず応答する", "過半数と連絡できないノードはエラーを返し、値の食い違いを防ぐ", "分断が起きない", "全ノードが停止する"], ans: 1, exp: "一貫性を守るために、一部のノードの可用性を諦めます。" },
+            { q: "Q3. N=3 のクォーラムで、常に最新の書き込みを読める組み合わせは？", options: ["W=1, R=1", "W=1, R=2", "W=2, R=2", "W=2, R=1"], ans: 2, exp: "W + R > N（2 + 2 = 4 > 3）なら読み取りの集合と書き込みの集合が必ず重なります。" },
+            { q: "Q4. Raft で 5 台のクラスタが書き込みを続けられる最大の故障台数は？", options: ["1 台", "2 台", "3 台", "4 台"], ans: 1, exp: "過半数（3 台）が生きていればリーダー選出も確定もできるので、2 台まで故障に耐えます。" },
+            { q: "Q5. 各サーバーの時刻（壁時計）で出来事の順番を決めるのが危険な理由は？", options: ["時刻は秒単位しかないから", "時計はずれたり、同期で巻き戻ったりするから", "時刻は秘密だから", "タイムゾーンが無いから"], ans: 1, exp: "NTP で同期しても誤差は残り、巻き戻ることもあります。因果の順番には論理時計を使います。" },
+            { q: "Q6. 決済 API で再送による二重決済を防ぐ定番の方法は？", options: ["再送しない", "クライアントが要求ごとに一意の冪等キーを付け、サーバーは同じキーの要求に前回の結果を返す", "タイムアウトを無限にする", "残高をキャッシュする"], ans: 1, exp: "Stripe などの決済 API も Idempotency-Key ヘッダでこの仕組みを提供しています。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語（クリックでコピー）",
+          rows: [
+            ["書き込みを受ける 1 台", "他はコピーを受け取る", "リーダー / フォロワー"],
+            ["反映を待ってから成功", "安全・遅い", "同期レプリケーション"],
+            ["分断時は C か A か", "", "CAP 定理"],
+            ["いずれ全員同じ値に", "", "結果整合性"],
+            ["W + R > N なら重なる", "", "クォーラム"],
+            ["過半数で 1 つに決める", "etcd・Consul", "Raft"],
+            ["因果の順番を数える", "", "ランポート時計"],
+            ["同時かどうかも分かる", "", "ベクトル時計"],
+            ["何度実行しても同じ結果", "再送に強い", "冪等性"],
+            ["再送の間隔を倍々に", "＋ランダムな揺らぎ", "指数バックオフとジッター"],
+            ["失敗が続く相手を一時的に呼ばない", "", "サーキットブレーカー"],
+            ["自動で合流できるデータ型", "共同編集など", "CRDT"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
