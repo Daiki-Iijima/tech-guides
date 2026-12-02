@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TanStack Query 実践ガイド</title>
+  <meta name="description" content="サーバーから取ったデータのキャッシュ・再取得・更新を任せる TanStack Query（旧 React Query）を、キャッシュの時間軸と queryKey の模型で学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "TanStack Query 実践ガイド",
+        badge: "v5",
+        storageKey: "tg_tanstack_query_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#fbbf24",
+        sidebarNote: "サーバーから取ってきたデータのキャッシュ・再取得・更新を任せるライブラリ TanStack Query（旧 React Query）を、キャッシュの模型で学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="13" stroke="#f87171" stroke-width="2.4"/>
+          <path d="M9 18c2.5-5 11.5-5 14 0" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round"/>
+          <circle cx="12" cy="13" r="1.8" fill="#f87171"/><circle cx="20" cy="13" r="1.8" fill="#f87171"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・何を解決するか",
+          titleHtml: "TanStack Query とは — 「サーバーの状態」専用のキャッシュ",
+          leadHtml: "API から取ってきたデータは、ブラウザの state と違って<strong>他の人に書き換えられ、古くなる</strong>ものです。TanStack Query（旧 React Query）はそれを「サーバー状態」として扱い、<strong>キャッシュ・重複リクエストの統合・古くなったら裏で再取得・更新後の無効化</strong>を引き受けます。React のほか Vue / Solid / Svelte / Angular 版もあります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "データ取得の書き方の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["やりたいこと", "useEffect + fetch", "TanStack Query"],
+              rows: [
+                ["<strong>読み込み中・エラー</strong>", "state を 3 つ自前管理", "<code>isPending</code> / <code>isError</code> が返る"],
+                ["<strong>同じデータを 2 か所で使う</strong>", "2 回リクエスト", "1 回にまとめ、キャッシュを共有"],
+                ["<strong>画面に戻った時</strong>", "毎回取り直す or 古いまま", "キャッシュを即表示し、古ければ裏で更新"],
+                ["<strong>競合（古い応答の上書き）</strong>", "自前で対策", "キーごとに管理され起きにくい"],
+                ["<strong>更新後の再取得</strong>", "手で呼ぶ", "<code>invalidateQueries</code> で関係するキーをまとめて"],
+                ["<strong>リトライ</strong>", "自前", "既定で失敗時に 3 回（クライアント側）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "4 つの基本",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "query", title: "useQuery", sub: "読む", detailTitle: "キー + 取得関数", badge: "キャッシュ付き", descHtml: "<code>queryKey</code> がキャッシュの名前、<code>queryFn</code> が Promise を返す取得関数です。", lang: "ts", code: `const { data, isPending, isError } = useQuery({\n  queryKey: ['todos'],\n  queryFn: () => fetch('/api/todos').then(r => r.json()),\n});` },
+                { id: "key", title: "queryKey", sub: "配列のキー", detailTitle: "依存する値はキーに入れる", badge: "自動で再取得", descHtml: "キーが変わると別のキャッシュになり、自動で取得し直します。キーの先頭一致でまとめて無効化できます。", lang: "ts", code: `useQuery({\n  queryKey: ['todos', { status, page }],\n  queryFn: () => fetchTodos(status, page),\n});` },
+                { id: "mutation", title: "useMutation", sub: "書く", detailTitle: "更新して関係するキャッシュを無効化", badge: "invalidate", descHtml: "作成・更新・削除は <code>useMutation</code>。成功したら関係するクエリを無効化して取り直させます。", lang: "ts", code: `const qc = useQueryClient();\nconst add = useMutation({\n  mutationFn: postTodo,\n  onSuccess: () => qc.invalidateQueries({ queryKey: ['todos'] }),\n});` },
+                { id: "time", title: "staleTime / gcTime", sub: "鮮度と寿命", detailTitle: "いつ古いとみなし、いつ捨てるか", badge: "既定は 0 / 5 分", descHtml: "<code>staleTime</code>（既定 0）を過ぎたデータは「古い」扱いで、次に使われた時に裏で再取得。使われなくなって <code>gcTime</code>（既定 5 分）経つとメモリから消えます。", lang: "ts", code: `new QueryClient({\n  defaultOptions: {\n    queries: { staleTime: 60_000 },  // 1 分は新鮮とみなす\n  },\n});` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "react", label: "React", cmd: "npm install @tanstack/react-query" },
+                { id: "devtools", label: "Devtools", cmd: "npm install @tanstack/react-query-devtools" },
+                { id: "vue", label: "Vue", cmd: "npm install @tanstack/vue-query" },
+                { id: "solid", label: "Solid", cmd: "npm install @tanstack/solid-query" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "セットアップと useQuery",
+          titleHtml: "セットアップ — QueryClient を 1 つ作って配る",
+          leadHtml: "アプリの根元で <code>QueryClient</code>（キャッシュの本体）を作り、<code>QueryClientProvider</code> で配ります。あとは各コンポーネントで <code>useQuery</code> を呼ぶだけです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "useEffect から書き換える",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "useEffect + fetch",
+              rightTitle: "TanStack Query",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "fetch", label: "一覧を取得", summary: "state 3 つ → フック 1 つ",
+                  left: [
+                    { t: "const [todos, setTodos] = useState([]);", d: "del" },
+                    { t: "const [loading, setLoading] = useState(true);", d: "del" },
+                    { t: "const [error, setError] = useState(null);", d: "del" },
+                    { t: "useEffect(() => {", d: "del" },
+                    { t: "  let ignore = false;", d: "del" },
+                    { t: "  fetch('/api/todos').then(r => r.json())", d: "del" },
+                    { t: "    .then(d => { if (!ignore) setTodos(d); })", d: "del" },
+                    { t: "    .catch(setError).finally(() => setLoading(false));", d: "del" },
+                    { t: "  return () => { ignore = true; };", d: "del" },
+                    { t: "}, []);", d: "del" }
+                  ],
+                  right: [
+                    { t: "const { data: todos, isPending, error } = useQuery({", d: "add" },
+                    { t: "  queryKey: ['todos'],", d: "add" },
+                    { t: "  queryFn: async () => {", d: "add" },
+                    { t: "    const r = await fetch('/api/todos');", d: "add" },
+                    { t: "    if (!r.ok) throw new Error('取得失敗');  // fetch は 4xx/5xx で reject しない", d: "add" },
+                    { t: "    return r.json();", d: "add" },
+                    { t: "  },", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                },
+                {
+                  id: "setup", label: "セットアップ", summary: "Provider で包む",
+                  left: [
+                    { t: "// main.tsx", d: "" },
+                    { t: "createRoot(el).render(<App />);", d: "del" }
+                  ],
+                  right: [
+                    { t: "import { QueryClient, QueryClientProvider } from '@tanstack/react-query';", d: "add" },
+                    { t: "const queryClient = new QueryClient();", d: "add" },
+                    { t: "", d: "" },
+                    { t: "createRoot(el).render(", d: "add" },
+                    { t: "  <QueryClientProvider client={queryClient}>", d: "add" },
+                    { t: "    <App />", d: "" },
+                    { t: "  </QueryClientProvider>", d: "add" },
+                    { t: ");", d: "add" }
+                  ]
+                },
+                {
+                  id: "options", label: "queryOptions", summary: "キーと関数を 1 か所に",
+                  left: [
+                    { t: "// 同じキーと関数をあちこちに書くと食い違う", d: "del" },
+                    { t: "useQuery({ queryKey: ['todo', id], queryFn: () => getTodo(id) });", d: "del" }
+                  ],
+                  right: [
+                    { t: "export const todoQuery = (id: number) => queryOptions({", d: "add" },
+                    { t: "  queryKey: ['todo', id],", d: "add" },
+                    { t: "  queryFn: () => getTodo(id),", d: "add" },
+                    { t: "});", d: "add" },
+                    { t: "useQuery(todoQuery(id));                      // 型も引き継がれる", d: "add" },
+                    { t: "queryClient.prefetchQuery(todoQuery(id));      // 先読みにも使える", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "状態フラグの読み方（v5）",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["フラグ", "true になる時"],
+              rows: [
+                ["<code>isPending</code>", "まだデータがない（初回読み込み中、または無効化された初回）"],
+                ["<code>isFetching</code>", "今リクエスト中（裏での再取得も含む）"],
+                ["<code>isLoading</code>", "<code>isPending &amp;&amp; isFetching</code>（初回の取得中）"],
+                ["<code>isError</code>", "最後の取得が失敗（リトライ後も）"],
+                ["<code>isSuccess</code>", "データがある"],
+                ["<code>isPlaceholderData</code>", "<code>placeholderData</code> を表示中（ページ送り等）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "キャッシュの時間軸",
+          titleHtml: "staleTime と gcTime — キャッシュの一生",
+          leadHtml: "クエリを使うコンポーネントが現れた・消えた・時間が経った、という出来事ごとに、キャッシュが<strong>新鮮 / 古い / 未使用 / 削除</strong>と移り変わります。<code>staleTime</code> と <code>gcTime</code> の値を変えて、いつリクエストが飛ぶか確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cache-timeline.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "timeline",
+                  label: "マウント / アンマウント",
+                  code: `const staleTime = 30_000;     // この間は新鮮（再取得しない）
+    const gcTime = 5 * 60_000;    // 誰も使わなくなってからこの時間で削除
+
+    // [時刻(ms), 出来事]
+    const events = [
+      [0,       "mount A"],        // 初めて使う → 取得
+      [1_000,   "mount B"],        // 同じキー・新鮮 → キャッシュのみ
+      [40_000,  "mount C"],        // 古くなった → キャッシュを即表示し裏で再取得
+      [50_000,  "unmount all"],    // 誰も使っていない → gcTime のカウント開始
+      [200_000, "mount D"],        // gcTime 内 → キャッシュ即表示 + 古いので再取得
+      [210_000, "unmount all"],
+      [600_000, "mount E"],        // gcTime 経過で削除済み → 最初から取得
+    ];
+
+    let cache = null;          // { fetchedAt }
+    let observers = 0, unusedSince = null;
+
+    for (const [t, ev] of events) {
+      if (cache && observers === 0 && unusedSince !== null && t - unusedSince >= gcTime) {
+        console.log(\`\${String(t).padStart(7)}ms  (gcTime 経過 → キャッシュ削除)\`); cache = null;
+      }
+      if (ev.startsWith("mount")) {
+        observers++; unusedSince = null;
+        let msg;
+        if (!cache) { cache = { fetchedAt: t }; msg = "キャッシュなし → 取得（isPending）"; }
+        else if (t - cache.fetchedAt < staleTime) msg = "新鮮 → キャッシュだけ使う";
+        else { msg = "古い → キャッシュを表示しつつ裏で再取得（isFetching）"; cache.fetchedAt = t; }
+        console.log(\`\${String(t).padStart(7)}ms  \${ev.padEnd(12)} \${msg}\`);
+      } else {
+        observers = 0; unusedSince = t;
+        console.log(\`\${String(t).padStart(7)}ms  \${ev.padEnd(12)} 使用者 0 → gcTime のカウント開始\`);
+      }
+    }`
+                },
+                {
+                  id: "dedupe",
+                  label: "重複リクエストの統合",
+                  code: `// 同じキーで同時に呼ばれても、進行中の Promise を共有して 1 回にまとめる模型
+    const inFlight = new Map();
+    let requests = 0;
+    const fetchTodos = () => new Promise(r => setTimeout(() => { requests++; r(["牛乳", "卵"]); }, 30));
+
+    function fetchQuery(key, fn) {
+      const k = JSON.stringify(key);
+      if (!inFlight.has(k)) inFlight.set(k, fn().finally(() => inFlight.delete(k)));
+      return inFlight.get(k);
+    }
+
+    // Header・Sidebar・Main の 3 つの部品が同時に ['todos'] を使う
+    const results = await Promise.all([
+      fetchQuery(["todos"], fetchTodos),
+      fetchQuery(["todos"], fetchTodos),
+      fetchQuery(["todos"], fetchTodos),
+    ]);
+    console.log("部品の数:", results.length, "/ 実際のリクエスト:", requests);`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "既定で再取得が起きるタイミング",
+              cards: [
+                {
+                  title: "古い（stale）クエリが再取得される時",
+                  items: [
+                    "そのクエリを使う新しいコンポーネントがマウントされた（<code>refetchOnMount</code>）",
+                    "ウィンドウにフォーカスが戻った（<code>refetchOnWindowFocus</code>）",
+                    "ネットワークが再接続した（<code>refetchOnReconnect</code>）",
+                    "<code>refetchInterval</code> を設定した時の定期取得"
+                  ]
+                },
+                {
+                  title: "調整のコツ",
+                  items: [
+                    "頻繁に変わらないデータは <code>staleTime</code> を伸ばすのが第一歩",
+                    "「タブに戻るたびにリクエストが飛ぶ」のは仕様（新鮮さ優先の既定値）",
+                    "<code>staleTime: Infinity</code> なら手で無効化するまで再取得しない",
+                    "Devtools でキャッシュの状態（fresh / stale / inactive）を見ながら調整"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "queryKey と無効化",
+          titleHtml: "queryKey の設計と invalidateQueries",
+          leadHtml: "<code>invalidateQueries({ queryKey: ['todos'] })</code> は、キーが <code>['todos']</code> で<strong>始まる</strong>すべてのクエリを古い扱いにし、画面で使われているものを取り直します。どのキャッシュが対象になるか試してみましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "無効化の対象を確かめる",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "key",
+                  label: "invalidateQueries の queryKey",
+                  options: [
+                    { value: "todos", label: "['todos']" },
+                    { value: "todos-list", label: "['todos', 'list']" },
+                    { value: "todos-detail-1", label: "['todos', 'detail', 1]" },
+                    { value: "user", label: "['user']" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "exact", flag: "exact: true", desc: "先頭一致ではなく完全一致だけ", checked: false }
+              ],
+              build: (st) => {
+                const cacheKeys = [
+                  ["todos", "list", { status: "done" }],
+                  ["todos", "list", { status: "open" }],
+                  ["todos", "detail", 1],
+                  ["todos", "detail", 2],
+                  ["user"]
+                ];
+                const target = { todos: ["todos"], "todos-list": ["todos", "list"], "todos-detail-1": ["todos", "detail", 1], user: ["user"] }[st.key];
+                const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+                const hit = (k) => st.exact ? same(k, target) : target.every((v, i) => same(v, k[i]));
+                const rows = cacheKeys.map(k => `<li style="color:${hit(k) ? "var(--accent-green)" : "var(--text-muted)"}">${hit(k) ? "✓ 無効化" : "— そのまま"} <code>${JSON.stringify(k)}</code></li>`).join("");
+                const code = `queryClient.invalidateQueries({ queryKey: ${JSON.stringify(target)}${st.exact ? ", exact: true" : ""} })`;
+                return { tokens: [code], plain: code, previewHtml: `<ul style="margin:0; padding-left:18px; list-style:none;">${rows}</ul>` };
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "キーの設計",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "ありがちな失敗",
+              rightTitle: "推奨",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "deps", label: "依存をキーに", summary: "キーに入れないと取り直さない",
+                  left: [
+                    { t: "useQuery({", d: "" },
+                    { t: "  queryKey: ['todos'],                 // page を入れていない", d: "del" },
+                    { t: "  queryFn: () => fetchTodos(page),     // page が変わっても古い結果のまま", d: "del" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "useQuery({", d: "" },
+                    { t: "  queryKey: ['todos', 'list', { page }],", d: "add" },
+                    { t: "  queryFn: () => fetchTodos(page),", d: "" },
+                    { t: "  placeholderData: keepPreviousData,   // 切替中は前のページを表示", d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "factory", label: "キーファクトリ", summary: "階層を 1 か所で定義",
+                  left: [
+                    { t: "['todos'], ['todo', id], ['todoList', status] ...   // バラバラ", d: "del" }
+                  ],
+                  right: [
+                    { t: "export const todoKeys = {", d: "add" },
+                    { t: "  all: ['todos'] as const,", d: "add" },
+                    { t: "  lists: () => [...todoKeys.all, 'list'] as const,", d: "add" },
+                    { t: "  list: (f: Filters) => [...todoKeys.lists(), f] as const,", d: "add" },
+                    { t: "  detail: (id: number) => [...todoKeys.all, 'detail', id] as const,", d: "add" },
+                    { t: "};", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Mutation と楽観的更新",
+          titleHtml: "useMutation — 更新して、キャッシュを合わせる",
+          leadHtml: "更新の後にキャッシュを合わせる方法は 3 通りあります。<strong>無効化して取り直す</strong>（最も簡単）、<strong>応答でキャッシュを直接書き換える</strong>、<strong>送信前に画面だけ先に変える</strong>（楽観的更新）。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "3 つのやり方",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "特徴",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "invalidate", label: "① 無効化", summary: "まずはこれ",
+                  left: [
+                    { t: "const qc = useQueryClient();", d: "" },
+                    { t: "const addTodo = useMutation({", d: "" },
+                    { t: "  mutationFn: (text: string) => api.post('/todos', { text }),", d: "" },
+                    { t: "  onSuccess: () => qc.invalidateQueries({ queryKey: ['todos'] }),", d: "add" },
+                    { t: "});", d: "" },
+                    { t: "addTodo.mutate('牛乳を買う');", d: "" }
+                  ],
+                  right: [
+                    { t: "✓ 実装が簡単で、サーバーの正しい値に必ず揃う", d: "add" },
+                    { t: "△ 再取得の分だけリクエストが 1 回増える", d: "" }
+                  ]
+                },
+                {
+                  id: "setdata", label: "② 応答で書き換え", summary: "setQueryData",
+                  left: [
+                    { t: "useMutation({", d: "" },
+                    { t: "  mutationFn: updateTodo,", d: "" },
+                    { t: "  onSuccess: (updated) => {", d: "" },
+                    { t: "    qc.setQueryData(['todos', 'detail', updated.id], updated);", d: "add" },
+                    { t: "  },", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "✓ 追加のリクエストなし", d: "add" },
+                    { t: "△ 関係する一覧などのキャッシュは別途更新 or 無効化が必要", d: "" }
+                  ]
+                },
+                {
+                  id: "optimistic", label: "③ 楽観的更新", summary: "variables を表示に使う（v5）",
+                  left: [
+                    { t: "const { mutate, isPending, variables } = useMutation({", d: "" },
+                    { t: "  mutationFn: (text: string) => api.post('/todos', { text }),", d: "" },
+                    { t: "  onSettled: () => qc.invalidateQueries({ queryKey: ['todos'] }),", d: "" },
+                    { t: "});", d: "" },
+                    { t: "// 一覧の末尾に送信中の項目を薄く表示", d: "" },
+                    { t: "{isPending && <li style={{ opacity: 0.5 }}>{variables}</li>}", d: "add" }
+                  ],
+                  right: [
+                    { t: "✓ 押した瞬間に画面が反応する", d: "add" },
+                    { t: "✓ キャッシュを触らないので失敗時の巻き戻しが不要", d: "add" },
+                    { t: "△ キャッシュ自体を書き換える方式（onMutate で setQueryData）は巻き戻し処理も書く", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "v4 から v5 で変わった名前",
+              cards: [
+                {
+                  title: "名前の変更",
+                  items: [
+                    "<code>cacheTime</code> → <code>gcTime</code>",
+                    "<code>isLoading</code>（データなし）→ <code>isPending</code>（<code>isLoading</code> は「初回取得中」の意味に）",
+                    "<code>keepPreviousData: true</code> → <code>placeholderData: keepPreviousData</code>",
+                    "<code>useErrorBoundary</code> → <code>throwOnError</code>"
+                  ]
+                },
+                {
+                  title: "書き方の変更",
+                  items: [
+                    "<code>useQuery(key, fn, options)</code> の位置引数は廃止。オブジェクト 1 つで渡す",
+                    "<code>useQuery</code> の <code>onSuccess</code> / <code>onError</code> コールバックは削除（Mutation 側は残る）",
+                    "Suspense 用に <code>useSuspenseQuery</code> が追加",
+                    "<code>queryOptions()</code> ヘルパーで型安全にキーと関数を共有"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; TanStack Query 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "TanStack Query 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>staleTime</code> の既定値 0 の意味は？",
+                  options: ["キャッシュしない", "取得した直後から「古い」扱い（次の使用時などに裏で再取得）", "0 秒後に削除", "リトライしない"],
+                  ans: 1,
+                  exp: "キャッシュは表示に使われますが、すぐ stale になり、マウント・フォーカス時などに裏で再取得されます。"
+                },
+                {
+                  q: "Q2. 同じ queryKey を 3 つの部品が同時に使ったときのリクエスト数は？",
+                  options: ["3 回", "1 回", "0 回", "6 回"],
+                  ans: 1,
+                  exp: "進行中のリクエストは共有され、結果は同じキャッシュに入ります。"
+                },
+                {
+                  q: "Q3. <code>invalidateQueries({ queryKey: ['todos'] })</code> の対象は？",
+                  options: ["['todos'] と完全に同じキーだけ", "['todos'] で始まるすべてのキー", "すべてのキャッシュ", "todos という名前の変数"],
+                  ans: 1,
+                  exp: "既定は先頭一致です。完全一致にしたい時は <code>exact: true</code>。"
+                },
+                {
+                  q: "Q4. page によって結果が変わるのに queryKey に page を入れ忘れると？",
+                  options: ["自動で検知して取り直す", "page を変えても同じキャッシュが返り、取り直さない", "エラー", "毎回取り直す"],
+                  ans: 1,
+                  exp: "queryFn が使う値はすべて queryKey に含めるのが原則です。"
+                },
+                {
+                  q: "Q5. v5 で <code>cacheTime</code> の新しい名前は？",
+                  options: ["staleTime", "gcTime", "ttl", "keepTime"],
+                  ans: 1,
+                  exp: "未使用キャッシュをガベージコレクトするまでの時間なので <code>gcTime</code> になりました。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "TanStack Query 早見表",
+              leftHeader: "自前で書くなら",
+              rightHeader: "TanStack Query（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install @tanstack/react-query"],
+                ["キャッシュ本体", "グローバル変数", "const queryClient = new QueryClient()"],
+                ["データ取得", "useEffect + fetch", "useQuery({ queryKey: ['todos'], queryFn })"],
+                ["読み込み中", "loading state", "isPending"],
+                ["裏で取得中", "-", "isFetching"],
+                ["新鮮な期間", "-", "staleTime: 60_000"],
+                ["未使用キャッシュの寿命", "-", "gcTime: 5 * 60_000"],
+                ["条件付きで取得", "if で分岐", "enabled: !!userId"],
+                ["更新", "fetch POST", "useMutation({ mutationFn })"],
+                ["再取得させる", "手で fetch", "queryClient.invalidateQueries({ queryKey: ['todos'] })"],
+                ["キャッシュを直接更新", "-", "queryClient.setQueryData(key, data)"],
+                ["先読み", "-", "queryClient.prefetchQuery(options)"],
+                ["ページ送りで前を表示", "-", "placeholderData: keepPreviousData"],
+                ["無限スクロール", "-", "useInfiniteQuery({ ..., getNextPageParam })"],
+                ["Suspense で使う", "-", "useSuspenseQuery(options)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
