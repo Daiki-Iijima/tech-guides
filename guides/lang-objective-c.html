@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Objective-C 入門 — メッセージ送信・ARC・ブロックと GCD を触って理解</title>
+  <meta name="description" content="Swift 以前の Apple 開発言語で今も多くのコードに残る Objective-C を、メッセージ送信と objc_msgSend、手動の retain/release から ARC、weak、ブロックと GCD のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Objective-C を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Objective-C を実行できません。macOS の clang でプリセットを実際に実行した結果です。NSLog の行頭の日時とプロセス ID は省略）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Objective-C 入門ガイド",
+        badge: "clang + Foundation",
+        storageKey: "tg_lang_objective_c_v1",
+        defaultTheme: "dark",
+        accent: "#7dd3fc",
+        accentWarm: "#c4b5fd",
+        sidebarNote: "Objective-C の実行結果はすべて macOS の clang（Foundation）で実際に実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gobjc)"/>
+          <path d="M9 11h3M9 11v10h3M23 11h-3M23 11v10h-3" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="16" cy="16" r="2.4" fill="#0b0d12"/>
+          <defs><linearGradient id="gobjc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#7dd3fc"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Objective-C とは",
+          titleHtml: "Objective-C とは — C に Smalltalk のメッセージを足した言語",
+          leadHtml: "Objective-C は 1980 年代前半に Brad Cox と Tom Love が作った言語で、<strong>C の完全な上位互換に、Smalltalk 風のオブジェクト指向（メッセージ送信）を足したもの</strong>です。NeXT が採用し、その技術を引き継いだ Apple の macOS・iOS の標準言語になりました。2014 年に Swift が登場してからは新規開発の主役を譲りましたが、<strong>Apple のフレームワークや古いアプリの多くは今も Objective-C</strong>で、Swift と同じプロジェクトで混在させることもよくあります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "C・C++・Swift との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "C", "Objective-C", "C++", "Swift"],
+              rows: [
+                ["<strong>オブジェクト</strong>", "無し", "クラス + 実行時のメッセージ送信", "クラス + コンパイル時の仮想関数", "クラス・struct・enum"],
+                ["<strong>メソッド呼び出し</strong>", "関数呼び出し", "<code>[obj msg:arg]</code>（実行時に探す）", "<code>obj.f(arg)</code>（vtable）", "<code>obj.f(arg)</code>"],
+                ["<strong>メモリ</strong>", "malloc/free", "参照カウント（ARC が自動化）", "RAII・スマートポインタ", "ARC"],
+                ["<strong>nil / null</strong>", "NULL を参照すると落ちる", "<strong>nil にメッセージを送っても何も起きない</strong>", "未定義動作", "Optional で型安全"],
+                ["<strong>動的さ</strong>", "低", "非常に高い（実行時にメソッド追加・差し替え）", "低", "中（@objc で動的に）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Objective-C の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "msg", title: "メッセージ送信", sub: "[受け手 メッセージ]", detailTitle: "呼び出し先を実行時に決める", badge: "第 3 章", descHtml: "<code>[g greetWith:@\"Hi\" times:2]</code> は実行時に <code>objc_msgSend</code> がメソッドを探して呼びます。引数ごとにラベルが付くのが特徴。", lang: "c", code: `NSString *s = [g greetWith:@"Hello" times:2];` },
+                { id: "arc", title: "ARC", sub: "自動参照カウント", detailTitle: "retain / release をコンパイラが挿入", badge: "第 4 章", descHtml: "2011 年に導入。それ以前は自分で <code>retain</code> / <code>release</code> を書いていました。Swift の ARC はこれを受け継いだもの。", lang: "c", code: `@property (nonatomic, weak) id<Delegate> delegate;` },
+                { id: "block", title: "ブロック", sub: "^{ ... }", detailTitle: "C のクロージャ拡張", badge: "第 5 章", descHtml: "変数を捕まえる無名関数。GCD（Grand Central Dispatch）と組み合わせて並行処理に使います。", lang: "c", code: `dispatch_async(queue, ^{\n    [self reload];\n});` },
+                { id: "c", title: "C との完全互換", sub: "C のコードがそのまま動く", detailTitle: "C ライブラリを直接使える", badge: "第 2 章", descHtml: "C のヘッダを <code>#import</code> するだけで使えます。C++ と混ぜた Objective-C++（.mm）もあります。", lang: "c", code: `#import <Foundation/Foundation.h>\n#include <math.h>` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "環境を用意する",
+              tabs: [
+                { id: "mac", label: "macOS", cmd: "xcode-select --install   # clang と Foundation フレームワーク" },
+                { id: "linux", label: "Linux", cmd: "sudo apt install gnustep-devel   # GNUstep（Foundation 互換）。Apple の全 API は無い" },
+                { id: "check", label: "確認", cmd: "clang --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドと ARC の正体",
+          titleHtml: "ビルドの流れ — clang と objc_msgSend",
+          leadHtml: "Objective-C は C と同じく clang でネイティブコードにコンパイルします。<code>-fobjc-arc</code> で ARC を有効にし、<code>-framework Foundation</code> で Apple の基本ライブラリとリンクします。生成された機械語を覗くと、<strong>メソッド呼び出しが <code>objc_msgSend</code> に、ARC が <code>objc_retain</code> / <code>objc_release</code> の呼び出しに</strong>なっているのが分かります（出力は macOS / arm64 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-objc",
+              runtimeLabel: "clang · Foundation · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "clang -fobjc-arc main.m -framework Foundation -o app",
+              welcomeButtonLabel: "▶ clang でコンパイル",
+              initialFiles: {
+                "main.m": `#import <Foundation/Foundation.h>\n\n@interface Greeter : NSObject\n@property (nonatomic, copy) NSString *name;\n- (NSString *)greetWith:(NSString *)greeting times:(NSInteger)n;\n@end\n\n@implementation Greeter\n- (NSString *)greetWith:(NSString *)greeting times:(NSInteger)n {\n    NSMutableArray *parts = [NSMutableArray array];\n    for (NSInteger i = 0; i < n; i++) {\n        [parts addObject:[NSString stringWithFormat:@"%@, %@!", greeting, self.name]];\n    }\n    return [parts componentsJoinedByString:@" "];\n}\n@end\n\nint main(void) {\n    @autoreleasepool {\n        Greeter *g = [[Greeter alloc] init];\n        g.name = @"Objective-C";\n        NSLog(@"%@", [g greetWith:@"Hello" times:2]);\n    }\n    return 0;\n}`
+              },
+              commands: [
+                { cmd: "clang -fobjc-arc main.m -framework Foundation -o app", step: "STEP 1", stepLabel: "compile", desc: "ARC を有効にしてコンパイル・リンク", output: [`<span class="tok-com"># 出力なし。app ができた</span>`], mutate: (f) => f.set("app", "(バイナリ: Mach-O 64-bit executable arm64)") },
+                { cmd: "./app", step: "STEP 2", stepLabel: "run", desc: "実行（NSLog は stderr に日時・プロセス名付きで出す）", output: [`2026-12-02 11:36:50.532 app[60500:1961108] <span style="color:#fde047;">Hello, Objective-C! Hello, Objective-C!</span>`] },
+                {
+                  cmd: "clang -fobjc-arc -S -O1 main.m -o main.s", step: "STEP 3", stepLabel: "asm",
+                  desc: "アセンブリを出力して、何が呼ばれているか数える",
+                  openFile: "main.s",
+                  output: [`<span class="tok-com"># main.s の bl（関数呼び出し）を数えた結果は main.s を参照</span>`],
+                  mutate: (f) => f.set("main.s", `; 呼び出し先ごとの回数（メッセージ送信と ARC がただの関数呼び出しになっている）\n; 実際の main.s から bl 命令を集計（main 以外の箇所も含む）\n  9 bl _objc_release                          ; ARC が挿入した解放\n  8 bl _objc_claimAutoreleasedReturnValue\n  2 bl "_objc_msgSend$greetWith:times:"       ; [g greetWith:... times:...]\n  2 bl "_objc_msgSend$componentsJoinedByString:"\n  2 bl _objc_msgSend\n  1 bl _objc_retain                           ; ARC が挿入した保持\n  1 bl _objc_alloc_init                       ; [[Greeter alloc] init]\n  1 bl "_objc_msgSend$setName:"               ; g.name = ...（ドット記法もメッセージ）\n  1 bl "_objc_msgSend$stringWithFormat:"\n  1 bl _objc_autoreleasePoolPush              ; @autoreleasepool {\n  1 bl _objc_autoreleasePoolPop               ; }`)
+                },
+                { cmd: "nm app", desc: "未解決シンボル（U）にランタイム関数とクラスが並ぶ", output: [`                 U _OBJC_CLASS_$_NSMutableArray`, `                 U _OBJC_CLASS_$_NSObject`, `                 U _OBJC_CLASS_$_NSString`, `                 U _objc_alloc_init`, `                 U _objc_autoreleasePoolPop`, `                 U _objc_autoreleasePoolPush`, `                 U _objc_autoreleaseReturnValue`, `<span class="tok-com"># ...（抜粋）。libobjc（Objective-C ランタイム）が実行時に解決する</span>`] },
+                { cmd: "cat main.m", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ファイルとプロジェクト",
+              cards: [
+                { title: "ファイルの種類", items: ["<code>.h</code>: <code>@interface</code>（公開するメソッドとプロパティの宣言）", "<code>.m</code>: <code>@implementation</code>（実装）", "<code>.mm</code>: Objective-C++（C++ と混在できる）", "<code>#import</code> は二重読み込みを自動で防ぐ <code>#include</code>"] },
+                { title: "Swift との共存", items: ["Swift から Objective-C: ブリッジングヘッダに <code>#import</code> を書く", "Objective-C から Swift: 自動生成される <code>モジュール名-Swift.h</code> を import", "Swift 側に <code>@objc</code> を付けたものだけが Objective-C から見える", "ヘッダに <code>nullable</code> / <code>nonnull</code> を付けると Swift で Optional が正しく付く"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メッセージとクラス",
+          titleHtml: "クラスとメッセージ送信 — nil は黙って無視される",
+          leadHtml: "メソッド呼び出しは <code>[受け手 メソッド名:引数 ラベル:引数]</code> と書きます。メソッド名はラベル込みで <code>greetWith:times:</code>（セレクタ）。<strong>nil にメッセージを送ると何もせず nil（0）を返す</strong>のが大きな特徴で、null チェックが減る反面、バグが静かに隠れることもあります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.m",
+              lang: "c",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "msg", label: "クラス・nil・コレクション", code: `#import <Foundation/Foundation.h>\n\n@interface Greeter : NSObject\n@property (nonatomic, copy) NSString *name;\n- (NSString *)greetWith:(NSString *)greeting times:(NSInteger)n;\n@end\n\n@implementation Greeter\n- (NSString *)greetWith:(NSString *)greeting times:(NSInteger)n {\n    NSMutableArray *parts = [NSMutableArray array];\n    for (NSInteger i = 0; i < n; i++) {\n        [parts addObject:[NSString stringWithFormat:@"%@, %@!", greeting, self.name]];\n    }\n    return [parts componentsJoinedByString:@" "];\n}\n@end\n\nint main(void) {\n    @autoreleasepool {\n        Greeter *g = [[Greeter alloc] init];   // メッセージ送信 [受け手 メソッド]\n        g.name = @"Objective-C";               // ドット記法 = [g setName:...]\n        NSLog(@"%@", [g greetWith:@"Hello" times:2]);\n\n        Greeter *nobody = nil;\n        NSLog(@"nil に送ると: %@", [nobody greetWith:@"Hi" times:1]);  // 何も起きず nil が返る\n\n        NSArray *nums = @[@3, @1, @2];\n        NSArray *sorted = [nums sortedArrayUsingSelector:@selector(compare:)];\n        NSLog(@"%@", [sorted componentsJoinedByString:@","]);\n    }\n    return 0;\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["Greeter", "Hello, Objective-C! Hello, Objective-C!\nnil に送ると: (null)\n1,2,3\n\n※ @3 や @[...] はリテラル記法（NSNumber / NSArray）。コレクションにはオブジェクトしか入らないので数値は NSNumber に包む"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Objective-C と Swift",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Objective-C",
+              rightTitle: "Swift",
+              lang: "c",
+              tabs: [
+                {
+                  id: "call", label: "呼び出し", summary: "ラベル付き引数は Swift にも残った",
+                  left: [
+                    { t: "NSString *s = [g greetWith:@\"Hello\" times:2];", d: "" },
+                    { t: "NSArray *a = @[@1, @2];", d: "" },
+                    { t: "NSUInteger n = [nobody length];   // nil なら 0", d: "del" }
+                  ],
+                  right: [
+                    { t: "let s = g.greet(with: \"Hello\", times: 2)", d: "" },
+                    { t: "let a = [1, 2]", d: "" },
+                    { t: "let n = nobody?.count ?? 0         // Optional で明示", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "参照カウントと ARC",
+          titleHtml: "メモリ管理 — retain / release から ARC へ",
+          leadHtml: "Objective-C のオブジェクトは<strong>参照カウント</strong>で管理されます。昔（MRC: Manual Reference Counting）は <code>retain</code> で +1、<code>release</code> で -1 を自分で書き、0 になると <code>dealloc</code> されました。2011 年の <strong>ARC</strong> からはコンパイラがこれらを自動で挿入します。GC ではないので、<strong>循環参照は <code>weak</code> で断ち切る</strong>必要があります（Swift の ARC と同じ）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.m",
+              lang: "c",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "weak", label: "weak で循環を防ぐ", code: `#import <Foundation/Foundation.h>\n\n@class Pet;\n@interface Person : NSObject\n@property (nonatomic, copy) NSString *name;\n@property (nonatomic, strong) Pet *pet;      // 強参照（所有）\n@end\n\n@interface Pet : NSObject\n@property (nonatomic, copy) NSString *name;\n@property (nonatomic, weak) Person *owner;   // 弱参照（所有しない）\n@end\n\n@implementation Person\n- (void)dealloc { NSLog(@"dealloc %@", self.name); }\n@end\n@implementation Pet\n- (void)dealloc { NSLog(@"dealloc %@", self.name); }\n@end\n\nint main(void) {\n    @autoreleasepool {\n        {\n            Person *alice = [Person new];\n            alice.name = @"alice";\n            Pet *tama = [Pet new];\n            tama.name = @"tama";\n            alice.pet = tama;\n            tama.owner = alice;\n            NSLog(@"-- leaving scope --");\n        }\n        NSLog(@"done");\n    }\n    return 0;\n}` },
+                { id: "mrc", label: "手動 retain / release（MRC）", code: `#import <Foundation/Foundation.h>\n// clang -fno-objc-arc mrc.m -framework Foundation\nint main(void) {\n    NSMutableString *s = [[NSMutableString alloc] initWithString:@"manual"];  // 参照カウント 1\n    [s retain];                                // 2\n    NSLog(@"retainCount = %lu", (unsigned long)[s retainCount]);\n    [s release];                               // 1\n    [s release];                               // 0 → 解放\n    return 0;\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("@interface Pet") && /\(nonatomic, weak\) Person \*owner/.test(c), "-- leaving scope --\ndealloc alice\ndealloc tama\ndone"],
+                ["@interface Pet", "-- leaving scope --\ndone\n\n※ weak を strong にすると alice ↔ tama が互いを保持し、dealloc が一度も呼ばれない（メモリリーク）"],
+                ["retainCount", "retainCount = 2\n\n※ -fno-objc-arc（MRC）でのみコンパイルできる。ARC では retain / release / retainCount を書くとコンパイルエラー。\n   retainCount は実装の都合で当てにならない値を返すこともあり、デバッグ以外では使わない"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "プロパティの属性",
+              tag: { text: "ARC", kind: "" },
+              headers: ["属性", "意味", "よく使う場面"],
+              rows: [
+                ["<code>strong</code>（既定）", "参照カウントを +1 して保持", "所有しているオブジェクト"],
+                ["<code>weak</code>", "保持しない。相手が解放されると自動で nil", "delegate・親への参照"],
+                ["<code>copy</code>", "代入時にコピーを保持", "NSString・ブロック（可変版を渡されても安全に）"],
+                ["<code>assign</code>", "ただの代入（カウントしない）", "int・BOOL などの C の値"],
+                ["<code>nonatomic</code>", "アクセサをスレッド安全にしない（速い）", "ほぼ常に付ける"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ブロックと GCD",
+          titleHtml: "並行処理 — ブロックと Grand Central Dispatch",
+          leadHtml: "ブロック <code>^{ ... }</code> は周りの変数を捕まえられる無名関数です。Apple の <strong>GCD（Grand Central Dispatch）</strong>は、ブロックを「キュー」に入れるとスレッドプールが実行してくれる仕組みで、スレッドを直接作らずに並行処理を書けます。共有変数は自分で守る必要があります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.m",
+              lang: "c",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "gcd", label: "dispatch_group で並行計算", code: `#import <Foundation/Foundation.h>\n\nint main(void) {\n    @autoreleasepool {\n        dispatch_group_t group = dispatch_group_create();\n        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0);\n        __block NSInteger total = 0;\n        NSLock *lock = [NSLock new];\n\n        for (NSInteger i = 1; i <= 4; i++) {\n            dispatch_group_async(group, q, ^{        // ブロック（クロージャ）を並行キューへ\n                NSInteger sum = 0;\n                for (NSInteger j = 1; j <= 1000; j++) sum += j * i;\n                [lock lock];\n                total += sum;\n                [lock unlock];\n            });\n        }\n        dispatch_group_wait(group, DISPATCH_TIME_FOREVER);\n        NSLog(@"total = %ld", (long)total);\n    }\n    return 0;\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["dispatch_group_async", "total = 5005000\n\n※ 1〜1000 の和 500500 に (1+2+3+4) を掛けた値。__block を付けた変数だけがブロックの中から書き換えられる"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "ブロックと GCD の要点",
+              cards: [
+                { title: "よく使う API", items: ["<code>dispatch_async(dispatch_get_main_queue(), ^{ ... })</code>: UI 更新はメインキューで", "<code>dispatch_get_global_queue</code>: 並行に実行するキュー", "<code>dispatch_queue_create(\"name\", DISPATCH_QUEUE_SERIAL)</code>: 1 つずつ実行（ロック代わり）", "<code>dispatch_once</code>: 一度だけ実行（シングルトン）"] },
+                { title: "ハマりどころ", items: ["ブロックは捕まえたオブジェクトを強参照する。<code>self</code> を捕まえて循環しないよう <code>__weak typeof(self) weakSelf = self;</code>", "<code>__block</code> が無い変数はブロックの中では読み取り専用", "メインスレッド以外で UI を触るとクラッシュや表示崩れ", "Swift の async/await から呼ぶと、完了ハンドラ付きのメソッドは async 版として見える"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Objective-C を学ぶ意味",
+          leadHtml: "新規に Objective-C を選ぶ場面は減りましたが、既存の iOS / macOS アプリ、Apple のフレームワークのヘッダ、古い資料を読むには今も必要です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "今どこで使われているか",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Objective-C の評価"],
+              rows: [
+                ["既存の iOS / macOS アプリの保守", "<strong>必要</strong>: 10 年以上前からのコードベースは Objective-C が多い"],
+                ["新規の Apple アプリ", "<strong>Swift を推奨</strong>: SwiftUI など新しい API は Swift 前提"],
+                ["C / C++ ライブラリを Apple アプリに組み込む", "<strong>向く</strong>: Objective-C++（.mm）が橋渡しとして便利"],
+                ["実行時の黒魔術（メソッド差し替えなど）", "<strong>可能</strong>: method swizzling。強力だが乱用は禁物"],
+                ["Apple 以外のプラットフォーム", "<strong>不向き</strong>: GNUstep はあるが情報が少ない"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "同じクラスを Swift で",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Objective-C（.h と .m）",
+              rightTitle: "Swift（1 ファイル）",
+              lang: "c",
+              tabs: [
+                {
+                  id: "class", label: "クラス定義", summary: "宣言と実装の分離が無くなる",
+                  left: [
+                    { t: "// Greeter.h", d: "" },
+                    { t: "@interface Greeter : NSObject", d: "del" },
+                    { t: "@property (nonatomic, copy) NSString *name;", d: "del" },
+                    { t: "- (NSString *)greet;", d: "del" },
+                    { t: "@end", d: "del" },
+                    { t: "// Greeter.m", d: "" },
+                    { t: "@implementation Greeter", d: "del" },
+                    { t: "- (NSString *)greet { return [@\"Hi \" stringByAppendingString:self.name]; }", d: "del" },
+                    { t: "@end", d: "del" }
+                  ],
+                  right: [
+                    { t: "class Greeter {", d: "add" },
+                    { t: "    var name = \"\"", d: "add" },
+                    { t: "    func greet() -> String { \"Hi \" + name }", d: "add" },
+                    { t: "}", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Objective-C チートシート",
+          leadHtml: "メッセージ送信・ARC・ブロックの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Objective-C 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>[obj doSomething]</code> はコンパイルすると主に何になる？", options: ["C++ の仮想関数呼び出し", "objc_msgSend などのランタイム関数の呼び出し", "インライン展開されて消える", "JavaScript"], ans: 1, exp: "実行時にセレクタからメソッドを探して呼ぶ、動的なディスパッチです。" },
+                { q: "Q2. nil にメッセージを送ると？", options: ["クラッシュ", "例外", "何もせず nil / 0 が返る", "コンパイルエラー"], ans: 2, exp: "C++ や Java と大きく違う点。便利な反面、バグが表に出にくくなります。" },
+                { q: "Q3. ARC が自動でしてくれることは？", options: ["循環参照の解消", "retain / release の挿入", "GC の実行", "スレッドの同期"], ans: 1, exp: "循環参照は解消しないので、weak を使って自分で断ち切ります。" },
+                { q: "Q4. delegate プロパティに付けるべき属性は？", options: ["strong", "weak", "assign", "copy"], ans: 1, exp: "delegate は持ち主側を指すことが多く、strong だと循環参照になります。" },
+                { q: "Q5. ブロックの中で外側の変数を書き換えるには？", options: ["static を付ける", "__block を付ける", "const を付ける", "何もしなくてよい"], ans: 1, exp: "<code>__block</code> 付きの変数だけがブロック内で変更できます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Objective-C チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Objective-C の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル（ARC）", "Foundation とリンク", "clang -fobjc-arc main.m -framework Foundation -o app"],
+                ["オブジェクト生成", "alloc + init", "Greeter *g = [[Greeter alloc] init];"],
+                ["メッセージ送信", "ラベル付き引数", "[g greetWith:@\"Hi\" times:2];"],
+                ["プロパティ", "宣言", "@property (nonatomic, copy) NSString *name;"],
+                ["弱参照", "循環を防ぐ", "@property (nonatomic, weak) id<MyDelegate> delegate;"],
+                ["文字列", "NSString リテラル", "NSString *s = @\"hello\";"],
+                ["配列 / 辞書", "リテラル", "NSArray *a = @[@1, @2]; NSDictionary *d = @{@\"k\": @1};"],
+                ["文字列の整形", "書式", "[NSString stringWithFormat:@\"%@ is %ld\", name, (long)age]"],
+                ["ログ", "NSLog", "NSLog(@\"%@\", obj);"],
+                ["ブロック", "無名関数", "void (^hello)(void) = ^{ NSLog(@\"hi\"); };"],
+                ["メインスレッドで実行", "GCD", "dispatch_async(dispatch_get_main_queue(), ^{ /* UI */ });"],
+                ["self の弱参照", "ブロック内の循環防止", "__weak typeof(self) weakSelf = self;"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
