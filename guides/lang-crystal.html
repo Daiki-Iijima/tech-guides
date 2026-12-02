@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crystal 入門 — Ruby のような文法で静的型・ネイティブの速さを触って理解</title>
+  <meta name="description" content="Ruby に似た文法の静的型付けコンパイル言語 Crystal を、型推論と共用体型による nil 安全、shards と LLVM ビルド、GC、ファイバーとチャネル、マクロのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Crystal を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Crystal を実行できません。Crystal 1.22 でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Crystal 入門ガイド",
+        badge: "Crystal 1.x",
+        storageKey: "tg_lang_crystal_v1",
+        defaultTheme: "dark",
+        accent: "#e2e8f0",
+        accentWarm: "#94a3b8",
+        sidebarNote: "Crystal の実行結果はすべて Crystal 1.22 で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 2 28 9.5v13L16 30 4 22.5v-13L16 2z" fill="url(#gcr)"/>
+          <path d="M16 2v28M4 9.5l24 13M28 9.5 4 22.5" stroke="#0b0d12" stroke-width="1.2" opacity="0.6"/>
+          <defs><linearGradient id="gcr" x1="4" y1="2" x2="28" y2="30"><stop stop-color="#e2e8f0"/><stop offset="1" stop-color="#94a3b8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Crystal とは・位置づけ",
+          titleHtml: "Crystal とは — Ruby の書き心地、C に迫る速さ",
+          leadHtml: "Crystal は 2011 年ごろに開発が始まり、2021 年に 1.0 が出た言語です。<strong>Ruby にとてもよく似た文法なのに、静的型付けで LLVM によりネイティブコードにコンパイル</strong>されます。型はプログラム全体から推論されるので、ほとんど書かなくて済みます。<strong>nil になりうるかどうかも型（共用体型）で追跡</strong>され、nil に対するメソッド呼び出しはコンパイルエラーになります。並行処理は Go に似たファイバーとチャネルです。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Ruby・Go との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Crystal", "Ruby", "Go"],
+              rows: [
+                ["<strong>文法</strong>", "Ruby とほぼ同じ見た目", "—", "C 系"],
+                ["<strong>型</strong>", "静的（全体推論）+ 共用体型", "動的", "静的"],
+                ["<strong>実行</strong>", "LLVM でネイティブ", "インタプリタ（YJIT あり）", "ネイティブ"],
+                ["<strong>nil</strong>", "<code>String?</code>（= <code>String | Nil</code>）でコンパイル時に検査", "実行時に NoMethodError", "nil（実行時に panic）"],
+                ["<strong>並行処理</strong>", "ファイバー + チャネル", "Thread・Fiber・Ractor", "goroutine + チャネル"],
+                ["<strong>メタプログラミング</strong>", "コンパイル時マクロ", "実行時（define_method など）", "go generate"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Crystal の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "syntax", title: "Ruby 風の文法", sub: "ブロック・メソッドチェーン", detailTitle: "読みやすさはそのまま", badge: "第 3 章", descHtml: "<code>users.select { |u| u.age &gt;= 30 }.map(&amp;.name)</code> のように Ruby と同じ感覚で書けます（ただし Ruby のコードがそのまま動くわけではない）。", lang: "rb", code: `users.select { |u| u.age >= 30 }.map(&.name)` },
+                { id: "types", title: "型推論と共用体型", sub: "Int32 | String | Nil", detailTitle: "nil もコンパイラが追跡", badge: "第 3 章", descHtml: "変数が複数の型を取りうる場合は共用体型になり、全部の型で使えるメソッドしか呼べません。", lang: "rb", code: `def find(id) : String?\n  id == 1 ? "alice" : nil\nend` },
+                { id: "fiber", title: "ファイバーとチャネル", sub: "spawn / Channel", detailTitle: "Go に似た CSP スタイル", badge: "第 5 章", descHtml: "<code>spawn</code> で軽量なファイバーを起動し、<code>Channel</code> で値を受け渡します。I/O 待ちは自動で切り替わります。", lang: "rb", code: `spawn { channel.send fetch(url) }\nputs channel.receive` },
+                { id: "macro", title: "マクロ", sub: "コンパイル時にコード生成", detailTitle: "getter もマクロ", badge: "第 5 章", descHtml: "<code>getter</code>・<code>record</code> などはマクロでメソッドを生成しています。実行時のコストはありません。", lang: "rb", code: `record User, name : String, age : Int32` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install crystal   # crystal と shards" },
+                { id: "linux", label: "Linux", cmd: "curl -fsSL https://crystal-lang.org/install.sh | sudo bash" },
+                { id: "ver", label: "確認", cmd: "crystal --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "shards とビルド",
+          titleHtml: "ビルドの流れ — crystal init・shards build",
+          leadHtml: "<code>crystal init app</code> でプロジェクトの雛形を作り、依存とビルド対象を <code>shard.yml</code> に書きます。<code>shards build</code> が依存（shard）を取得して、LLVM でネイティブの実行ファイルを作ります。テストは <code>spec</code> ディレクトリに RSpec 風に書き、<code>crystal spec</code> で実行します（出力は Crystal 1.22 / macOS で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "Crystal 1.22 · shards · サンプル出力",
+              initialExpanded: ["src", "spec"],
+              welcomeCommand: "crystal init app hello .",
+              welcomeButtonLabel: "▶ crystal init app",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "crystal init app hello .", step: "STEP 1", stepLabel: "init",
+                  desc: "アプリの雛形（shard.yml・src・spec）を作る",
+                  openFile: "shard.yml",
+                  output: [`    create  ~/hello/.gitignore`, `    create  ~/hello/.editorconfig`, `    create  ~/hello/LICENSE`, `    create  ~/hello/README.md`, `    create  ~/hello/shard.yml`, `    create  ~/hello/src/hello.cr`, `    create  ~/hello/spec/spec_helper.cr`, `    create  ~/hello/spec/hello_spec.cr`, `Initialized empty Git repository in ~/hello/.git/`],
+                  mutate: (f) => {
+                    f.set("shard.yml", `name: hello\nversion: 0.1.0\n\nauthors:\n  - Your Name <you@example.com>\n\ntargets:\n  hello:\n    main: src/hello.cr\n\ncrystal: '>= 1.22.3'\n\nlicense: MIT`);
+                    f.set("src/hello.cr", `# TODO: Write documentation for \`Hello\`\nmodule Hello\n  VERSION = "0.1.0"\n\n  # TODO: Put your code here\nend`);
+                    f.set("spec/hello_spec.cr", `require "./spec_helper"\n\ndescribe Hello do\n  # TODO: Write tests\n\n  it "works" do\n    false.should eq(true)\n  end\nend`);
+                    f.set("spec/spec_helper.cr", `require "spec"\nrequire "../src/hello"`);
+                  }
+                },
+                {
+                  cmd: "crystal spec", step: "STEP 2", stepLabel: "spec",
+                  desc: "雛形のテストを実行（わざと失敗するように書かれている）",
+                  openFile: "spec/hello_spec.cr",
+                  output: [`<span style="color:#f87171;">F</span>`, ``, `Failures:`, ``, `  1) Hello works`, `     <span style="color:#f87171;">Failure/Error: false.should eq(true)</span>`, ``, `       Expected: true`, `            got: false`, ``, `     # spec/hello_spec.cr:7`, ``, `Finished in 213 microseconds`, `1 examples, <span style="color:#f87171;">1 failures</span>, 0 errors, 0 pending`]
+                },
+                {
+                  cmd: "shards build --release", step: "STEP 3", stepLabel: "build",
+                  desc: "src/hello.cr に main 処理を書いてリリースビルド（bin/hello）",
+                  openFile: "src/hello.cr",
+                  output: [`I: Dependencies are satisfied`, `I: Building: hello`, `<span class="tok-com"># bin/hello（442,648 バイト）ができた</span>`],
+                  mutate: (f) => { f.set("src/hello.cr", `module Hello\n  VERSION = "0.1.0"\nend\n\nputs "Hello, Crystal! (v#{Hello::VERSION})"`); f.set("bin/hello", "(バイナリ: ネイティブ実行ファイル)"); }
+                },
+                { cmd: "./bin/hello", step: "STEP 4", stepLabel: "run", desc: "実行", output: [`<span style="color:#fde047;">Hello, Crystal! (v0.1.0)</span>`] },
+                { cmd: "otool -L bin/hello", desc: "リンクしているライブラリ（GC に Boehm GC = libgc を使っている）", output: [`bin/hello:`, `\t/opt/homebrew/opt/bdw-gc/lib/libgc.1.dylib (compatibility version 1.0.0, current version 1.5.6)`, `\t/usr/lib/libiconv.2.dylib (compatibility version 7.0.0, current version 7.0.0)`, `\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)`] },
+                { cmd: "cat shard.yml", desc: "プロジェクト定義を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "コマンド", items: ["<code>crystal run app.cr</code>: コンパイルしてすぐ実行（スクリプト感覚）", "<code>crystal build app.cr --release</code>: 最適化ビルド", "<code>shards install</code>: shard.yml の依存を取得（GitHub などから）", "<code>crystal tool format</code>: 公式フォーマッタ"] },
+                { title: "注意点", items: ["全体の型推論のため、大きなプログラムではコンパイルに時間がかかる", "<code>--release</code> はさらに遅いが、実行は大幅に速くなる", "Windows 対応は進行中（公式に配布されている）", "Ruby の gem はそのままでは使えない（Crystal の shard が必要）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型と nil 安全",
+          titleHtml: "型 — 推論・共用体型・nil 安全",
+          leadHtml: "Crystal ではメソッドの引数や戻り値に型を書くこともできますが、書かなくてもプログラム全体から推論されます。変数が複数の型を取りうるときは<strong>共用体型</strong>（<code>Int32 | String | Nil</code>）になり、<strong>nil の可能性がある値にそのままメソッドを呼ぶとコンパイルエラー</strong>です。<code>if</code> で確認すると、その中では型が絞り込まれます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "types.cr",
+              lang: "rb",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "types", label: "nil 安全と record", code: `# 型は推論される。nil になりうる値は String? (= String | Nil) という型になる\ndef find_user(id : Int32) : String?\n  id == 1 ? "alice" : nil\nend\n\nname = find_user(2)\nputs name.try(&.upcase) || "(not found)"   # nil なら try は何もしない\n\nif n = find_user(1)          # if の中では String に絞り込まれる\n  puts n.upcase\nend\n\nrecord User, name : String, age : Int32   # 不変の構造体を 1 行で\n\nusers = [User.new("alice", 30), User.new("bob", 25), User.new("carol", 41)]\nputs users.select { |u| u.age >= 30 }.map(&.name)\nputs typeof(1, "a", nil)     # 複数の型を持てる共用体型` },
+                { id: "nilerr", label: "nil にメソッド呼び出し", code: `def find_user(id : Int32) : String?\n  id == 1 ? "alice" : nil\nend\n\nputs find_user(2).upcase     # nil かもしれないのにメソッドを呼ぶ` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /find_user\(\d\)\.upcase/.test(c), "Showing last frame. Use --error-trace for full trace.\n\nIn nilerr.cr:5:19\n\n 5 | puts find_user(2).upcase     # nil かもしれないのにメソッドを呼ぶ\n                       ^-----\nError: undefined method 'upcase' for Nil (compile-time type is (String | Nil))\n\n※ Ruby なら実行時の NoMethodError になるところを、Crystal はコンパイル時に止める"],
+                ["record User", "(not found)\nALICE\n[\"alice\", \"carol\"]\n(Int32 | String | Nil)"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Ruby と Crystal",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Ruby（実行時に気づく）",
+              rightTitle: "Crystal（コンパイル時に気づく）",
+              lang: "rb",
+              tabs: [
+                {
+                  id: "nil", label: "nil へのメソッド呼び出し", summary: "同じ見た目、違うタイミング",
+                  left: [
+                    { t: "name = find_user(2)", d: "" },
+                    { t: "puts name.upcase", d: "" },
+                    { t: "# => undefined method 'upcase' for nil (NoMethodError) ※実行して初めて分かる", d: "del" }
+                  ],
+                  right: [
+                    { t: "name = find_user(2)", d: "" },
+                    { t: "puts name.upcase", d: "" },
+                    { t: "# Error: undefined method 'upcase' for Nil ※コンパイル時に分かる", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリと実行",
+          titleHtml: "メモリ — GC・struct と class",
+          leadHtml: "Crystal は <strong>GC（Boehm GC）</strong>でメモリを管理します。<code>class</code> のインスタンスはヒープに置かれて参照で渡され、<code>struct</code>（<code>record</code> もこれ）は<strong>値型</strong>でコピーされ、ヒープ確保を避けられます。性能が必要な所は struct や <code>StaticArray</code>、<code>Slice</code> を使い、C の関数は <code>lib</code> 宣言でそのまま呼べます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "vals.cr",
+              lang: "rb",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "vals", label: "struct と class・C の関数", code: "struct PointS                # struct: 値型（代入でコピー）\n  property x : Int32\n  def initialize(@x); end\nend\n\nclass PointC                 # class: 参照型（代入で共有）\n  property x : Int32\n  def initialize(@x); end\nend\n\ns1 = PointS.new(1)\ns2 = s1\ns2.x = 99\nputs \"struct: s1.x = #{s1.x}, s2.x = #{s2.x}\"\n\nc1 = PointC.new(1)\nc2 = c1\nc2.x = 99\nputs \"class:  c1.x = #{c1.x}, c2.x = #{c2.x}\"\n\nlib LibC\n  fun getpid : Int32         # C の関数を宣言するだけで呼べる\nend\nputs \"pid is positive: #{LibC.getpid > 0}\"\nputs \"sizeof(PointS) = #{sizeof(PointS)}, sizeof(PointC) = #{sizeof(PointC)}\"" }
+              ],
+              run: (code) => sampleRun(code, [
+                ["PointS", "struct: s1.x = 1, s2.x = 99\nclass:  c1.x = 99, c2.x = 99\npid is positive: true\nsizeof(PointS) = 4, sizeof(PointC) = 8\n\n※ sizeof(PointC) は参照（ポインタ）の大きさ。struct は中身の Int32 そのもの"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "class と struct",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["種類", "置き場所", "代入 / 引数渡し", "使いどころ"],
+              rows: [
+                ["<code>class</code>", "ヒープ（GC が回収）", "参照を共有", "状態を持つオブジェクト・継承"],
+                ["<code>struct</code> / <code>record</code>", "スタックや他のオブジェクトの中", "値をコピー", "小さく不変なデータ（座標・金額など）"],
+                ["<code>StaticArray(T, N)</code>", "スタック", "値をコピー", "固定長のバッファ"],
+                ["<code>Pointer(T)</code> / <code>lib</code>", "C のメモリ", "—", "C 連携（unsafe な操作）"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "C との連携と GC",
+              cards: [
+                { title: "C を呼ぶ", items: ["<code>lib LibC; fun getpid : Int32; end</code> のように宣言するだけで呼べる", "<code>@[Link(\"m\")]</code> でリンクするライブラリを指定", "バインディング生成ツールも shard として公開されている", "標準ライブラリ自体も OS の C API の上に作られている"] },
+                { title: "GC の注意", items: ["GC は保守的（Boehm GC）なので、まれに回収が遅れることがある", "大量の短命オブジェクトは struct にして避ける", "<code>GC.collect</code> で手動回収もできる", "<code>-Dgc_none</code> で GC 無しのビルドも可能（解放されない）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ファイバーとマクロ",
+          titleHtml: "並行処理とメタプログラミング — spawn・Channel・macro",
+          leadHtml: "<code>spawn</code> で起動する<strong>ファイバー</strong>は、I/O や <code>sleep</code> で待つ間に自動で他のファイバーに切り替わる軽量な実行単位です。値の受け渡しは <code>Channel</code>。既定では 1 スレッド上で動き（並行）、マルチスレッドで並列に動かす仕組みも用意されています。<strong>マクロ</strong>はコンパイル時に Crystal のコードを生成します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.cr",
+              lang: "rb",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "fiber", label: "spawn と Channel", code: `channel = Channel(String).new\n\n["users", "orders", "stock"].each_with_index do |name, i|\n  spawn do                   # ファイバー（軽量スレッド）を起動\n    sleep (300 - i * 100).milliseconds\n    channel.send "#{name} done"\n  end\nend\n\n3.times { puts channel.receive }   # 終わった順に受け取る` },
+                { id: "macro", label: "マクロ", code: `class Point\n  getter x : Int32, y : Int32    # getter はマクロ: メソッドを生成する\n  def initialize(@x, @y); end\nend\n\nmacro define_greeters(*names)\n  {% for name in names %}\n    def greet_{{name.id}}\n      "Hello, {{name.id}}!"\n    end\n  {% end %}\nend\n\ndefine_greeters alice, bob\np Point.new(1, 2).x\nputs greet_alice, greet_bob` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["Channel(String)", "stock done\norders done\nusers done\n\n※ stock（100ms）→ orders（200ms）→ users（300ms）の順に終わる。3 つは同時に待っているので合計約 300ms"],
+                ["define_greeters", "1\nHello, alice!\nHello, bob!\n\n※ define_greeters がコンパイル時に greet_alice と greet_bob の 2 つのメソッドを生成した"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Go と Crystal",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Go",
+              rightTitle: "Crystal",
+              lang: "rb",
+              tabs: [
+                {
+                  id: "chan", label: "チャネルで受け渡し", summary: "ほぼ同じモデル",
+                  left: [
+                    { t: "ch := make(chan string)", d: "" },
+                    { t: "go func() { ch <- fetch(url) }()", d: "" },
+                    { t: "fmt.Println(<-ch)", d: "" }
+                  ],
+                  right: [
+                    { t: "ch = Channel(String).new", d: "" },
+                    { t: "spawn { ch.send fetch(url) }", d: "" },
+                    { t: "puts ch.receive", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Crystal を選ぶ場面・選ばない場面",
+          leadHtml: "Crystal は「Ruby の書きやすさのまま、型安全で速いバイナリが欲しい」場面で魅力的です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Crystal の評価"],
+              rows: [
+                ["Ruby の処理の高速化・書き換え", "<strong>向く</strong>: 文法が近く移行しやすい"],
+                ["Web API・CLI", "<strong>向く</strong>: Kemal・Lucky・Amber などのフレームワーク"],
+                ["型安全なスクリプト", "<strong>可</strong>: <code>crystal run</code> で手軽に実行"],
+                ["大規模チーム・長期運用", "<strong>要検討</strong>: ライブラリと利用者は Go / Rust より少ない"],
+                ["コンパイル時間が重要", "<strong>要検討</strong>: 全体推論のため大きくなると遅い"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Crystal チートシート",
+          leadHtml: "共用体型・nil 安全・ファイバーの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Crystal 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>String?</code> の正体は？", options: ["Optional クラス", "String | Nil の共用体型", "null を許さない String", "Ruby の String"], ans: 1, exp: "nil かもしれない値は共用体型として型に表れます。" },
+                { q: "Q2. nil かもしれない値に直接 <code>.upcase</code> を呼ぶと？", options: ["実行時に NoMethodError", "コンパイルエラー", "自動で空文字になる", "警告のみ"], ans: 1, exp: "Ruby と違い、コンパイル時に検出されます。" },
+                { q: "Q3. Crystal がネイティブコードを生成するのに使うのは？", options: ["JVM", "LLVM", "V8", "GCC の C フロントエンド"], ans: 1, exp: "Rust や Swift と同じく LLVM バックエンドです。" },
+                { q: "Q4. <code>spawn</code> で起動するのは？", options: ["OS プロセス", "ファイバー（軽量な実行単位）", "Web Worker", "コンテナ"], ans: 1, exp: "Channel で値を受け渡す、Go に似たモデルです。" },
+                { q: "Q5. <code>record User, name : String</code> で作られるのは？", options: ["class", "struct（値型）", "Hash", "Tuple"], ans: 1, exp: "record はマクロで、不変の struct とコンストラクタ・getter を生成します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Crystal チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Crystal の書き方（クリックでコピー）",
+              rows: [
+                ["その場で実行", "コンパイル + 実行", "crystal run app.cr"],
+                ["リリースビルド", "最適化", "crystal build app.cr --release"],
+                ["プロジェクト作成", "init", "crystal init app myapp"],
+                ["依存の取得 / ビルド", "shards", "shards install && shards build"],
+                ["テスト", "spec", "crystal spec"],
+                ["整形", "フォーマッタ", "crystal tool format"],
+                ["型注釈", "引数と戻り値", "def add(a : Int32, b : Int32) : Int32"],
+                ["nil かもしれない型", "?", "def find(id) : String?"],
+                ["nil でなければ実行", "try", "name.try(&.upcase)"],
+                ["不変の構造体", "record", "record Point, x : Int32, y : Int32"],
+                ["ファイバー", "spawn", "spawn { work }"],
+                ["チャネル", "Channel", "ch = Channel(Int32).new; ch.send 1; ch.receive"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
