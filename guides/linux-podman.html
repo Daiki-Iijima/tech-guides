@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Podman — デーモンなし・rootless のコンテナ</title>
+  <meta name="description" content="Docker との違い、sudo なしでの基本操作、rootless と UID の対応（計算ツール付き）、Pod、Quadlet で systemd のサービスにする" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- rootless の UID 対応表（実際の /proc/self/uid_map: "0 1001 1" と "1 100000 65536"）で本当に計算する ----
+    const UID_MAP = [[0, 1001, 1], [1, 100000, 65536]];
+    const toHostUid = (cuid) => { for (const [inside, outside, len] of UID_MAP) if (cuid >= inside && cuid < inside + len) return outside + (cuid - inside); return null; };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Podman — デーモンなし・rootless のコンテナ",
+        badge: "Linux · Podman",
+        storageKey: "tg_linux_podman_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#ec4899",
+        sidebarNote: "podman のバージョンと uid_map は Ubuntu 24.04（podman 4.9.3）で確認した値です。ほかの出力はサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgpd)"/>
+          <ellipse cx="16" cy="17" rx="8" ry="7" fill="#0b0d12"/>
+          <circle cx="13" cy="16" r="1.6" fill="#a78bfa"/><circle cx="19" cy="16" r="1.6" fill="#a78bfa"/>
+          <defs><linearGradient id="lxgpd" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#ec4899"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Podman とは",
+          titleHtml: "Podman — Docker と同じ使い心地、仕組みは別",
+          leadHtml: "Podman は Red Hat が中心になって開発しているコンテナエンジンで、Fedora・RHEL では標準です。コマンドは Docker とほぼ同じ（<code>alias docker=podman</code> でだいたい動く）ですが、<strong>常駐デーモンが無い</strong>・<strong>一般ユーザーのまま（rootless）動かすのが前提</strong> という大きな違いがあります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Docker と Podman",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "Docker", "Podman"],
+              rows: [
+                ["<strong>デーモン</strong>", "dockerd が常駐（root）", "無い。コマンドが直接 conmon + runc / crun を起動"],
+                ["<strong>権限</strong>", "既定は root のデーモン（rootless モードもある）", "一般ユーザーのまま動かすのが基本"],
+                ["<strong>docker グループ</strong>", "入ると実質 root", "不要"],
+                ["<strong>サービス化</strong>", "<code>--restart</code>（dockerd が面倒を見る）", "systemd に任せる（Quadlet）"],
+                ["<strong>Pod</strong>", "なし（Compose で代用）", "<code>podman pod</code>（Kubernetes の Pod と同じ考え方）"],
+                ["<strong>Compose</strong>", "<code>docker compose</code>", "<code>podman compose</code>（podman-compose などを呼ぶ）"],
+                ["<strong>イメージ</strong>", "同じ OCI 形式。Docker Hub のイメージがそのまま使える", "同左"]
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "ubuntu", label: "Ubuntu 24.04", cmd: "sudo apt install podman" },
+                { id: "fedora", label: "Fedora / RHEL", cmd: "sudo dnf install podman" },
+                { id: "check", label: "確認", cmd: "podman --version   # podman version 4.9.3（Ubuntu 24.04）" }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "基本操作",
+          titleHtml: "統合ターミナルで podman — docker と同じ手つき",
+          leadHtml: "一般ユーザーのまま、<code>sudo</code> なしで実行します。イメージは <strong>完全な名前（<code>docker.io/library/nginx</code>）</strong> で書くのが確実です（短い名前だとどのレジストリから取るか聞かれることがある）。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "podman-lab",
+              runtimeLabel: "サンプル出力 · podman 4.9",
+              initialFiles: {},
+              welcomeCommand: "podman run -d --name web -p 8080:80 docker.io/library/nginx:1.27",
+              welcomeButtonLabel: "▶ nginx を起動",
+              commands: [
+                { cmd: "podman run -d --name web -p 8080:80 docker.io/library/nginx:1.27", step: "STEP 1", stepLabel: "run", desc: "sudo なしで起動", output: lines("Trying to pull docker.io/library/nginx:1.27...\nGetting image source signatures\n…\nWriting manifest to image destination\n3f9a1c2b7d4e…") },
+                { cmd: "podman ps", step: "STEP 2", stepLabel: "ps", desc: "docker ps と同じ形", output: lines("CONTAINER ID  IMAGE                           COMMAND               CREATED        STATUS        PORTS                 NAMES\n3f9a1c2b7d4e  docker.io/library/nginx:1.27    nginx -g daemon o...  5 seconds ago  Up 5 seconds  0.0.0.0:8080->80/tcp  web") },
+                { cmd: "curl -sI localhost:8080 | head -n 1", step: "STEP 3", stepLabel: "curl", desc: "ホストからアクセス", output: lines("HTTP/1.1 200 OK") },
+                { cmd: "ps -o user,pid,comm -C nginx", step: "STEP 4", stepLabel: "誰として", desc: "ホストから見ると、nginx は自分のユーザー（またはその配下の UID）で動いている", output: lines("USER         PID COMMAND\ndev         5120 nginx\n100100      5131 nginx") },
+                { cmd: "podman run -d -p 80:80 docker.io/library/nginx:1.27", desc: "rootless では 1024 未満のポートを開けない", output: [errL("Error: rootlessport cannot expose privileged port 80, you can add 'net.ipv4.ip_unprivileged_port_start=80' to /etc/sysctl.conf (currently 1024), or choose a larger port number (>= 1024): listen tcp 0.0.0.0:80: bind: permission denied")] },
+                { cmd: "podman images", desc: "イメージは自分のホームの下に保存される（~/.local/share/containers）", output: lines("REPOSITORY               TAG         IMAGE ID      CREATED      SIZE\ndocker.io/library/nginx  1.27        6784fb0834aa  …            …") },
+                { cmd: "podman rm -f web", desc: "止めて削除", output: lines("web") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "rootless の仕組み",
+          titleHtml: "rootless — コンテナの root はホストでは一般ユーザー",
+          leadHtml: "rootless の Podman は <strong>user namespace</strong> を使い、コンテナの中の UID をホストの別の UID に対応させます。中の <code>root</code>（UID 0）は <strong>ホストでは自分自身</strong>、それ以外の UID は <code>/etc/subuid</code> で自分に割り当てられた範囲に対応します。下で、コンテナの中の UID がホストでは何になるかを計算します（Ubuntu 24.04 で <code>podman unshare cat /proc/self/uid_map</code> を実行した値: <code>0 1001 1</code> と <code>1 100000 65536</code>）。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "UID 対応の計算",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "cuid", label: "コンテナの中の UID", options: [{ value: "0", label: "0（root）" }, { value: "33", label: "33（www-data）" }, { value: "101", label: "101（nginx）" }, { value: "1000", label: "1000" }, { value: "70000", label: "70000" }] }
+              ],
+              flags: [],
+              build: (st) => {
+                const c = Number(st.cuid);
+                const h = toHostUid(c);
+                return {
+                  tokens: ["podman", "unshare", "cat", "/proc/self/uid_map"],
+                  plain: "podman unshare cat /proc/self/uid_map",
+                  previewHtml: `<pre style="margin:0 0 6px; font-family:var(--mono); font-size:0.78rem;">         0       1001          1\n         1     100000      65536</pre>${h === null ? `<span style="color:#f87171;">UID ${c} は対応表の範囲外（1〜65536 の外）→ そのファイルの持ち主は nobody（65534）に見え、作れない</span>` : `コンテナの UID <strong>${c}</strong> → ホストの UID <strong>${h}</strong>${c === 0 ? "（= ログインしている dev 自身。だからコンテナの root でもホストの root 権限は無い）" : `（= 100000 + ${c} − 1。/etc/subuid の dev:100000:65536 の範囲）`}`}`
+                };
+              }
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "subuid", label: "/etc/subuid", code: "grep dev /etc/subuid /etc/subgid" },
+                { id: "map", label: "uid_map", code: "podman unshare cat /proc/self/uid_map" },
+                { id: "own", label: "ボリュームの持ち主", code: "# コンテナの nginx（UID 101）が作ったファイルは、ホストでは…\nls -ln ~/data\n# 自分のファイルとして扱うには\npodman unshare chown -R 0:0 ~/data" },
+                { id: "keep", label: "--userns=keep-id", code: "# コンテナの中でも自分と同じ UID で動かす（開発用のボリュームに便利）\npodman run --rm --userns=keep-id -v ~/src:/src docker.io/library/alpine:3.20 id" }
+              ],
+              run: sampleRun([
+                ["subuid", "/etc/subuid:dev:100000:65536\n/etc/subgid:dev:100000:65536\n\n→ dev は UID 100000 から 65536 個をコンテナ用に借りられる（useradd が自動で書く）。"],
+                ["uid_map", "         0       1001          1\n         1     100000      65536\n\n→ 左からコンテナの中の UID・ホストの UID・個数。"],
+                ["ls -ln", "total 4\n-rw-r--r-- 1 100100 100100 12 Dec  2 12:30 index.html\n\n→ 101 − 1 + 100000 = 100100。dev からは他人のファイルに見える。"],
+                ["keep-id", "uid=1001(dev) gid=1001(dev) groups=1001(dev)"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Pod",
+          titleHtml: "Pod — コンテナをまとめて 1 つのネットワークに",
+          leadHtml: "<code>podman pod</code> は Kubernetes の Pod と同じく、<strong>複数のコンテナが 1 つの network namespace を共有</strong> するまとまりです。同じ Pod のコンテナ同士は <code>localhost</code> で通信できます。<code>podman kube generate</code> で Kubernetes の YAML に書き出すこともできます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Pod を作る",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Docker（ネットワークを作って名前で）",
+              rightTitle: "Podman（Pod の中で localhost）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "pod", label: "Web + Redis",
+                  summary: "ポートの公開は Pod に対して行う",
+                  left: [
+                    { t: "docker network create app", d: "del" },
+                    { t: "docker run -d --network app --name cache redis:7-alpine", d: "del" },
+                    { t: "docker run -d --network app -p 8080:8000 -e REDIS_HOST=cache myapp", d: "del" }
+                  ],
+                  right: [
+                    { t: "podman pod create --name app -p 8080:8000", d: "add" },
+                    { t: "podman run -d --pod app docker.io/library/redis:7-alpine", d: "add" },
+                    { t: "podman run -d --pod app -e REDIS_HOST=localhost myapp", d: "add" },
+                    { t: "podman pod ps", d: "" }
+                  ]
+                },
+                {
+                  id: "kube", label: "Kubernetes へ",
+                  summary: "YAML に書き出す・YAML から起動する",
+                  left: [
+                    { t: "# compose.yaml を Kubernetes 用に書き直す", d: "del" }
+                  ],
+                  right: [
+                    { t: "podman kube generate app > app.yaml", d: "add" },
+                    { t: "podman kube play app.yaml        # 別のマシンで同じ構成を起動", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "systemd でサービス化",
+          titleHtml: "Quadlet — コンテナを systemd のサービスにする",
+          leadHtml: "Podman にはデーモンが無いので、再起動時の自動起動や落ちた時の再起動は <strong>systemd に任せます</strong>。Podman 4.4 以降の <strong>Quadlet</strong> では、<code>.container</code> ファイルを置くだけで systemd のサービスが自動で生成されます（以前の <code>podman generate systemd</code> は非推奨）。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "systemd",
+              runtimeLabel: "サンプル出力 · podman 4.9 / systemd 255",
+              initialFiles: {},
+              welcomeCommand: "mkdir -p ~/.config/containers/systemd && code ~/.config/containers/systemd/web.container",
+              welcomeButtonLabel: "▶ .container を作る",
+              commands: [
+                {
+                  cmd: "mkdir -p ~/.config/containers/systemd && code ~/.config/containers/systemd/web.container", step: "STEP 1", stepLabel: ".container", desc: "rootless なら自分のホームの下に置く（root なら /etc/containers/systemd/）",
+                  openFile: "web.container", output: [],
+                  mutate: (files) => files.set("web.container", "[Unit]\nDescription=nginx (Podman)\n\n[Container]\nImage=docker.io/library/nginx:1.27\nPublishPort=8080:80\nVolume=%h/site:/usr/share/nginx/html:ro,Z\n\n[Service]\nRestart=always\n\n[Install]\nWantedBy=default.target\n")
+                },
+                { cmd: "systemctl --user daemon-reload", step: "STEP 2", stepLabel: "reload", desc: "Quadlet が web.container から web.service を生成する", output: [] },
+                { cmd: "systemctl --user start web", step: "STEP 3", stepLabel: "start", desc: "普通のサービスと同じ操作", output: [] },
+                { cmd: "systemctl --user status web --no-pager | head -n 4", step: "STEP 4", stepLabel: "status", desc: "状態", output: lines("● web.service - nginx (Podman)\n     Loaded: loaded (/home/dev/.config/containers/systemd/web.container; generated)\n     Active: active (running) since Wed 2026-12-02 12:40:02 JST; 3s ago\n   Main PID: 6120 (conmon)") },
+                { cmd: "loginctl enable-linger dev", step: "STEP 5", stepLabel: "linger", desc: "ログアウトしても・ホスト起動時にもユーザーのサービスを動かす", output: [] },
+                { cmd: "journalctl --user -u web -n 2 --no-pager", desc: "コンテナのログも journal に入る", output: lines("Dec 02 12:40:02 devbox web[6120]: /docker-entrypoint.sh: Configuration complete; ready for start up\nDec 02 12:40:10 devbox web[6120]: 10.0.2.100 - - [02/Dec/2026:03:40:10 +0000] \"GET / HTTP/1.1\" 200 615 \"-\" \"curl/8.5.0\" \"-\"") }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Docker から移る時の注意",
+              cards: [
+                {
+                  title: "よくある違い",
+                  items: [
+                    "1024 未満のポートは使えない（8080 などにして前段で転送、または sysctl で開放）",
+                    "<code>--restart</code> は Podman だけでは再起動後に効かない → Quadlet で",
+                    "SELinux 環境ではボリュームに <code>:Z</code>（専用）/ <code>:z</code>（共有）でラベルを付ける",
+                    "イメージは完全な名前で（<code>docker.io/library/…</code>）"
+                  ]
+                },
+                {
+                  title: "使い分け",
+                  items: [
+                    "Fedora / RHEL のサーバー → Podman が標準",
+                    "Docker 前提のツール（Docker Desktop の機能など）を使う → Docker",
+                    "共用サーバーで各自がコンテナを動かす → rootless の Podman が安全",
+                    "Podman Desktop で macOS / Windows でも使える"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Podman チートシート",
+          leadHtml: "Podman の特徴を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Podman クイズ",
+              questions: [
+                {
+                  q: "Q1. Podman と Docker の一番大きな違いは？",
+                  options: ["イメージの形式が違う", "常駐デーモンが無く、一般ユーザーのまま動かすのが前提", "Linux で動かない", "コマンドが全く違う"],
+                  ans: 1,
+                  exp: "イメージは同じ OCI 形式で、コマンドもほぼ同じです。"
+                },
+                {
+                  q: "Q2. rootless の Podman で、コンテナの中の root（UID 0）はホストでは？",
+                  options: ["ホストの root", "コンテナを起動したユーザー自身", "nobody", "UID 100000"],
+                  ans: 1,
+                  exp: "uid_map の「0 1001 1」の行の通り、自分自身に対応します。"
+                },
+                {
+                  q: "Q3. rootless で <code>-p 80:80</code> が失敗する理由は？",
+                  options: ["Podman のバグ", "一般ユーザーは 1024 未満のポートを開けない（既定）", "80 番は予約", "SELinux"],
+                  ans: 1,
+                  exp: "net.ipv4.ip_unprivileged_port_start が既定で 1024 です。"
+                },
+                {
+                  q: "Q4. Podman のコンテナをホスト起動時に自動で起動するには？",
+                  options: ["--restart always だけ", "Quadlet（.container）で systemd のサービスにする", "cron の @reboot", "docker グループに入る"],
+                  ans: 1,
+                  exp: "デーモンが無いので systemd に任せます。rootless なら loginctl enable-linger も。"
+                },
+                {
+                  q: "Q5. 同じ Pod の中のコンテナ同士はどうつなぐ？",
+                  options: ["localhost", "コンテナ ID", "ホストの IP", "つなげない"],
+                  ans: 0,
+                  exp: "Pod の中のコンテナは 1 つの network namespace を共有しています。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Podman チートシート",
+              leftHeader: "Docker",
+              rightHeader: "Podman（クリックでコピー）",
+              rows: [
+                ["起動", "docker run -d -p 8080:80 nginx", "podman run -d -p 8080:80 docker.io/library/nginx"],
+                ["一覧", "docker ps -a", "podman ps -a"],
+                ["ログ", "docker logs -f web", "podman logs -f web"],
+                ["中に入る", "docker exec -it web sh", "podman exec -it web sh"],
+                ["ビルド", "docker build -t app .", "podman build -t app ."],
+                ["Compose", "docker compose up -d", "podman compose up -d"],
+                ["Pod を作る", "（なし）", "podman pod create --name app -p 8080:80"],
+                ["Kubernetes YAML", "（なし）", "podman kube generate app > app.yaml"],
+                ["UID の対応", "（なし）", "podman unshare cat /proc/self/uid_map"],
+                ["サービス化", "--restart always", "~/.config/containers/systemd/web.container"],
+                ["ログアウト後も動かす", "（なし）", "loginctl enable-linger $USER"],
+                ["掃除", "docker system prune", "podman system prune"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
