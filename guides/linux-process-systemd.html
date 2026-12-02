@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>プロセスと systemd</title>
+  <meta name="description" content="PID と親子関係、シグナルとジョブ制御、systemd のユニット、自作アプリのサービス登録、journalctl と timer" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const UNIT_V1 = `[Unit]
+Description=My App
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=app
+WorkingDirectory=/opt/myapp
+ExecStart=/usr/bin/python3 -m http.server 8000
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "プロセスと systemd",
+        badge: "Linux 05",
+        storageKey: "tg_linux_process_systemd_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "ターミナルの出力は Ubuntu 24.04（systemd 255）での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxg5)"/>
+          <circle cx="16" cy="9" r="3" fill="#0b0d12"/><circle cx="9" cy="22" r="3" fill="#0b0d12"/><circle cx="23" cy="22" r="3" fill="#0b0d12"/>
+          <path d="M16 12v4M16 16l-7 3M16 16l7 3" stroke="#0b0d12" stroke-width="2"/>
+          <defs><linearGradient id="lxg5" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "プロセスとは",
+          titleHtml: "プロセス — 動いているプログラムの 1 つ 1 つ",
+          leadHtml: "ディスク上の <code>/usr/bin/python3</code> は「プログラム」、それを起動してメモリ上で動いている物が <strong>プロセス</strong> です。プロセスには番号（<strong>PID</strong>）があり、必ず親（<strong>PPID</strong>）がいます。全員の祖先は PID 1 の <strong>systemd</strong> です。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "プロセスが持っている物",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "pid", title: "PID / PPID", sub: "自分の番号と親の番号",
+                  detailTitle: "親子関係の木", badge: "PID 1 = systemd",
+                  descHtml: "シェルでコマンドを打つと、シェルが <strong>fork</strong>（自分の複製を作る）し、子が <strong>exec</strong>（別のプログラムに置き換わる）します。だからコマンドの親はシェルです。",
+                  lang: "bash",
+                  code: `echo $$          # 今のシェルの PID\n# 1532\nps -o pid,ppid,comm\n#     PID    PPID COMMAND\n#    1532    1490 bash\n#    4810    1532 ps`
+                },
+                {
+                  id: "user", title: "ユーザー", sub: "誰の権限で動くか",
+                  detailTitle: "ファイルへのアクセス権を決める", badge: "UID",
+                  descHtml: "プロセスは起動したユーザーの権限を引き継ぎます。サービスは専用ユーザー（<code>www-data</code> など）で動かすのが安全です。",
+                  lang: "bash",
+                  code: `ps -o user,pid,comm -C nginx`
+                },
+                {
+                  id: "state", title: "状態", sub: "R / S / D / Z / T",
+                  detailTitle: "今何をしているか", badge: "STAT 列",
+                  descHtml: "<code>R</code> 実行中・<code>S</code> 待ち（ほとんどがこれ）・<code>D</code> I/O 待ちで割り込めない・<code>T</code> 停止中・<code>Z</code> ゾンビ（終わったが親が後片付けしていない）。",
+                  lang: "bash",
+                  code: `ps -eo pid,stat,comm | head -n 4`
+                },
+                {
+                  id: "fd", title: "開いているファイル", sub: "0 1 2 と追加分",
+                  detailTitle: "ファイルディスクリプタ", badge: "/proc/PID/fd",
+                  descHtml: "標準入出力の 0・1・2 に加え、開いたファイルやソケットが番号で並びます。<code>lsof -p PID</code> や <code>ls -l /proc/PID/fd</code> で見えます。",
+                  lang: "bash",
+                  code: `ls -l /proc/$$/fd\n# 0 -> /dev/pts/0\n# 1 -> /dev/pts/0\n# 2 -> /dev/pts/0`
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "tree", label: "親子の木", code: "# VS Code の統合ターミナルから見たプロセスの木\npstree -p $$ -s" },
+                { id: "ps", label: "ps aux", code: "# 全プロセス（CPU・メモリ使用率付き）を CPU 順に\nps aux --sort=-%cpu | head -n 4" },
+                { id: "pgrep", label: "名前で探す", code: "pgrep -a python3" },
+                { id: "top", label: "top / htop", code: "# 1 回分だけ表示して終了（-b はバッチモード）\ntop -b -n 1 | head -n 5" }
+              ],
+              run: sampleRun([
+                ["pstree", "systemd(1)───sshd(812)───sshd(1488)───sshd(1490)───bash(1520)───sh(1525)───node(1530)───bash(1532)───pstree(4812)\n\n→ Remote-SSH の場合: sshd の下で VS Code Server（node）が動き、\n  その子として統合ターミナルの bash が起動しています。"],
+                ["ps aux", "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\ndev         1530  2.1  3.4 1214560 279312 ?     Sl   09:02   2:41 /home/dev/.vscode-server/cli/servers/Stable-…/server/node …\npostgres     905  0.3  0.6 225336 49880 ?       Ss   09:00   0:22 /usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/16/main\nroot           1  0.0  0.1  22556 13236 ?        Ss   09:00   0:03 /sbin/init"],
+                ["pgrep", "2345 /usr/bin/python3 -m http.server 8000"],
+                ["top -b", "top - 11:50:31 up  2:50,  1 user,  load average: 0.08, 0.05, 0.01\nTasks: 142 total,   1 running, 141 sleeping,   0 stopped,   0 zombie\n%Cpu(s):  1.5 us,  0.8 sy,  0.0 ni, 97.6 id,  0.0 wa,  0.0 hi,  0.1 si,  0.0 st\nMiB Mem :   7940.0 total,   5001.2 free,    912.4 used,   2275.1 buff/cache\nMiB Swap:   4096.0 total,   4096.0 free,      0.0 used.   7027.6 avail Mem"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "シグナルとジョブ",
+          titleHtml: "シグナルとジョブ制御 — 止める・裏に回す",
+          leadHtml: "プロセスへの「お知らせ」が <strong>シグナル</strong> です。<code>Ctrl + C</code> は SIGINT、<code>kill</code> は既定で SIGTERM を送ります。シェルの <strong>ジョブ制御</strong>（<code>&amp;</code>・<code>fg</code>・<code>bg</code>）もシグナルで動いています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "よく使うシグナル",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["シグナル", "番号", "送り方", "意味"],
+              rows: [
+                ["<strong>SIGTERM</strong>", "15", "<code>kill PID</code>（既定）", "「終了してください」。プログラムは片付けてから終われる。まずはこれ"],
+                ["<strong>SIGINT</strong>", "2", "<code>Ctrl + C</code>", "割り込み。対話的な中断"],
+                ["<strong>SIGKILL</strong>", "9", "<code>kill -9 PID</code>", "カーネルが即座に殺す。無視も片付けもできない。最後の手段"],
+                ["<strong>SIGHUP</strong>", "1", "端末を閉じる / <code>kill -HUP</code>", "端末が切れた。デーモンでは「設定を読み直せ」の意味に使うことが多い"],
+                ["<strong>SIGTSTP</strong> / <strong>SIGCONT</strong>", "20 / 18", "<code>Ctrl + Z</code> / <code>fg</code> <code>bg</code>", "一時停止 / 再開"]
+              ]
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "jobs",
+              runtimeLabel: "サンプル出力 · bash",
+              initialFiles: {},
+              welcomeCommand: "sleep 300 &",
+              welcomeButtonLabel: "▶ sleep 300 & を実行",
+              commands: [
+                { cmd: "sleep 300 &", step: "STEP 1", stepLabel: "&", desc: "末尾の & で裏（バックグラウンド）で実行。[ジョブ番号] PID が出る", output: lines("[1] 4321") },
+                { cmd: "jobs -l", step: "STEP 2", stepLabel: "jobs", desc: "このシェルのジョブ一覧", output: lines("[1]+  4321 Running                 sleep 300 &") },
+                { cmd: "fg %1", step: "STEP 3", stepLabel: "fg", desc: "表（フォアグラウンド）に戻す → ここで Ctrl + Z を押した想定", output: lines("sleep 300\n^Z\n[1]+  Stopped                 sleep 300") },
+                { cmd: "bg %1", step: "STEP 4", stepLabel: "bg", desc: "止めたジョブを裏で再開（SIGCONT）", output: lines("[1]+ sleep 300 &") },
+                { cmd: "kill %1", step: "STEP 5", stepLabel: "kill", desc: "SIGTERM を送る。次のプロンプトで終了が表示される", output: lines("[1]+  Terminated              sleep 300") },
+                { cmd: "kill -l", desc: "シグナルの一覧（先頭部分）", output: lines(" 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n 6) SIGABRT\t 7) SIGBUS\t 8) SIGFPE\t 9) SIGKILL\t10) SIGUSR1\n11) SIGSEGV\t12) SIGUSR2\t13) SIGPIPE\t14) SIGALRM\t15) SIGTERM") },
+                { cmd: "nohup ./long-task.sh > task.log 2>&1 &", desc: "ログアウトしても止まらないように（SIGHUP を無視）実行", output: lines("[1] 4400"), mutate: (files) => files.set("task.log", "step 1 done\nstep 2 done\n"), openFile: "task.log" },
+                { cmd: "pkill -f 'http.server'", desc: "コマンドラインの文字列に合うプロセスにまとめて SIGTERM", output: [] }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "systemd とユニット",
+          titleHtml: "systemd — PID 1 としてすべてを起動・監視する",
+          leadHtml: "systemd は起動時に最初に動くプロセスで、<strong>サービスの起動順・再起動・ログ・定期実行・マウント</strong> までをまとめて管理します。管理する対象は <strong>ユニット</strong> と呼ばれ、種類は拡張子で分かれます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "主なユニットの種類",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["種類", "役割", "例"],
+              rows: [
+                ["<code>.service</code>", "常駐プログラム・1 回だけの処理", "<code>nginx.service</code> <code>ssh.service</code>"],
+                ["<code>.timer</code>", "時刻・間隔で .service を起動（cron の代わり）", "<code>apt-daily.timer</code>"],
+                ["<code>.target</code>", "ユニットのまとまり（起動段階）", "<code>multi-user.target</code> <code>graphical.target</code>"],
+                ["<code>.socket</code>", "接続が来たら .service を起動", "<code>docker.socket</code>"],
+                ["<code>.mount</code>", "マウント（fstab からも自動生成）", "<code>home.mount</code>"],
+                ["<code>.path</code>", "ファイルの変化で .service を起動", "（自作で使う）"]
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "ユニットファイルの置き場所",
+              tag: { text: "場所", kind: "" },
+              headers: ["場所", "誰が置く", "優先度"],
+              rows: [
+                ["<code>/etc/systemd/system/</code>", "管理者（自作・上書き）", "最優先"],
+                ["<code>/run/systemd/system/</code>", "実行時に生成", "中"],
+                ["<code>/usr/lib/systemd/system/</code>", "パッケージ（apt / dnf）", "低（直接編集しない）"],
+                ["<code>~/.config/systemd/user/</code>", "ユーザー自身（<code>systemctl --user</code>）", "ユーザー単位"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "サービスを登録する",
+          titleHtml: "自作アプリをサービスとして登録する",
+          leadHtml: "<code>python3 -m http.server</code> を「起動時に自動で立ち上がり、落ちたら再起動する」サービスにします。左は <code>/etc/systemd/system</code> です。※ 出力はシミュレーション（サンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "system",
+              runtimeLabel: "サンプル出力 · systemd 255",
+              initialFiles: {},
+              welcomeCommand: "sudo systemctl edit --force --full myapp.service",
+              welcomeButtonLabel: "▶ ユニットファイルを作る",
+              commands: [
+                {
+                  cmd: "sudo systemctl edit --force --full myapp.service", step: "STEP 1", stepLabel: "作成",
+                  desc: "新しいユニットファイルをエディタで作る（保存すると自動で daemon-reload）",
+                  openFile: "myapp.service",
+                  output: [`<span class="tok-com">（エディタで右の内容を書いて保存した）</span>`],
+                  mutate: (files) => files.set("myapp.service", UNIT_V1)
+                },
+                {
+                  cmd: "sudo systemctl enable --now myapp", step: "STEP 2", stepLabel: "enable --now",
+                  desc: "起動時に自動起動する設定（enable）と、今すぐ起動（--now）を同時に",
+                  output: (files) => files.has("myapp.service")
+                    ? lines("Created symlink /etc/systemd/system/multi-user.target.wants/myapp.service → /etc/systemd/system/myapp.service.")
+                    : [errL("Failed to enable unit: Unit file myapp.service does not exist.")],
+                  mutate: (files) => { if (files.has("myapp.service")) files.set("multi-user.target.wants/myapp.service", "（シンボリックリンク → /etc/systemd/system/myapp.service）"); }
+                },
+                {
+                  cmd: "systemctl status myapp", step: "STEP 3", stepLabel: "status",
+                  desc: "状態・PID・メモリ・直近のログ",
+                  output: (files) => files.has("multi-user.target.wants/myapp.service")
+                    ? lines(`● myapp.service - My App
+     Loaded: loaded (/etc/systemd/system/myapp.service; enabled; preset: enabled)
+     Active: active (running) since Wed 2026-12-02 11:50:12 JST; 5s ago
+   Main PID: 2345 (python3)
+      Tasks: 1 (limit: 9387)
+     Memory: 9.8M (peak: 10.1M)
+        CPU: 61ms
+     CGroup: /system.slice/myapp.service
+             └─2345 /usr/bin/python3 -m http.server 8000
+
+Dec 02 11:50:12 devbox systemd[1]: Started myapp.service - My App.`)
+                    : lines("○ myapp.service - My App\n     Loaded: loaded (/etc/systemd/system/myapp.service; disabled; preset: enabled)\n     Active: inactive (dead)")
+                },
+                {
+                  cmd: "journalctl -u myapp -n 3 --no-pager", step: "STEP 4", stepLabel: "journalctl",
+                  desc: "このサービスのログ（標準出力・標準エラーは自動で journal に入る）",
+                  output: lines(`Dec 02 11:50:12 devbox systemd[1]: Started myapp.service - My App.
+Dec 02 11:50:20 devbox python3[2345]: 127.0.0.1 - - [02/Dec/2026 11:50:20] "GET / HTTP/1.1" 200 -
+Dec 02 11:50:21 devbox python3[2345]: 127.0.0.1 - - [02/Dec/2026 11:50:21] "GET /favicon.ico HTTP/1.1" 404 -`)
+                },
+                {
+                  cmd: "sudo kill -9 2345 && sleep 1 && systemctl status myapp | head -n 3", step: "STEP 5", stepLabel: "自動再起動",
+                  desc: "わざと殺す → Restart=on-failure により別の PID で復活",
+                  output: lines(`● myapp.service - My App
+     Loaded: loaded (/etc/systemd/system/myapp.service; enabled; preset: enabled)
+     Active: active (running) since Wed 2026-12-02 11:51:03 JST; 120ms ago`)
+                },
+                {
+                  cmd: "sudo systemctl edit myapp",
+                  desc: "元のファイルを変えずに一部だけ上書き（drop-in）",
+                  openFile: "myapp.service.d/override.conf",
+                  output: [`<span class="tok-com">（エディタで追記して保存した）</span>`],
+                  mutate: (files) => files.set("myapp.service.d/override.conf", "[Service]\nEnvironment=PORT=8000\nMemoryMax=256M\n")
+                },
+                { cmd: "sudo systemctl restart myapp", desc: "再起動（設定変更の反映など）", output: [] },
+                { cmd: "systemctl is-enabled myapp && systemctl is-active myapp", desc: "スクリプトで使いやすい 1 語の状態", output: lines("enabled\nactive") },
+                { cmd: "sudo systemctl disable --now myapp", desc: "止めて自動起動も外す", output: lines("Removed \"/etc/systemd/system/multi-user.target.wants/myapp.service\"."), mutate: (files) => files.delete("multi-user.target.wants/myapp.service") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ユニットビルダー",
+          titleHtml: "<code>.service</code> ファイルを組み立てる",
+          leadHtml: "よく使う設定を付け外しして、ユニットファイルの形を確かめます。<code>[Unit]</code> は依存と順番、<code>[Service]</code> は動かし方、<code>[Install]</code> は enable した時にどこへぶら下げるかです。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "myapp.service ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "type", label: "Type", options: [{ value: "simple", label: "simple（そのまま常駐）" }, { value: "oneshot", label: "oneshot（1 回実行して終わる）" }, { value: "notify", label: "notify（準備完了を通知するアプリ）" }] }
+              ],
+              flags: [
+                { id: "net", flag: "After=network-online.target", desc: "ネットワークの準備ができてから起動", checked: true },
+                { id: "user", flag: "User=app", desc: "root ではなく専用ユーザーで動かす", checked: true },
+                { id: "restart", flag: "Restart=on-failure", desc: "異常終了したら自動で再起動", checked: true },
+                { id: "env", flag: "EnvironmentFile=/etc/myapp.env", desc: "環境変数をファイルから読む", checked: false },
+                { id: "harden", flag: "ProtectSystem=strict", desc: "/usr や /etc を読み取り専用に見せる（守り）", checked: false },
+                { id: "mem", flag: "MemoryMax=256M", desc: "メモリ上限（cgroup で強制）", checked: false }
+              ],
+              build: (st) => {
+                const u = ["[Unit]", "Description=My App"];
+                if (st.net) u.push("After=network-online.target", "Wants=network-online.target");
+                const s = ["", "[Service]"];
+                if (st.type !== "simple") s.push(`Type=${st.type}`);
+                if (st.user) s.push("User=app");
+                if (st.env) s.push("EnvironmentFile=/etc/myapp.env");
+                s.push("WorkingDirectory=/opt/myapp", st.type === "oneshot" ? "ExecStart=/opt/myapp/backup.sh" : "ExecStart=/opt/myapp/server");
+                if (st.restart && st.type !== "oneshot") s.push("Restart=on-failure");
+                if (st.harden) s.push("ProtectSystem=strict", "ReadWritePaths=/var/lib/myapp", "NoNewPrivileges=yes");
+                if (st.mem) s.push("MemoryMax=256M");
+                const i = ["", "[Install]", "WantedBy=multi-user.target"];
+                const text = [...u, ...s, ...i].join("\n");
+                return {
+                  tokens: ["/etc/systemd/system/myapp.service"],
+                  plain: text,
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.8rem; white-space:pre-wrap;">${escH(text)}</pre>${st.restart && st.type === "oneshot" ? `<div style="color:var(--text-muted); font-size:0.8rem; margin-top:6px;">oneshot では Restart は普通使わないので省きました。定期実行は .timer と組み合わせます。</div>` : ""}`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "journalctl と timer",
+          titleHtml: "ログを読む <code>journalctl</code> と、cron の代わりの <code>.timer</code>",
+          leadHtml: "systemd 配下のサービスのログは <strong>journal</strong> に集まります。定期実行は cron の代わりに <strong>.timer</strong> を使うと、ログ・失敗時の扱い・取りこぼした実行の扱い（<code>Persistent=true</code>）が systemd に揃います。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "err", label: "エラーだけ", code: "# 今回の起動以降、優先度 err 以上\njournalctl -b -p err --no-pager | tail -n 2" },
+                { id: "since", label: "時間で絞る", code: "journalctl -u nginx --since '10 min ago' --no-pager" },
+                { id: "failed", label: "失敗したユニット", code: "systemctl --failed" },
+                { id: "timers", label: "タイマー一覧", code: "systemctl list-timers --no-pager | head -n 3" },
+                { id: "boot", label: "起動が遅い原因", code: "systemd-analyze blame | head -n 3" }
+              ],
+              run: sampleRun([
+                ["-p err", "Dec 02 09:00:04 devbox kernel: ACPI BIOS Error (bug): Could not resolve symbol [\\_SB.PCI0.GPP0], AE_NOT_FOUND\nDec 02 11:12:40 devbox myapp[2101]: Traceback (most recent call last):"],
+                ["--since", "Dec 02 11:41:02 devbox nginx[812]: 2026/12/02 11:41:02 [error] 813#813: *42 open() \"/var/www/html/favicon.ico\" failed (2: No such file or directory)"],
+                ["--failed", "  UNIT          LOAD   ACTIVE SUB    DESCRIPTION\n● backup.service loaded failed failed Nightly backup\n\nLegend: LOAD   → Reflects whether the unit definition was properly loaded.\n        ACTIVE → The high-level unit activation state, i.e. generalization of SUB.\n        SUB    → The low-level unit activation state, values depend on unit type.\n\n1 loaded units listed."],
+                ["list-timers", "NEXT                        LEFT LAST                        PASSED UNIT             ACTIVATES\nWed 2026-12-02 12:00:00 JST 9min Wed 2026-12-02 11:00:00 JST 50min  backup.timer     backup.service\nWed 2026-12-02 12:39:11 JST 48min Wed 2026-12-02 06:41:03 JST 5h ago apt-daily.timer apt-daily.service"],
+                ["blame", "5.212s cloud-init.service\n3.104s snapd.seeded.service\n1.880s systemd-networkd-wait-online.service"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "code-compare",
+              heading: "cron と systemd timer",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "crontab -e",
+              rightTitle: "backup.timer + backup.service",
+              lang: "ini",
+              tabs: [
+                {
+                  id: "hourly", label: "毎時 0 分にバックアップ",
+                  summary: "行数は増えるが、ログ・依存・取りこぼしの扱いが揃う",
+                  left: [
+                    { t: "# 分 時 日 月 曜日 コマンド", d: "" },
+                    { t: "0 * * * * /opt/myapp/backup.sh >> /var/log/backup.log 2>&1", d: "del" }
+                  ],
+                  right: [
+                    { t: "# /etc/systemd/system/backup.timer", d: "" },
+                    { t: "[Timer]", d: "add" },
+                    { t: "OnCalendar=hourly", d: "add" },
+                    { t: "Persistent=true", d: "add" },
+                    { t: "[Install]", d: "add" },
+                    { t: "WantedBy=timers.target", d: "add" },
+                    { t: "# backup.service 側は Type=oneshot と ExecStart だけ", d: "" },
+                    { t: "# sudo systemctl enable --now backup.timer", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; プロセス / systemd チートシート",
+          leadHtml: "プロセス・シグナル・systemd を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "プロセスと systemd クイズ",
+              questions: [
+                {
+                  q: "Q1. 応答しないプロセスを止めたい。最初に送るべきシグナルは？",
+                  options: ["SIGKILL（kill -9）", "SIGTERM（kill）", "SIGSTOP", "SIGHUP"],
+                  ans: 1,
+                  exp: "まず SIGTERM でプログラムに片付けの機会を与えます。それでも終わらない時だけ SIGKILL。"
+                },
+                {
+                  q: "Q2. 起動時に自動起動し、今すぐ起動もするコマンドは？",
+                  options: ["<code>systemctl start myapp</code>", "<code>systemctl enable myapp</code>", "<code>systemctl enable --now myapp</code>", "<code>systemctl daemon-reload</code>"],
+                  ans: 2,
+                  exp: "enable は「次回起動から」、start は「今だけ」。<code>--now</code> で両方行います。"
+                },
+                {
+                  q: "Q3. パッケージが入れたユニットの設定を一部変えたい。正しい方法は？",
+                  options: ["/usr/lib/systemd/system の元ファイルを直接編集", "<code>sudo systemctl edit 名前</code> で drop-in を作る", "ファイルを削除して作り直す", "cron で上書きする"],
+                  ans: 1,
+                  exp: "drop-in（<code>/etc/systemd/system/名前.d/override.conf</code>）ならパッケージ更新で消えません。"
+                },
+                {
+                  q: "Q4. サービスの標準出力に出したログはどこで見る？",
+                  options: ["<code>/var/log/syslog</code> だけ", "<code>journalctl -u 名前</code>", "<code>dmesg</code>", "どこにも残らない"],
+                  ans: 1,
+                  exp: "systemd が標準出力・標準エラーを journal に集めます。"
+                },
+                {
+                  q: "Q5. <code>sleep 300 &amp;</code> の <code>&amp;</code> の意味は？",
+                  options: ["root で実行", "バックグラウンドで実行", "出力を捨てる", "2 回実行"],
+                  ans: 1,
+                  exp: "シェルは終了を待たずに次のプロンプトを出します。<code>jobs</code> / <code>fg</code> で操作できます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "プロセス / systemd チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["全プロセス", "CPU 順", "ps aux --sort=-%cpu | head"],
+                ["木で見る", "親子関係", "pstree -p"],
+                ["名前で探す", "PID とコマンド", "pgrep -a nginx"],
+                ["対話的に監視", "q で終了", "htop"],
+                ["止める", "SIGTERM", "kill PID"],
+                ["強制終了", "最後の手段", "kill -9 PID"],
+                ["名前で止める", "まとめて", "pkill -f 'http.server'"],
+                ["裏で実行", "ログアウト後も", "nohup cmd > out.log 2>&1 &"],
+                ["状態", "ログも少し出る", "systemctl status nginx"],
+                ["起動 / 停止 / 再起動", "今だけ", "sudo systemctl restart nginx"],
+                ["自動起動", "今すぐも", "sudo systemctl enable --now nginx"],
+                ["設定を一部上書き", "drop-in", "sudo systemctl edit nginx"],
+                ["ユニットの中身", "drop-in 込み", "systemctl cat nginx"],
+                ["ログを追う", "-f で追いかけ", "journalctl -u nginx -f"],
+                ["失敗一覧", "", "systemctl --failed"],
+                ["タイマー一覧", "cron の代わり", "systemctl list-timers"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
