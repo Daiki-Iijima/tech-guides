@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cypress 実践ガイド</title>
+  <meta name="description" content="ブラウザで動く E2E テストツール Cypress を、コマンドキューと自動リトライの模型・要素の選び方・cy.intercept によるネットワーク制御・cy.session・コンポーネントテストまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- Cypress のコマンドキューと自動リトライを仮想時間で再現する模型 ----
+    function runCypress(code) {
+      const logs = [];
+      let now = 0;
+      const page = { elements: {}, timeline: [] };
+      const app = {
+        show: (at, sel, text) => page.timeline.push({ at, fn: () => { page.elements[sel] = text; } }),
+        hide: (at, sel) => page.timeline.push({ at, fn: () => { delete page.elements[sel]; } })
+      };
+      const advance = (t) => { now = t; for (const e of page.timeline) if (!e.done && e.at <= now) { e.fn(); e.done = true; } };
+      const queue = [];
+      let timeout = 4000;   // defaultCommandTimeout の既定値
+      const subjectCmd = (name, sel, assertions = []) => ({ name, sel, assertions });
+      const chain = (cmd) => {
+        const c = {
+          should: (kind, val) => { cmd.assertions.push([kind, val]); return c; },
+          click: () => { queue.push({ name: "click", sel: cmd.sel, assertions: [] }); return c; },
+          then: () => { throw new Error("模型では then は未対応"); }
+        };
+        return c;
+      };
+      const cy = {
+        visit: (url) => { queue.push({ name: "visit", url }); },
+        get: (sel, opts = {}) => { const cmd = subjectCmd("get", sel); cmd.timeout = opts.timeout; queue.push(cmd); return chain(cmd); },
+        contains: (text) => { const cmd = subjectCmd("contains", null); cmd.text = text; queue.push(cmd); return chain(cmd); },
+        wait: (ms) => { queue.push({ name: "wait", ms }); }
+      };
+      const check = (cmd) => {
+        let found = cmd.name === "contains" ? Object.entries(page.elements).find(([, t]) => t.includes(cmd.text)) : cmd.sel in page.elements ? [cmd.sel, page.elements[cmd.sel]] : null;
+        for (const [kind, val] of cmd.assertions) {
+          if (kind === "not.exist") { if (found) return `要素 ${cmd.sel} がまだ存在する`; continue; }
+          if (!found) return `要素 ${cmd.sel ?? `"${cmd.text}"`} が見つからない`;
+          if (kind === "contain" && !found[1].includes(val)) return `"${found[1]}" に "${val}" が含まれない`;
+          if (kind === "be.visible") continue;
+        }
+        if (!found && !cmd.assertions.some(([k]) => k === "not.exist")) return `要素 ${cmd.sel ?? `"${cmd.text}"`} が見つからない`;
+        return null;
+      };
+      const describeCmd = (cmd) => cmd.name === "contains" ? `contains("${cmd.text}")` : `get("${cmd.sel}")${cmd.assertions.map(([k, v]) => `.should("${k}"${v !== undefined ? `, "${v}"` : ""})`).join("")}`;
+      try {
+        new Function("cy", "app", code)(cy, app);
+        logs.push(`（コマンドは ${queue.length} 個キューに積まれた。ここから順に実行）`);
+        for (const cmd of queue) {
+          if (cmd.name === "visit") { advance(0); logs.push(`[${String(now).padStart(5)}ms] visit ${cmd.url}`); continue; }
+          if (cmd.name === "wait") { advance(now + cmd.ms); logs.push(`[${String(now).padStart(5)}ms] wait（固定で待った）`); continue; }
+          if (cmd.name === "click") { logs.push(`[${String(now).padStart(5)}ms] click ${cmd.sel}`); continue; }
+          const limit = now + (cmd.timeout ?? timeout);
+          let tries = 0, err;
+          for (;;) {
+            tries++;
+            err = check(cmd);
+            if (!err || now >= limit) break;
+            advance(Math.min(limit, now + 50));   // 約 50ms ごとに再試行（模型の値）
+          }
+          if (err) { logs.push(`[${String(now).padStart(5)}ms] ✖ ${describeCmd(cmd)}\n          Timed out retrying after ${cmd.timeout ?? timeout}ms: ${err}`); logs.push("テスト失敗（以降のコマンドは実行されない）"); break; }
+          logs.push(`[${String(now).padStart(5)}ms] ✓ ${describeCmd(cmd)}${tries > 1 ? `（${tries} 回目で成功）` : ""}`);
+        }
+      } catch (e) { logs.push("エラー: " + e.message); }
+      return logs.join("\n") + "\n\n（Cypress のコマンドキューと自動リトライを仮想時間で再現したページ内の模型。defaultCommandTimeout の既定 4000ms を使用）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Cypress 実践ガイド",
+        badge: "Cypress",
+        storageKey: "tg_cypress_v1",
+        defaultTheme: "dark",
+        accent: "#6ee7b7",
+        accentWarm: "#69d3a7",
+        sidebarNote: "ブラウザで動く E2E テストツール Cypress を、コマンドキューと自動リトライ・要素の選び方・cy.intercept によるネットワーク制御・コンポーネントテストまで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="13" fill="#1b1e2e" stroke="#69d3a7" stroke-width="1.6"/>
+          <path d="M15 11.5a4.5 4.5 0 1 0 0 9M17.5 11.5l2.2 7 2.3-7M19.7 18.5l-1.2 3.5" stroke="#69d3a7" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・Playwright との違い",
+          titleHtml: "Cypress とは — ブラウザの中で動く E2E テスト",
+          leadHtml: "Cypress は、Web アプリを<strong>本物のブラウザで操作して確かめる</strong> E2E（エンドツーエンド）テストのツールです。テストはブラウザの中でアプリと一緒に動き、<strong>各コマンドの前後の画面をさかのぼって見られる（タイムトラベル）</strong>専用のテストランナーで、失敗の原因を探しやすいのが特徴です。コマンドは<strong>要素が現れるまで自動で再試行</strong>するので、待ち時間を書く必要がほとんどありません。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Cypress と Playwright",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Cypress", "Playwright"],
+              rows: [
+                ["<strong>動く場所</strong>", "ブラウザの中（アプリと同じ実行環境）", "外部（Node.js からブラウザを操作）"],
+                ["<strong>書き方</strong>", "<code>cy.get(...).should(...)</code> のコマンドの連鎖", "<code>await page.getByRole(...).click()</code>"],
+                ["<strong>デバッグ</strong>", "対話的なランナー・タイムトラベル", "UI モード・トレースビューアー"],
+                ["<strong>複数タブ・複数オリジン</strong>", "制限あり（<code>cy.origin</code> で別オリジン）", "得意"],
+                ["<strong>コンポーネントテスト</strong>", "あり（React・Vue・Angular など）", "実験的"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Cypress の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "commands", title: "コマンド", sub: "cy.visit / cy.get", detailTitle: "キューに積まれて順に実行", badge: "await しない", descHtml: "コマンドはすぐには実行されず、キューに積まれてから順番に実行されます。", lang: "js", code: `cy.visit('/login');\ncy.get('[data-cy=email]').type('ada@example.com');\ncy.contains('button', 'ログイン').click();` },
+                { id: "assert", title: "アサーション", sub: "should", detailTitle: "通るまで再試行", badge: "自動リトライ", descHtml: "<code>should</code> は条件を満たすまで（既定 4 秒）再試行します。", lang: "js", code: `cy.get('[data-cy=toast]').should('contain', '保存しました');\ncy.url().should('include', '/dashboard');` },
+                { id: "intercept", title: "cy.intercept", sub: "ネットワーク", detailTitle: "通信を待つ・差し替える", badge: "モックも", descHtml: "API の呼び出しを監視して待ったり、固定の応答を返したりできます。", lang: "js", code: `cy.intercept('GET', '/api/user', { fixture: 'user.json' }).as('getUser');\ncy.visit('/');\ncy.wait('@getUser');` },
+                { id: "runner", title: "ランナー", sub: "cypress open / run", detailTitle: "対話と CI", badge: "スクリーンショット", descHtml: "<code>open</code> で対話的に、<code>run</code> でヘッドレスに（CI 向け）実行します。", lang: "bash", code: `npx cypress open\nnpx cypress run --browser chrome` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install -D cypress" },
+                { id: "open", label: "初回起動", cmd: "npx cypress open" },
+                { id: "run", label: "CI", cmd: "npx cypress run" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "コマンドとリトライ",
+          titleHtml: "コマンドキューと自動リトライ",
+          leadHtml: "Cypress のコマンドは<strong>呼んだ時点では実行されず、キューに積まれます</strong>。その後、1 つずつ実行され、<code>get</code> や <code>should</code> は<strong>条件を満たすまで再試行</strong>します。下の模型では、アプリの要素が何ミリ秒後に現れるかを決めて、テストがどう進むか確かめられます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "save.cy.js",
+              lang: "js",
+              runLabel: "▶ テストを実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "retry",
+                  label: "自動リトライ",
+                  code: `// アプリの動き: 1200ms 後に保存完了のトーストが出る
+    app.show(1200, "[data-cy=toast]", "保存しました");
+
+    cy.visit("/settings");
+    cy.get("[data-cy=toast]").should("contain", "保存しました");   // 出るまで再試行`
+                },
+                {
+                  id: "timeout",
+                  label: "タイムアウト",
+                  code: `// 遅い API: 6000ms 後にやっと表示される
+    app.show(6000, "[data-cy=report]", "集計結果");
+
+    cy.visit("/reports");
+    cy.get("[data-cy=report]").should("be.visible");               // 既定 4000ms で失敗
+
+    // 直すなら: cy.get("[data-cy=report]", { timeout: 10000 })`
+                },
+                {
+                  id: "wait",
+                  label: "固定の wait はよくない",
+                  code: `app.show(300, "[data-cy=list]", "3 件");
+
+    cy.visit("/items");
+    cy.wait(5000);                                   // 300ms で出ているのに 5 秒待つ
+    cy.get("[data-cy=list]").should("contain", "3 件");`
+                },
+                {
+                  id: "disappear",
+                  label: "消えるのを待つ",
+                  code: `app.show(0, "[data-cy=spinner]", "読み込み中");
+    app.hide(800, "[data-cy=spinner]");
+    app.show(800, "[data-cy=table]", "ユーザー一覧");
+
+    cy.visit("/users");
+    cy.get("[data-cy=spinner]").should("not.exist");
+    cy.get("[data-cy=table]").should("contain", "ユーザー");`
+                }
+              ],
+              run: (code) => runCypress(code)
+            },
+            {
+              type: "code-compare",
+              heading: "コマンドは値を返さない",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "動かない",
+              rightTitle: "正しい",
+              lang: "js",
+              tabs: [
+                {
+                  id: "value", label: "値の取り出し", summary: "then / alias",
+                  left: [
+                    { t: "const text = cy.get('[data-cy=total]').text();   // Promise でも値でもない", d: "del" },
+                    { t: "expect(text).to.eq('¥1,000');", d: "del" }
+                  ],
+                  right: [
+                    { t: "cy.get('[data-cy=total]').should('have.text', '¥1,000');   // 普通はこれで十分", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// 値を使って何かしたい時は then / invoke / as", d: "" },
+                    { t: "cy.get('[data-cy=total]').invoke('text').then((text) => {", d: "add" },
+                    { t: "  expect(parsePrice(text)).to.be.greaterThan(0);", d: "" },
+                    { t: "});", d: "add" }
+                  ]
+                },
+                {
+                  id: "async", label: "async / await", summary: "使わない",
+                  left: [
+                    { t: "it('ログイン', async () => {", d: "del" },
+                    { t: "  await cy.visit('/login');   // コマンドは await できない", d: "del" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "it('ログイン', () => {", d: "add" },
+                    { t: "  cy.visit('/login');", d: "add" },
+                    { t: "  cy.get('[data-cy=email]').type('ada@example.com');", d: "" },
+                    { t: "});", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "要素の選び方",
+          titleHtml: "要素の選び方とよく使うコマンド",
+          leadHtml: "公式のベストプラクティスでは、CSS のクラスや要素の構造ではなく、<strong>テスト専用の <code>data-cy</code> などの属性</strong>や、<strong>ユーザーに見える文字（<code>cy.contains</code>）</strong>で選ぶことを勧めています。Testing Library 風のクエリ（<code>findByRole</code>）を足すプラグインもあります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "セレクターの選び方（公式のガイドより）",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["セレクター", "評価", "理由"],
+              rows: [
+                ["<code>cy.get('button')</code>", "✕", "汎用的すぎる"],
+                ["<code>cy.get('.btn.btn-large')</code>", "✕", "見た目の変更で壊れる"],
+                ["<code>cy.get('#main')</code>", "△", "JS や CSS の都合で変わりうる"],
+                ["<code>cy.get('[name=submission]')</code>", "△", "フォームの仕様変更で変わりうる"],
+                ["<code>cy.contains('送信')</code>", "○", "文言が変わったらテストも失敗すべき場合に"],
+                ["<code>cy.get('[data-cy=submit]')</code>", "◎", "テスト専用で、他の変更の影響を受けない"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "よく使うコマンド",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "form", label: "フォーム", summary: "type / select / check",
+                  left: [
+                    { t: "cy.get('[data-cy=name]').clear().type('Ada');", d: "add" },
+                    { t: "cy.get('[data-cy=plan]').select('pro');", d: "add" },
+                    { t: "cy.get('[data-cy=agree]').check();", d: "add" },
+                    { t: "cy.get('[data-cy=search]').type('cypress{enter}');", d: "add" },
+                    { t: "cy.get('form').submit();", d: "" }
+                  ],
+                  right: [
+                    { t: "{enter} {esc} {selectall} などの特殊キー", d: "" },
+                    { t: "要素が無効・隠れていると操作は失敗する（実際のユーザーと同じ）", d: "" }
+                  ]
+                },
+                {
+                  id: "within", label: "範囲を絞る", summary: "within / find",
+                  left: [
+                    { t: "cy.get('[data-cy=todo]').contains('li', '卵').within(() => {", d: "add" },
+                    { t: "  cy.get('[data-cy=delete]').click();", d: "" },
+                    { t: "});", d: "" },
+                    { t: "cy.get('[data-cy=todo] li').should('have.length', 2);", d: "add" }
+                  ],
+                  right: [
+                    { t: "within の中のコマンドは、その要素の中だけを探す", d: "" },
+                    { t: "have.length で件数を確認（これも再試行される）", d: "" }
+                  ]
+                },
+                {
+                  id: "session", label: "ログインの使い回し", summary: "cy.session",
+                  left: [
+                    { t: "Cypress.Commands.add('login', (email, password) => {", d: "add" },
+                    { t: "  cy.session([email], () => {", d: "add" },
+                    { t: "    cy.visit('/login');", d: "" },
+                    { t: "    cy.get('[data-cy=email]').type(email);", d: "" },
+                    { t: "    cy.get('[data-cy=password]').type(password, { log: false });", d: "" },
+                    { t: "    cy.get('[data-cy=submit]').click();", d: "" },
+                    { t: "    cy.url().should('include', '/dashboard');", d: "" },
+                    { t: "  });", d: "" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "beforeEach(() => cy.login('ada@example.com', 'secret'));", d: "add" }
+                  ],
+                  right: [
+                    { t: "cy.session は Cookie・localStorage などを保存して再利用", d: "" },
+                    { t: "毎回 UI でログインするより速い", d: "" },
+                    { t: "カスタムコマンドは cypress/support/commands.js に", d: "" },
+                    { t: "log: false でパスワードをログに出さない", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ネットワーク",
+          titleHtml: "cy.intercept — 通信を待つ・差し替える",
+          leadHtml: "<code>cy.intercept</code> は、アプリが送る HTTP リクエストを監視・変更します。<strong>本物の API を呼びつつ応答を待つ</strong>ことも、<strong>固定の応答（fixture）を返して画面だけをテストする</strong>こともできます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "intercept の使い方",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "wait", label: "応答を待つ", summary: "as + wait",
+                  left: [
+                    { t: "cy.intercept('POST', '/api/todos').as('createTodo');", d: "add" },
+                    { t: "cy.get('[data-cy=new-todo]').type('牛乳{enter}');", d: "" },
+                    { t: "cy.wait('@createTodo').its('response.statusCode').should('eq', 201);", d: "add" },
+                    { t: "cy.get('[data-cy=todo] li').should('contain', '牛乳');", d: "" }
+                  ],
+                  right: [
+                    { t: "固定時間ではなく、そのリクエストの完了を待つ", d: "" },
+                    { t: "送った本文も確認できる: its('request.body')", d: "" }
+                  ]
+                },
+                {
+                  id: "stub", label: "応答を差し替え", summary: "fixture",
+                  left: [
+                    { t: "// cypress/fixtures/todos.json に固定のデータ", d: "" },
+                    { t: "cy.intercept('GET', '/api/todos', { fixture: 'todos.json' }).as('todos');", d: "add" },
+                    { t: "cy.visit('/');", d: "" },
+                    { t: "cy.wait('@todos');", d: "" },
+                    { t: "cy.get('[data-cy=todo] li').should('have.length', 3);", d: "" }
+                  ],
+                  right: [
+                    { t: "バックエンド無しで画面を確認できる", d: "" },
+                    { t: "本物の API との結合は、別に少数のテストで確認する", d: "" }
+                  ]
+                },
+                {
+                  id: "error", label: "エラーを起こす", summary: "statusCode / delay",
+                  left: [
+                    { t: "cy.intercept('GET', '/api/todos', { statusCode: 500, body: {} });", d: "add" },
+                    { t: "cy.visit('/');", d: "" },
+                    { t: "cy.contains('読み込みに失敗しました').should('be.visible');", d: "" },
+                    { t: "", d: "" },
+                    { t: "cy.intercept('GET', '/api/slow', { delay: 2000, body: [] });", d: "add" },
+                    { t: "cy.get('[data-cy=spinner]').should('be.visible');", d: "" }
+                  ],
+                  right: [
+                    { t: "本物の環境では起こしにくい失敗や遅延を再現", d: "" },
+                    { t: "エラー表示・読み込み中表示のテストに", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "安定したテストのために",
+              cards: [
+                {
+                  title: "やること",
+                  items: [
+                    "テストごとに状態を作る（beforeEach でデータを用意・cy.session でログイン）",
+                    "テスト同士を依存させない（1 つだけ実行しても通るように）",
+                    "通信は cy.intercept + cy.wait('@alias') で待つ",
+                    "テスト用のデータ作成は UI ではなく <code>cy.request</code> や <code>cy.task</code> で"
+                  ]
+                },
+                {
+                  title: "避けること",
+                  items: [
+                    "<code>cy.wait(3000)</code> のような固定の待ち時間",
+                    "見た目のためのクラス名で要素を選ぶ",
+                    "外部サイト（決済画面など）の UI を操作する（可能ならモック）",
+                    "1 つのテストに多くのことを詰め込みすぎる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "構成と CI",
+          titleHtml: "フォルダ構成・コンポーネントテスト・CI",
+          leadHtml: "<code>npx cypress open</code> を初めて実行すると、設定ファイルとフォルダが作られます。E2E テストのほかに、コンポーネントを単体でブラウザに描画してテストする<strong>コンポーネントテスト</strong>も使えます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "構成",
+              tag: { text: "例", kind: "" },
+              leftTitle: "ファイル",
+              rightTitle: "説明",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "config", label: "cypress.config.ts", summary: "設定",
+                  left: [
+                    { t: "import { defineConfig } from 'cypress';", d: "" },
+                    { t: "", d: "" },
+                    { t: "export default defineConfig({", d: "" },
+                    { t: "  e2e: {", d: "add" },
+                    { t: "    baseUrl: 'http://localhost:5173',", d: "add" },
+                    { t: "  },", d: "add" },
+                    { t: "  component: {", d: "add" },
+                    { t: "    devServer: { framework: 'react', bundler: 'vite' },", d: "add" },
+                    { t: "  },", d: "add" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "baseUrl を決めると cy.visit('/login') と書ける", d: "" },
+                    { t: "cypress/e2e/*.cy.ts に E2E テスト", d: "" },
+                    { t: "cypress/fixtures に固定データ", d: "" },
+                    { t: "cypress/support にカスタムコマンド", d: "" }
+                  ]
+                },
+                {
+                  id: "component", label: "コンポーネントテスト", summary: "cy.mount",
+                  left: [
+                    { t: "// Counter.cy.tsx", d: "" },
+                    { t: "import { Counter } from './Counter';", d: "" },
+                    { t: "", d: "" },
+                    { t: "it('クリックで増える', () => {", d: "" },
+                    { t: "  cy.mount(<Counter initial={1} />);", d: "add" },
+                    { t: "  cy.contains('button', '+').click();", d: "" },
+                    { t: "  cy.get('[data-cy=count]').should('have.text', '2');", d: "" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "本物のブラウザでコンポーネントだけを描画", d: "" },
+                    { t: "E2E と同じコマンドが使える", d: "" },
+                    { t: "Vitest + Testing Library との使い分けはチームで決める", d: "" }
+                  ]
+                },
+                {
+                  id: "ci", label: "CI", summary: "サーバーを起動してから",
+                  left: [
+                    { t: "# package.json", d: "" },
+                    { t: "\"scripts\": {", d: "" },
+                    { t: "  \"dev\": \"vite\",", d: "" },
+                    { t: "  \"e2e\": \"start-server-and-test dev http://localhost:5173 'cypress run'\"", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "アプリを起動し、応答してからテストを始める", d: "" },
+                    { t: "GitHub Actions には公式のアクション（cypress-io/github-action）もある", d: "" },
+                    { t: "失敗時のスクリーンショット・動画を成果物として保存", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Cypress 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Cypress 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>cy.get('.x')</code> を呼んだ瞬間に起きることは？",
+                  options: ["要素がすぐ返る", "コマンドがキューに積まれる（後で実行）", "Promise が返る", "ページが再読み込みされる"],
+                  ans: 1,
+                  exp: "コマンドはキューに積まれ、テスト関数の後で順番に実行されます。"
+                },
+                {
+                  q: "Q2. <code>should</code> が条件を満たさない時、既定ではどうなる？",
+                  options: ["すぐ失敗", "条件を満たすまで再試行し、既定 4 秒でタイムアウト", "無限に待つ", "スキップされる"],
+                  ans: 1,
+                  exp: "defaultCommandTimeout（既定 4000ms）まで自動で再試行します。"
+                },
+                {
+                  q: "Q3. API の応答を待つ推奨の方法は？",
+                  options: ["cy.wait(3000)", "cy.intercept(...).as('x') と cy.wait('@x')", "setTimeout", "async / await"],
+                  ans: 1,
+                  exp: "そのリクエストの完了を待つので、速い時は速く、遅い時も確実です。"
+                },
+                {
+                  q: "Q4. 公式が最も勧める要素の選び方は？",
+                  options: ["CSS のクラス", "タグ名", "data-cy などのテスト専用属性", "XPath"],
+                  ans: 2,
+                  exp: "見た目や構造の変更に影響されないテスト専用の属性が推奨されています（文言で選ぶ cy.contains も状況に応じて）。"
+                },
+                {
+                  q: "Q5. 毎回のログインを速くするには？",
+                  options: ["ログインを省略する", "cy.session で状態を保存して再利用", "cy.wait を短くする", "テストを 1 つにまとめる"],
+                  ans: 1,
+                  exp: "cy.session は Cookie などを保存し、2 回目以降は復元します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Cypress 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install -D cypress"],
+                ["対話的に起動", "-", "npx cypress open"],
+                ["CI で実行", "-", "npx cypress run"],
+                ["ページを開く", "-", "cy.visit('/login')"],
+                ["要素を取る", "-", "cy.get('[data-cy=email]')"],
+                ["文字で探す", "-", "cy.contains('button', '保存')"],
+                ["入力", "-", "cy.get('[data-cy=email]').type('ada@example.com')"],
+                ["クリック", "-", "cy.get('[data-cy=submit]').click()"],
+                ["確認", "-", "cy.get('[data-cy=toast]').should('contain', '保存しました')"],
+                ["件数", "-", "cy.get('li').should('have.length', 3)"],
+                ["URL", "-", "cy.url().should('include', '/dashboard')"],
+                ["通信を待つ", "-", "cy.intercept('POST', '/api/todos').as('create'); cy.wait('@create')"],
+                ["応答を差し替え", "-", "cy.intercept('GET', '/api/todos', { fixture: 'todos.json' })"],
+                ["ログインを再利用", "-", "cy.session([email], () => { ... })"],
+                ["コンポーネント", "-", "cy.mount(<Counter />)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
