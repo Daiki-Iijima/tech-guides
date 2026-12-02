@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Apache 入門 — VirtualHost・モジュール・.htaccess</title>
+  <meta name="description" content="Apache と nginx の違い、/etc/apache2 の構成、a2ensite でサイトを公開、どの VirtualHost が答えるか（計算ツール付き）、a2enmod と .htaccess" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- 名前ベースのバーチャルホストの選ばれ方を本当に計算する ----
+    // sites-enabled/*.conf はファイル名の順に読まれ、どれにも一致しない時は最初の VirtualHost（既定のサーバー）が答える
+    const globMatch = (pat, s) => new RegExp("^" + pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i").test(s);
+    const vhostRun = (code) => {
+      const files = [], hosts = [];
+      let cur = null, vh = null;
+      for (const raw of code.split("\n")) {
+        const line = raw.trim();
+        const fm = line.match(/^#\s*file:\s*(\S+)/);
+        if (fm) { cur = { name: fm[1], vhosts: [] }; files.push(cur); continue; }
+        const hm = line.match(/^(?:curl\s.*-H\s*["']?Host:\s*|Host:\s*)([^"'\s]+)/i);
+        if (hm) { hosts.push(hm[1]); continue; }
+        if (!cur || !line || line.startsWith("#")) continue;
+        if (/^<VirtualHost\b/i.test(line)) { vh = { names: [], aliases: [], root: "", file: cur.name }; cur.vhosts.push(vh); continue; }
+        if (/^<\/VirtualHost>/i.test(line)) { vh = null; continue; }
+        if (!vh) continue;
+        const d = line.match(/^(\w+)\s+(.*)$/);
+        if (!d) continue;
+        if (/^ServerName$/i.test(d[1])) vh.names.push(d[2]);
+        if (/^ServerAlias$/i.test(d[1])) vh.aliases.push(...d[2].split(/\s+/));
+        if (/^DocumentRoot$/i.test(d[1])) vh.root = d[2];
+      }
+      files.sort((a, b) => (a.name < b.name ? -1 : 1));
+      const all = files.flatMap(f => f.vhosts);
+      if (!all.length) return "# file: 名前.conf の下に <VirtualHost *:80> … </VirtualHost> を書いてください";
+      const label = (v) => `${v.file}（${v.names[0] || "ServerName なし"}）`;
+      const out = ["読み込み順（sites-enabled のファイル名の順）:", ...all.map((v, i) => `  ${i + 1}. ${label(v)}${i === 0 ? "  ← 既定のサーバー" : ""}`), ""];
+      for (const h of hosts) {
+        const host = h.replace(/:\d+$/, "");
+        const v = all.find(x => x.names.some(n => n.toLowerCase() === host.toLowerCase()) || x.aliases.some(a => globMatch(a, host)));
+        out.push(`Host: ${h}`, v ? `  → ${label(v)} が答える（${v.names.some(n => n.toLowerCase() === host.toLowerCase()) ? "ServerName" : "ServerAlias"} に一致）  DocumentRoot ${v.root || "?"}` : `  → どれにも一致しない → 既定のサーバー ${label(all[0])} が答える  DocumentRoot ${all[0].root || "?"}`);
+      }
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Apache 入門 — VirtualHost・モジュール・.htaccess",
+        badge: "Linux · Apache",
+        storageKey: "tg_linux_apache_v1",
+        defaultTheme: "dark",
+        accent: "#f43f5e",
+        accentWarm: "#fb923c",
+        sidebarNote: "ターミナルの出力は Ubuntu 24.04 の apache2（Apache 2.4.58）で実際に実行した結果を元にしています。バーチャルホストの選択はブラウザ内で計算しています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgap)"/>
+          <path d="M20 6c-6 4-9 10-10 20 3-6 7-9 12-11-3 0-5 1-7 2 2-4 4-7 5-11z" fill="#0b0d12"/>
+          <defs><linearGradient id="lxgap" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f43f5e"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Apache とは",
+          titleHtml: "Apache HTTP Server — 長く使われてきた Web サーバー",
+          leadHtml: "Apache（httpd）は 1995 年からある Web サーバーで、レンタルサーバーや WordPress の環境で今も多く使われています。<strong>モジュールで機能を足す</strong> ことと、<strong>.htaccess でディレクトリごとに設定を変えられる</strong> のが特徴です。Ubuntu では <code>apache2</code> というパッケージ名で、設定を <strong>available（置き場）と enabled（有効）</strong> に分けて管理します。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "nginx との違い",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["項目", "Apache", "nginx"],
+              rows: [
+                ["<strong>処理の仕組み</strong>", "MPM で選ぶ（Ubuntu の既定は event）", "少数のワーカーがイベント駆動で多数の接続を処理"],
+                ["<strong>ディレクトリごとの設定</strong>", "<code>.htaccess</code> で可能（アクセスのたびに読む）", "無い（設定ファイルにまとめる）"],
+                ["<strong>PHP</strong>", "mod_php で組み込み、または PHP-FPM", "PHP-FPM に渡す"],
+                ["<strong>設定の書き方</strong>", "<code>&lt;VirtualHost&gt;</code>・<code>&lt;Directory&gt;</code> の XML 風", "<code>server { location { } }</code>"],
+                ["<strong>よく使われる場面</strong>", "共有ホスティング・WordPress・既存の業務システム", "リバースプロキシ・静的ファイル・高負荷サイト"]
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "/etc/apache2 の中身（Ubuntu / Debian）",
+              tag: { text: "構成", kind: "" },
+              highlightCol: 0,
+              headers: ["場所", "役割", "有効にする道具"],
+              rows: [
+                ["<code>apache2.conf</code>", "全体の設定。下の enabled を Include する", "—"],
+                ["<code>ports.conf</code>", "待ち受けるポート（Listen 80 / 443）", "—"],
+                ["<code>sites-available/</code> → <code>sites-enabled/</code>", "サイト（VirtualHost）ごとの設定", "<code>a2ensite</code> / <code>a2dissite</code>"],
+                ["<code>mods-available/</code> → <code>mods-enabled/</code>", "モジュール", "<code>a2enmod</code> / <code>a2dismod</code>"],
+                ["<code>conf-available/</code> → <code>conf-enabled/</code>", "追加の設定断片", "<code>a2enconf</code> / <code>a2disconf</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "サイトを公開",
+          titleHtml: "サイトを作って有効にする",
+          leadHtml: "<code>sites-available</code> に VirtualHost を書き、<code>a2ensite</code> で <code>sites-enabled</code> にリンクを張り、<code>apache2ctl configtest</code> で確認してから reload します。※ 出力は Ubuntu 24.04 で実際に実行した結果です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "web-server",
+              runtimeLabel: "実行結果 · Apache 2.4.58",
+              initialFiles: {},
+              welcomeCommand: "sudo apt install apache2 && apache2 -v",
+              welcomeButtonLabel: "▶ インストール",
+              commands: [
+                { cmd: "sudo apt install apache2 && apache2 -v", step: "STEP 1", stepLabel: "install", desc: "入れると自動で起動する", output: lines("Server version: Apache/2.4.58 (Ubuntu)\nServer built:   2026-11-25T23:33:44") },
+                {
+                  cmd: "sudo nano /etc/apache2/sites-available/blog.conf", step: "STEP 2", stepLabel: "VirtualHost", desc: "サイトの設定を書く", openFile: "blog.conf", output: [],
+                  mutate: (files) => files.set("blog.conf", "<VirtualHost *:80>\n    ServerName blog.example.com\n    DocumentRoot /var/www/blog\n    ErrorLog ${APACHE_LOG_DIR}/blog-error.log\n    CustomLog ${APACHE_LOG_DIR}/blog-access.log combined\n</VirtualHost>\n")
+                },
+                { cmd: "sudo a2ensite blog", step: "STEP 3", stepLabel: "a2ensite", desc: "sites-enabled にリンクを張る", output: lines("Enabling site blog.\nTo activate the new configuration, you need to run:\n  systemctl reload apache2") },
+                { cmd: "sudo apache2ctl configtest", step: "STEP 4", stepLabel: "configtest", desc: "文法チェック（AH00558 は全体の ServerName が無いという警告で、動作には影響しない）", output: lines("AH00558: apache2: Could not reliably determine the server's fully qualified domain name, using 192.168.1.10. Set the 'ServerName' directive globally to suppress this message\nSyntax OK") },
+                { cmd: "sudo systemctl reload apache2 && curl -s -H 'Host: blog.example.com' localhost", step: "STEP 5", stepLabel: "reload", desc: "反映して、Host を指定してアクセス", output: lines("blog") },
+                { cmd: "sudo apache2ctl -S 2>/dev/null | head -5", desc: "どの VirtualHost が読み込まれたか（default server が既定）", output: lines("VirtualHost configuration:\n*:80                   is a NameVirtualHost\n         default server 192.168.1.10 (/etc/apache2/sites-enabled/000-default.conf:1)\n         port 80 namevhost 192.168.1.10 (/etc/apache2/sites-enabled/000-default.conf:1)\n         port 80 namevhost blog.example.com (/etc/apache2/sites-enabled/blog.conf:1)") },
+                { cmd: "echo '<VirtualHost *:80' | sudo tee /etc/apache2/sites-enabled/bad.conf >/dev/null; sudo apache2ctl configtest", desc: "書き間違えると、場所を教えてくれる（reload の前に必ず確認）", output: [errL("apache2: Syntax error on line 225 of /etc/apache2/apache2.conf: Syntax error on line 1 of /etc/apache2/sites-enabled/bad.conf: /etc/apache2/sites-enabled/bad.conf:1: <VirtualHost> was not closed.")] }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "どのサイトが答える？",
+          titleHtml: "名前ベースのバーチャルホスト",
+          leadHtml: "1 つの IP で複数のサイトを動かす時、Apache はリクエストの <strong>Host ヘッダー</strong> と <code>ServerName</code> / <code>ServerAlias</code> を比べます。<strong>どれにも一致しないと、最初に読み込まれた VirtualHost（ファイル名の順で先頭）が答えます</strong>。下の設定と Host を書き換えて実行してください（ブラウザ内で計算）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "sites-enabled",
+              lang: "apache",
+              runLabel: "▶ 振り分ける",
+              autoRunInitial: true,
+              presets: [
+                { id: "basic", label: "2 サイト", code: "# file: 000-default.conf\n<VirtualHost *:80>\n    DocumentRoot /var/www/html\n</VirtualHost>\n\n# file: blog.conf\n<VirtualHost *:80>\n    ServerName blog.example.com\n    ServerAlias www.blog.example.com\n    DocumentRoot /var/www/blog\n</VirtualHost>\n\nHost: blog.example.com\nHost: www.blog.example.com\nHost: 192.168.1.10\nHost: shop.example.com" },
+                { id: "nodefault", label: "000-default を外すと", code: "# 000-default を a2dissite した場合\n# file: blog.conf\n<VirtualHost *:80>\n    ServerName blog.example.com\n    DocumentRoot /var/www/blog\n</VirtualHost>\n\n# file: api.conf\n<VirtualHost *:80>\n    ServerName api.example.com\n    DocumentRoot /var/www/api\n</VirtualHost>\n\nHost: unknown.example.com" },
+                { id: "wild", label: "ServerAlias の *", code: "# file: 000-default.conf\n<VirtualHost *:80>\n    DocumentRoot /var/www/html\n</VirtualHost>\n\n# file: shop.conf\n<VirtualHost *:80>\n    ServerName shop.example.com\n    ServerAlias *.shop.example.com\n    DocumentRoot /var/www/shop\n</VirtualHost>\n\nHost: tokyo.shop.example.com\nHost: shop.example.com:80\nHost: example.com" }
+              ],
+              run: vhostRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "モジュール",
+          titleHtml: "モジュールで機能を足す",
+          leadHtml: "URL の書き換え（rewrite）、リバースプロキシ（proxy_http）、HTTPS（ssl）などはモジュールです。<code>a2enmod</code> は <strong>依存するモジュールも一緒に</strong> 有効にします。モジュールの変更は reload ではなく <strong>restart</strong> が必要です。※ 出力は実際に実行した結果です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "web-server",
+              runtimeLabel: "実行結果 · Apache 2.4.58",
+              initialFiles: {},
+              welcomeCommand: "sudo a2enmod rewrite",
+              welcomeButtonLabel: "▶ rewrite を有効に",
+              commands: [
+                { cmd: "sudo a2enmod rewrite", step: "STEP 1", stepLabel: "rewrite", desc: "URL の書き換え", output: lines("Enabling module rewrite.\nTo activate the new configuration, you need to run:\n  systemctl restart apache2") },
+                { cmd: "sudo a2enmod proxy_http", step: "STEP 2", stepLabel: "proxy", desc: "依存する proxy も自動で有効になる", output: lines("Considering dependency proxy for proxy_http:\nEnabling module proxy.\nEnabling module proxy_http.\nTo activate the new configuration, you need to run:\n  systemctl restart apache2") },
+                { cmd: "sudo systemctl restart apache2 && apache2ctl -M | grep -E 'rewrite|proxy'", step: "STEP 3", stepLabel: "-M", desc: "読み込まれたモジュールの確認", output: lines("proxy_module (shared)\nproxy_http_module (shared)\nrewrite_module (shared)") },
+                {
+                  cmd: "sudo nano /etc/apache2/sites-available/app.conf", desc: "Node.js などのアプリの前に置くリバースプロキシ", openFile: "app.conf", output: [],
+                  mutate: (files) => files.set("app.conf", "<VirtualHost *:80>\n    ServerName app.example.com\n    ProxyPreserveHost On\n    ProxyPass        / http://127.0.0.1:3000/\n    ProxyPassReverse / http://127.0.0.1:3000/\n</VirtualHost>\n")
+                },
+                { cmd: "sudo a2dismod rewrite", desc: "無効にする", output: lines("Module rewrite disabled.\nTo activate the new configuration, you need to run:\n  systemctl restart apache2") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: ".htaccess",
+          titleHtml: ".htaccess — ディレクトリごとの設定",
+          leadHtml: "<code>.htaccess</code> はディレクトリに置くだけで設定を足せるファイルです。ただし <strong>VirtualHost 側で <code>AllowOverride</code> を許可しないと無視されます</strong>（Ubuntu の既定は <code>/var/www/</code> で <code>AllowOverride None</code>）。アクセスのたびに読むので、自分で管理するサーバーなら設定ファイルに直接書く方が速く、見通しも良くなります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よく使う .htaccess",
+              tag: { text: "例", kind: "diff" },
+              leftTitle: "VirtualHost 側で許可",
+              rightTitle: ".htaccess",
+              lang: "apache",
+              tabs: [
+                {
+                  id: "https", label: "HTTPS に転送",
+                  summary: "rewrite モジュールが必要",
+                  left: [
+                    { t: "<Directory /var/www/blog>", d: "" },
+                    { t: "    AllowOverride FileInfo", d: "add" },
+                    { t: "</Directory>", d: "" }
+                  ],
+                  right: [
+                    { t: "RewriteEngine On", d: "add" },
+                    { t: "RewriteCond %{HTTPS} off", d: "add" },
+                    { t: "RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]", d: "add" }
+                  ]
+                },
+                {
+                  id: "spa", label: "SPA（すべて index.html へ）",
+                  summary: "ファイルが無い URL を index.html に回す",
+                  left: [
+                    { t: "<Directory /var/www/app>", d: "" },
+                    { t: "    AllowOverride FileInfo", d: "add" },
+                    { t: "</Directory>", d: "" }
+                  ],
+                  right: [
+                    { t: "RewriteEngine On", d: "add" },
+                    { t: "RewriteCond %{REQUEST_FILENAME} !-f", d: "add" },
+                    { t: "RewriteCond %{REQUEST_FILENAME} !-d", d: "add" },
+                    { t: "RewriteRule ^ index.html [L]", d: "add" }
+                  ]
+                },
+                {
+                  id: "basic", label: "パスワードをかける",
+                  summary: "htpasswd -c /etc/apache2/.htpasswd dev でユーザーを作る（apache2-utils）",
+                  left: [
+                    { t: "<Directory /var/www/admin>", d: "" },
+                    { t: "    AllowOverride AuthConfig", d: "add" },
+                    { t: "</Directory>", d: "" }
+                  ],
+                  right: [
+                    { t: "AuthType Basic", d: "add" },
+                    { t: "AuthName \"Admin\"", d: "add" },
+                    { t: "AuthUserFile /etc/apache2/.htpasswd", d: "add" },
+                    { t: "Require valid-user", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "トラブルの時に見る場所",
+              cards: [
+                {
+                  title: "ログと確認",
+                  items: [
+                    "<code>sudo tail -f /var/log/apache2/error.log</code>",
+                    "<code>sudo apache2ctl configtest</code>（reload の前に）",
+                    "<code>sudo apache2ctl -S</code>（どの VirtualHost が読まれたか）",
+                    "403 Forbidden → ファイルの権限（www-data が読めるか）と <code>Require</code>"
+                  ]
+                },
+                {
+                  title: "よくある原因",
+                  items: [
+                    ".htaccess が効かない → AllowOverride None のまま",
+                    "RewriteRule が効かない → a2enmod rewrite の後に restart していない",
+                    "知らないサイトが表示される → Host が一致せず既定のサーバーが答えている",
+                    "HTTPS は <code>sudo certbot --apache</code> で設定できる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Apache チートシート",
+          leadHtml: "Apache の設定の流れを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Apache クイズ",
+              questions: [
+                {
+                  q: "Q1. Ubuntu で新しいサイトの設定を有効にするコマンドは？",
+                  options: ["a2enmod", "a2ensite", "systemctl enable", "apache2 -S"],
+                  ans: 1,
+                  exp: "sites-available から sites-enabled にリンクを張ります。モジュールは a2enmod。"
+                },
+                {
+                  q: "Q2. Host がどの ServerName にも一致しない時に答えるのは？",
+                  options: ["404 を返す", "最初に読み込まれた VirtualHost", "最後の VirtualHost", "接続を切る"],
+                  ans: 1,
+                  exp: "ファイル名の順で先頭（Ubuntu では 000-default.conf）が既定のサーバーです。"
+                },
+                {
+                  q: "Q3. .htaccess が無視される一番よくある原因は？",
+                  options: ["ファイル名の大文字", "AllowOverride None のまま", "UTF-8 でない", "ポート番号"],
+                  ans: 1,
+                  exp: "VirtualHost 側で上書きを許可する必要があります。"
+                },
+                {
+                  q: "Q4. a2enmod でモジュールを有効にした後に必要なのは？",
+                  options: ["reload", "restart", "何もいらない", "OS の再起動"],
+                  ans: 1,
+                  exp: "モジュールの読み込みは restart で反映されます（a2enmod もそう表示します）。"
+                },
+                {
+                  q: "Q5. reload する前に設定の文法を確かめるには？",
+                  options: ["apache2 -v", "apache2ctl configtest", "a2query", "curl localhost"],
+                  ans: 1,
+                  exp: "Syntax OK を確かめてから反映します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Apache チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["インストール", "", "sudo apt install apache2"],
+                ["サイトを有効に", "", "sudo a2ensite blog"],
+                ["サイトを無効に", "", "sudo a2dissite 000-default"],
+                ["モジュールを有効に", "restart が必要", "sudo a2enmod rewrite"],
+                ["文法チェック", "", "sudo apache2ctl configtest"],
+                ["VirtualHost の一覧", "", "sudo apache2ctl -S"],
+                ["モジュールの一覧", "", "apache2ctl -M"],
+                ["反映", "", "sudo systemctl reload apache2"],
+                ["エラーログ", "", "sudo tail -f /var/log/apache2/error.log"],
+                ["Host を指定して試す", "", "curl -H 'Host: blog.example.com' http://localhost/"],
+                ["Basic 認証のユーザー", "apache2-utils", "sudo htpasswd -c /etc/apache2/.htpasswd dev"],
+                ["HTTPS", "", "sudo certbot --apache -d blog.example.com"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
