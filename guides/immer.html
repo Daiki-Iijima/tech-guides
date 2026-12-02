@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Immer 実践ガイド</title>
+  <meta name="description" content="書き換えるように書くと元を壊さず新しい値ができる Immer を、構造の共有と自動フリーズの模型・React と Redux Toolkit での使い方・パッチ・Immer 10 / 11 の変更点まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- Proxy でコピーオンライトする小さな produce（Immer の考え方を再現する模型） ----
+    function runImmer(code) {
+      const logs = [];
+      const isObj = (v) => v !== null && typeof v === "object";
+      function produce(base, recipe) {
+        const states = new WeakMap();   // proxy → state
+        function createDraft(b, parent) {
+          const st = { base: b, copy: null, modified: false, parent, children: new Map() };
+          const proxy = new Proxy(Array.isArray(b) ? [] : {}, {
+            get(_, prop) {
+              const src = st.copy || st.base;
+              const v = src[prop];
+              if (typeof prop === "symbol" || !Object.prototype.hasOwnProperty.call(src, prop) || !isObj(v)) return typeof v === "function" ? v.bind(proxy) : v;
+              if (!st.children.has(prop) || st.children.get(prop).st.base !== v) { const c = createDraft(v, st); st.children.set(prop, c); }
+              return st.children.get(prop).proxy;
+            },
+            set(_, prop, v) { markChanged(st); st.copy[prop] = v; st.children.delete(prop); return true; },
+            deleteProperty(_, prop) { markChanged(st); delete st.copy[prop]; st.children.delete(prop); return true; },
+            has(_, prop) { return prop in (st.copy || st.base); },
+            ownKeys() { return Reflect.ownKeys(st.copy || st.base); },
+            getOwnPropertyDescriptor(_, prop) { const d = Reflect.getOwnPropertyDescriptor(st.copy || st.base, prop); if (d) d.configurable = true; return d; }
+          });
+          states.set(proxy, st);
+          return { proxy, st };
+        }
+        function markChanged(st) { for (let s = st; s && !s.modified; s = s.parent) { s.modified = true; s.copy = Array.isArray(s.base) ? [...s.base] : { ...s.base }; } if (!st.copy) st.copy = Array.isArray(st.base) ? [...st.base] : { ...st.base }; }
+        function finalize(st) {
+          if (!st.modified) return st.base;   // 変更なし → 元のオブジェクトをそのまま共有
+          const out = st.copy;
+          for (const [prop, c] of st.children) if (out[prop] === c.st.base) out[prop] = finalize(c.st);
+          return Object.freeze(out);
+        }
+        const root = createDraft(base, null);
+        const ret = recipe(root.proxy);
+        if (ret !== undefined && ret !== root.proxy) { if (root.st.modified) throw new Error("[Immer] An immer producer returned a new value *and* modified its draft. Either return a new value *or* modify the draft."); return ret; }
+        return finalize(root.st);
+      }
+      const fmt = (x) => (typeof x === "object" ? JSON.stringify(x) : String(x));
+      const con = { log: (...a) => logs.push(a.map(fmt).join(" ")) };
+      try { new Function("produce", "console", `"use strict";\n${code}`)(produce, con); }
+      catch (e) { logs.push(`${e.name}: ${e.message}`); }
+      return logs.join("\n") + "\n\n（Proxy でコピーオンライトを行う、Immer の考え方を再現したページ内の模型）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Immer 実践ガイド",
+        badge: "Immer 11",
+        storageKey: "tg_immer_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#00e7c3",
+        sidebarNote: "「書き換えるように書くと、元を壊さずに新しい値ができる」Immer を、構造の共有・自動フリーズ・React と Redux での使い方まで、動く模型で確かめながら学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 3 28 10v12L16 29 4 22V10z" fill="#0f766e" stroke="#00e7c3" stroke-width="1.4"/>
+          <path d="M16 9v14M11 12v8M21 12v8" stroke="#00e7c3" stroke-width="2" stroke-linecap="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・なぜ必要か",
+          titleHtml: "Immer とは — 書き換えるように書いて、新しい値を作る",
+          leadHtml: "React や Redux では、state を<strong>直接書き換えず、新しいオブジェクトを作る（イミュータブルに更新する）</strong>のが決まりです。深い入れ子の値を変えるとスプレッド構文が何重にもなりますが、Immer の <code>produce</code> を使うと、<strong>下書き（draft）を普通に書き換えるだけ</strong>で、元の値は壊さずに新しい値が作られます。変更していない部分は元のオブジェクトを<strong>共有</strong>するので無駄なコピーもありません。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "イミュータブルな更新の方法",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "スプレッド構文", "Immer", "structuredClone して書き換え"],
+              rows: [
+                ["<strong>書きやすさ</strong>", "入れ子が深いと読みにくい", "普通の代入・push で書ける", "簡単"],
+                ["<strong>コピーの量</strong>", "変更した経路だけ", "変更した経路だけ（自動）", "全体をコピー"],
+                ["<strong>変わっていない部分</strong>", "共有", "共有", "すべて別物（memo が効かない）"],
+                ["<strong>うっかり変更</strong>", "防げない", "結果を自動フリーズ", "防げない"],
+                ["<strong>使われている所</strong>", "-", "Redux Toolkit・Zustand のミドルウェアなど", "-"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Immer の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "produce", title: "produce", sub: "中心の関数", detailTitle: "元の値と更新の関数", badge: "draft を書き換える", descHtml: "第 1 引数の値をもとに draft を作り、関数の中で変更した内容から新しい値を返します。", lang: "ts", code: `import { produce } from 'immer';\n\nconst next = produce(state, (draft) => {\n  draft.user.name = 'Ada';\n  draft.todos.push({ text: '牛乳', done: false });\n});` },
+                { id: "sharing", title: "構造の共有", sub: "structural sharing", detailTitle: "変わった所だけ新しく", badge: "=== で比較できる", descHtml: "変更していない子オブジェクトは元と同じ参照のままなので、React.memo やセレクターが効きます。", lang: "ts", code: `next === state            // false（変わった）\nnext.settings === state.settings  // true（触っていない）` },
+                { id: "freeze", title: "自動フリーズ", sub: "autoFreeze", detailTitle: "結果は凍結される", badge: "うっかり防止", descHtml: "produce の結果は <code>Object.freeze</code> され、後から直接書き換えようとするとエラー（strict mode）になります。", lang: "ts", code: `next.user.name = 'x';  // TypeError（凍結済み）` },
+                { id: "curried", title: "カリー化", sub: "produce(recipe)", detailTitle: "更新関数を先に作る", badge: "setState と相性◎", descHtml: "関数だけを渡すと「state を受け取って新しい state を返す関数」になります。", lang: "ts", code: `const toggle = produce((draft, id) => {\n  const t = draft.find((t) => t.id === id);\n  if (t) t.done = !t.done;\n});\nsetTodos((prev) => toggle(prev, 3));` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install immer" },
+                { id: "import", label: "import", cmd: "import { produce } from 'immer';" },
+                { id: "useimmer", label: "React フック", cmd: "npm install immer use-immer" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "produce を試す",
+          titleHtml: "produce の動きを確かめる",
+          leadHtml: "下のコードは、このページ内で Proxy を使って Immer と同じ「コピーオンライト」を行う模型で実行されます。<strong>元の値が変わっていないか</strong>・<strong>どこが共有されているか</strong>・<strong>結果が凍結されているか</strong>を見てみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "produce.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "basic",
+                  label: "入れ子の更新と共有",
+                  code: `const state = {
+      user: { name: "Ada", address: { city: "London" } },
+      settings: { theme: "dark" },
+      todos: [{ text: "牛乳", done: false }],
+    };
+
+    const next = produce(state, (draft) => {
+      draft.user.address.city = "Tokyo";
+      draft.todos.push({ text: "卵", done: false });
+    });
+
+    console.log("元は無傷:", state.user.address.city, state.todos.length);
+    console.log("新しい値:", next.user.address.city, next.todos.length);
+    console.log("next === state:", next === state);
+    console.log("user は新しい:", next.user !== state.user);
+    console.log("settings は共有:", next.settings === state.settings);
+    console.log("todos[0] は共有:", next.todos[0] === state.todos[0]);`
+                },
+                {
+                  id: "nochange",
+                  label: "変更なし",
+                  code: `const state = { count: 1, list: [1, 2, 3] };
+
+    const same = produce(state, (draft) => {
+      if (draft.count > 10) draft.count = 0;   // 条件に合わないので何も変えない
+    });
+    console.log("何も変えなければ同じ参照:", same === state);`
+                },
+                {
+                  id: "freeze",
+                  label: "自動フリーズ",
+                  code: `const state = { user: { name: "Ada" } };
+    const next = produce(state, (draft) => { draft.user.name = "Grace"; });
+
+    console.log("凍結されている:", Object.isFrozen(next), Object.isFrozen(next.user));
+    next.user.name = "うっかり";   // strict mode では TypeError`
+                },
+                {
+                  id: "return",
+                  label: "return のルール",
+                  code: `const todos = [{ id: 1, done: true }, { id: 2, done: false }];
+
+    // 新しい値を return してもよい（draft は触らない）
+    const open = produce(todos, (draft) => draft.filter((t) => !t.done));
+    console.log("filter の結果:", open);
+
+    // draft を変更したうえで別の値を return するとエラー
+    produce(todos, (draft) => {
+      draft.push({ id: 3, done: false });
+      return draft.filter((t) => !t.done);
+    });`
+                }
+              ],
+              run: (code) => runImmer(code)
+            }
+          ]
+        },
+
+        {
+          navTitle: "React と Redux",
+          titleHtml: "React・Redux Toolkit での使い方",
+          leadHtml: "React の <code>useState</code> では、更新関数の中で <code>produce</code> を使うか、<code>use-immer</code> の <code>useImmer</code> を使います。Redux Toolkit の <code>createSlice</code> は内部で Immer を使っているので、reducer の中で state を直接書き換える書き方ができます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "スプレッド構文との比較",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "スプレッド構文",
+              rightTitle: "Immer",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "usestate", label: "useState", summary: "入れ子の更新",
+                  left: [
+                    { t: "setForm((prev) => ({", d: "del" },
+                    { t: "  ...prev,", d: "del" },
+                    { t: "  user: {", d: "del" },
+                    { t: "    ...prev.user,", d: "del" },
+                    { t: "    address: { ...prev.user.address, city: 'Tokyo' },", d: "del" },
+                    { t: "  },", d: "del" },
+                    { t: "}));", d: "del" }
+                  ],
+                  right: [
+                    { t: "setForm(produce((draft) => {", d: "add" },
+                    { t: "  draft.user.address.city = 'Tokyo';", d: "add" },
+                    { t: "}));", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// use-immer なら", d: "" },
+                    { t: "const [form, updateForm] = useImmer(initial);", d: "add" },
+                    { t: "updateForm((draft) => { draft.user.address.city = 'Tokyo'; });", d: "add" }
+                  ]
+                },
+                {
+                  id: "array", label: "配列の操作", summary: "find して書き換え",
+                  left: [
+                    { t: "setTodos((prev) => prev.map((t) =>", d: "del" },
+                    { t: "  t.id === id ? { ...t, done: !t.done } : t", d: "del" },
+                    { t: "));", d: "del" },
+                    { t: "setTodos((prev) => [...prev.slice(0, i), ...prev.slice(i + 1)]);", d: "del" }
+                  ],
+                  right: [
+                    { t: "setTodos(produce((draft) => {", d: "add" },
+                    { t: "  const t = draft.find((t) => t.id === id);", d: "add" },
+                    { t: "  if (t) t.done = !t.done;", d: "add" },
+                    { t: "}));", d: "add" },
+                    { t: "setTodos(produce((draft) => { draft.splice(i, 1); }));", d: "add" }
+                  ]
+                },
+                {
+                  id: "rtk", label: "Redux Toolkit", summary: "createSlice は Immer 入り",
+                  left: [
+                    { t: "// 素の Redux の reducer", d: "" },
+                    { t: "case 'todos/added':", d: "del" },
+                    { t: "  return { ...state, items: [...state.items, action.payload] };", d: "del" }
+                  ],
+                  right: [
+                    { t: "const todos = createSlice({", d: "" },
+                    { t: "  name: 'todos',", d: "" },
+                    { t: "  initialState: { items: [] as Todo[] },", d: "" },
+                    { t: "  reducers: {", d: "" },
+                    { t: "    added(state, action) {", d: "" },
+                    { t: "      state.items.push(action.payload);   // Immer が新しい state を作る", d: "add" },
+                    { t: "    },", d: "" },
+                    { t: "  },", d: "" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "zustand", label: "Zustand", summary: "immer ミドルウェア",
+                  left: [
+                    { t: "const useStore = create((set) => ({", d: "" },
+                    { t: "  todos: [],", d: "" },
+                    { t: "  add: (t) => set((s) => ({ todos: [...s.todos, t] })),", d: "del" },
+                    { t: "}));", d: "" }
+                  ],
+                  right: [
+                    { t: "import { immer } from 'zustand/middleware/immer';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const useStore = create(immer((set) => ({", d: "add" },
+                    { t: "  todos: [],", d: "" },
+                    { t: "  add: (t) => set((s) => { s.todos.push(t); }),", d: "add" },
+                    { t: "})));", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ルールと落とし穴",
+          titleHtml: "守るべきルールと落とし穴",
+          leadHtml: "Immer は便利ですが、<strong>draft を変更するか、新しい値を return するかのどちらか一方</strong>、という約束があります。また Map / Set を使う時はプラグインを有効にする必要があります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よくある間違い",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "動かない / エラー",
+              rightTitle: "正しい",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "reassign", label: "draft の再代入", summary: "変数を差し替えても無意味",
+                  left: [
+                    { t: "produce(state, (draft) => {", d: "" },
+                    { t: "  draft = { count: 0 };   // ローカル変数を差し替えただけ", d: "del" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "produce(state, () => {", d: "" },
+                    { t: "  return { count: 0 };   // 丸ごと置き換えるなら return", d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                },
+                {
+                  id: "arrow", label: "アロー関数の return", summary: "式の値が return される",
+                  left: [
+                    { t: "produce(state, (draft) => draft.count++);", d: "del" },
+                    { t: "// draft.count++ の値（数値）が return され、変更と両方でエラー", d: "" }
+                  ],
+                  right: [
+                    { t: "produce(state, (draft) => { draft.count++; });", d: "add" },
+                    { t: "// 波かっこで囲んで何も return しない", d: "" }
+                  ]
+                },
+                {
+                  id: "mapset", label: "Map / Set", summary: "enableMapSet",
+                  left: [
+                    { t: "produce(state, (draft) => {", d: "" },
+                    { t: "  draft.tags.add('new');   // Map / Set はプラグイン無しでは扱えない", d: "del" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "import { enableMapSet } from 'immer';", d: "add" },
+                    { t: "enableMapSet();   // アプリの起動時に 1 回", d: "add" },
+                    { t: "", d: "" },
+                    { t: "produce(state, (draft) => { draft.tags.add('new'); });", d: "" }
+                  ]
+                },
+                {
+                  id: "log", label: "draft のログ", summary: "current / original",
+                  left: [
+                    { t: "produce(state, (draft) => {", d: "" },
+                    { t: "  draft.count++;", d: "" },
+                    { t: "  console.log(draft);   // Proxy が表示されて読みにくい", d: "del" },
+                    { t: "});", d: "" }
+                  ],
+                  right: [
+                    { t: "import { current, original } from 'immer';", d: "add" },
+                    { t: "produce(state, (draft) => {", d: "" },
+                    { t: "  draft.count++;", d: "" },
+                    { t: "  console.log(current(draft));    // 今の中身のスナップショット", d: "add" },
+                    { t: "  console.log(original(draft));   // 変更前の値", d: "add" },
+                    { t: "});", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくと安心",
+              cards: [
+                {
+                  title: "対象と制限",
+                  items: [
+                    "draft になるのはプレーンなオブジェクト・配列（Map / Set は enableMapSet）",
+                    "クラスのインスタンスは <code>[immerable] = true</code> を付けたものだけ",
+                    "draft を produce の外に持ち出さない（非同期の後で触らない）",
+                    "大量の要素を持つ配列の更新は、必要なら普通の書き方と速さを比べる"
+                  ]
+                },
+                {
+                  title: "性能",
+                  items: [
+                    "変更が無ければ元と同じ参照が返る（再描画を抑えられる）",
+                    "11.1 の <code>enableArrayMethods</code> で、draft の配列メソッドを高速化できる",
+                    "本番で凍結を省きたい時は <code>setAutoFreeze(false)</code>（うっかり変更の検出は失う）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "パッチと最近の変更",
+          titleHtml: "パッチ（差分）と Immer 10 / 11 の変更",
+          leadHtml: "<code>produceWithPatches</code> を使うと、何が変わったかを<strong>パッチ（差分のリスト）</strong>として受け取れます。元に戻すための逆パッチも得られるので、元に戻す / やり直す機能や、差分だけをサーバーに送る仕組みに使えます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "パッチで元に戻す",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "結果",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "patches", label: "produceWithPatches", summary: "差分と逆差分",
+                  left: [
+                    { t: "import { enablePatches, produceWithPatches, applyPatches } from 'immer';", d: "add" },
+                    { t: "enablePatches();", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const [next, patches, inverse] = produceWithPatches(state, (draft) => {", d: "add" },
+                    { t: "  draft.user.name = 'Grace';", d: "" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "const undone = applyPatches(next, inverse);   // 元に戻す", d: "add" }
+                  ],
+                  right: [
+                    { t: "patches:", d: "" },
+                    { t: "  [{ op: 'replace', path: ['user', 'name'], value: 'Grace' }]", d: "" },
+                    { t: "inverse:", d: "" },
+                    { t: "  [{ op: 'replace', path: ['user', 'name'], value: 'Ada' }]", d: "" },
+                    { t: "（JSON Patch に近い形式。path は配列）", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "最近のメジャーアップデート",
+              cards: [
+                {
+                  title: "Immer 10（2023）",
+                  items: [
+                    "<code>produce</code> の default export を廃止 → <code>import { produce } from 'immer'</code>",
+                    "ES5 モード（enableES5）と UMD ビルドを削除",
+                    "Promise を返す recipe（非同期の produce）を廃止",
+                    "プレーンなオブジェクトの getter / setter は既定で無視"
+                  ]
+                },
+                {
+                  title: "Immer 11（2025〜）",
+                  items: [
+                    "確定処理（finalization）を書き直して高速化",
+                    "既定で loose iteration（列挙できないプロパティ・シンボルを走査しない）に（破壊的変更）",
+                    "11.1: <code>enableArrayMethods</code> プラグイン",
+                    "11.2: draft が変更されたかを調べる <code>isModified</code>"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Immer 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Immer 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. produce の中で draft を書き換えると、元の state は？",
+                  options: ["同じように書き換わる", "変わらない（新しい値が返る）", "凍結されて使えなくなる", "削除される"],
+                  ans: 1,
+                  exp: "draft への変更は記録され、元を壊さずに新しい値が作られます。"
+                },
+                {
+                  q: "Q2. produce で何も変更しなかった時の戻り値は？",
+                  options: ["undefined", "元と同じ参照", "ディープコピー", "空のオブジェクト"],
+                  ans: 1,
+                  exp: "変更が無ければ元の値をそのまま返すので、=== で「変わっていない」と分かります。"
+                },
+                {
+                  q: "Q3. <code>produce(s, (d) =&gt; d.count++)</code> の問題は？",
+                  options: ["問題ない", "d.count++ の値が return され、変更と return の両方をしたことになる", "count が 2 増える", "draft が凍結される"],
+                  ans: 1,
+                  exp: "アロー関数の式の値が return されます。波かっこで囲みましょう。"
+                },
+                {
+                  q: "Q4. Map / Set を draft で扱うために必要なのは？",
+                  options: ["何もいらない", "enableMapSet()", "enablePatches()", "setAutoFreeze(false)"],
+                  ans: 1,
+                  exp: "Map / Set の対応はプラグインとして分かれています（起動時に 1 回呼ぶ）。"
+                },
+                {
+                  q: "Q5. Immer 10 以降の正しい import は？",
+                  options: ["import produce from 'immer'", "import { produce } from 'immer'", "const produce = require('immer').default", "import * as produce from 'immer'"],
+                  ans: 1,
+                  exp: "Immer 10 で default export が廃止され、名前付き import になりました。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Immer 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install immer"],
+                ["import", "-", "import { produce } from 'immer'"],
+                ["更新", "-", "const next = produce(state, (draft) => { draft.a.b = 1; })"],
+                ["丸ごと置き換え", "-", "produce(state, () => newValue)"],
+                ["更新関数を作る", "カリー化", "const inc = produce((draft) => { draft.count++; })"],
+                ["useState で", "-", "setState(produce((draft) => { draft.done = true; }))"],
+                ["React フック", "use-immer", "const [s, update] = useImmer(initial)"],
+                ["Map / Set", "-", "enableMapSet()"],
+                ["中身を見る", "-", "console.log(current(draft))"],
+                ["変更前の値", "-", "original(draft)"],
+                ["差分を取る", "-", "enablePatches(); produceWithPatches(state, recipe)"],
+                ["差分を適用", "-", "applyPatches(state, patches)"],
+                ["凍結しない", "-", "setAutoFreeze(false)"],
+                ["クラスを対象に", "-", "class Todo { [immerable] = true }"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
