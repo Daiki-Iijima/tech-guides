@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Helmet と CORS 実践ガイド — Express のセキュリティヘッダー</title>
+  <meta name="description" content="1 行でセキュリティ関連の HTTP ヘッダーをまとめて付ける Helmet と、別オリジンからの呼び出しを許可する cors ミドルウェアを、実際の応答ヘッダーで学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Helmet と CORS 実践ガイド",
+        badge: "Helmet 8",
+        storageKey: "tg_helmet_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#34d399",
+        sidebarNote: "ヘッダーは helmet 8.3.0 / cors 2.8.6 / Express 5（Node.js 26）で実際に取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ghm)"/>
+          <path d="M8 18a8 8 0 0 1 16 0v3H8z" fill="#0b0d12"/>
+          <path d="M16 10v11M6.5 21h19" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="ghm" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "Helmet とは",
+          titleHtml: "Helmet とは — ブラウザに「守り方」を伝えるヘッダー",
+          leadHtml: "ブラウザには、XSS（他人のスクリプトの実行）やクリックジャッキング（透明な iframe で押させる）などを防ぐ仕組みがありますが、多くは <strong>サーバーが HTTP ヘッダーで指示したときだけ</strong> 働きます。Helmet は Express に <code>app.use(helmet())</code> と書くだけで、<strong>安全な既定値のヘッダーを 12 種類</strong> 付け、<code>X-Powered-By: Express</code> を消します。後半では、別のオリジン（ドメイン）のフロントエンドから API を呼べるようにする <strong>cors</strong> ミドルウェアも扱います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "helmet() が付ける主なヘッダー",
+              tag: { text: "早見表", kind: "" },
+              headers: ["ヘッダー", "既定値", "防ぐもの"],
+              rows: [
+                ["<code>Content-Security-Policy</code>", "<code>default-src 'self'; …</code>", "XSS（読み込めるスクリプト・画像などの出どころを制限）"],
+                ["<code>Strict-Transport-Security</code>", "<code>max-age=31536000; includeSubDomains</code>", "HTTP への格下げ（1 年間 HTTPS だけを使わせる）"],
+                ["<code>X-Frame-Options</code>", "<code>SAMEORIGIN</code>", "他サイトの iframe に埋め込まれるクリックジャッキング"],
+                ["<code>X-Content-Type-Options</code>", "<code>nosniff</code>", "Content-Type を無視した推測（画像を JS として実行など）"],
+                ["<code>Referrer-Policy</code>", "<code>no-referrer</code>", "リンク先への URL の漏えい"],
+                ["<code>Cross-Origin-Opener-Policy</code>", "<code>same-origin</code>", "別オリジンのウィンドウからの干渉"],
+                ["<code>X-XSS-Protection</code>", "<code>0</code>", "古いブラウザの XSS フィルタ（かえって危険なので無効化）"],
+                ["<code>X-Powered-By</code>", "削除", "使っている技術の宣伝"]
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "helmet", label: "Helmet", cmd: "npm install helmet" },
+                { id: "cors", label: "cors", cmd: "npm install cors" },
+                { id: "check", label: "ヘッダーを確認", cmd: "curl -sI http://localhost:3000/" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "1 行で導入",
+          titleHtml: "1 行で導入して、ヘッダーの変化を見る",
+          leadHtml: "Helmet を入れる前と後で、同じルートの応答ヘッダーを比べます。<strong>Helmet はできるだけ早く（ほかのミドルウェアやルートより前に）<code>app.use</code></strong> します。出力は実際のもの（Date・ETag などは省略）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "secure-app",
+              runtimeLabel: "Express 5 + Helmet 8",
+              welcomeCommand: "npm install express helmet",
+              welcomeButtonLabel: "▶ インストール",
+              initialFiles: {
+                "package.json": JSON.stringify({ name: "secure-app", type: "module" }, null, 2),
+                "server.js": `import express from "express";\n\nconst app = express();\n\napp.get("/", (req, res) => res.send("<h1>hi</h1>"));\napp.listen(3000);`
+              },
+              commands: [
+                {
+                  cmd: "curl -sI localhost:3000/", step: "STEP 1", stepLabel: "導入前",
+                  desc: "Helmet なしの応答ヘッダー",
+                  openFile: "server.js",
+                  output: [`HTTP/1.1 200 OK`, `<span style="color:#f87171;">X-Powered-By: Express</span>`, `Content-Type: text/html; charset=utf-8`, `<span class="tok-com">→ セキュリティ関連のヘッダーは何もない</span>`]
+                },
+                {
+                  cmd: "npm install helmet", step: "STEP 2", stepLabel: "install",
+                  desc: "Helmet を入れて 1 行足す",
+                  openFile: "server.js",
+                  output: [``, `added 1 package`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"secure-app","type":"module"}');
+                    p.dependencies = { express: "^5.3.0", helmet: "^8.3.0" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                    files.set("server.js", `import express from "express";\nimport helmet from "helmet";\n\nconst app = express();\napp.use(helmet());   // ← できるだけ最初に\n\napp.get("/", (req, res) => res.send("<h1>hi</h1>"));\napp.listen(3000);`);
+                  }
+                },
+                {
+                  cmd: "curl -sI localhost:3000/", step: "STEP 3", stepLabel: "導入後",
+                  desc: "Helmet ありの応答ヘッダー",
+                  output: [
+                    `HTTP/1.1 200 OK`,
+                    `<span style="color:#34d399;">Content-Security-Policy: default-src 'self';base-uri 'self';font-src 'self' https: data:;form-action 'self';frame-ancestors 'self';img-src 'self' data:;object-src 'none';script-src 'self';script-src-attr 'none';style-src 'self' https: 'unsafe-inline';upgrade-insecure-requests</span>`,
+                    `<span style="color:#34d399;">Cross-Origin-Opener-Policy: same-origin</span>`,
+                    `<span style="color:#34d399;">Cross-Origin-Resource-Policy: same-origin</span>`,
+                    `<span style="color:#34d399;">Origin-Agent-Cluster: ?1</span>`,
+                    `<span style="color:#34d399;">Referrer-Policy: no-referrer</span>`,
+                    `<span style="color:#34d399;">Strict-Transport-Security: max-age=31536000; includeSubDomains</span>`,
+                    `<span style="color:#34d399;">X-Content-Type-Options: nosniff</span>`,
+                    `<span style="color:#34d399;">X-DNS-Prefetch-Control: off</span>`,
+                    `<span style="color:#34d399;">X-Download-Options: noopen</span>`,
+                    `<span style="color:#34d399;">X-Frame-Options: SAMEORIGIN</span>`,
+                    `<span style="color:#34d399;">X-Permitted-Cross-Domain-Policies: none</span>`,
+                    `<span style="color:#34d399;">X-XSS-Protection: 0</span>`,
+                    `Content-Type: text/html; charset=utf-8`,
+                    `<span class="tok-com">→ X-Powered-By が消え、12 個のヘッダーが付いた</span>`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "設定を変える",
+          titleHtml: "設定を変えるとヘッダーがどう変わるか",
+          leadHtml: "Helmet の各ヘッダーは、オプションで値を変えたり <code>false</code> で止めたりできます。右から 4 つの設定のサーバーにリクエストを送ってみましょう。<strong>本文の代わりに、返ってきた応答ヘッダー（<code>curl -sI</code> と同じもの）</strong> を表示します。値は実際のものです。",
+          blocks: (() => {
+            const base = {
+              "content-security-policy": "default-src 'self';base-uri 'self';font-src 'self' https: data:;form-action 'self';frame-ancestors 'self';img-src 'self' data:;object-src 'none';script-src 'self';script-src-attr 'none';style-src 'self' https: 'unsafe-inline';upgrade-insecure-requests",
+              "cross-origin-opener-policy": "same-origin",
+              "cross-origin-resource-policy": "same-origin",
+              "origin-agent-cluster": "?1",
+              "referrer-policy": "no-referrer",
+              "strict-transport-security": "max-age=31536000; includeSubDomains",
+              "x-content-type-options": "nosniff",
+              "x-dns-prefetch-control": "off",
+              "x-download-options": "noopen",
+              "x-frame-options": "SAMEORIGIN",
+              "x-permitted-cross-domain-policies": "none",
+              "x-xss-protection": "0"
+            };
+            const dump = (h) => Object.entries(h).map(([k, v]) => k + ": " + v).join("\n") + "\ncontent-type: text/html; charset=utf-8";
+            const res = (routeId, label, h) => ({ routeId, routeLabel: label, status: 200, contentType: "（応答ヘッダーを表示）", body: dump(h), isJson: false });
+            return [
+              {
+                type: "api-tester",
+                filename: "server.js",
+                lang: "js",
+                initialPresetIndex: 1,
+                codeBlocks: [
+                  { id: "plain", code: `// /plain: Helmet なし\n` },
+                  { id: "helmet", code: `// /helmet: 既定値\napp.use(helmet());\n` },
+                  { id: "custom", code: `// /custom: CDN と画像サーバーを許可し、HSTS を 2 年 + preload に\napp.use(helmet({\n  contentSecurityPolicy: {\n    directives: {\n      "script-src": ["'self'", "cdn.example.com"],\n      "img-src": ["'self'", "data:", "images.example.com"],\n    },\n  },\n  strictTransportSecurity: { maxAge: 63072000, includeSubDomains: true, preload: true },\n}));\n` },
+                  { id: "nocsp", code: `// /nocsp: CSP だけ止める（ほかはそのまま）\napp.use(helmet({ contentSecurityPolicy: false }));` }
+                ],
+                presets: [
+                  { method: "GET", path: "/plain", label: "Helmet なし" },
+                  { method: "GET", path: "/helmet", label: "helmet()" },
+                  { method: "GET", path: "/custom", label: "カスタム" },
+                  { method: "GET", path: "/nocsp", label: "CSP なし" }
+                ],
+                handleRequest: ({ path }) => {
+                  const p = path.split("?")[0];
+                  if (p === "/plain") return { routeId: "plain", routeLabel: "何も付かない", status: 200, contentType: "（応答ヘッダーを表示）", body: "content-type: text/html; charset=utf-8\nx-powered-by: Express", isJson: false };
+                  if (p === "/helmet") return res("helmet", "既定の 12 個 + X-Powered-By 削除", base);
+                  if (p === "/custom") return res("custom", "script-src と img-src に追加・HSTS を変更", { ...base, "content-security-policy": base["content-security-policy"].replace("img-src 'self' data:", "img-src 'self' data: images.example.com").replace("script-src 'self';", "script-src 'self' cdn.example.com;"), "strict-transport-security": "max-age=63072000; includeSubDomains; preload" });
+                  if (p === "/nocsp") { const { ["content-security-policy"]: _, ...rest } = base; return res("nocsp", "CSP だけ無い", rest); }
+                  return { routeId: "plain", routeLabel: "ルートなし", status: 404, contentType: "text/html; charset=utf-8", body: "Cannot GET " + p, isJson: false };
+                }
+              }
+            ];
+          })()
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "CSP を組み立てる",
+          titleHtml: "Content-Security-Policy を組み立てる",
+          leadHtml: "CSP はいちばん効果が大きく、いちばん壊しやすいヘッダーです。既定では <strong>自分のオリジン（'self'）以外のスクリプトは読み込めない</strong> ので、CDN や外部 API を使うなら許可を足します。Helmet は <strong>既定のディレクティブを同じ順番のまま上書きし、新しいものは最後に追加</strong> します（<code>null</code> を渡すと削除）。下で選ぶと、実際に Helmet が出すヘッダーと同じ文字列が組み上がります。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "CSP ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "mode", label: "モード", options: [{ value: "enforce", label: "適用（Content-Security-Policy）" }, { value: "report", label: "報告だけ（…-Report-Only）" }] }
+              ],
+              flags: [
+                { id: "cdn", flag: "script-src", desc: "cdn.example.com のスクリプトを許可", checked: true },
+                { id: "api", flag: "connect-src", desc: "fetch で api.example.com を呼ぶ", checked: true },
+                { id: "noframe", flag: "frame-ancestors 'none'", desc: "どこにも埋め込ませない", checked: false },
+                { id: "noupgrade", flag: "upgrade-insecure-requests: null", desc: "http の読み込みを https に上げない（開発用）", checked: false }
+              ],
+              build: (st) => {
+                const d = [
+                  ["default-src", "'self'"], ["base-uri", "'self'"], ["font-src", "'self' https: data:"], ["form-action", "'self'"],
+                  ["frame-ancestors", "'self'"], ["img-src", "'self' data:"], ["object-src", "'none'"], ["script-src", "'self'"],
+                  ["script-src-attr", "'none'"], ["style-src", "'self' https: 'unsafe-inline'"], ["upgrade-insecure-requests", ""]
+                ];
+                const dir = {};
+                if (st.cdn) { d.find(x => x[0] === "script-src")[1] = "'self' cdn.example.com"; dir["script-src"] = `["'self'", "cdn.example.com"]`; }
+                if (st.noframe) { d.find(x => x[0] === "frame-ancestors")[1] = "'none'"; dir["frame-ancestors"] = `["'none'"]`; }
+                let list = d;
+                if (st.noupgrade) { list = d.filter(x => x[0] !== "upgrade-insecure-requests"); dir["upgrade-insecure-requests"] = "null"; }
+                if (st.api) { list = [...list, ["connect-src", "'self' api.example.com"]]; dir["connect-src"] = `["'self'", "api.example.com"]`; }
+                const header = list.map(([k, v]) => v ? k + " " + v : k).join(";");
+                const name = st.mode === "report" ? "Content-Security-Policy-Report-Only" : "Content-Security-Policy";
+                const dirLines = Object.entries(dir).map(([k, v]) => `      "${k}": ${v},`).join("\n");
+                const code = `app.use(helmet({\n  contentSecurityPolicy: {\n${st.mode === "report" ? "    reportOnly: true,\n" : ""}    directives: {\n${dirLines || "      // 既定のまま"}\n    },\n  },\n}));`;
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return { tokens: Object.keys(dir), plain: code, previewHtml: `<pre style="margin:0 0 8px; font-family:var(--mono); font-size:0.76rem; white-space:pre-wrap;">${esc(code)}</pre><strong>${name}:</strong><pre style="margin:4px 0 0; font-family:var(--mono); font-size:0.74rem; white-space:pre-wrap; word-break:break-all;">${esc(header)}</pre>${st.mode === "report" ? "違反してもブロックせず、ブラウザのコンソールなどに報告だけする。導入前の確認に便利" : ""}` };
+              }
+            },
+            {
+              type: "checklist",
+              heading: "CSP でよくはまる点",
+              cards: [
+                {
+                  title: "動かなくなるもの",
+                  items: [
+                    "HTML に直接書いた <code>&lt;script&gt;…&lt;/script&gt;</code>（インラインスクリプト）",
+                    "<code>onclick=\"…\"</code> などのイベント属性（<code>script-src-attr 'none'</code>）",
+                    "CDN の JS・Google Fonts 以外のフォント・外部 API への fetch（<code>connect-src</code>）"
+                  ]
+                },
+                {
+                  title: "進め方",
+                  items: [
+                    "まず <code>reportOnly: true</code> で違反を洗い出す",
+                    "インラインが必要なら nonce を使う（<code>'unsafe-inline'</code> は最後の手段）",
+                    "JSON だけ返す API サーバーでも Helmet は有効（nosniff・HSTS など）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "CORS",
+          titleHtml: "CORS — 別オリジンのフロントから API を呼ぶ",
+          leadHtml: "<code>https://app.example.com</code> のページから <code>https://api.example.com</code> を <code>fetch</code> すると、ブラウザは応答に <code>Access-Control-Allow-Origin</code> が無い限り <strong>結果を JavaScript に渡しません</strong>。<code>cors</code> ミドルウェアはこのヘッダーを付けます。右から <code>Origin</code> を変えて送ってみましょう（ヘッダーは URL の <code>#</code> 以降に書いて表しています）。<strong>許可していないオリジンでもサーバーは 200 で処理している</strong> 点が大事です。CORS はブラウザが「読ませない」だけで、サーバーを守る仕組みではありません。応答は実際のものです。",
+          blocks: (() => {
+            const J = "application/json; charset=utf-8";
+            return [
+              {
+                type: "api-tester",
+                filename: "server.js",
+                lang: "js",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "open", code: `// 誰でも OK（公開 API 向け）\napp.use("/open", cors());\n` },
+                  { id: "api", code: `// 決まったフロントだけ + Cookie を許可\napp.use("/api", cors({\n  origin: ["https://app.example.com"],\n  credentials: true,\n  methods: ["GET", "POST"],\n}));\n` },
+                  { id: "route", code: `app.all("/open", (req, res) => res.json({ ok: true }));\napp.all("/api", (req, res) => res.json({ ok: true }));` }
+                ],
+                presets: [
+                  { method: "GET", path: "/api#Origin: https://app.example.com", label: "許可したオリジン" },
+                  { method: "GET", path: "/api#Origin: https://evil.example", label: "許可していないオリジン" },
+                  { method: "OPTIONS", path: "/api#Origin: https://app.example.com, Access-Control-Request-Method: POST, Access-Control-Request-Headers: content-type", label: "プリフライト（OK）" },
+                  { method: "OPTIONS", path: "/api#Origin: https://evil.example, Access-Control-Request-Method: POST", label: "プリフライト（NG）" },
+                  { method: "GET", path: "/open#Origin: https://evil.example", label: "cors() に GET" },
+                  { method: "GET", path: "/api", label: "Origin なし（curl など）" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const [p, h = ""] = path.split("#");
+                  const hdr = (() => { try { return decodeURIComponent(h); } catch { return h; } })();
+                  const origin = (hdr.match(/Origin:\s*([^,\s]+)/i) || [])[1];
+                  const pre = method === "OPTIONS";
+                  const ok = origin === "https://app.example.com";
+                  if (p === "/open") {
+                    if (pre) return { routeId: "open", routeLabel: "access-control-allow-origin: * | access-control-allow-methods: GET,HEAD,PUT,PATCH,POST,DELETE", status: 204, contentType: "（なし）", body: "", isJson: false };
+                    return { routeId: "open", routeLabel: "access-control-allow-origin: *", status: 200, contentType: J, body: JSON.stringify({ ok: true }, null, 2), isJson: true };
+                  }
+                  if (p === "/api") {
+                    const allow = ok ? `access-control-allow-origin: ${origin} | ` : "";
+                    if (pre) {
+                      const reqH = /Access-Control-Request-Headers:\s*([^,]+)/i.exec(hdr);
+                      return { routeId: "api", routeLabel: `${allow}access-control-allow-credentials: true | access-control-allow-methods: GET,POST${ok && reqH ? " | access-control-allow-headers: " + reqH[1].trim() : ""} | vary: Origin, Access-Control-Request-Headers${ok ? "" : "  → Allow-Origin が無いのでブラウザは本番のリクエストを送らない"}`, status: 204, contentType: "（なし）", body: "", isJson: false };
+                    }
+                    const note = !origin ? "  → Origin が無い（ブラウザ以外）ので CORS は関係ない" : ok ? "  → ブラウザは結果を JS に渡す" : "  → サーバーは処理済み。ブラウザが JS に渡さない（TypeError: Failed to fetch）";
+                    return { routeId: "route", routeLabel: `${allow}access-control-allow-credentials: true | vary: Origin${note}`, status: 200, contentType: J, body: JSON.stringify({ ok: true }, null, 2), isJson: true };
+                  }
+                  return { routeId: "route", routeLabel: "ルートなし", status: 404, contentType: "text/html; charset=utf-8", body: "Cannot " + method + " " + p, isJson: false };
+                }
+              }
+            ];
+          })()
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "セキュリティヘッダーと CORS の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Helmet と CORS 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>app.use(helmet())</code> を入れると消えるヘッダーは？",
+                  options: ["Content-Type", "X-Powered-By", "Date", "ETag"],
+                  ans: 1,
+                  exp: "Express であることを知らせる <code>X-Powered-By: Express</code> が削除されます。"
+                },
+                {
+                  q: "Q2. 既定の CSP で読み込めないのは？",
+                  options: ["自分のサイトの /app.js", "https://cdn.example.com/lib.js", "自分のサイトの /logo.png", "data: の画像"],
+                  ans: 1,
+                  exp: "<code>script-src 'self'</code> なので、別オリジンのスクリプトは許可を足すまで読み込めません。"
+                },
+                {
+                  q: "Q3. Helmet の既定の <code>X-XSS-Protection</code> の値は？",
+                  options: ["1; mode=block", "0", "付かない", "on"],
+                  ans: 1,
+                  exp: "古いブラウザの XSS フィルタは逆に脆弱性の原因になるため、Helmet は <code>0</code>（無効）を送ります。"
+                },
+                {
+                  q: "Q4. 許可していないオリジンから <code>/api</code> を fetch したとき、サーバー側では？",
+                  options: ["リクエストが届かない", "200 で処理され、ブラウザが結果を JS に渡さない", "403 を返す", "500 になる"],
+                  ans: 1,
+                  exp: "CORS はブラウザ側の制限です。サーバーを守るには認証や CSRF 対策が別に必要です。"
+                },
+                {
+                  q: "Q5. CSP を本番に入れる前に、壊れる箇所を安全に洗い出す方法は？",
+                  options: ["contentSecurityPolicy: false", "reportOnly: true（Report-Only ヘッダー）", "'unsafe-inline' を全部に付ける", "helmet を外す"],
+                  ans: 1,
+                  exp: "Report-Only はブロックせずに違反を報告するだけなので、影響を確かめながら調整できます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Helmet と CORS チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["Helmet を有効に", "", "app.use(helmet());"],
+                ["CDN を許可", "", "helmet({ contentSecurityPolicy: { directives: { \"script-src\": [\"'self'\", \"cdn.example.com\"] } } })"],
+                ["API を許可", "", "directives: { \"connect-src\": [\"'self'\", \"api.example.com\"] }"],
+                ["ディレクティブを削除", "", "directives: { \"upgrade-insecure-requests\": null }"],
+                ["報告だけ", "", "helmet({ contentSecurityPolicy: { reportOnly: true } })"],
+                ["CSP を止める", "", "helmet({ contentSecurityPolicy: false })"],
+                ["HSTS を強く", "", "helmet({ strictTransportSecurity: { maxAge: 63072000, includeSubDomains: true, preload: true } })"],
+                ["埋め込み禁止", "", "helmet({ xFrameOptions: { action: \"deny\" } })"],
+                ["CORS（誰でも）", "", "app.use(cors());"],
+                ["CORS（限定）", "", "app.use(cors({ origin: [\"https://app.example.com\"], credentials: true }));"],
+                ["ヘッダー確認", "", "curl -sI http://localhost:3000/"],
+                ["プリフライト確認", "", "curl -si -X OPTIONS localhost:3000/api -H 'Origin: https://app.example.com' -H 'Access-Control-Request-Method: POST'"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
