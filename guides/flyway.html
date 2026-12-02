@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flyway 実践ガイド — SQL ファイルで管理する DB マイグレーション</title>
+  <meta name="description" content="Java の DB マイグレーションツール Flyway を、V / R の命名規則・migrate と info・flyway_schema_history・チェックサムの検証と repair・Spring Boot での自動実行を実際の出力で理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Flyway 実践ガイド",
+        badge: "Java · Flyway 13",
+        storageKey: "tg_flyway_v1",
+        defaultTheme: "dark",
+        accent: "#cc0200",
+        accentWarm: "#60a5fa",
+        sidebarNote: "Java のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（flyway-core 13.13.0 + H2 2.4.240 / Java 21 で取得）。4 章の JS デモは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#fwg1)"/>
+          <path d="M8 22l8-12 8 12" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M11 18h10" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="fwg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像",
+          titleHtml: "Flyway とは — DB の変更をバージョン付きの SQL で積み上げる",
+          leadHtml: "Flyway は Redgate 社が開発する <strong>DB マイグレーションツール</strong>。<code>V1__create_users.sql</code>・<code>V2__add_email.sql</code> のように<strong>番号付きの SQL ファイル</strong>を置くと、まだ適用していないものだけを順に実行し、結果を DB 内の <code>flyway_schema_history</code> テーブルに記録します。Java の API・CLI・Maven / Gradle プラグインから使え、Spring Boot では<strong>起動時に自動で</strong>流れます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "スキーマ管理の方法の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Flyway", "Liquibase", "ORM の自動生成（ddl-auto など）"],
+              rows: [
+                ["<strong>書くもの</strong>", "SQL ファイル（Java でも可）", "XML / YAML / SQL の changelog", "なし（エンティティから推測）"],
+                ["<strong>順序</strong>", "ファイル名のバージョン番号", "changelog の順", "—"],
+                ["<strong>履歴</strong>", "<code>flyway_schema_history</code>", "<code>DATABASECHANGELOG</code>", "なし"],
+                ["<strong>本番向き</strong>", "◎（SQL をレビューできる）", "◎", "×（データ消失の危険）"],
+                ["<strong>ロールバック</strong>", "新しいマイグレーションで戻す（undo は有償版）", "rollback 定義", "—"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Flyway の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "versioned", title: "V（バージョン付き）", sub: "V{番号}__{説明}.sql",
+                  detailTitle: "一度だけ、番号順に", badge: "変更してはいけない",
+                  descHtml: "<code>V1__create_users.sql</code> のように、<strong>アンダースコア 2 つ</strong>で番号と説明を区切ります。適用済みのファイルは<strong>書き換えない</strong>のが鉄則です（5 章）。",
+                  lang: "sql",
+                  code: `-- V1__create_users.sql\nCREATE TABLE users (\n    id    BIGINT AUTO_INCREMENT PRIMARY KEY,\n    name  VARCHAR(50) NOT NULL\n);`
+                },
+                {
+                  id: "repeatable", title: "R（繰り返し）", sub: "R__{説明}.sql",
+                  detailTitle: "中身が変わるたびに再実行", badge: "ビュー・関数向け",
+                  descHtml: "ビューやストアドなど「最新の定義で作り直せばよいもの」に使います。バージョン付きが全部終わった後に実行されます。",
+                  lang: "sql",
+                  code: `-- R__users_view.sql\nCREATE OR REPLACE VIEW user_names AS SELECT name FROM users;`
+                },
+                {
+                  id: "history", title: "flyway_schema_history", sub: "適用の記録",
+                  detailTitle: "どれを・いつ・成功したか", badge: "チェックサム付き",
+                  descHtml: "適用したファイルごとにバージョン・説明・スクリプト名・チェックサム・成功したかを記録します。これを見て「未適用のもの」を判断します。",
+                  lang: "sql",
+                  code: `SELECT "installed_rank", "version", "description", "script", "success"\nFROM "flyway_schema_history" ORDER BY 1;`
+                },
+                {
+                  id: "commands", title: "コマンド", sub: "migrate / info / validate / repair",
+                  detailTitle: "API でも CLI でも同じ", badge: "clean は本番禁止",
+                  descHtml: "<code>migrate</code>（適用）・<code>info</code>（状態）・<code>validate</code>（検証）・<code>repair</code>（履歴の修復）・<code>baseline</code>（既存 DB の取り込み）・<code>clean</code>（全削除、既定で無効）があります。",
+                  lang: "java",
+                  code: `Flyway fw = Flyway.configure()\n    .dataSource(url, "sa", "")\n    .load();\nfw.migrate();`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "導入",
+          titleHtml: "Flyway を導入する",
+          leadHtml: "Java のアプリに組み込むなら <code>flyway-core</code>（と DB ごとのモジュール）、Spring Boot なら依存を足すだけで起動時に <code>classpath:db/migration</code> の SQL が流れます。CLI や Docker イメージもあります。",
+          blocks: [
+            {
+              type: "install",
+              heading: "使い方の選択肢",
+              tabs: [
+                { id: "gradle", label: "Java API", cmd: "implementation(\"org.flywaydb:flyway-core:13.13.0\")  // PostgreSQL なら flyway-database-postgresql も" },
+                { id: "spring", label: "Spring Boot", cmd: "org.flywaydb:flyway-core を追加 → 起動時に classpath:db/migration を自動適用" },
+                { id: "docker", label: "CLI（Docker）", cmd: "docker run --rm -v $PWD/sql:/flyway/sql flyway/flyway -url=jdbc:postgresql://… migrate" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "migrate と info",
+          titleHtml: "適用して、状態を確かめる",
+          leadHtml: "<code>V1</code>・<code>V2</code>・<code>R__</code> の 3 ファイルを置いて、info → migrate → info → 履歴の確認 → もう一度 migrate を実行しました。<strong>すべて実際の出力</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-flyway",
+              runtimeLabel: "Java + Flyway",
+              initialExpanded: ["src", "src/main", "src/main/resources", "src/main/resources/db", "src/main/resources/db/migration"],
+              welcomeCommand: "code src/main/resources/db/migration",
+              welcomeButtonLabel: "▶ マイグレーションを置く",
+              initialFiles: { "build.gradle.kts": "plugins { application }\napplication { mainClass.set(\"Main\") }\nrepositories { mavenCentral() }\ndependencies {\n    implementation(\"org.flywaydb:flyway-core:13.13.0\")\n    implementation(\"com.h2database:h2:2.4.240\")\n}\n" },
+              commands: [
+                {
+                  cmd: "code src/main/resources/db/migration",
+                  step: "STEP 1", stepLabel: "SQL",
+                  desc: "3 つのマイグレーション",
+                  openFile: "src/main/resources/db/migration/V1__create_users.sql",
+                  output: [`<span class="tok-com">V1__create_users.sql / V2__add_email.sql / R__users_view.sql を作成</span>`],
+                  mutate: (f) => {
+                    f.set("src/main/resources/db/migration/V1__create_users.sql", "CREATE TABLE users (\n    id    BIGINT AUTO_INCREMENT PRIMARY KEY,\n    name  VARCHAR(50) NOT NULL\n);\n");
+                    f.set("src/main/resources/db/migration/V2__add_email.sql", "ALTER TABLE users ADD COLUMN email VARCHAR(100);\n");
+                    f.set("src/main/resources/db/migration/R__users_view.sql", "CREATE OR REPLACE VIEW user_names AS SELECT name FROM users;\n");
+                  }
+                },
+                {
+                  cmd: "gradle run --args=info",
+                  step: "STEP 2", stepLabel: "info",
+                  desc: "適用前の状態",
+                  output: [`SQL        1        create users         Pending`, `SQL        2        add email            Pending`, `SQL                 users view           Pending`]
+                },
+                {
+                  cmd: "gradle run --args=migrate",
+                  step: "STEP 3", stepLabel: "migrate",
+                  desc: "適用",
+                  output: [`<span style="color:#34d399;">migrationsExecuted=3 targetSchemaVersion=2 success=true</span>`, `  applied SQL 1 create users`, `  applied SQL 2 add email`, `  applied SQL users view`]
+                },
+                {
+                  cmd: "gradle run --args=history",
+                  step: "STEP 4", stepLabel: "履歴",
+                  desc: "flyway_schema_history の中身",
+                  output: [`-1 | null | &lt;&lt; Flyway Schema History table created &gt;&gt; | TABLE |  | true`, `1 | 1 | create users | SQL | V1__create_users.sql | true`, `2 | 2 | add email | SQL | V2__add_email.sql | true`, `3 | null | users view | SQL | R__users_view.sql | true`]
+                },
+                {
+                  cmd: "gradle run --args=migrate",
+                  step: "STEP 5", stepLabel: "再実行",
+                  desc: "もう一度 migrate（何も起きない）",
+                  output: [`migrationsExecuted=0 targetSchemaVersion=null success=true`]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "出力から読み取れること",
+              cards: [
+                {
+                  title: "命名と順序",
+                  items: [
+                    "ファイル名の <code>create_users</code> が説明 <code>create users</code> になった",
+                    "R（繰り返し）はバージョンなし（null）で、V の後に実行された",
+                    "2 回目の migrate は 0 件。何度実行しても安全（冪等）"
+                  ]
+                },
+                {
+                  title: "履歴テーブル",
+                  items: [
+                    "最初の行は履歴テーブル自体の作成の記録",
+                    "成功したかどうか（success）も残る。失敗した行があると次の migrate は止まる",
+                    "このテーブルは手で編集せず、必要なら <code>repair</code> を使う"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "命名チェッカー（実行可）",
+          titleHtml: "ファイル名から種類と順序を判定する",
+          leadHtml: "Flyway の既定の命名規則（<code>V</code> / <code>R</code>、区切りはアンダースコア 2 つ、拡張子 <code>.sql</code>）で、ファイル名を判定して並べる処理を JS で再現して<strong>実際に実行</strong>しましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "naming-check.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "check", label: "ファイル名を判定",
+                  code: `// Flyway の既定: V<版>__<説明>.sql / R__<説明>.sql（版は 1, 1.1, 2_1 なども可）
+function parse(file) {
+  const m = file.match(/^([VR])([0-9._]*)__(.+)\\.sql$/);
+  if (!m) return { file, ok: false, reason: "規則に合わない（無視される）" };
+  const [, kind, ver, desc] = m;
+  if (kind === "V" && !ver) return { file, ok: false, reason: "V なのに版がない" };
+  if (kind === "R" && ver) return { file, ok: false, reason: "R に版は付けない" };
+  return { file, ok: true, kind: kind === "V" ? "バージョン付き" : "繰り返し", version: ver.replace(/_/g, "."), description: desc.replace(/_/g, " ") };
+}
+const files = ["V2__add_email.sql", "V1__create_users.sql", "R__users_view.sql",
+               "V1.1__add_index.sql", "V3_add_age.sql", "v4__lower.sql", "R2__bad.sql"];
+const parsed = files.map(parse);
+const order = parsed.filter(p => p.ok)
+  .sort((a, b) => (a.kind === b.kind ? a.version.localeCompare(b.version, undefined, { numeric: true }) : a.kind === "バージョン付き" ? -1 : 1));
+console.log("実行順:");
+order.forEach((p, i) => console.log(" ", i + 1, p.file.padEnd(22), p.kind, p.version || "-", "/", p.description));
+console.log("\\n問題のあるファイル:");
+parsed.filter(p => !p.ok).forEach(p => console.log(" ", p.file.padEnd(22), p.reason));`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "変更と検証",
+          titleHtml: "適用済みファイルを書き換えるとどうなるか",
+          leadHtml: "Flyway は適用時のチェックサムを記録しています。<strong>R</strong> は中身が変われば再実行されますが、<strong>V</strong> を書き換えると<strong>検証エラーで migrate が止まります</strong>。<strong>実際の出力</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "R と V を書き換えた結果",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "やったこと",
+              rightTitle: "サンプル出力",
+              lang: "sql",
+              tabs: [
+                {
+                  id: "r", label: "R を変更", summary: "Outdated → 再実行",
+                  left: [
+                    { t: "-- R__users_view.sql を変更", d: "" },
+                    { t: "CREATE OR REPLACE VIEW user_names AS SELECT name FROM users;", d: "del" },
+                    { t: "CREATE OR REPLACE VIEW user_names AS SELECT name, email FROM users;", d: "add" }
+                  ],
+                  right: [
+                    { t: "### info", d: "" },
+                    { t: "SQL        1        create users         Success", d: "" },
+                    { t: "SQL        2        add email            Success", d: "" },
+                    { t: "SQL                 users view           Outdated", d: "del" },
+                    { t: "SQL                 users view           Pending", d: "add" },
+                    { t: "### migrate", d: "" },
+                    { t: "migrationsExecuted=1 targetSchemaVersion=null success=true", d: "add" },
+                    { t: "  applied SQL users view", d: "add" }
+                  ]
+                },
+                {
+                  id: "v", label: "V を変更", summary: "checksum mismatch で停止",
+                  left: [
+                    { t: "-- 適用済みの V1__create_users.sql を変更", d: "" },
+                    { t: "    name  VARCHAR(50) NOT NULL", d: "del" },
+                    { t: "    name  VARCHAR(80) NOT NULL", d: "add" }
+                  ],
+                  right: [
+                    { t: "### validate", d: "" },
+                    { t: "validationSuccessful=false", d: "del" },
+                    { t: "  1 Migration checksum mismatch for migration version 1", d: "del" },
+                    { t: "### migrate", d: "" },
+                    { t: "FlywayValidateException: Validate failed: Migrations have failed validation", d: "del" },
+                    { t: "Migration checksum mismatch for migration version 1", d: "" },
+                    { t: "-> Applied to database : 493716890", d: "" },
+                    { t: "-> Resolved locally    : -1432881727", d: "" },
+                    { t: "Either revert the changes to the migration, or run repair to update the schema history.", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "正しい直し方",
+              cards: [
+                {
+                  title: "列の長さを変えたいなら",
+                  items: [
+                    "V1 は元に戻し、<strong>新しい V3__widen_user_name.sql</strong> を足す",
+                    "<code>ALTER TABLE users ALTER COLUMN name VARCHAR(80);</code>（DB の文法に合わせる）",
+                    "マイグレーションは「積み上げる」もので、過去を書き換えない"
+                  ]
+                },
+                {
+                  title: "repair を使う場面",
+                  items: [
+                    "空白やコメントだけの修正で、DB に影響がないと確信できる時",
+                    "失敗した行（success = false）を履歴から消して、やり直す時",
+                    "<code>clean</code> は全オブジェクトを消すので本番では絶対に使わない（既定で無効）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Flyway チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Flyway 理解度クイズ",
+              questions: [
+                { q: "Q1. バージョン付きマイグレーションの正しいファイル名は？", options: ["V1_create_users.sql", "V1__create_users.sql", "1__create_users.sql", "v1-create-users.sql"], ans: 1, exp: "V + 版 + アンダースコア 2 つ + 説明 + .sql です。" },
+                { q: "Q2. 2 回目の migrate では（実測）？", options: ["全部やり直す", "migrationsExecuted=0（何もしない）", "エラー", "R だけ必ず再実行"], ans: 1, exp: "未適用のものだけを実行するので、何度実行しても安全です。" },
+                { q: "Q3. R__ の中身を変えると（実測）？", options: ["何も起きない", "Outdated になり、次の migrate で再実行", "エラー", "V に変わる"], ans: 1, exp: "チェックサムが変わったので作り直されました。" },
+                { q: "Q4. 適用済みの V1 を書き換えると（実測）？", options: ["自動で再適用", "checksum mismatch で migrate が止まる", "無視される", "V1 が消える"], ans: 1, exp: "元に戻すか、新しいマイグレーションを足すのが正しい対応です。" },
+                { q: "Q5. 本番で使ってはいけないコマンドは？", options: ["info", "validate", "migrate", "clean"], ans: 3, exp: "clean はスキーマ内のすべてを削除します。既定で無効になっています。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Flyway チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード / コマンド（クリックでコピー）",
+              rows: [
+                ["依存", "Gradle", "implementation(\"org.flywaydb:flyway-core:13.13.0\")"],
+                ["置き場所", "既定", "src/main/resources/db/migration"],
+                ["バージョン付き", "", "V3__add_age.sql"],
+                ["繰り返し", "", "R__users_view.sql"],
+                ["設定", "Java", "Flyway.configure().dataSource(url, user, pass).load()"],
+                ["適用", "", "flyway.migrate()"],
+                ["状態", "", "flyway.info().all()"],
+                ["検証", "", "flyway.validateWithResult()"],
+                ["履歴の修復", "", "flyway.repair()"],
+                ["既存 DB を取り込む", "", "Flyway.configure().baselineOnMigrate(true)"],
+                ["Spring Boot", "", "spring.flyway.locations=classpath:db/migration"],
+                ["CLI", "", "flyway -url=jdbc:postgresql://localhost/app -user=app migrate"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
