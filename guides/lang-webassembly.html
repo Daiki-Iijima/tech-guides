@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WebAssembly 入門 — ブラウザで本物の .wasm を動かして理解</title>
+  <meta name="description" content="ブラウザでもサーバーでも動くバイナリ形式 WebAssembly を、テキスト形式 WAT とスタックマシン、線形メモリと JS 連携、Rust からのコンパイルと WASI、その場で実行できるデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // このガイドの JS プレイグラウンドは、埋め込んだ本物の .wasm をブラウザ内で実際に実行する（サンプル出力ではない）
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "WebAssembly 入門ガイド",
+        badge: "Wasm + WASI",
+        storageKey: "tg_lang_webassembly_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#6366f1",
+        sidebarNote: "JS のプレイグラウンドは、wat2wasm で作った本物の .wasm バイト列をこのブラウザで実際に実行します。ターミナルの出力は実機で実行したサンプルです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M3 3h9a4 4 0 0 0 8 0h9v26H3V3z" fill="url(#gwasm)"/>
+          <path d="M7 15l1.6 8 1.9-6.5 1.9 6.5L14 15M16.5 23l2.3-8h1.4l2.3 8M17.4 20.5h3.2M23.5 15l1.6 8 1.9-6.5" stroke="#0b0d12" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gwasm" x1="3" y1="3" x2="29" y2="29"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "WebAssembly とは",
+          titleHtml: "WebAssembly とは — どこでも動く安全なバイナリ",
+          leadHtml: "WebAssembly（Wasm）は、<strong>ブラウザで JavaScript と並んで動く、コンパイル済みのバイナリ形式</strong>です。2017 年に主要ブラウザがそろって対応し、2019 年に W3C の勧告になりました。人が直接書く言語というより、<strong>Rust・C/C++・Go・Zig などのコンパイル先</strong>です。<strong>サンドボックスの中で動き（与えられたメモリと関数しか触れない）、CPU に依存せず、ネイティブに近い速さ</strong>が出るのが特徴で、Figma や Google Earth のような重いアプリ、ブラウザ内の画像・動画処理、さらに <strong>WASI</strong> を通じてサーバーやエッジ、プラグインの実行環境にも広がっています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "JavaScript・ネイティブ・JVM との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "JavaScript", "WebAssembly", "ネイティブ（x86-64 / arm64）", "JVM バイトコード"],
+              rows: [
+                ["<strong>配布形式</strong>", "ソースコード", "コンパクトなバイナリ（.wasm）", "CPU ごとの機械語", ".class / .jar"],
+                ["<strong>型</strong>", "動的", "静的（i32 / i64 / f32 / f64 など）", "—", "静的"],
+                ["<strong>メモリ</strong>", "GC", "線形メモリ（各言語が自分で管理）。Wasm GC も", "OS のメモリ", "GC"],
+                ["<strong>安全性</strong>", "ブラウザのサンドボックス", "自分のメモリの外に出られないサンドボックス", "OS のプロセス単位", "JVM の検査"],
+                ["<strong>実行場所</strong>", "ブラウザ・Node・Deno・Bun", "ブラウザ・Node・wasmtime・エッジ・プラグイン", "その CPU と OS", "JVM"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Wasm の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "stack", title: "スタックマシン", sub: "値を積んで計算", detailTitle: "CPU に依存しない命令", badge: "第 3 章", descHtml: "<code>local.get</code> で値をスタックに積み、<code>i32.add</code> で 2 つ取り出して足す。実行時に各 CPU の機械語に変換されます。", lang: "wat", code: `local.get $a\nlocal.get $b\ni32.add` },
+                { id: "mem", title: "線形メモリ", sub: "1 本の大きなバイト配列", detailTitle: "JS からも見える共有の作業場", badge: "第 4 章", descHtml: "Wasm のメモリは 64 KiB 単位のページからなる 1 本の ArrayBuffer。範囲外アクセスはトラップ（例外）になり、外は壊せません。", lang: "wat", code: `(memory (export "memory") 1)` },
+                { id: "langs", title: "コンパイル先", sub: "Rust・C/C++・Go・Zig…", detailTitle: "既存のコードをブラウザへ", badge: "第 2 章", descHtml: "<code>cargo build --target wasm32-unknown-unknown</code> や Emscripten で、既存のライブラリをブラウザで動かせます。", lang: "bash", code: `rustc --target wasm32-unknown-unknown \\\n  --crate-type cdylib lib.rs` },
+                { id: "wasi", title: "WASI", sub: "ブラウザの外で動かす", detailTitle: "OS 機能への標準インターフェース", badge: "第 5 章", descHtml: "ファイル・時刻・乱数などを許可された範囲だけ使えるようにする仕様。wasmtime・Node などで実行できます。", lang: "bash", code: `wasmtime hello.wasm` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "道具",
+              tabs: [
+                { id: "wabt", label: "WABT（wat2wasm など）", cmd: "brew install wabt   # wat2wasm / wasm2wat / wasm-objdump" },
+                { id: "rust", label: "Rust のターゲット", cmd: "rustup target add wasm32-unknown-unknown wasm32-wasip1" },
+                { id: "runtime", label: "ランタイム", cmd: "curl https://wasmtime.dev/install.sh -sSf | bash   # wasmtime（WASI 対応の実行環境）" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドの流れ",
+          titleHtml: "ビルドの流れ — WAT・Rust から .wasm へ",
+          leadHtml: "Wasm には人が読める<strong>テキスト形式（WAT）</strong>があり、<code>wat2wasm</code> でバイナリにできます。普段は Rust や C などのコンパイラが直接 .wasm を出力します。下のターミナルで、WAT から 41 バイトの .wasm を作って中身を見て、Rust からブラウザ向け・WASI 向けの .wasm を作る流れを追えます（出力は実機で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "wasm-demo",
+              runtimeLabel: "wabt 1.0.39 · rustc · Node 26 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "wat2wasm add.wat -o add.wasm",
+              welcomeButtonLabel: "▶ wat2wasm",
+              initialFiles: {
+                "add.wat": `(module\n  ;; i32 を 2 つ受け取り i32 を返す関数\n  (func $add (export "add") (param $a i32) (param $b i32) (result i32)\n    local.get $a      ;; スタックに a を積む\n    local.get $b      ;; スタックに b を積む\n    i32.add)          ;; 2 つ取り出して足し、結果を積む\n)`,
+                "lib.rs": `#[unsafe(no_mangle)]\npub extern "C" fn add(a: i32, b: i32) -> i32 {\n    a + b\n}`,
+                "hello.rs": `fn main() {\n    println!("Hello from WASI!");\n}`
+              },
+              commands: [
+                { cmd: "wat2wasm add.wat -o add.wasm", step: "STEP 1", stepLabel: "wat2wasm", desc: "テキスト形式をバイナリに（41 バイト）", output: [`<span class="tok-com"># 出力なし。add.wasm（41 バイト）ができた。先頭 4 バイトは "\\0asm"</span>`], mutate: (f) => f.set("add.wasm", "(バイナリ 41 バイト)\n00 61 73 6d 01 00 00 00 01 07 01 60 02 7f 7f 01 7f 03 02 01 00 07 07 01 03 61 64 64 00 00 0a 09 01 07 00 20 00 20 01 6a 0b") },
+                {
+                  cmd: "wasm-objdump -d add.wasm", step: "STEP 2", stepLabel: "objdump",
+                  desc: "バイト列と命令の対応を見る",
+                  output: [`add.wasm:\tfile format wasm 0x1`, ``, `Code Disassembly:`, ``, `000022 func[0] &lt;add&gt;:`, ` 000023: 20 00                      | local.get 0`, ` 000025: 20 01                      | local.get 1`, ` 000027: 6a                         | i32.add`, ` 000028: 0b                         | end`]
+                },
+                {
+                  cmd: "rustc --target wasm32-unknown-unknown --crate-type cdylib -C opt-level=3 -C strip=symbols lib.rs -o rs_add.wasm", step: "STEP 3", stepLabel: "Rust→Wasm",
+                  desc: "Rust の関数をブラウザ向け .wasm に（62 バイト）",
+                  output: [`<span class="tok-com"># 出力なし。rs_add.wasm（62 バイト）。wasm-objdump -x の Export 欄:</span>`, ` - memory[0] -&gt; "memory"`, ` - func[0] &lt;add&gt; -&gt; "add"`],
+                  mutate: (f) => f.set("rs_add.wasm", "(バイナリ 62 バイト: add 関数と memory を export)")
+                },
+                {
+                  cmd: "rustc --target wasm32-wasip1 -O -C strip=symbols hello.rs -o hello.wasm", step: "STEP 4", stepLabel: "WASI",
+                  desc: "標準ライブラリ（println!）を使うプログラムを WASI 向けに（約 46 KiB）",
+                  output: [`<span class="tok-com"># 出力なし。hello.wasm（47,224 バイト）。println! は WASI の fd_write を呼ぶ</span>`],
+                  mutate: (f) => f.set("hello.wasm", "(バイナリ 47,224 バイト: wasi_snapshot_preview1 の関数を import)")
+                },
+                { cmd: "node run-wasi.mjs", step: "STEP 5", stepLabel: "run", desc: "Node の node:wasi で WASI プログラムを実行（wasmtime hello.wasm でも同じ出力）", openFile: "run-wasi.mjs", output: [`(node:12345) ExperimentalWarning: WASI is an experimental feature and might change at any time`, `(Use \`node --trace-warnings ...\` to show where the warning was created)`, `<span style="color:#fde047;">Hello from WASI!</span>`], mutate: (f) => f.set("run-wasi.mjs", `import { readFile } from "node:fs/promises";\nimport { WASI } from "node:wasi";\n\nconst wasi = new WASI({ version: "preview1" });\nconst { instance } = await WebAssembly.instantiate(await readFile("hello.wasm"), wasi.getImportObject());\nwasi.start(instance);`) },
+                { cmd: "cat add.wat", desc: "WAT のソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "言語ごとのツール",
+              cards: [
+                { title: "ブラウザ向け", items: ["<strong>Rust</strong>: wasm-bindgen / wasm-pack で JS との橋渡しを自動生成", "<strong>C / C++</strong>: Emscripten（emcc）。既存の C ライブラリ（SQLite など）の移植に定番", "<strong>Go</strong>: <code>GOOS=js GOARCH=wasm go build</code>、TinyGo で小さく", "<strong>AssemblyScript</strong>: TypeScript に似た文法で Wasm を直接書く"] },
+                { title: "ブラウザの外", items: ["<strong>WASI</strong>（preview1 / preview2）: ファイル・時計・ソケットなどの標準 API", "<strong>wasmtime</strong>・<strong>WasmEdge</strong>・<strong>Wasmer</strong>: 実行環境", "コンポーネントモデル: 言語をまたいで型付きのインターフェースで部品をつなぐ", "プラグイン基盤（Envoy・各種エディタ）やエッジ（Cloudflare Workers・Fastly）で採用"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "スタックマシンと型",
+          titleHtml: "命令と型 — ブラウザで本物の .wasm を実行",
+          leadHtml: "下のエディタは <strong>JavaScript として本当に実行されます</strong>。埋め込んであるバイト列は前の章の <code>add.wat</code> を wat2wasm でコンパイルした本物の .wasm です。Wasm の数値型は <code>i32</code>・<code>i64</code>・<code>f32</code>・<code>f64</code> の 4 つが基本で、<code>i32</code> は 32 ビットで折り返します。値を書き換えて実行してみてください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "add.js",
+              lang: "js",
+              runLabel: "▶ 実行（ブラウザで本当に動く）",
+              autoRunInitial: true,
+              presets: [
+                { id: "add", label: "add.wasm を呼ぶ", code: `// add.wat を wat2wasm でコンパイルした 41 バイトの .wasm（本物）\nconst bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106,11]);\n\nconsole.log("magic:", String.fromCharCode(...bytes.slice(1, 4)), "version:", bytes[4]);\nconst { instance } = await WebAssembly.instantiate(bytes);\nconst { add } = instance.exports;\n\nconsole.log("add(2, 3) =", add(2, 3));\nconsole.log("add(2147483647, 1) =", add(2147483647, 1));  // i32 は 32 ビットで折り返す\nconsole.log("add(1.9, 2.9) =", add(1.9, 2.9));            // JS の数値は i32 に変換される` },
+                { id: "bad", label: "壊れたバイト列", code: `// 最後のバイト（end 命令 0x0b = 11）を消してみる\nconst bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106]);\n\ntry {\n  await WebAssembly.instantiate(bytes);\n} catch (e) {\n  console.log(e.name + ":", e.message);\n  console.log("→ 読み込み時に全体が検証され、不正なモジュールは実行前に拒否される");\n}` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "WAT の基本",
+              tag: { text: "WAT", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>(module ...)</code>", "1 つの .wasm ファイル。関数・メモリ・テーブル・グローバル・import / export を持つ"],
+                ["<code>(func $f (param i32) (result i32) ...)</code>", "関数。引数と戻り値の型を宣言"],
+                ["<code>local.get</code> / <code>local.set</code>", "ローカル変数を積む / 取り出して代入"],
+                ["<code>i32.add</code> / <code>i32.load</code> / <code>f64.mul</code>", "「型.操作」の形の命令"],
+                ["<code>block</code> / <code>loop</code> / <code>br_if</code>", "構造化された制御（任意の goto は無いので検証しやすい）"],
+                ["<code>(import \"env\" \"log\" (func ...))</code>", "ホスト（JS など）から関数を受け取る"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "線形メモリと JS 連携",
+          titleHtml: "メモリ — 線形メモリを JS と共有する",
+          leadHtml: "Wasm のメモリは <strong>1 本の大きなバイト配列（線形メモリ）</strong>で、JS からは <code>ArrayBuffer</code> として見えます。Wasm 自身は文字列も配列も知らないので、<strong>「住所（オフセット）と長さ」を渡し合って</strong>データをやり取りします。GC も無いので、Rust や C から作った .wasm は自分のアロケータを中に持っています（GC を持つ言語向けには Wasm GC という拡張もあります）。下のコードもブラウザで実際に動きます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "memory.js",
+              lang: "js",
+              runLabel: "▶ 実行（ブラウザで本当に動く）",
+              autoRunInitial: true,
+              presets: [
+                { id: "mem", label: "文字列と配列の受け渡し", code: `// mem.wat をコンパイルした .wasm（線形メモリ 1 ページ = 64 KiB を export）\nconst bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,11,2,96,0,1,127,96,2,127,127,1,127,3,4,3,0,0,1,5,3,1,0,1,7,46,4,6,109,101,109,111,114,121,2,0,12,103,114,101,101,116,105,110,103,95,112,116,114,0,0,12,103,114,101,101,116,105,110,103,95,108,101,110,0,1,3,115,117,109,0,2,10,56,3,4,0,65,16,11,4,0,65,12,11,44,1,2,127,2,64,3,64,32,2,32,1,79,13,1,32,3,32,0,32,2,65,2,116,106,40,2,0,106,33,3,32,2,65,1,106,33,2,12,0,11,11,32,3,11,11,18,1,0,65,16,11,12,72,101,108,108,111,44,32,87,97,115,109,33]);\nconst { instance } = await WebAssembly.instantiate(bytes);\nconst { memory, greeting_ptr, greeting_len, sum } = instance.exports;\n\nconsole.log("memory:", memory.buffer.byteLength, "bytes");\n// Wasm は文字列を知らない。JS 側で「住所と長さ」からバイト列を読んで解釈する\nconst text = new TextDecoder().decode(new Uint8Array(memory.buffer, greeting_ptr(), greeting_len()));\nconsole.log("greeting:", text);\n\n// JS からメモリに i32 配列を書き込み、Wasm に合計させる\nconst arr = new Int32Array(memory.buffer, 1024, 5);\narr.set([10, 20, 30, 40, 50]);\nconsole.log("sum =", sum(1024, 5));` },
+                { id: "trap", label: "範囲外アクセス", code: `// 同じ mem.wasm の sum に、メモリの外を指す住所を渡す\nconst bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,11,2,96,0,1,127,96,2,127,127,1,127,3,4,3,0,0,1,5,3,1,0,1,7,46,4,6,109,101,109,111,114,121,2,0,12,103,114,101,101,116,105,110,103,95,112,116,114,0,0,12,103,114,101,101,116,105,110,103,95,108,101,110,0,1,3,115,117,109,0,2,10,56,3,4,0,65,16,11,4,0,65,12,11,44,1,2,127,2,64,3,64,32,2,32,1,79,13,1,32,3,32,0,32,2,65,2,116,106,40,2,0,106,33,3,32,2,65,1,106,33,2,12,0,11,11,32,3,11,11,18,1,0,65,16,11,12,72,101,108,108,111,44,32,87,97,115,109,33]);\nconst { instance } = await WebAssembly.instantiate(bytes);\ntry {\n  console.log(instance.exports.sum(65530, 4));   // 64 KiB を超えて読もうとする\n} catch (e) {\n  console.log(e.name + ":", e.message);\n  console.log("→ C なら隣のメモリを読むところ、Wasm はトラップで止まる（サンドボックス）");\n}` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "線形メモリの性質",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["項目", "内容"],
+              rows: [
+                ["単位", "1 ページ = 64 KiB。<code>memory.grow</code> で増やせる（減らせない）"],
+                ["アドレス", "0 から始まる整数（wasm32 は 32 ビット = 最大 4 GiB。memory64 拡張で 64 ビットも）"],
+                ["境界検査", "範囲外の読み書きはトラップ。メモリの外（JS のオブジェクトやブラウザ本体）には絶対に届かない"],
+                ["中の安全性", "メモリの<strong>中</strong>は C と同じく自由に壊せる。C のバグは Wasm にしても C のバグのまま"],
+                ["GC", "コアには無い。Wasm GC 拡張で、Kotlin・Dart・Java 系などが言語の GC をブラウザに任せられるように"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "速さと並行処理",
+          titleHtml: "速さ・スレッド・WASI",
+          leadHtml: "Wasm は読み込み時に検証され、各 CPU の機械語にコンパイルされて動きます。<strong>型が最初から決まっているので速さが安定</strong>しやすい一方、JS の JIT も非常に速く、単純な計算では差が小さいこともあります。下は同じ再帰の fib を Wasm と JS で実行し、<strong>あなたのブラウザで実測</strong>します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "bench.js",
+              lang: "js",
+              runLabel: "▶ 実行（このブラウザで実測）",
+              autoRunInitial: false,
+              presets: [
+                { id: "fib", label: "fib: Wasm vs JS", code: `// fib.wat をコンパイルした .wasm と、同じ処理の JS を比べる（その場で実行して計測）\nconst bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,3,2,1,0,7,7,1,3,102,105,98,0,0,10,30,1,28,0,32,0,65,2,73,4,127,32,0,5,32,0,65,1,107,16,0,32,0,65,2,107,16,0,106,11,11]);\nconst { instance } = await WebAssembly.instantiate(bytes);\nconst wasmFib = instance.exports.fib;\nconst jsFib = (n) => (n < 2 ? n : jsFib(n - 1) + jsFib(n - 2));\n\nconst n = 27;\nlet t = performance.now();\nconst a = wasmFib(n);\nconst wasmMs = performance.now() - t;\nt = performance.now();\nconst b = jsFib(n);\nconst jsMs = performance.now() - t;\nconsole.log("wasm fib(" + n + ") =", a, "(" + wasmMs.toFixed(1) + " ms)");\nconsole.log("js   fib(" + n + ") =", b, "(" + jsMs.toFixed(1) + " ms)");\nconsole.log("※ 結果はこのブラウザ・この端末での実測。JIT が効く JS も十分速く、差は小さいことが多い");` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "並行処理と WASI",
+              cards: [
+                { title: "スレッド", items: ["Wasm のスレッドは Web Worker + 共有メモリ（SharedArrayBuffer）+ アトミック命令で実現", "ブラウザで SharedArrayBuffer を使うには、ページを cross-origin isolated にする（COOP / COEP ヘッダ）", "Rust の rayon や C の pthread（Emscripten）をこの仕組みに載せられる", "SIMD 命令（128 ビット）も標準化済みで、画像処理などを高速化できる"] },
+                { title: "WASI とサーバー", items: ["WASI は「許可されたディレクトリだけ読める」などの能力ベースのセキュリティ", "起動が速く（ミリ秒未満のことも）、コンテナより軽い分離単位として注目", "エッジ（Cloudflare Workers・Fastly Compute）でも Wasm が実行単位として使われている", "仕様はまだ発展中（preview1 → preview2 / コンポーネントモデル）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他の技術との比較",
+          titleHtml: "Wasm を使う場面・使わない場面",
+          leadHtml: "Wasm は JavaScript を置き換えるものではなく、<strong>JS が苦手な重い計算や、他言語の既存資産をブラウザ・サンドボックスに持ち込む</strong>ための道具です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Wasm の評価"],
+              rows: [
+                ["画像・動画・音声処理、圧縮、暗号", "<strong>向く</strong>: CPU を使い続ける計算"],
+                ["C / C++ / Rust の既存ライブラリをブラウザで", "<strong>向く</strong>: SQLite・FFmpeg・各種コーデックの移植例"],
+                ["ゲーム・CAD・デザインツール", "<strong>向く</strong>: Unity・Figma など"],
+                ["プラグイン・ユーザーコードの安全な実行", "<strong>向く</strong>: サンドボックスと高速起動"],
+                ["DOM 操作が中心の普通の Web 画面", "<strong>不向き</strong>: DOM は JS 経由。境界をまたぐコストもある"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "JS と Rust（wasm-bindgen）",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Rust（wasm-bindgen）",
+              rightTitle: "JS から使う",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "bindgen", label: "文字列を返す関数", summary: "橋渡しを自動生成",
+                  left: [
+                    { t: "use wasm_bindgen::prelude::*;", d: "" },
+                    { t: "", d: "" },
+                    { t: "#[wasm_bindgen]", d: "add" },
+                    { t: "pub fn greet(name: &str) -> String {", d: "" },
+                    { t: "    format!(\"Hello, {name}!\")", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "// wasm-pack build --target web が生成した JS を読み込む", d: "" },
+                    { t: "import init, { greet } from \"./pkg/hello.js\";", d: "add" },
+                    { t: "await init();", d: "add" },
+                    { t: "console.log(greet(\"Wasm\"));  // 文字列のメモリ受け渡しは自動", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; WebAssembly チートシート",
+          leadHtml: "スタックマシン・線形メモリ・WASI の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "WebAssembly 理解度クイズ",
+              questions: [
+                { q: "Q1. .wasm ファイルの先頭 4 バイトは？", options: ["MZ\\0\\0", "\\0asm", "\\x7fELF", "PK\\x03\\x04"], ans: 1, exp: "マジックナンバー <code>00 61 73 6d</code>（\\0asm）、続いてバージョン 1。" },
+                { q: "Q2. <code>add(2147483647, 1)</code>（i32 の足し算）の結果は？", options: ["2147483648", "-2147483648", "エラー", "Infinity"], ans: 1, exp: "i32 は 32 ビットで折り返します。" },
+                { q: "Q3. Wasm のコードがメモリの範囲外を読もうとすると？", options: ["隣のメモリを読む", "トラップして実行が止まる", "0 が返る", "メモリが自動で増える"], ans: 1, exp: "線形メモリの外には出られません。ただしメモリの中では C 由来のバグは起こりえます。" },
+                { q: "Q4. Wasm と JS で文字列を受け渡す基本の方法は？", options: ["そのまま引数で渡せる", "線形メモリに書き、住所と長さを渡す", "JSON で自動変換", "渡せない"], ans: 1, exp: "wasm-bindgen などはこの手順を自動生成してくれます。" },
+                { q: "Q5. WASI の役割は？", options: ["ブラウザの DOM 操作", "ブラウザの外でファイルや時計などを安全に使うための標準インターフェース", "Wasm の圧縮形式", "JS の型定義"], ans: 1, exp: "wasmtime などのランタイムが実装し、許可した範囲だけ OS の機能を使わせます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "WebAssembly チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "コマンド / コード（クリックでコピー）",
+              rows: [
+                ["WAT → Wasm", "wabt", "wat2wasm add.wat -o add.wasm"],
+                ["Wasm → WAT", "逆変換", "wasm2wat add.wasm"],
+                ["中身を見る", "セクション / 命令", "wasm-objdump -x -d add.wasm"],
+                ["Rust → ブラウザ用", "cdylib", "cargo build --release --target wasm32-unknown-unknown"],
+                ["Rust + JS の橋渡し", "wasm-pack", "wasm-pack build --target web"],
+                ["Rust → WASI", "コマンドライン", "cargo build --release --target wasm32-wasip1"],
+                ["WASI で実行", "wasmtime", "wasmtime app.wasm"],
+                ["C → Wasm", "Emscripten", "emcc main.c -O2 -o main.js"],
+                ["Go → Wasm", "標準", "GOOS=js GOARCH=wasm go build -o main.wasm"],
+                ["JS で読み込む", "ストリーミング", "await WebAssembly.instantiateStreaming(fetch(\"app.wasm\"), imports)"],
+                ["メモリを読む", "TypedArray", "new Uint8Array(instance.exports.memory.buffer, ptr, len)"],
+                ["WAT で足し算", "スタック", "local.get 0 local.get 1 i32.add"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
