@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ユーザーとグループの管理</title>
+  <meta name="description" content="/etc/passwd・shadow・group の読み方（行の解説ツール付き）、useradd と usermod -aG、サービス用ユーザー、ロックと削除、sudo 権限の渡し方" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- /etc/passwd・/etc/group・/etc/shadow の行を本当に分解して説明する ----
+    const explainAccountLines = (code) => {
+      const out = [];
+      const day = (n) => { if (n === "" || n === undefined) return "（なし）"; const d = new Date(Date.UTC(1970, 0, 1) + Number(n) * 86400000); return `${n} 日目 = ${d.toISOString().slice(0, 10)}`; };
+      for (const raw of code.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const f = line.split(":");
+        out.push(line);
+        if (f.length === 7) {
+          const [name, pw, uid, gid, gecos, home, shell] = f;
+          const kind = Number(uid) === 0 ? "root（管理者）" : Number(uid) < 1000 ? "システムユーザー（サービス用。UID 1000 未満）" : "一般ユーザー（UID 1000 以上）";
+          out.push(`  [passwd] ユーザー名: ${name} / パスワード欄: ${pw === "x" ? "x = 本物は /etc/shadow にある" : pw}`,
+            `  UID: ${uid} → ${kind}`, `  主グループの GID: ${gid}`, `  説明（GECOS）: ${gecos || "（空）"}`, `  ホーム: ${home}`,
+            `  ログインシェル: ${shell}${/nologin|false$/.test(shell) ? " → 対話ログインできない（サービス用）" : ""}`);
+        } else if (f.length === 9) {
+          const [name, hash, last, min, max, warn, inactive, expire] = f;
+          const algo = hash.startsWith("$y$") ? "yescrypt（Ubuntu 22.04 以降の既定）" : hash.startsWith("$6$") ? "SHA-512" : hash.startsWith("$5$") ? "SHA-256" : hash.startsWith("$1$") ? "MD5（古い・弱い）" : null;
+          const state = hash.startsWith("!") ? "ロック中（先頭の ! でパスワードログイン不可）" : hash === "*" ? "パスワード未設定（パスワードではログインできない）" : hash === "" ? "⚠ 空 = パスワード無しでログインできてしまう" : algo ? `ハッシュ方式: ${algo}` : "（不明な形式）";
+          out.push(`  [shadow] ユーザー名: ${name}`, `  パスワード: ${state}`, `  最終変更日: ${day(last)}`, `  変更できるまでの日数: ${min || "0"} / 有効日数: ${max === "99999" ? "99999 = 実質無期限" : max || "（なし）"} / 期限前の警告: ${warn || "（なし）"} 日`,
+            `  期限切れ後の猶予: ${inactive || "（なし）"} / アカウントの失効日: ${expire ? day(expire) : "（なし）"}`);
+        } else if (f.length === 4) {
+          const [name, pw, gid, members] = f;
+          out.push(`  [group] グループ名: ${name} / GID: ${gid}`, `  追加メンバー: ${members ? members.split(",").join(", ") : "（なし。主グループとして属しているユーザーはここに出ない）"}`);
+        } else out.push(`  ✗ 区切り（:）の数が ${f.length - 1} 個。passwd は 6 個、group は 3 個、shadow は 8 個`);
+        out.push("");
+      }
+      return out.join("\n") || "（行を書いてください）";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ユーザーとグループの管理",
+        badge: "Linux · Users",
+        storageKey: "tg_linux_users_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "行の解説はブラウザ内で本当に分解しています。ターミナルの出力は Ubuntu 24.04 で実際に実行した結果を元にしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgu)"/>
+          <circle cx="13" cy="12" r="4" fill="#0b0d12"/><path d="M6 24c0-4 3-7 7-7s7 3 7 7z" fill="#0b0d12"/>
+          <circle cx="22" cy="13" r="3" fill="#0b0d12"/><path d="M18 24c.5-3 2-5 4-5s4 2 4.5 5z" fill="#0b0d12"/>
+          <defs><linearGradient id="lxgu" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ユーザーの正体",
+          titleHtml: "ユーザーの正体は 3 つのテキストファイル",
+          leadHtml: "Linux のユーザーとグループは、<code>/etc/passwd</code>（ユーザー一覧）・<code>/etc/shadow</code>（パスワードのハッシュ。root だけが読める）・<code>/etc/group</code>（グループ）の <strong>コロン区切りのテキスト</strong> で管理されています。カーネルが見ているのは名前ではなく数字の <strong>UID / GID</strong> です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "accounts.txt",
+              lang: "bash",
+              runLabel: "▶ 行を解説",
+              autoRunInitial: true,
+              presets: [
+                { id: "passwd", label: "/etc/passwd", code: "# getent passwd の出力を貼って実行\nroot:x:0:0:root:/root:/bin/bash\nalice:x:1001:1001:Alice Dev:/home/alice:/bin/bash\nmyapp:x:999:999::/home/myapp:/usr/sbin/nologin" },
+                { id: "group", label: "/etc/group", code: "sudo:x:27:alice\ndevs:x:1002:alice,bob\nalice:x:1001:" },
+                { id: "shadow", label: "/etc/shadow", code: "# パスワードのハッシュは途中を省略\nalice:$y$j9T$Of/2BhwCRQ4FYSGupTGY/1$WoQ3…:20789:0:99999:7:::\nbob:!$y$j9T$…:20789:0:99999:7:::\nmyapp:!:20789::::::" },
+                { id: "bad", label: "壊れた行", code: "carol:x:1003:1003:/home/carol:/bin/bash" }
+              ],
+              run: explainAccountLines
+            },
+            {
+              type: "comparison-table",
+              heading: "UID の範囲（Ubuntu の既定）",
+              tag: { text: "範囲", kind: "" },
+              headers: ["UID", "誰", "例"],
+              rows: [
+                ["<code>0</code>", "root", "すべての権限チェックを素通り"],
+                ["<code>1〜999</code>", "システムユーザー（サービス用）", "<code>www-data</code>(33) <code>postgres</code> <code>systemd-network</code>"],
+                ["<code>1000〜60000</code>", "一般ユーザー（<code>/etc/login.defs</code> の UID_MIN〜UID_MAX）", "最初に作った人が 1000"],
+                ["<code>65534</code>", "nobody", "何の権限も持たない代理ユーザー"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ユーザーを作る",
+          titleHtml: "統合ターミナルでユーザーを作る・グループに入れる",
+          leadHtml: "低レベルの <code>useradd</code> と、対話式で既定値を整えてくれる <code>adduser</code>（Debian / Ubuntu）があります。スクリプトでは <code>useradd</code> を使うのが普通です。※ 出力は Ubuntu 24.04 で実行した結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "etc",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: {
+                "passwd": "root:x:0:0:root:/root:/bin/bash\n…\nubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n",
+                "group": "root:x:0:\nsudo:x:27:ubuntu\n…\nubuntu:x:1000:\n"
+              },
+              commands: [
+                {
+                  cmd: "sudo useradd -m -s /bin/bash -c 'Alice Dev' alice", step: "STEP 1", stepLabel: "useradd",
+                  desc: "-m ホームを作る / -s シェル / -c 説明。/etc/skel の中身がホームにコピーされる",
+                  openFile: "passwd", output: [],
+                  mutate: (files) => { files.set("passwd", files.get("passwd") + "alice:x:1001:1001:Alice Dev:/home/alice:/bin/bash\n"); files.set("group", files.get("group") + "alice:x:1001:\n"); }
+                },
+                { cmd: "sudo passwd alice", step: "STEP 2", stepLabel: "passwd", desc: "パスワードを設定（作っただけではパスワードでログインできない）", output: lines("New password: \nRetype new password: \npasswd: password updated successfully") },
+                {
+                  cmd: "sudo groupadd devs && sudo usermod -aG devs,sudo alice", step: "STEP 3", stepLabel: "usermod -aG",
+                  desc: "グループを作り、alice を追加（-a を忘れると他のグループから外れる！）",
+                  openFile: "group", output: [],
+                  mutate: (files) => files.set("group", files.get("group").replace("sudo:x:27:ubuntu", "sudo:x:27:ubuntu,alice") + "devs:x:1002:alice\n")
+                },
+                { cmd: "id alice", step: "STEP 4", stepLabel: "id", desc: "UID・主グループ・所属グループ", output: lines("uid=1001(alice) gid=1001(alice) groups=1001(alice),27(sudo),1002(devs)") },
+                { cmd: "sudo passwd -S alice", desc: "パスワードの状態（P = 設定済み / L = ロック / NP = 無し）", output: lines("alice P 2026-12-02 0 99999 7 -1") },
+                { cmd: "sudo useradd -r -s /usr/sbin/nologin myapp", step: "STEP 5", stepLabel: "サービス用", desc: "-r でシステムユーザー（UID 1000 未満）、ログイン不可のシェル", openFile: "passwd", output: [], mutate: (files) => files.set("passwd", files.get("passwd") + "myapp:x:999:999::/home/myapp:/usr/sbin/nologin\n") },
+                { cmd: "sudo su - myapp", desc: "nologin のユーザーにはログインできない", output: lines("su: warning: cannot change directory to /home/myapp: No such file or directory\nThis account is currently not available.") },
+                { cmd: "sudo -u myapp whoami", desc: "コマンドを myapp として 1 つだけ実行するのはできる", output: lines("myapp") }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "useradd ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "kind", label: "用途", options: [{ value: "human", label: "人（ログインする）" }, { value: "service", label: "サービス（ログインしない）" }] }
+              ],
+              flags: [
+                { id: "m", flag: "-m", desc: "ホームディレクトリを作る", checked: true },
+                { id: "s", flag: "-s /bin/bash", desc: "ログインシェル（既定は /bin/sh）", checked: true },
+                { id: "G", flag: "-G sudo,docker", desc: "追加のグループ（作成時なので -a は不要）", checked: false },
+                { id: "c", flag: "-c 'Full Name'", desc: "説明（GECOS 欄）", checked: false },
+                { id: "e", flag: "-e 2027-03-31", desc: "アカウントの有効期限（派遣・期間限定の人）", checked: false }
+              ],
+              build: (st) => {
+                const t = ["sudo", "useradd"];
+                const svc = st.kind === "service";
+                if (svc) t.push("-r", "-s", "/usr/sbin/nologin", "-d", "/var/lib/myapp");
+                else {
+                  if (st.m) t.push("-m");
+                  if (st.s) t.push("-s", "/bin/bash");
+                  if (st.c) t.push("-c", "'Full Name'");
+                  if (st.e) t.push("-e", "2027-03-31");
+                }
+                if (st.G) t.push("-G", svc ? "docker" : "sudo,docker");
+                t.push(svc ? "myapp" : "alice");
+                const notes = [];
+                if (!svc && !st.m) notes.push("ホームが無いので、ログイン時に「cannot change directory」となり / から始まります");
+                if (!svc && !st.s) notes.push("シェルの既定は /bin/sh（Ubuntu では dash）。補完や履歴が使いにくい");
+                if (!svc) notes.push("この後 <code>sudo passwd alice</code> でパスワードを設定");
+                if (svc) notes.push("-r で UID が 1000 未満になり、パスワードも期限も設定されない。ログインはできないが、<code>sudo -u myapp</code> やサービスの <code>User=myapp</code> で使える");
+                if (svc && st.G) notes.push("サービス用ユーザーを docker グループに入れると実質 root と同じ権限になる点に注意");
+                return { tokens: t, plain: t.join(" "), previewHtml: notes.map(n => "・" + n).join("<br>") };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "切り替え・ロック・削除",
+          titleHtml: "ユーザーの切り替え・ロック・削除",
+          leadHtml: "退職者のアカウントはまず <strong>ロック</strong>（ファイルは残す）、不要が確定したら削除、が安全な順番です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "su", label: "su -", code: "# alice として新しくログインした状態のシェル（- で環境もそのユーザーのものに）\nsudo su - alice -c 'whoami; pwd'" },
+                { id: "lock", label: "ロック", code: "sudo usermod -L alice\nsudo passwd -S alice\n# SSH の鍵ログインも止めるならシェルも変える / 有効期限を過去に\nsudo usermod -s /usr/sbin/nologin -e 1 alice" },
+                { id: "chage", label: "パスワードの期限", code: "sudo chage -l alice" },
+                { id: "del", label: "削除", code: "# -r でホームとメールスプールも消す\nsudo userdel -r alice\nid alice" },
+                { id: "who", label: "誰がいる", code: "who\nlast -n 3" }
+              ],
+              run: sampleRun([
+                ["su - alice", "alice\n/home/alice"],
+                ["usermod -L", "alice L 2026-12-02 0 99999 7 -1\n\n→ L = ロック。/etc/shadow のハッシュの先頭に ! が付き、パスワードでは入れない。\n  ただし SSH の公開鍵ログインはパスワードを使わないので、これだけでは止まらない。"],
+                ["chage -l", "Last password change\t\t\t\t\t: Dec 02, 2026\nPassword expires\t\t\t\t\t: never\nPassword inactive\t\t\t\t\t: never\nAccount expires\t\t\t\t\t\t: never\nMinimum number of days between password change\t\t: 0\nMaximum number of days between password change\t\t: 99999\nNumber of days of warning before password expires\t: 7"],
+                ["userdel", "userdel: alice mail spool (/var/mail/alice) not found\nid: 'alice': no such user\n\n→ 1 行目はメールボックスが無かったという警告（問題なし）。"],
+                ["who", "dev      pts/0        2026-12-02 11:40 (192.168.1.10)\ndev      pts/0        192.168.1.10     Wed Dec  2 11:40   still logged in\nalice    pts/1        192.168.1.22     Tue Dec  1 17:02 - 18:30  (01:27)\nreboot   system boot  6.8.0-49-generic Tue Dec  1 09:00   still running"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "code-compare",
+              heading: "usermod -G の落とし穴",
+              tag: { text: "注意", kind: "diff" },
+              leftTitle: "-a なし",
+              rightTitle: "-a あり",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "aG", label: "グループ追加",
+                  summary: "-G だけだと「この一覧に置き換える」になる",
+                  left: [
+                    { t: "sudo usermod -G docker alice", d: "del" },
+                    { t: "# → alice は sudo・devs から外れ、docker だけになる", d: "" }
+                  ],
+                  right: [
+                    { t: "sudo usermod -aG docker alice", d: "add" },
+                    { t: "# → 今のグループに docker を追加（append）", d: "" },
+                    { t: "# 反映は次のログインから（今のシェルなら newgrp docker）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "sudo 権限を渡す",
+          titleHtml: "管理者権限を渡す — sudo グループと sudoers",
+          leadHtml: "Ubuntu では <code>sudo</code> グループ、Fedora / RHEL では <code>wheel</code> グループのメンバーが <code>sudo</code> で何でもできます。細かく絞るなら <code>/etc/sudoers.d/</code> にファイルを置きます（パーミッションの解説も参照）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "権限の渡し方",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["やり方", "コマンド", "渡る権限"],
+              rows: [
+                ["sudo グループに入れる", "<code>sudo usermod -aG sudo alice</code>", "全部（パスワード確認あり）"],
+                ["特定のコマンドだけ", "<code>sudo visudo -f /etc/sudoers.d/deploy</code> に <code>deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart myapp</code>", "そのコマンドだけ"],
+                ["docker グループ", "<code>sudo usermod -aG docker alice</code>", "<strong>実質 root と同じ</strong>（ホストの / をマウントしたコンテナを起動できる）"],
+                ["adm グループ", "<code>sudo usermod -aG adm alice</code>", "<code>/var/log</code> のログを読める"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "運用のチェックリスト",
+              cards: [
+                {
+                  title: "やること",
+                  items: [
+                    "人ごとにアカウントを作る（共有アカウントを使わない）",
+                    "root で直接ログインしない（<code>PermitRootLogin no</code>）",
+                    "サービスは専用のシステムユーザーで動かす",
+                    "退職・異動したらまずロック、鍵（<code>~/.ssh/authorized_keys</code>）も外す"
+                  ]
+                },
+                {
+                  title: "調べ方",
+                  items: [
+                    "<code>getent passwd</code> … ユーザー一覧（LDAP なども含めて）",
+                    "<code>getent group sudo</code> … 管理者権限を持つ人",
+                    "<code>sudo lastb</code> … ログインに失敗した記録",
+                    "<code>awk -F: '$3 == 0' /etc/passwd</code> … UID 0 が root 以外にいないか"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ユーザー管理チートシート",
+          leadHtml: "ユーザーとグループの管理を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ユーザー管理クイズ",
+              questions: [
+                {
+                  q: "Q1. /etc/passwd の 2 番目の欄が <code>x</code> の意味は？",
+                  options: ["パスワードが x", "パスワード（のハッシュ）は /etc/shadow にある", "ログイン禁止", "管理者"],
+                  ans: 1,
+                  exp: "誰でも読める /etc/passwd にハッシュを置かないため、shadow に分けています。"
+                },
+                {
+                  q: "Q2. alice を docker グループに<strong>追加</strong>する正しいコマンドは？",
+                  options: ["<code>usermod -G docker alice</code>", "<code>usermod -aG docker alice</code>", "<code>groupadd docker alice</code>", "<code>useradd -G docker alice</code>"],
+                  ans: 1,
+                  exp: "-a（append）が無いと、他のグループから外れてしまいます。"
+                },
+                {
+                  q: "Q3. サービス用のユーザーを作るのに適したのは？",
+                  options: ["<code>useradd -m -s /bin/bash myapp</code>", "<code>useradd -r -s /usr/sbin/nologin myapp</code>", "root で動かす", "自分のアカウントを使う"],
+                  ans: 1,
+                  exp: "システムユーザー（UID 1000 未満）で、ログインできないシェルにします。"
+                },
+                {
+                  q: "Q4. <code>usermod -L alice</code> の後も alice が SSH でログインできた。理由は？",
+                  options: ["ロックが失敗した", "公開鍵認証はパスワードを使わないから", "root だから", "キャッシュ"],
+                  ans: 1,
+                  exp: "-L はパスワードをロックするだけです。シェルを nologin にする・有効期限を過去にする・鍵を外す、を組み合わせます。"
+                },
+                {
+                  q: "Q5. グループに追加した直後、今のシェルでは権限が効かない。なぜ？",
+                  options: ["再起動が必要", "グループはログイン時に決まるので、ログインし直す（または newgrp）必要がある", "usermod が失敗している", "sudo が必要"],
+                  ans: 1,
+                  exp: "プロセスの所属グループは起動時に決まります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ユーザー管理チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["作る", "ホームと bash 付き", "sudo useradd -m -s /bin/bash alice"],
+                ["作る（対話式）", "Debian / Ubuntu", "sudo adduser alice"],
+                ["パスワード", "", "sudo passwd alice"],
+                ["グループに追加", "-a を忘れない", "sudo usermod -aG docker alice"],
+                ["グループを作る", "", "sudo groupadd devs"],
+                ["自分の情報", "", "id"],
+                ["他人の情報", "", "id alice"],
+                ["一覧", "", "getent passwd"],
+                ["グループのメンバー", "", "getent group sudo"],
+                ["サービス用", "", "sudo useradd -r -s /usr/sbin/nologin myapp"],
+                ["別ユーザーとして実行", "", "sudo -u myapp whoami"],
+                ["ロック", "", "sudo usermod -L alice"],
+                ["期限", "", "sudo chage -l alice"],
+                ["削除", "ホームも", "sudo userdel -r alice"],
+                ["ログイン履歴", "", "last -n 10"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
