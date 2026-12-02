@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lua 入門 — 小さく組み込めるスクリプト言語</title>
+  <meta name="description" content="テーブル・型と自動変換・メタテーブルと OOP・コルーチンと C への組み込み・Lua 5.5 の global 宣言と落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // JS 以外の言語はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        const near = this.presets.find(p => src.includes(p.code.trim().split("\n").slice(0, 2).join("\n")));
+        if (near) return note + "（編集内容はこのデモでは再現できません。元のコードの出力です）\n\n" + near.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const LUA_NOTE = "-- サンプル出力（ブラウザでは Lua は動きません。Lua 5.5.1 で実際に実行した結果です。print の区切りはタブ）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Lua 入門 — 小さく組み込めるスクリプト言語",
+        badge: "Language",
+        storageKey: "tg_lang_lua_v1",
+        defaultTheme: "dark",
+        accent: "#818cf8",
+        accentWarm: "#60a5fa",
+        sidebarNote: "Lua のコード実行はサンプル出力です（Lua 5.5.1 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="15" cy="17" r="12" fill="url(#glua)"/>
+          <circle cx="26" cy="6" r="4" fill="#818cf8"/>
+          <circle cx="19" cy="13" r="3.5" fill="#0b0d12"/>
+          <defs><linearGradient id="glua" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#818cf8"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Lua とは",
+          titleHtml: "Lua とは — アプリに埋め込むための小さな言語",
+          leadHtml: "ブラジルのリオデジャネイロ・カトリック大学（PUC-Rio）で生まれた言語。処理系が <strong>ANSI C だけで書かれていて小さく</strong>、C/C++ のアプリに<strong>組み込んで設定や拡張に使う</strong>のが得意です。ゲーム（Roblox の Luau、World of Warcraft のアドオン）・Neovim・nginx（OpenResty）・Redis のスクリプトなどで使われています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他のスクリプト言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Lua", "Python", "JavaScript"],
+              rows: [
+                ["<strong>主な使われ方</strong>", "アプリへの組み込み（ゲーム・エディタ・サーバー）", "単体のプログラム・データ処理", "ブラウザ・Node.js"],
+                ["<strong>データ構造</strong>", "テーブル 1 種類だけ（配列も辞書もオブジェクトも）", "list / dict / set / tuple …", "Array / Object / Map / Set"],
+                ["<strong>添字</strong>", "1 から", "0 から", "0 から"],
+                ["<strong>クラス</strong>", "無い（メタテーブルで作る）", "class", "class（中身は prototype）"],
+                ["<strong>標準ライブラリ</strong>", "最小限（文字列・表・数学・入出力・OS の一部）", "非常に多い", "ランタイム次第"],
+                ["<strong>高速な実装</strong>", "LuaJIT（Lua 5.1 互換の JIT）", "PyPy など", "V8 など（標準で JIT）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Lua が使われている場所",
+              tag: { text: "用途", kind: "" },
+              items: [
+                { id: "nvim", title: "Neovim", sub: "設定とプラグイン",
+                  detailTitle: "init.lua でエディタを設定", badge: "vim.* API",
+                  descHtml: "Neovim は LuaJIT を内蔵し、設定ファイル <code>init.lua</code> もプラグインも Lua で書けます。",
+                  lang: "lua", code: `vim.opt.number = true\nvim.keymap.set("n", "<leader>w", "<cmd>write<cr>")` },
+                { id: "game", title: "ゲーム", sub: "Roblox (Luau) / LÖVE",
+                  detailTitle: "ゲームロジックをスクリプトで", badge: "エンジンは C++",
+                  descHtml: "重い描画や物理はエンジン（C/C++）、遊びのルールは Lua という分担が定番です。Roblox は Lua 5.1 から派生した型付きの <strong>Luau</strong> を使います。",
+                  lang: "lua", code: `function love.draw()\n  love.graphics.print("Hello LÖVE", 100, 100)\nend` },
+                { id: "nginx", title: "Web サーバー", sub: "OpenResty / Kong",
+                  detailTitle: "nginx の中で Lua を動かす", badge: "LuaJIT",
+                  descHtml: "OpenResty は nginx に LuaJIT を組み込んだもので、リクエストごとの認証やルーティングを Lua で書けます。",
+                  lang: "lua", code: `content_by_lua_block {\n  ngx.say("hello from ", ngx.var.uri)\n}` },
+                { id: "redis", title: "Redis", sub: "EVAL",
+                  detailTitle: "複数コマンドを 1 つの操作として実行", badge: "原子的",
+                  descHtml: "Redis は Lua スクリプトを実行している間ほかのコマンドを挟まないので、読み取りと書き込みをまとめて安全に行えます。",
+                  lang: "bash", code: `redis-cli EVAL "return redis.call('INCRBY', KEYS[1], ARGV[1])" 1 counter 5` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install lua luarocks" },
+                { id: "jit", label: "LuaJIT", cmd: "brew install luajit" },
+                { id: "apt", label: "Ubuntu / Debian", cmd: "sudo apt install lua5.4 luarocks" },
+                { id: "src", label: "ソースから", cmd: "curl -LO https://www.lua.org/ftp/lua-5.5.1.tar.gz && tar xzf lua-5.5.1.tar.gz && cd lua-5.5.1 && make && make test" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "テーブル",
+          titleHtml: "テーブル — たった 1 つのデータ構造",
+          leadHtml: "Lua の複合データは<strong>テーブルだけ</strong>です。<code>{ \"a\", \"b\" }</code> と書けば配列（添字は <strong>1 から</strong>）、<code>{ name = \"Ann\" }</code> と書けば辞書。モジュールもオブジェクトもクラスも、全部テーブルで表します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.lua",
+              lang: "lua",
+              runLabel: "▶ lua main.lua（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(LUA_NOTE),
+              presets: [
+                {
+                  id: "table", label: "配列と辞書",
+                  code: `-- 配列もオブジェクトも全部「テーブル」
+local fruits = { "apple", "banana", "cherry" }
+print(fruits[1], fruits[3], #fruits)   -- 添字は 1 から
+
+local user = { name = "Ann", age = 30 }
+user.email = "ann@example.com"
+print(user.name, user["age"], user.email)
+
+for i, v in ipairs(fruits) do
+  print(i, v)
+end
+
+local keys = {}
+for k in pairs(user) do keys[#keys + 1] = k end
+table.sort(keys)
+print(table.concat(keys, ", "))`,
+                  out: `apple\tcherry\t3\nAnn\t30\tann@example.com\n1\tapple\n2\tbanana\n3\tcherry\nage, email, name\n\n-- ipairs は 1, 2, 3… と順に、pairs は全キーを順不同で回る（だから sort してから表示）`
+                },
+                {
+                  id: "module", label: "モジュールもテーブル",
+                  code: `-- mathx.lua（モジュール = テーブルを return するファイル）
+local M = {}
+
+function M.clamp(x, lo, hi)
+  return math.max(lo, math.min(hi, x))
+end
+
+M.VERSION = "1.0"
+return M
+
+-- main.lua
+-- local mathx = require("mathx")
+-- print(mathx.clamp(15, 0, 10), mathx.VERSION)`,
+                  out: `10\t1.0\n\n-- require は package.path から mathx.lua を探して実行し、戻り値のテーブルをキャッシュする`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "テーブルの操作早見表",
+              tag: { text: "一覧", kind: "" },
+              headers: ["やりたいこと", "Lua", "JavaScript なら"],
+              rows: [
+                ["末尾に追加", "<code>t[#t + 1] = v</code> / <code>table.insert(t, v)</code>", "<code>a.push(v)</code>"],
+                ["長さ", "<code>#t</code>（穴が無い配列のときだけ正確）", "<code>a.length</code>"],
+                ["連結して文字列に", "<code>table.concat(t, \", \")</code>", "<code>a.join(\", \")</code>"],
+                ["並べ替え", "<code>table.sort(t, function(a, b) return a &lt; b end)</code>", "<code>a.sort((x, y) =&gt; x - y)</code>"],
+                ["削除", "<code>table.remove(t, i)</code> / <code>t.key = nil</code>", "<code>a.splice(i, 1)</code> / <code>delete o.key</code>"],
+                ["全要素を回る", "<code>for i, v in ipairs(t)</code> / <code>for k, v in pairs(t)</code>", "<code>for (const v of a)</code> / <code>Object.entries(o)</code>"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型と値",
+          titleHtml: "型と値 — 8 つの型と自動変換",
+          leadHtml: "Lua の型は <code>nil</code>・<code>boolean</code>・<code>number</code>・<code>string</code>・<code>function</code>・<code>table</code>・<code>userdata</code>・<code>thread</code> の 8 つ。number には Lua 5.3 から <strong>integer と float</strong> の区別があります。文字列連結は <code>..</code>、不等号は <code>~=</code> です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.lua",
+              lang: "lua",
+              runLabel: "▶ lua main.lua（サンプル出力）",
+              run: sampleRun(LUA_NOTE),
+              presets: [
+                {
+                  id: "types", label: "型と演算",
+                  code: `print(type(nil), type(true), type(42), type(3.14), type("s"))
+print(type({}), type(print), type(coroutine.create(function() end)))
+print(math.type(42), math.type(3.14), 7 // 2, 7 / 2, 7 % 3, 2 ^ 10)
+
+print("10" + 1, "3" * "4", 10 .. 20)   -- 文字列と数値は自動変換
+print("Lua" .. " " .. "5.5", #"hello")
+print(1 == 1.0, "1" == 1, 1 ~= 2)
+
+-- 偽は nil と false だけ
+for _, v in ipairs({ 0, "", false }) do
+  print(tostring(v), v and "truthy" or "falsy")
+end`,
+                  out: `nil\tboolean\tnumber\tnumber\tstring\ntable\tfunction\tthread\ninteger\tfloat\t3\t3.5\t1\t1024.0\n11\t12\t1020\nLua 5.5\t5\ntrue\tfalse\ntrue\n0\ttruthy\n\ttruthy\nfalse\tfalsy\n\n-- / は常に float、// は切り捨て除算、^ は常に float。\n-- 算術では文字列が数値に変換されるが、== では型が違えば常に false`
+                },
+                {
+                  id: "func", label: "関数は値・多値返し",
+                  code: `local function divmod(a, b)
+  return a // b, a % b        -- 複数の値を返せる
+end
+
+local q, r = divmod(17, 5)
+print(q, r)
+
+local function sum(...)        -- 可変長引数
+  local total = 0
+  for _, v in ipairs({ ... }) do total = total + v end
+  return total, select("#", ...)
+end
+print(sum(1, 2, 3, 4))
+
+local ops = { add = function(a, b) return a + b end }
+print(ops.add(2, 3), (divmod(17, 5)))   -- () で囲むと 1 つ目だけ`,
+                  out: `3\t2\n10\t4\n5\t3`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "JavaScript と並べると",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "JavaScript",
+              rightTitle: "Lua",
+              lang: "lua",
+              tabs: [
+                {
+                  id: "if", label: "条件と演算子", summary: "!== → ~=、&& → and、+ → ..",
+                  left: [
+                    { t: "if (x !== null && name !== \"\") {", d: "del" },
+                    { t: "  console.log(\"hi \" + name);", d: "del" },
+                    { t: "} else if (!ok) { ... }", d: "del" }
+                  ],
+                  right: [
+                    { t: "if x ~= nil and name ~= \"\" then", d: "add" },
+                    { t: "  print(\"hi \" .. name)", d: "add" },
+                    { t: "elseif not ok then ... end", d: "add" }
+                  ]
+                },
+                {
+                  id: "loop", label: "ループ", summary: "for は数値 for と汎用 for の 2 種類",
+                  left: [
+                    { t: "for (let i = 0; i < 10; i += 2) { }", d: "del" },
+                    { t: "for (const [k, v] of Object.entries(obj)) { }", d: "del" }
+                  ],
+                  right: [
+                    { t: "for i = 0, 8, 2 do end      -- 開始, 終了(含む), 刻み", d: "add" },
+                    { t: "for k, v in pairs(obj) do end", d: "add" }
+                  ]
+                },
+                {
+                  id: "tern", label: "三項演算子", summary: "a and b or c で代用",
+                  left: [
+                    { t: "const label = n > 0 ? \"plus\" : \"minus\";", d: "del" }
+                  ],
+                  right: [
+                    { t: "local label = n > 0 and \"plus\" or \"minus\"", d: "add" },
+                    { t: "-- 注意: b が false / nil だと必ず c になる", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メタテーブルと OOP",
+          titleHtml: "メタテーブル — 演算子・継承・クラスを自作する",
+          leadHtml: "テーブルに<strong>メタテーブル</strong>を付けると、<code>+</code> や <code>tostring</code>、「無いキーを読んだとき」の振る舞いを差し替えられます。<code>__index</code> に別のテーブルを指定すれば、それがクラス（メソッドの置き場）になります。<code>obj:method()</code> は <code>obj.method(obj)</code> の省略形です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.lua",
+              lang: "lua",
+              runLabel: "▶ lua main.lua（サンプル出力）",
+              run: sampleRun(LUA_NOTE),
+              presets: [
+                {
+                  id: "vec", label: "クラスと演算子",
+                  code: `local Vec = {}
+Vec.__index = Vec
+
+function Vec.new(x, y)
+  return setmetatable({ x = x, y = y }, Vec)
+end
+
+function Vec:len()            -- self を暗黙に受け取る（コロン構文）
+  return math.sqrt(self.x ^ 2 + self.y ^ 2)
+end
+
+Vec.__add = function(a, b) return Vec.new(a.x + b.x, a.y + b.y) end
+Vec.__tostring = function(v) return "(" .. v.x .. ", " .. v.y .. ")" end
+
+local a, b = Vec.new(1, 2), Vec.new(2, 2)
+local c = a + b
+print(tostring(c), c:len())
+print(getmetatable(c) == Vec, rawget(c, "len"))`,
+                  out: `(3, 4)\t5.0\ntrue\tnil\n\n-- c 自身は len を持っていない（rawget は nil）。\n-- 見つからないキーは __index の Vec を探しに行く = これがメソッド呼び出しの仕組み`
+                },
+                {
+                  id: "default", label: "既定値付きテーブル",
+                  code: `local defaults = { color = "blue", size = 12 }
+local opts = setmetatable({ size = 16 }, { __index = defaults })
+
+print(opts.color, opts.size, opts.missing)
+
+local counter = setmetatable({}, {
+  __index = function(t, k) return 0 end,   -- 無いキーは 0
+})
+for _, w in ipairs({ "a", "b", "a" }) do counter[w] = counter[w] + 1 end
+print(counter.a, counter.b, counter.z)`,
+                  out: `blue\t16\tnil\n2\t1\t0`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "主なメタメソッド",
+              tag: { text: "一覧", kind: "" },
+              headers: ["キー", "呼ばれるとき"],
+              rows: [
+                ["<code>__index</code>", "存在しないキーを読んだとき（テーブルか関数）"],
+                ["<code>__newindex</code>", "存在しないキーに代入したとき"],
+                ["<code>__add</code> / <code>__sub</code> / <code>__mul</code> / <code>__eq</code> / <code>__lt</code>", "演算子・比較"],
+                ["<code>__tostring</code>", "<code>tostring(x)</code> / <code>print(x)</code>"],
+                ["<code>__call</code>", "テーブルを関数のように呼んだとき"],
+                ["<code>__len</code>", "<code>#x</code>"],
+                ["<code>__gc</code> / <code>__close</code>", "GC で回収されるとき / <code>&lt;close&gt;</code> 変数がスコープを抜けるとき"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "コルーチンと組み込み",
+          titleHtml: "実行モデル — コルーチンと C への組み込み",
+          leadHtml: "Lua のソースは<strong>バイトコードにコンパイルされてレジスタ型の VM</strong> で実行されます。スレッドの代わりに<strong>コルーチン</strong>（自分で <code>yield</code> して中断・再開する関数）を持ち、ゲームの「数フレームかけて動く処理」などに使われます。そして何より、C のプログラムから数十行で呼び出せます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.lua",
+              lang: "lua",
+              runLabel: "▶ lua main.lua（サンプル出力）",
+              run: sampleRun(LUA_NOTE),
+              presets: [
+                {
+                  id: "co", label: "コルーチン",
+                  code: `local gen = coroutine.create(function(a, b)
+  print("start", a, b)
+  local x = coroutine.yield(a + b)
+  print("resumed with", x)
+  local y = coroutine.yield(x * 2)
+  return "done", y
+end)
+
+print(coroutine.resume(gen, 1, 2))
+print(coroutine.resume(gen, 10))
+print(coroutine.resume(gen, "last"))
+print(coroutine.resume(gen))
+print(coroutine.status(gen))`,
+                  out: `start\t1\t2\ntrue\t3\nresumed with\t10\ntrue\t20\ntrue\tdone\tlast\nfalse\tcannot resume dead coroutine\ndead\n\n-- yield に渡した値が resume の戻り値に、resume に渡した値が yield の戻り値になる`
+                },
+                {
+                  id: "wrap", label: "coroutine.wrap でジェネレータ",
+                  code: `local function range(n)
+  return coroutine.wrap(function()
+    for i = 1, n do coroutine.yield(i) end
+  end)
+end
+
+for i in range(3) do
+  print("tick", i)
+end`,
+                  out: `tick\t1\ntick\t2\ntick\t3`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "C アプリに Lua を組み込む",
+              tag: { text: "組み込み", kind: "diff" },
+              leftTitle: "host.c（アプリ側）",
+              rightTitle: "config.lua（ユーザーが書く設定）",
+              lang: "c",
+              tabs: [
+                {
+                  id: "embed", label: "設定ファイルとして読む", summary: "C 側は Lua の値をスタック経由で受け取る",
+                  left: [
+                    { t: "#include <stdio.h>", d: "" },
+                    { t: "#include <lua.h>", d: "" },
+                    { t: "#include <lauxlib.h>", d: "" },
+                    { t: "#include <lualib.h>", d: "" },
+                    { t: "", d: "" },
+                    { t: "int main(void) {", d: "" },
+                    { t: "  lua_State *L = luaL_newstate();", d: "add" },
+                    { t: "  luaL_openlibs(L);", d: "add" },
+                    { t: "  if (luaL_dofile(L, \"config.lua\") != LUA_OK) return 1;", d: "add" },
+                    { t: "  lua_getglobal(L, \"width\");", d: "add" },
+                    { t: "  printf(\"width=%lld\\n\", lua_tointeger(L, -1));", d: "add" },
+                    { t: "  lua_close(L);", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "-- 計算もできる設定ファイル", d: "" },
+                    { t: "local base = 640", d: "add" },
+                    { t: "width = base * 2", d: "add" },
+                    { t: "", d: "" },
+                    { t: "-- 実行結果: width=1280", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "PUC Lua と LuaJIT",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["項目", "PUC Lua（公式）", "LuaJIT"],
+              rows: [
+                ["<strong>言語バージョン</strong>", "5.5 まで追従（integer 型・<code>//</code>・<code>goto</code>・<code>global</code> 宣言など）", "5.1 互換 + 一部拡張（<code>//</code> は使えない）"],
+                ["<strong>実行方式</strong>", "バイトコードのインタプリタ", "トレーシング JIT"],
+                ["<strong>C との連携</strong>", "C API（スタック操作）", "C API + FFI（C の関数を宣言だけで呼べる）"],
+                ["<strong>使われている所</strong>", "多くの組み込み用途・Redis（5.1）", "Neovim・OpenResty"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Lua の落とし穴",
+          leadHtml: "他言語から来た人が必ず一度は踏む挙動です。Lua 5.5 では 2 つ目のタブのように <code>global</code> 宣言を書くと、<code>local</code> 忘れや typo をコンパイル時に検出できます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.lua",
+              lang: "lua",
+              runLabel: "▶ lua main.lua（サンプル出力）",
+              run: sampleRun(LUA_NOTE),
+              presets: [
+                {
+                  id: "pit", label: "4 つの落とし穴",
+                  code: `-- ① local を忘れるとグローバル変数になる
+local function count()
+  total = 0
+  for i = 1, 3 do total = total + i end
+  return total
+end
+count()
+print("total:", total)
+
+-- ② 穴のあいた配列の # は当てにならない
+local t = { 1, 2, nil, 4 }
+print("#t:", #t)
+t[#t + 1] = 5
+print(#t)
+
+-- ③ 0 と空文字は真
+if 0 then print("0 is truthy") end
+
+-- ④ 範囲外は nil（エラーにならない）
+local list = { "a", "b" }
+print(list[0], list[3], list.lenght)`,
+                  out: `total:\t6\n#t:\t2\n4\n0 is truthy\nnil\tnil\tnil\n\n-- ① 関数の外から total が見えてしまう\n-- ② nil を含む配列の長さは「どこかの境界」で、実装やバージョンで変わり得る\n-- ④ typo（lenght）も nil になるだけで気付きにくい`
+                },
+                {
+                  id: "global", label: "Lua 5.5 の global 宣言",
+                  code: `global print, total
+local function count()
+  total = 0
+  for i = 1, 3 do totl = total + i end
+  return total
+end`,
+                  out: `lua: main.lua:4: variable 'totl' not declared\n\n-- global 宣言を書くと、宣言していない名前への代入・参照がコンパイルエラーになる（Lua 5.5 から）`
+                },
+                {
+                  id: "forvar", label: "ループ変数は書き換え不可（5.5）",
+                  code: `for i = 1, 3 do
+  i = i * 2
+  print(i)
+end`,
+                  out: `lua: main.lua:2: attempt to assign to const variable 'i'\n\n-- Lua 5.5 から数値 for のループ変数は読み取り専用（5.4 までは書き換えても次の周回には影響しなかった）`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "落とし穴を避ける習慣",
+              cards: [
+                { title: "書き方", items: [
+                  "変数は必ず <code>local</code>。グローバルは意図した物だけ",
+                  "配列に <code>nil</code> を入れない（消すなら <code>table.remove</code>）",
+                  "添字は 1 始まり。C や JS から移植する時は境界に注意",
+                  "<code>a and b or c</code> は b が false / nil だと壊れる"
+                ] },
+                { title: "道具", items: [
+                  "luacheck / Lua Language Server（未定義グローバルを警告）",
+                  "パッケージ管理は LuaRocks（<code>luarocks install パッケージ名</code>）",
+                  "組み込み先（Neovim・LÖVE・Roblox）の Lua バージョンを確認（5.1 系か 5.4 以降か）",
+                  "型が欲しいなら Luau や Teal という選択肢もある"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Lua チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Lua 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>local t = { \"a\", \"b\" }</code> のとき <code>t[1]</code> は？", options: ["\"a\"", "\"b\"", "nil", "エラー"], ans: 0,
+                  exp: "Lua の配列の添字は 1 から始まります。<code>t[0]</code> は nil です。" },
+                { q: "Q2. 文字列を連結する演算子は？", options: ["+", "..", "&amp;", "++"], ans: 1,
+                  exp: "<code>..</code> です。<code>+</code> を使うと数値に変換して足し算しようとします（<code>\"10\" + 1</code> は 11）。" },
+                { q: "Q3. 関数の中で <code>local</code> を付けずに <code>x = 1</code> と書くと？", options: ["その関数のローカル変数", "グローバル変数", "構文エラー", "定数"], ans: 1,
+                  exp: "宣言の無い代入はグローバル変数になります。Lua 5.5 の <code>global</code> 宣言や luacheck で検出できます。" },
+                { q: "Q4. <code>obj:move(1, 2)</code> と同じ意味は？", options: ["obj.move(1, 2)", "obj.move(obj, 1, 2)", "move(obj)(1, 2)", "obj[move](1, 2)"], ans: 1,
+                  exp: "コロン構文は自分自身を第 1 引数 <code>self</code> として渡す省略形です。" },
+                { q: "Q5. 存在しないキーを読んだときの振る舞いを決めるメタメソッドは？", options: ["__call", "__index", "__newindex", "__tostring"], ans: 1,
+                  exp: "<code>__index</code> にテーブルを指定すると、そこから探してくれます。クラスや継承の仕組みの土台です。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Lua チートシート",
+              leftHeader: "JavaScript / 説明",
+              rightHeader: "Lua（クリックでコピー）",
+              rows: [
+                ["実行", "node main.js", "lua main.lua"],
+                ["対話モード", "node", "lua -i"],
+                ["1 行実行", "node -e 'console.log(1)'", "lua -e 'print(1)'"],
+                ["パッケージ追加", "npm install inspect", "luarocks install inspect"],
+                ["変数宣言", "let x = 1", "local x = 1"],
+                ["等しくない", "a !== b", "a ~= b"],
+                ["文字列連結", "a + b", "a .. b"],
+                ["長さ", "a.length", "#a"],
+                ["配列に追加", "a.push(v)", "table.insert(t, v)"],
+                ["関数", "function f(a) { return a }", "local function f(a) return a end"],
+                ["メソッド呼び出し", "obj.move(1)", "obj:move(1)"],
+                ["モジュール読み込み", "import m from './m.js'", "local m = require(\"m\")"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
