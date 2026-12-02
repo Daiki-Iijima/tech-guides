@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CPU の仕組み（命令・パイプライン・分岐予測・マルチコア）</title>
+  <meta name="description" content="命令とアセンブリ・5 段パイプライン・分岐予測・SIMD・マルチコアとアムダールの法則を、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const HWCPU_ASM = {
+  "x86_64-linux-gnu|O0": `add:                                    # @add
+	push	rbp
+	mov	rbp, rsp
+	mov	dword ptr [rbp - 4], edi
+	mov	dword ptr [rbp - 8], esi
+	mov	eax, dword ptr [rbp - 4]
+	add	eax, dword ptr [rbp - 8]
+	pop	rbp
+	ret`,
+  "x86_64-linux-gnu|O2": `add:                                    # @add
+	lea	eax, [rdi + rsi]
+	ret`,
+  "aarch64-linux-gnu|O0": `add:                                    // @add
+	sub	sp, sp, #16
+	str	w0, [sp, #12]
+	str	w1, [sp, #8]
+	ldr	w8, [sp, #12]
+	ldr	w9, [sp, #8]
+	add	w0, w8, w9
+	add	sp, sp, #16
+	ret`,
+  "aarch64-linux-gnu|O2": `add:                                    // @add
+	add	w0, w1, w0
+	ret`
+};
+
+const GUIDE_CONFIG = {
+  meta: {
+    title: "CPU の仕組み 実践ガイド",
+    badge: "Computer · CPU",
+    storageKey: "tg_hw_cpu_v1",
+    defaultTheme: "dark",
+    accent: "#38bdf8",
+    accentWarm: "#818cf8",
+    sidebarNote: "CPU・パイプライン・分岐予測はページ内の JavaScript シミュレータで動きます。プログラムを書き換えて試してください。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gc)"/>
+      <rect x="10" y="10" width="12" height="12" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+      <path d="M13 6v4M19 6v4M13 22v4M19 22v4M6 13h4M6 19h4M22 13h4M22 19h4" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <defs><linearGradient id="gc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CPU は何をしているか",
+      titleHtml: "CPU は何をしているか — 命令を取ってきて、解読して、実行する",
+      leadHtml: "CPU がやっていることは驚くほど単純で、<strong>メモリから命令を取り出す (fetch) → 何をするか解読する (decode) → 実行する (execute)</strong> の繰り返しです。次に実行する命令の場所は <strong>プログラムカウンタ (PC)</strong> が持ち、計算は高速な <strong>レジスタ</strong>の上で行います。どんな命令があるかの約束事を <strong>命令セットアーキテクチャ (ISA)</strong> と呼びます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "主な命令セット (ISA)",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "x86-64", "ARM64 (AArch64)", "RISC-V"],
+          rows: [
+            ["<strong>系統</strong>", "CISC（命令長が可変 1〜15 バイト）", "RISC（命令長 4 バイト固定）", "RISC（基本 4 バイト、圧縮命令で 2 バイトも）"],
+            ["<strong>汎用レジスタ</strong>", "16 本 (rax, rbx, …, r15)", "31 本 (x0〜x30)", "32 本 (x0 は常に 0)"],
+            ["<strong>主な搭載先</strong>", "Intel / AMD の PC・サーバー", "スマートフォン・Apple シリコン・AWS Graviton", "組み込み・研究・一部の SoC"],
+            ["<strong>ライセンス</strong>", "Intel / AMD など限られた会社", "Arm 社がライセンス", "オープン（誰でも実装できる）"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "おもちゃの CPU を動かす",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "toy-cpu.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "loop",
+              label: "1〜5 の合計",
+              code: `// レジスタ 4 本・命令 5 種類だけの CPU。program を書き換えて ▶ 実行
+const program = [
+  "MOV r0 0",     // 0: r0 = 0      （合計）
+  "MOV r1 5",     // 1: r1 = 5      （カウンタ）
+  "ADD r0 r1",    // 2: r0 = r0 + r1
+  "SUB r1 1",     // 3: r1 = r1 - 1
+  "JNZ r1 2",     // 4: r1 が 0 でなければ 2 番地へジャンプ
+  "HALT",         // 5: 停止
+];
+
+const reg = { r0: 0, r1: 0, r2: 0, r3: 0 };
+let pc = 0, cycles = 0;
+const val = (x) => (x in reg ? reg[x] : Number(x));
+
+while (cycles < 100) {
+  const inst = program[pc];            // fetch: PC の指す命令を取ってくる
+  const [op, a, b] = inst.split(" ");  // decode: 命令を分解する
+  cycles++;
+  let next = pc + 1;
+  if (op === "MOV") reg[a] = val(b);   // execute
+  else if (op === "ADD") reg[a] += val(b);
+  else if (op === "SUB") reg[a] -= val(b);
+  else if (op === "JNZ") { if (reg[a] !== 0) next = Number(b); }
+  else if (op === "HALT") { console.log(\`[\${cycles}] HALT\`); break; }
+  console.log(\`[\${cycles}] PC=\${pc} \${inst.padEnd(10)} → r0=\${reg.r0} r1=\${reg.r1}\`);
+  pc = next;
+}
+console.log("結果 r0 =", reg.r0, " 実行した命令数 =", cycles);`
+            },
+            {
+              id: "mul",
+              label: "掛け算を足し算で",
+              code: `// MUL 命令が無い CPU で 6 × 7 を計算する（足し算の繰り返し）
+const program = [
+  "MOV r0 0",
+  "MOV r1 6",
+  "MOV r2 7",
+  "ADD r0 r1",    // 3
+  "SUB r2 1",
+  "JNZ r2 3",
+  "HALT",
+];
+const reg = { r0: 0, r1: 0, r2: 0, r3: 0 };
+let pc = 0, cycles = 0;
+const val = (x) => (x in reg ? reg[x] : Number(x));
+while (cycles < 200) {
+  const [op, a, b] = program[pc].split(" ");
+  cycles++;
+  let next = pc + 1;
+  if (op === "MOV") reg[a] = val(b);
+  else if (op === "ADD") reg[a] += val(b);
+  else if (op === "SUB") reg[a] -= val(b);
+  else if (op === "JNZ") { if (reg[a] !== 0) next = Number(b); }
+  else if (op === "HALT") break;
+  pc = next;
+}
+console.log("6 × 7 =", reg.r0, " 命令数:", cycles);
+console.log("本物の CPU には乗算器があり、MUL 1 命令（数サイクル）で済む");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "C からアセンブリへ",
+      titleHtml: "C のコードは何命令になる？ — コンパイラの出力を見る",
+      leadHtml: "コンパイラは C や Rust のコードを ISA の命令列に翻訳します。<code>-S</code> を付けるとアセンブリが見られます。下の出力は <strong>Apple clang 21 で実際に生成したもの</strong>です（関数 <code>int add(int a, int b) { return a + b; }</code>）。最適化 <code>-O2</code> だと、引数を渡すレジスタ（x86-64 Linux は edi/esi、ARM64 は w0/w1）でそのまま計算して終わります。",
+      blocks: [
+        {
+          type: "flag-builder",
+          heading: "clang のオプションと出力されるアセンブリ",
+          tag: { text: "実出力", kind: "live" },
+          selects: [
+            { id: "target", label: "ターゲット", options: [
+              { value: "x86_64-linux-gnu", label: "x86-64 Linux" },
+              { value: "aarch64-linux-gnu", label: "ARM64 Linux" }
+            ] },
+            { id: "opt", label: "最適化", options: [
+              { value: "O2", label: "-O2" }, { value: "O0", label: "-O0（最適化なし）" }
+            ] }
+          ],
+          flags: [
+            { id: "intel", flag: "-masm=intel", desc: "x86 で Intel 記法（op 宛先, 元）にする。ARM64 では無効", checked: true },
+            { id: "unwind", flag: "-fno-asynchronous-unwind-tables", desc: ".cfi_ 系の補助ディレクティブを減らして読みやすく", checked: true }
+          ],
+          build: (st) => {
+            const tokens = ["clang", `--target=${st.target}`, `-${st.opt}`, "-S"];
+            if (st.intel && st.target.startsWith("x86")) tokens.push("-masm=intel");
+            if (st.unwind) tokens.push("-fno-asynchronous-unwind-tables");
+            tokens.push("-o", "-", "./add.c");
+            const asm = HWCPU_ASM[`${st.target}|${st.opt}`];
+            const shown = st.target.startsWith("x86") && !st.intel
+              ? "（AT&T 記法になります: 例 -O2 は  leal (%rdi,%rsi), %eax / retq）"
+              : asm.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+            const n = asm.split("\n").filter((l) => l.startsWith("\t")).length;
+            return {
+              tokens,
+              plain: tokens.join(" "),
+              previewHtml: `<strong>出力（.〜 で始まるディレクティブは省略）:</strong> <span style="color:var(--text-muted);">命令数 ${n}</span><pre style="margin-top:8px; font-family:var(--mono); font-size:0.8rem; white-space:pre;">${shown}</pre><span style="color:var(--text-muted); font-size:0.78rem;">-O0 では引数を一度スタック（rbp / sp 基準のメモリ）に書いて読み直す。デバッガで変数を見やすくするためで、遅い。</span>`
+            };
+          }
+        },
+        {
+          type: "code-compare",
+          heading: "同じ関数を 2 つの ISA で（clang -O2 の実出力）",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "x86-64（Intel 記法）",
+          rightTitle: "ARM64",
+          lang: "asm",
+          tabs: [
+            {
+              id: "add", label: "a + b", summary: "どちらも 2 命令",
+              left: [{ t: "add:", d: "" }, { t: "\tlea\teax, [rdi + rsi]   # アドレス計算命令で足し算", d: "add" }, { t: "\tret", d: "" }],
+              right: [{ t: "add:", d: "" }, { t: "\tadd\tw0, w1, w0        // w0 = w1 + w0", d: "add" }, { t: "\tret", d: "" }]
+            },
+            {
+              id: "sq", label: "x * x", summary: "x86 は 2 オペランド、ARM は 3 オペランド",
+              left: [{ t: "sq:", d: "" }, { t: "\tmov\teax, edi", d: "add" }, { t: "\timul\teax, edi          # eax = eax * edi", d: "add" }, { t: "\tret", d: "" }],
+              right: [{ t: "sq:", d: "" }, { t: "\tmul\tw0, w0, w0        // 結果の置き場所を別に指定できる", d: "add" }, { t: "\tret", d: "" }]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "パイプライン",
+      titleHtml: "パイプライン — 1 命令ずつ待たずに、流れ作業で重ねる",
+      leadHtml: "命令の処理を <strong>IF（取り出し）・ID（解読とレジスタ読み出し）・EX（計算）・MEM（メモリアクセス）・WB（書き戻し）</strong> の段に分け、洗濯機と乾燥機のように重ねて動かすのがパイプラインです。理想では毎サイクル 1 命令が完了します。ただし <strong>前の命令の結果を使う（データハザード）</strong>・<strong>分岐先が分からない（制御ハザード）</strong>ときは待ち（ストール）や捨て（フラッシュ）が起きます。下は教科書的な 5 段パイプラインのシミュレータです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "5 段パイプラインのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "pipeline.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "hazard",
+              label: "データハザード",
+              code: `// FORWARDING を false にすると、結果が WB されるまで待つ（ストール "--" が増える）
+const FORWARDING = true;
+const program = [
+  // [命令, 書き込むレジスタ, 読むレジスタ]
+  ["lw  r1,0(r2)", "r1", ["r2"]],        // メモリから読む（結果は MEM の後に出る）
+  ["add r3,r1,r4", "r3", ["r1", "r4"]],  // 直前の r1 を使う → load-use ハザード
+  ["sub r5,r3,r6", "r5", ["r3", "r6"]],  // 直前の r3 を使う
+  ["and r7,r8,r9", "r7", ["r8", "r9"]],  // 依存なし
+];
+
+const done = {};          // レジスタ → { ready: 使えるようになる EX サイクル }
+const rows = [];
+let f = 1, prevE = 0;
+for (const [text, rd, rs] of program) {
+  const isLoad = text.startsWith("lw");
+  const d = Math.max(f + 1, prevE);                  // 前の命令が EX に進めば ID が空く
+  let e = Math.max(d + 1, prevE + 1);
+  for (const r of rs) if (done[r]) e = Math.max(e, done[r]);
+  const m = e + 1, w = e + 2;
+  if (rd) done[rd] = FORWARDING ? (isLoad ? m + 1 : e + 1) : w + 1;
+  const cells = {};
+  cells[f] = "IF"; for (let c = f + 1; c < d; c++) cells[c] = "--";
+  cells[d] = "ID"; for (let c = d + 1; c < e; c++) cells[c] = "--";
+  cells[e] = "EX"; cells[m] = "ME"; cells[w] = "WB";
+  rows.push([text, cells]);
+  f = d; prevE = e;
+}
+const last = Math.max(...rows.map(([, c]) => Math.max(...Object.keys(c).map(Number))));
+let head = "cycle         ";
+for (let c = 1; c <= last; c++) head += String(c).padStart(3);
+console.log(head);
+for (const [text, cells] of rows) {
+  let line = text.padEnd(14);
+  for (let c = 1; c <= last; c++) line += (cells[c] || "").padStart(3);
+  console.log(line);
+}
+console.log(\`\\n\${program.length} 命令 / \${last} サイクル（理想は \${program.length + 4}）\`);`
+            },
+            {
+              id: "branch",
+              label: "分岐の予測ミス",
+              code: `// 分岐は EX 段で結果が分かる。「分岐しない」と予測して後続を取り込み、
+// 実際は分岐した → 取り込んだ 2 命令を捨てて（フラッシュ）分岐先から取り直す
+const PREDICT_TAKEN = false;     // true にすると予測が当たる
+const ACTUALLY_TAKEN = true;
+
+const rows = [];
+const push = (text, f, flushed) => {
+  const cells = { [f]: "IF", [f + 1]: "ID", [f + 2]: "EX", [f + 3]: "ME", [f + 4]: "WB" };
+  if (flushed) { for (let c = f + 2; c <= f + 4; c++) delete cells[c]; cells[f + 2] = "xx"; }
+  rows.push([text, cells]);
+};
+push("add r1,r2,r3", 1);
+push("beq r1,r0,L", 2);                    // EX はサイクル 4
+let next = 3;
+if (PREDICT_TAKEN !== ACTUALLY_TAKEN) {
+  push("sub ... (誤)", 3, true);
+  push("or  ... (誤)", 4, true);
+  next = 5;                                // 分岐の EX(4) の次から取り直し
+}
+push("L: mul r4,r5,r6", next);
+push("   and r7,r8,r9", next + 1);
+
+const last = next + 5;
+let head = "cycle            ";
+for (let c = 1; c <= last; c++) head += String(c).padStart(3);
+console.log(head);
+for (const [text, cells] of rows) {
+  let line = text.padEnd(17);
+  for (let c = 1; c <= last; c++) line += (cells[c] || "").padStart(3);
+  console.log(line);
+}
+console.log(PREDICT_TAKEN !== ACTUALLY_TAKEN ? "予測ミス: 2 サイクル損した（実際の CPU は段数が多く、損失は十数サイクルになる）" : "予測成功: 損失なし");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "ハザードと対策",
+          cards: [
+            { title: "ハザードの種類", items: [
+              "<strong>データハザード:</strong> 前の命令の結果がまだ出ていない。<strong>フォワーディング</strong>（EX の出力を次の EX に直接回す）で多くは消えるが、ロード直後の使用は 1 サイクル待つ",
+              "<strong>制御ハザード:</strong> 分岐先が EX まで分からない。<strong>分岐予測</strong>で先回りし、外れたら捨てる",
+              "<strong>構造ハザード:</strong> 同じ演算器やメモリポートを 2 命令が同時に使おうとする"
+            ] },
+            { title: "現代の CPU", items: [
+              "段数は 5 より多く（十数段以上）、予測ミス 1 回の損失は十数サイクル程度になる",
+              "<strong>スーパースカラ:</strong> 1 サイクルに複数命令を取り出し・実行する",
+              "<strong>アウトオブオーダ実行:</strong> 依存の無い後ろの命令を先に実行し、結果は元の順に確定させる",
+              "<strong>レジスタリネーミング:</strong> 名前だけ同じで実は無関係な依存（WAR / WAW）を内部レジスタで消す"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "分岐予測",
+      titleHtml: "分岐予測 — if の行き先を「当てる」と速い",
+      leadHtml: "パイプラインを止めないため、CPU は if やループの分岐を <strong>実行前に予測</strong>して先へ進みます。基本は「最近の結果を数える <strong>2 ビット飽和カウンタ</strong>」で、さらに <strong>過去の分岐の履歴</strong>を使って規則的なパターンも当てます。データがランダムだと外れが増え、同じ計算でも大きく遅くなります（有名な「ソート済み配列のほうが速い」現象）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "分岐予測器のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "branch-predictor.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "sorted",
+              label: "ソート済み vs ランダム",
+              code: `// for (x of data) if (x >= 128) sum += x;   の if を 2 ビットカウンタで予測する
+// カウンタ 0,1 → 「分岐しない」予測 / 2,3 → 「分岐する」予測。結果で ±1 する
+function run(data) {
+  let counter = 2, miss = 0;
+  for (const x of data) {
+    const taken = x >= 128;
+    const predict = counter >= 2;
+    if (predict !== taken) miss++;
+    counter = taken ? Math.min(3, counter + 1) : Math.max(0, counter - 1);
+  }
+  return miss;
+}
+
+// 再現できるように擬似乱数（線形合同法）で 0〜255 を 10000 個
+let seed = 42;
+const rand = () => Math.floor((seed = (seed * 1103515245 + 12345) % 2147483648) / 65536) % 256;
+const data = Array.from({ length: 10000 }, rand);
+const sorted = [...data].sort((a, b) => a - b);
+
+const PENALTY = 15;   // 予測ミス 1 回の損失（サイクル）。仮定の値
+for (const [name, d] of [["ランダム", data], ["ソート済み", sorted]]) {
+  const miss = run(d);
+  console.log(\`\${name}: 予測ミス \${miss} 回 (\${(miss / d.length * 100).toFixed(2)}%) → 損失 約 \${miss * PENALTY} サイクル\`);
+}`
+            },
+            {
+              id: "pattern",
+              label: "パターンと履歴",
+              code: `// 4 回に 1 回だけ抜ける内側ループ（T T T N の繰り返し）を 3 種類の予測器で比べる
+const pattern = [];
+for (let i = 0; i < 400; i++) pattern.push(i % 4 !== 3);   // true = 分岐する
+
+function oneBit(seq) {      // 前回と同じと予測
+  let last = true, miss = 0;
+  for (const t of seq) { if (last !== t) miss++; last = t; }
+  return miss;
+}
+function twoBit(seq) {      // 2 ビット飽和カウンタ
+  let c = 2, miss = 0;
+  for (const t of seq) { if ((c >= 2) !== t) miss++; c = t ? Math.min(3, c + 1) : Math.max(0, c - 1); }
+  return miss;
+}
+function withHistory(seq, bits) {   // 直近 bits 回の結果ごとに別のカウンタを持つ
+  const table = new Array(1 << bits).fill(2);
+  let hist = 0, miss = 0;
+  for (const t of seq) {
+    if ((table[hist] >= 2) !== t) miss++;
+    table[hist] = t ? Math.min(3, table[hist] + 1) : Math.max(0, table[hist] - 1);
+    hist = ((hist << 1) | (t ? 1 : 0)) & ((1 << bits) - 1);
+  }
+  return miss;
+}
+const pct = (m) => (m / pattern.length * 100).toFixed(1) + "%";
+console.log("1 ビット        :", pct(oneBit(pattern)));
+console.log("2 ビット        :", pct(twoBit(pattern)));
+console.log("履歴 3 ビット付き:", pct(withHistory(pattern, 3)), "← 最初の数回で覚えた後は全部当たる");`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "分岐を減らす書き方",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "分岐あり",
+          rightTitle: "分岐なし（branchless）",
+          lang: "c",
+          tabs: [
+            {
+              id: "sum", label: "条件付き合計", summary: "予測ミスが多いデータで効く",
+              left: [
+                { t: "for (int i = 0; i < n; i++) {", d: "" },
+                { t: "  if (a[i] >= 128)", d: "del" },
+                { t: "    sum += a[i];", d: "del" },
+                { t: "}", d: "" }
+              ],
+              right: [
+                { t: "for (int i = 0; i < n; i++) {", d: "" },
+                { t: "  int mask = -(a[i] >= 128);   // 真なら全ビット 1", d: "add" },
+                { t: "  sum += a[i] & mask;", d: "add" },
+                { t: "}", d: "" },
+                { t: "// 最適化時はコンパイラが cmov / csel やSIMD に変えることも多い", d: "" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "命令レベル並列と SIMD",
+      titleHtml: "命令レベル並列 &amp; SIMD — 1 コアの中でも同時に動いている",
+      leadHtml: "現代の 1 コアは演算器を複数持ち、<strong>依存関係の無い命令</strong>なら同じサイクルに並べて実行します（スーパースカラ＋アウトオブオーダ）。逆に、前の結果を待つ命令が一列に並ぶ <strong>依存チェーン</strong>は、演算器が空いていても速くなりません。さらに <strong>SIMD</strong>（x86 の SSE/AVX、ARM の NEON/SVE）は 1 命令で複数のデータをまとめて計算します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "依存チェーンを切ると速くなる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "ilp.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "acc",
+              label: "アキュムレータの数",
+              code: `// 浮動小数点の加算: レイテンシ 4 サイクル・加算器 2 個（仮定の値）
+// 64 個の和を、アキュムレータ（部分和）k 本で計算したときのサイクル数を数える
+const LATENCY = 4, UNITS = 2, N = 64;
+
+function simulate(k) {
+  const ready = new Array(k).fill(0);   // 各部分和が次に使えるサイクル
+  const usedAt = {};                    // サイクル → 使用中の加算器数
+  let finish = 0;
+  for (let i = 0; i < N; i++) {
+    const acc = i % k;                  // s[acc] += x[i]
+    let t = ready[acc];
+    while ((usedAt[t] || 0) >= UNITS) t++;
+    usedAt[t] = (usedAt[t] || 0) + 1;
+    ready[acc] = t + LATENCY;
+    finish = Math.max(finish, ready[acc]);
+  }
+  return finish;
+}
+for (const k of [1, 2, 4, 8, 16]) {
+  const c = simulate(k);
+  console.log(\`部分和 \${String(k).padStart(2)} 本: \${String(c).padStart(4)} サイクル  \${"#".repeat(Math.round(c / 8))}\`);
+}
+console.log("1 本だと毎回 4 サイクル待つ。LATENCY × UNITS = 8 本あれば演算器が埋まる");`
+            },
+            {
+              id: "simd",
+              label: "SIMD のイメージ",
+              code: `// 4 要素ずつまとめて足す（128 ビットのベクトルレジスタ = float 4 個のイメージ）
+const a = [1, 2, 3, 4, 5, 6, 7, 8];
+const b = [10, 20, 30, 40, 50, 60, 70, 80];
+const LANES = 4;
+
+let scalarOps = 0, simdOps = 0;
+const c1 = [], c2 = [];
+for (let i = 0; i < a.length; i++) { c1.push(a[i] + b[i]); scalarOps++; }
+for (let i = 0; i < a.length; i += LANES) {
+  // 本物では 1 命令（x86: addps / ARM NEON: fadd v0.4s, v1.4s, v2.4s）
+  for (let l = 0; l < LANES; l++) c2.push(a[i + l] + b[i + l]);
+  simdOps++;
+}
+console.log("結果:", c2.join(", "));
+console.log(\`スカラ: \${scalarOps} 命令 / SIMD: \${simdOps} 命令\`);
+console.log("AVX-512 なら float 16 個、ARM SVE は実装ごとに 128〜2048 ビット");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "1 コアを速くする工夫",
+          tag: { text: "整理", kind: "" },
+          headers: ["工夫", "何をするか", "プログラマが効かせるには"],
+          rows: [
+            ["<strong>パイプライン</strong>", "命令の段を重ねる", "分岐とメモリ待ちを減らす"],
+            ["<strong>スーパースカラ</strong>", "1 サイクルに複数命令を発行", "依存の無い計算を並べる"],
+            ["<strong>アウトオブオーダ</strong>", "準備できた命令から実行", "長い依存チェーンを作らない"],
+            ["<strong>分岐予測</strong>", "分岐先を当てて先に進む", "予測しやすいデータ順・分岐なしの式"],
+            ["<strong>SIMD</strong>", "1 命令で複数データ", "連続配列・単純なループ（自動ベクトル化）"],
+            ["<strong>キャッシュ</strong>", "近いデータを手元に", "連続アクセス・局所性"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "マルチコア",
+      titleHtml: "マルチコア — コアを増やしても速くなるのは並列にできる部分だけ",
+      leadHtml: "1 コアの速さ（周波数）の伸びが鈍った後、CPU は <strong>コア数</strong>で性能を伸ばしてきました。ただし、プログラムのうち並列化できない部分があると、コアを何個足してもそこが上限になります（<strong>アムダールの法則</strong>）。また、各コアは自分のキャッシュを持つので、同じデータを書き換えると <strong>キャッシュコヒーレンス</strong>のやり取りが発生します。",
+      blocks: [
+        {
+          type: "flag-builder",
+          heading: "アムダールの法則で速度向上を計算する",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "p", label: "並列化できる割合", options: [
+              { value: "0.95", label: "95%" }, { value: "0.5", label: "50%" }, { value: "0.9", label: "90%" }, { value: "0.99", label: "99%" }, { value: "0.999", label: "99.9%" }
+            ] },
+            { id: "n", label: "コア数", options: [
+              { value: "8", label: "8" }, { value: "2", label: "2" }, { value: "4", label: "4" }, { value: "16", label: "16" }, { value: "64", label: "64" }, { value: "1024", label: "1024" }
+            ] }
+          ],
+          flags: [
+            { id: "table", flag: "--table", desc: "コア数ごとの表も出す", checked: true },
+            { id: "overhead", flag: "--sync-cost=0.005", desc: "コア 1 個あたり 0.5% の同期コストを足す（仮定）", checked: false }
+          ],
+          build: (st) => {
+            const p = Number(st.p), n = Number(st.n);
+            const speed = (k) => 1 / ((1 - p) + p / k + (st.overhead ? 0.005 * (k - 1) : 0));
+            const tokens = ["amdahl", `--parallel=${p}`, `--cores=${n}`];
+            if (st.table) tokens.push("--table");
+            if (st.overhead) tokens.push("--sync-cost=0.005");
+            const s = speed(n);
+            const rows = st.table ? [1, 2, 4, 8, 16, 64, 1024].map((k) => {
+              const v = speed(k);
+              return `${String(k).padStart(5)} コア: ${v.toFixed(2).padStart(7)} 倍 ${"█".repeat(Math.min(40, Math.round(v * 2)))}`;
+            }).join("\n") : "";
+            return {
+              tokens,
+              plain: tokens.join(" "),
+              previewHtml: `<strong>${n} コアでの速度向上:</strong> <span style="color:var(--accent); font-family:var(--mono); font-weight:700;">${s.toFixed(2)} 倍</span> &nbsp;|&nbsp; <strong>理論上限（コア無限）:</strong> <span style="font-family:var(--mono);">${(1 / (1 - p)).toFixed(1)} 倍</span><br><span style="color:var(--text-muted); font-size:0.78rem;">速度向上 = 1 / ((1 − p) + p / n)。p = 並列化できる割合、n = コア数</span>${rows ? `<pre style="margin-top:8px; font-family:var(--mono); font-size:0.78rem;">${rows}</pre>` : ""}`
+            };
+          }
+        },
+        {
+          type: "comparison-table",
+          heading: "キャッシュコヒーレンス（MESI プロトコル）の 4 状態",
+          tag: { text: "整理", kind: "" },
+          headers: ["状態", "意味", "他のコアが同じラインを読むと"],
+          rows: [
+            ["<strong>M</strong> (Modified)", "自分だけが持ち、書き換え済み（メモリより新しい）", "書き戻して S に"],
+            ["<strong>E</strong> (Exclusive)", "自分だけが持ち、メモリと同じ", "S に"],
+            ["<strong>S</strong> (Shared)", "複数のコアが読み取り専用で持つ", "そのまま S"],
+            ["<strong>I</strong> (Invalid)", "無効（他のコアが書き換えた）", "—"]
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "マルチコアで遅くなる典型",
+          cards: [
+            { title: "落とし穴", items: [
+              "<strong>フォールスシェアリング:</strong> 別スレッドの別変数が同じキャッシュラインにあり、書くたびにラインを奪い合う",
+              "<strong>ロック競合:</strong> 1 つのロックに全スレッドが並び、事実上 1 コアになる",
+              "<strong>メモリ帯域:</strong> 計算が軽く読み書きが多い処理は、コアを足してもメモリが詰まる"
+            ] },
+            { title: "用語", items: [
+              "<strong>SMT（Intel の Hyper-Threading）:</strong> 1 コアの演算器を 2 スレッドで分け合う。コアが 2 倍になるわけではない",
+              "<strong>big.LITTLE / P コアと E コア:</strong> 高性能コアと省電力コアを混ぜる構成（Apple M シリーズ・Intel 第 12 世代以降など）",
+              "<strong>NUMA:</strong> 大きなサーバーでは、CPU ソケットごとに近いメモリと遠いメモリがある"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "手元の CPU を調べる",
+      titleHtml: "手元の CPU を調べる",
+      leadHtml: "コア数・アーキテクチャ・分岐ミス回数はコマンドで調べられます。下は <strong>サンプル出力</strong>です（macOS は Apple M4 搭載機の実出力、Linux 部分は典型的な例）。<code>perf</code> は Linux のパフォーマンスカウンタを読むツールで、別途インストールが必要です。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "cpu-lab",
+          runtimeLabel: "サンプル出力",
+          initialExpanded: [],
+          welcomeCommand: "sysctl -n machdep.cpu.brand_string",
+          welcomeButtonLabel: "▶ CPU 名を表示",
+          initialFiles: {
+            "add.c": "int add(int a, int b) { return a + b; }\n"
+          },
+          commands: [
+            { cmd: "sysctl -n machdep.cpu.brand_string", step: "STEP 1", stepLabel: "CPU 名", desc: "macOS: CPU の名前", output: ["Apple M4"] },
+            { cmd: "uname -m", step: "STEP 2", stepLabel: "arch", desc: "アーキテクチャ（macOS / Linux 共通）", output: ["arm64", `<span class="tok-com"># Intel/AMD の Linux なら x86_64、ARM の Linux なら aarch64</span>`] },
+            {
+              cmd: "sysctl hw.ncpu hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu",
+              step: "STEP 3", stepLabel: "コア数", desc: "macOS: 全コア数・高性能コア・高効率コア",
+              output: ["hw.ncpu: 10", "hw.perflevel0.physicalcpu: 4", "hw.perflevel1.physicalcpu: 6", `<span class="tok-com"># P コア 4 + E コア 6 = 10 コア</span>`]
+            },
+            {
+              cmd: "clang -O2 -S -o - add.c",
+              step: "STEP 4", stepLabel: "asm", desc: "このマシン向け（arm64 macOS）のアセンブリ（抜粋）",
+              output: ["_add:                                   ; @add", "; %bb.0:", "\tadd\tw0, w1, w0", "\tret", `<span class="tok-com"># macOS では関数名の先頭に _ が付く</span>`]
+            },
+            {
+              cmd: "nproc",
+              desc: "Linux: 使える CPU の数（出力は例）",
+              output: ["8"]
+            },
+            {
+              cmd: "perf stat -e branches,branch-misses ./sum",
+              desc: "Linux: 分岐命令数と予測ミス数を数える（出力は例）",
+              output: [
+                "",
+                " Performance counter stats for './sum':",
+                "",
+                "       524,288,412      branches",
+                "         2,103,557      branch-misses             #    0.40% of all branches",
+                "",
+                "       0.412345678 seconds time elapsed",
+                `<span class="tok-com"># ランダムなデータの if があると branch-misses の割合が跳ね上がる</span>`
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "命令・パイプライン・分岐予測・マルチコアの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "CPU 理解度クイズ",
+          questions: [
+            { q: "Q1. 次に実行する命令のアドレスを持っているレジスタは？", options: ["スタックポインタ", "プログラムカウンタ", "フラグレジスタ", "TLB"], ans: 1, exp: "プログラムカウンタ (PC、x86 では rip) が次の命令の場所を指し、分岐命令はこれを書き換えます。" },
+            { q: "Q2. 5 段パイプラインで、ロード命令の結果を直後の命令が使うと？", options: ["何も起きない", "フォワーディングがあっても 1 サイクル待つ", "例外になる", "結果が壊れる"], ans: 1, exp: "ロードの値は MEM 段の後に出るので、直後の命令の EX には間に合わず 1 サイクルのストールが入ります（load-use ハザード）。" },
+            { q: "Q3. if の条件がランダムなデータだと遅くなる主な理由は？", options: ["キャッシュが無効になる", "分岐予測が外れてパイプラインを捨て直す", "命令数が増える", "コアが止まる"], ans: 1, exp: "予測ミスのたびに投機的に進めた命令を捨て、正しい分岐先から取り直すので十数サイクル損します。" },
+            { q: "Q4. 並列化できる割合が 90% のとき、コアを無限に増やした速度向上の上限は？", options: ["9 倍", "10 倍", "90 倍", "無限"], ans: 1, exp: "1 / (1 − 0.9) = 10 倍。残り 10% の逐次部分が上限を決めます（アムダールの法則）。" },
+            { q: "Q5. 合計を部分和 1 本でなく複数本に分けると速くなるのはなぜ？", options: ["メモリが減るから", "依存チェーンが切れて加算器を並列に使えるから", "分岐が減るから", "SMT が有効になるから"], ans: 1, exp: "1 本だと毎回前の加算の完了を待つ必要があります。独立した部分和なら複数の加算を重ねて実行できます。" },
+            { q: "Q6. 別々のスレッドが別々の変数を書いているのに遅い。考えられる原因は？", options: ["フォールスシェアリング", "ページフォルト", "スタックオーバーフロー", "TLB の容量"], ans: 0, exp: "同じキャッシュラインに乗っていると、コヒーレンスのためにラインの所有権がコア間を行き来します。パディングで別ラインに分けます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["命令の約束事", "x86-64 / ARM64 / RISC-V", "ISA（命令セットアーキテクチャ）"],
+            ["取り出し→解読→実行", "CPU の基本動作", "fetch-decode-execute"],
+            ["段を重ねる", "IF ID EX MEM WB", "パイプライン"],
+            ["結果を次の EX へ直接", "データハザード対策", "フォワーディング"],
+            ["分岐先を先に当てる", "外れたらフラッシュ", "分岐予測"],
+            ["準備できた命令から実行", "結果は順に確定", "アウトオブオーダ実行"],
+            ["1 命令で複数データ", "SSE/AVX・NEON/SVE", "SIMD"],
+            ["並列化の上限", "1 / ((1−p) + p/n)", "アムダールの法則"],
+            ["キャッシュの整合性", "M / E / S / I", "MESI"],
+            ["アセンブリを見る", "clang / gcc", "clang -O2 -S -o - add.c"],
+            ["Intel 記法で見る", "x86 のみ", "clang -O2 -S -masm=intel -o - add.c"],
+            ["分岐ミスを数える", "Linux perf", "perf stat -e branches,branch-misses ./a.out"],
+            ["CPU 情報", "Linux", "lscpu"],
+            ["CPU 情報", "macOS", "sysctl -n machdep.cpu.brand_string"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
