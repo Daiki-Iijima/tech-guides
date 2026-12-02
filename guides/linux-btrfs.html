@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Btrfs — サブボリュームとスナップショット</title>
+  <meta name="description" content="コピーオンライトの仕組み、ext4・ZFS との比較、サブボリュームとスナップショットを試す、CoW の容量計算ツール、圧縮と scrub、スナップショットから戻す" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- コピーオンライト（CoW）の容量を本当に計算するモデル: ファイル = ブロック（1 MiB）の並び ----
+    const cowRun = (code) => {
+      const vols = { home: {} };
+      let next = 1;
+      const out = [];
+      const fresh = (n) => Array.from({ length: n }, () => next++);
+      const split = (p) => { const i = p.indexOf("/"); return [p.slice(0, i), p.slice(i + 1)]; };
+      const report = () => {
+        const refs = new Map();
+        for (const [v, files] of Object.entries(vols)) for (const bl of Object.values(files)) for (const b of bl) { if (!refs.has(b)) refs.set(b, new Set()); refs.get(b).add(v); }
+        out.push(`    ディスクの使用量: ${refs.size} MiB`);
+        for (const [v, files] of Object.entries(vols)) {
+          const mine = new Set(Object.values(files).flat());
+          const total = Object.values(files).reduce((n, bl) => n + bl.length, 0);
+          const excl = [...mine].filter(b => refs.get(b).size === 1).length;
+          out.push(`      ${v.padEnd(24)} ファイルの合計 ${String(total).padStart(3)} MiB  このサブボリュームだけの分 ${String(excl).padStart(3)} MiB`);
+        }
+      };
+      for (const raw of code.split("\n")) {
+        const line = raw.replace(/#.*/, "").trim();
+        if (!line) continue;
+        let m;
+        out.push(`$ ${line}`);
+        if ((m = line.match(/^write\s+(\S+)\s+(\d+)$/))) {
+          const [v, f] = split(m[1]); if (!vols[v]) { out.push(`  ${v} というサブボリュームはありません`); continue; }
+          vols[v][f] = fresh(Number(m[2])); out.push(`  ${m[2]} MiB の新しいブロックを書いた`);
+        } else if ((m = line.match(/^modify\s+(\S+)\s+(\d+)$/))) {
+          const [v, f] = split(m[1]); const bl = vols[v]?.[f]; if (!bl) { out.push("  そのファイルはありません"); continue; }
+          const n = Math.min(Number(m[2]), bl.length);
+          vols[v][f] = [...fresh(n), ...bl.slice(n)];
+          out.push(`  先頭 ${n} MiB を書き換え → 元の場所は上書きせず、新しい場所に書く（CoW）`);
+        } else if ((m = line.match(/^rm\s+(\S+)$/))) {
+          const [v, f] = split(m[1]); if (!vols[v]?.[f]) { out.push("  そのファイルはありません"); continue; }
+          delete vols[v][f]; out.push("  ファイルを消した（他から参照されているブロックは残る）");
+        } else if ((m = line.match(/^btrfs subvolume snapshot(?:\s+-r)?\s+(\S+)\s+(\S+)$/))) {
+          if (!vols[m[1]]) { out.push(`  ${m[1]} というサブボリュームはありません`); continue; }
+          vols[m[2]] = Object.fromEntries(Object.entries(vols[m[1]]).map(([k, v]) => [k, [...v]]));
+          out.push(`  ${m[2]} を作成（ブロックの参照をコピーするだけなので一瞬・容量 0）`);
+        } else if ((m = line.match(/^btrfs subvolume create\s+(\S+)$/))) {
+          vols[m[1]] = {}; out.push(`  空のサブボリューム ${m[1]} を作成`);
+        } else if ((m = line.match(/^btrfs subvolume delete\s+(\S+)$/))) {
+          if (!vols[m[1]]) { out.push("  そのサブボリュームはありません"); continue; }
+          delete vols[m[1]]; out.push("  削除。どこからも参照されなくなったブロックだけが空く");
+        } else if ((m = line.match(/^cp\s+(--reflink(?:=always|=auto)?\s+)?(\S+)\s+(\S+)$/))) {
+          const [v1, f1] = split(m[2]), [v2, f2] = split(m[3]); if (!vols[v1]?.[f1] || !vols[v2]) { out.push("  コピー元かコピー先がありません"); continue; }
+          vols[v2][f2] = [...vols[v1][f1]]; out.push(`  ブロックを共有するコピー（容量は増えない）${m[1] ? "" : "。coreutils 9 以降の cp は Btrfs では指定しなくても reflink になる"}`);
+        } else if ((m = line.match(/^cp\s+--reflink=never\s+(\S+)\s+(\S+)$/))) {
+          const [v1, f1] = split(m[1]), [v2, f2] = split(m[2]); if (!vols[v1]?.[f1] || !vols[v2]) { out.push("  コピー元かコピー先がありません"); continue; }
+          vols[v2][f2] = fresh(vols[v1][f1].length); out.push("  実体のコピー（新しいブロックに書く）");
+        } else { out.push("  （write / modify / rm / cp [--reflink] / btrfs subvolume create・snapshot・delete に対応）"); continue; }
+        report();
+        out.push("");
+      }
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Btrfs — サブボリュームとスナップショット",
+        badge: "Linux · Btrfs",
+        storageKey: "tg_linux_btrfs_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#22c55e",
+        sidebarNote: "btrfs の出力は btrfs-progs v6.6.3（Ubuntu 24.04）で、1 GiB のイメージファイルに実際に Btrfs を作って実行した結果を元にしています。CoW の容量の計算はブラウザ内のモデル（1 ブロック = 1 MiB）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgbt)"/>
+          <path d="M16 7v18M16 12l-6 5M16 12l6 5M10 17v6M22 17v6" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgbt" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#22c55e"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Btrfs とは",
+          titleHtml: "Btrfs — コピーオンライトのファイルシステム",
+          leadHtml: "Btrfs（バターエフエス）は、データを書き換える時に <strong>元の場所を上書きせず、新しい場所に書いてから参照を切り替える（コピーオンライト、CoW）</strong> ファイルシステムです。そのおかげで <strong>一瞬で取れるスナップショット</strong>、<strong>透過圧縮</strong>、<strong>データのチェックサム</strong> などが使えます。Fedora と openSUSE の既定のファイルシステムです。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ext4・Btrfs・ZFS",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["機能", "ext4", "Btrfs", "ZFS"],
+              rows: [
+                ["<strong>スナップショット</strong>", "無い（LVM で）", "ある（サブボリューム単位）", "ある（データセット単位）"],
+                ["<strong>チェックサム</strong>", "メタデータだけ", "データもメタデータも", "データもメタデータも"],
+                ["<strong>圧縮</strong>", "無い", "zstd・lzo・zlib", "lz4・zstd など"],
+                ["<strong>複数ディスク</strong>", "無い（mdadm・LVM で）", "RAID 0/1/10（5/6 は非推奨）", "ミラー・RAID-Z"],
+                ["<strong>Linux カーネル</strong>", "標準", "標準", "別配布（ライセンスの都合）"],
+                ["<strong>向いている場合</strong>", "迷ったらこれ。サーバーの定番", "デスクトップ・スナップショットで戻したい", "大容量のストレージサーバー"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "用語",
+              cards: [
+                {
+                  title: "Btrfs の言葉",
+                  items: [
+                    "<strong>サブボリューム</strong>: ファイルシステムの中の独立した木。ディレクトリのように見え、別々にマウント・スナップショットできる",
+                    "<strong>スナップショット</strong>: サブボリュームのある時点の複製。中身を共有するので一瞬・最初は容量 0",
+                    "<strong>reflink</strong>: ファイル単位で中身を共有するコピー（<code>cp --reflink</code>）",
+                    "<strong>scrub</strong>: 全データを読んでチェックサムを確かめる"
+                  ]
+                },
+                {
+                  title: "Fedora の既定の構成",
+                  items: [
+                    "1 つの Btrfs に <code>root</code> と <code>home</code> のサブボリューム",
+                    "それぞれを <code>/</code> と <code>/home</code> にマウント",
+                    "容量は 2 つで共有（パーティションを分けるより無駄が無い）",
+                    "<code>compress=zstd:1</code> で透過圧縮"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "作って試す",
+          titleHtml: "Btrfs を作って、スナップショットを取る",
+          leadHtml: "ファイルに Btrfs を作ってループマウントすれば、手元で安全に試せます。※ 出力は btrfs-progs v6.6.3 で実際に実行した結果です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "btrfs-lab",
+              runtimeLabel: "実行結果 · btrfs-progs v6.6.3",
+              initialFiles: {},
+              welcomeCommand: "btrfs --version",
+              welcomeButtonLabel: "▶ バージョン",
+              commands: [
+                { cmd: "btrfs --version", step: "STEP 1", stepLabel: "version", desc: "sudo apt install btrfs-progs", output: lines("btrfs-progs v6.6.3") },
+                { cmd: "truncate -s 1G disk.img && mkfs.btrfs -q -L data disk.img && sudo mount -o loop disk.img /mnt/d && cd /mnt/d", step: "STEP 2", stepLabel: "mkfs", desc: "1 GiB のファイルに Btrfs を作ってマウント", output: [] },
+                { cmd: "sudo btrfs subvolume create home && sudo btrfs subvolume create .snapshots", step: "STEP 3", stepLabel: "subvolume", desc: "サブボリュームを作る", output: lines("Create subvolume './home'\nCreate subvolume './.snapshots'") },
+                { cmd: "echo v1 | sudo tee home/note.txt && sudo btrfs subvolume snapshot -r home .snapshots/home-2026-12-02", step: "STEP 4", stepLabel: "snapshot", desc: "読み取り専用（-r）のスナップショット", output: lines("v1\nCreate a readonly snapshot of 'home' in '.snapshots/home-2026-12-02'") },
+                { cmd: "echo v2 | sudo tee home/note.txt >/dev/null && cat .snapshots/home-2026-12-02/note.txt home/note.txt", step: "STEP 5", stepLabel: "比べる", desc: "スナップショットには取った時の内容が残る", output: lines("v1\nv2") },
+                { cmd: "sudo btrfs subvolume list /mnt/d", step: "STEP 6", stepLabel: "list", desc: "サブボリュームの一覧（ID 5 が一番上）", output: lines("ID 256 gen 7 top level 5 path home\nID 257 gen 7 top level 5 path .snapshots\nID 258 gen 7 top level 257 path .snapshots/home-2026-12-02") },
+                { cmd: "head -c 50M /dev/urandom | sudo tee home/big >/dev/null && sudo cp --reflink=always home/big home/big2 && sync && sudo btrfs filesystem du -s home", desc: "reflink のコピー: ファイルは 100 MiB 分あるが、実際は 50 MiB を共有", output: lines("     Total   Exclusive  Set shared  Filename\n 100.00MiB       0.00B    50.00MiB  home") },
+                { cmd: "sudo btrfs filesystem df /mnt/d", desc: "データとメタデータの使用量（DUP = 2 重に保存）", output: lines("Data, single: total=120.00MiB, used=50.00MiB\nSystem, DUP: total=8.00MiB, used=16.00KiB\nMetadata, DUP: total=51.19MiB, used=240.00KiB\nGlobalReserve, single: total=5.50MiB, used=0.00B") },
+                { cmd: "echo x | sudo tee .snapshots/home-2026-12-02/n", desc: "読み取り専用のスナップショットには書けない", output: [errL("tee: .snapshots/home-2026-12-02/n: Read-only file system")] }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "CoW と容量",
+          titleHtml: "コピーオンライトと容量の増え方",
+          leadHtml: "スナップショットを取った直後は容量を使いませんが、<strong>元を書き換えるほど、古いブロックがスナップショット側に残って容量が増えます</strong>。下の操作を書き換えて実行すると、ブロック（1 MiB）単位で使用量を計算します（ブラウザ内のモデル）。「このサブボリュームだけの分」は、それを消すと空く容量です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cow.sh",
+              lang: "bash",
+              runLabel: "▶ 計算する",
+              autoRunInitial: true,
+              presets: [
+                { id: "snap", label: "スナップショット後の書き換え", code: "write home/video.mp4 100\nbtrfs subvolume snapshot -r home snap1\nmodify home/video.mp4 30\nmodify home/video.mp4 30\nbtrfs subvolume delete snap1" },
+                { id: "rm", label: "消しても空かない", code: "write home/db.dump 80\nbtrfs subvolume snapshot -r home snap1\nrm home/db.dump\n# スナップショットが参照しているので空かない\nbtrfs subvolume delete snap1" },
+                { id: "reflink", label: "reflink と実体のコピー", code: "write home/a.img 50\ncp --reflink home/a.img home/b.img\ncp --reflink=never home/a.img home/c.img\nmodify home/b.img 10" }
+              ],
+              run: cowRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "運用",
+          titleHtml: "マウントのオプションと日々の手入れ",
+          leadHtml: "サブボリュームは <code>subvol=</code> で別々にマウントします。圧縮は <code>compress=zstd</code> を付けると、<strong>それ以降に書いたファイル</strong> が圧縮されます。定期的な <strong>scrub</strong> で壊れたデータを見つけます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "/etc/fstab",
+              tag: { text: "設定", kind: "diff" },
+              leftTitle: "ext4",
+              rightTitle: "Btrfs（サブボリュームごと）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "fstab", label: "fstab",
+                  summary: "UUID は sudo blkid で確認。同じ UUID を subvol を変えて何度もマウントする",
+                  left: [
+                    { t: "UUID=1111-…  /      ext4  defaults  0 1", d: "" },
+                    { t: "UUID=2222-…  /home  ext4  defaults  0 2", d: "" }
+                  ],
+                  right: [
+                    { t: "UUID=3333-…  /      btrfs  subvol=root,compress=zstd:1  0 0", d: "add" },
+                    { t: "UUID=3333-…  /home  btrfs  subvol=home,compress=zstd:1  0 0", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "scrub", label: "scrub", code: "sudo btrfs scrub start -B /" },
+                { id: "usage", label: "usage", code: "sudo btrfs filesystem usage -T /" },
+                { id: "stats", label: "device stats", code: "sudo btrfs device stats /" }
+              ],
+              run: sampleRun([
+                ["scrub", "Starting scrub on devid 1\nScrub done for 3333…\nScrub started:    Wed Dec  2 12:00:01 2026\nStatus:           finished\nDuration:         0:04:12\nTotal to scrub:   182.30GiB\nRate:             740.29MiB/s\nError summary:    no errors found\n\n→ -B は終わるまで待つ。月 1 回ほど systemd timer や cron で定期的に。"],
+                ["usage", "Overall:\n    Device size:                 476.94GiB\n    Device allocated:            190.02GiB\n    Device unallocated:          286.92GiB\n    Used:                        182.30GiB\n    Free (estimated):            292.58GiB      (min: 149.12GiB)\n…\n\n→ df の数字は Btrfs では目安。正確な空きは btrfs filesystem usage で。"],
+                ["stats", "[/dev/nvme0n1p3].write_io_errs    0\n[/dev/nvme0n1p3].read_io_errs     0\n[/dev/nvme0n1p3].flush_io_errs    0\n[/dev/nvme0n1p3].corruption_errs  0\n[/dev/nvme0n1p3].generation_errs  0\n\n→ corruption_errs が増えていたら、ディスクの故障を疑う。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "checklist",
+              heading: "注意",
+              cards: [
+                {
+                  title: "気をつけること",
+                  items: [
+                    "スナップショットはバックアップではない（同じディスクが壊れたら一緒に失う）",
+                    "スナップショットを溜めすぎると容量が減っていく → 古い物を消す（snapper・timeshift が自動で）",
+                    "データベースや VM のイメージは CoW で断片化しやすい → <code>chattr +C</code> で CoW を切ったディレクトリに",
+                    "RAID 5/6 はまだ推奨されていない"
+                  ]
+                },
+                {
+                  title: "便利な道具",
+                  items: [
+                    "<strong>snapper</strong>: 定期スナップショットと、パッケージ更新の前後で自動スナップショット（openSUSE）",
+                    "<strong>Timeshift</strong>: Linux Mint などのシステム巻き戻し",
+                    "<code>btrfs send | btrfs receive</code>: スナップショットを別のディスクに送る（本当のバックアップに）",
+                    "<code>compsize</code>: 圧縮の効き具合"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "戻す",
+          titleHtml: "スナップショットから戻す",
+          leadHtml: "1 ファイルだけならスナップショットからコピーするだけです。サブボリューム全体を戻すなら、<strong>今のものを別名に退避し、スナップショットから書き込める複製を作って置き換え</strong> ます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "戻し方",
+              tag: { text: "手順", kind: "diff" },
+              leftTitle: "やりがち",
+              rightTitle: "おすすめ",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "file", label: "1 ファイル",
+                  summary: "スナップショットは普通のディレクトリとして読める",
+                  left: [
+                    { t: "# 元に戻したいのにスナップショットを消してしまう", d: "del" }
+                  ],
+                  right: [
+                    { t: "cp -a /.snapshots/home-2026-12-02/dev/report.md /home/dev/", d: "add" }
+                  ]
+                },
+                {
+                  id: "all", label: "サブボリューム全体",
+                  summary: "トップレベル（subvolid=5）をマウントして入れ替える",
+                  left: [
+                    { t: "rm -rf /home/*   # 消してからコピーし直す", d: "del" }
+                  ],
+                  right: [
+                    { t: "sudo mount -o subvolid=5 /dev/nvme0n1p3 /mnt/top", d: "add" },
+                    { t: "sudo mv /mnt/top/home /mnt/top/home.broken", d: "add" },
+                    { t: "sudo btrfs subvolume snapshot /mnt/top/.snapshots/home-2026-12-02 /mnt/top/home", d: "add" },
+                    { t: "# 再マウント（または再起動）して確認できたら home.broken を消す", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Btrfs チートシート",
+          leadHtml: "Btrfs の仕組みを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Btrfs クイズ",
+              questions: [
+                {
+                  q: "Q1. スナップショットが一瞬で取れて、最初は容量を使わない理由は？",
+                  options: ["圧縮するから", "ブロックの参照をコピーするだけで、中身を共有するから", "別のディスクに書くから", "取っていないから"],
+                  ans: 1,
+                  exp: "書き換えた部分だけが新しい場所に書かれます（コピーオンライト）。"
+                },
+                {
+                  q: "Q2. スナップショットを取った後に大きなファイルを消した。空き容量は？",
+                  options: ["すぐ増える", "スナップショットが参照しているので増えない", "減る", "0 になる"],
+                  ans: 1,
+                  exp: "そのスナップショットを消すと空きます。"
+                },
+                {
+                  q: "Q3. compress=zstd を付けてマウントした。圧縮されるのは？",
+                  options: ["既存のファイルすべて", "それ以降に書いたファイル", "何も圧縮されない", "スナップショットだけ"],
+                  ans: 1,
+                  exp: "既存のファイルは btrfs filesystem defragment -czstd で圧縮し直せます。"
+                },
+                {
+                  q: "Q4. スナップショットはバックアップの代わりになる？",
+                  options: ["なる", "ならない（同じディスクが壊れたら一緒に失う）", "RAID 1 ならなる", "読み取り専用ならなる"],
+                  ans: 1,
+                  exp: "btrfs send などで別のディスク・別の場所に送って初めてバックアップです。"
+                },
+                {
+                  q: "Q5. Btrfs のデータが壊れていないかを全部確かめるコマンドは？",
+                  options: ["fsck", "btrfs scrub start", "btrfs balance", "df"],
+                  ans: 1,
+                  exp: "全データを読んでチェックサムと照合します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Btrfs チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["作る", "", "sudo mkfs.btrfs -L data /dev/sdX"],
+                ["サブボリューム", "", "sudo btrfs subvolume create /mnt/d/home"],
+                ["一覧", "", "sudo btrfs subvolume list /"],
+                ["スナップショット", "読み取り専用", "sudo btrfs subvolume snapshot -r /home /.snapshots/home-$(date +%F)"],
+                ["スナップショットを消す", "", "sudo btrfs subvolume delete /.snapshots/home-2026-12-02"],
+                ["reflink コピー", "", "cp --reflink=always a.img b.img"],
+                ["使用量", "", "sudo btrfs filesystem usage -T /"],
+                ["共有・専有", "", "sudo btrfs filesystem du -s /home"],
+                ["検査", "", "sudo btrfs scrub start -B /"],
+                ["エラーの統計", "", "sudo btrfs device stats /"],
+                ["別のディスクへ送る", "", "sudo btrfs send /.snapshots/home-2026-12-02 | sudo btrfs receive /backup"],
+                ["CoW を切る", "DB・VM 用", "chattr +C /var/lib/libvirt/images"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
