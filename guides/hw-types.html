@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>型システム入門 — 静的型と動的型・型推論・ジェネリクス・null 安全</title>
+  <meta name="description" content="プログラミング言語の「型」とは何かを、静的型検査と動的な実行時エラーを比べられる小さな言語処理系で体験し、型推論・ジェネリクス・null 安全・構造的型付けまで言語を横断して学ぶ" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ---------------------------------------------------------------------
+    // MiniTyped: このページ専用の小さな言語。同じプログラムを
+    //   ① 実行前に型検査する（静的型）  ② 型検査せずに実行し、演算のたびに型を確かめる（動的型）
+    // の 2 通りで処理する。
+    //   文:  let 名前 = 式;   print 式;
+    //   式:  if 式 then 式 else 式 / 式 == 式 / + - * / 数値・"文字列"・true・false・名前・( 式 )
+    // ---------------------------------------------------------------------
+    const MiniTyped = (() => {
+      function lex(src) {
+        const re = /\s+|\/\/[^\n]*|\d+(?:\.\d+)?|"[^"\n]*"|==|[A-Za-z_]\w*|[+\-*()=;]|./gy;
+        const toks = [];
+        let m, line = 1;
+        while ((m = re.exec(src)) !== null && m[0]) {
+          const t = m[0];
+          if (!/^\s|^\/\//.test(t)) {
+            if (!/^(\d|"|==|[A-Za-z_]|[+\-*()=;])/.test(t)) throw new Error("[字句] " + line + " 行目: 知らない文字 " + JSON.stringify(t));
+            toks.push({ t, line });
+          }
+          line += (t.match(/\n/g) || []).length;
+          if (re.lastIndex >= src.length) break;
+        }
+        toks.push({ t: "<EOF>", line });
+        return toks;
+      }
+      function parse(toks) {
+        let p = 0;
+        const peek = () => toks[p].t, next = () => toks[p++];
+        const expect = (t) => { if (peek() !== t) throw new Error("[構文] " + toks[p].line + " 行目: " + JSON.stringify(t) + " が必要ですが " + JSON.stringify(peek()) + " がありました"); return next(); };
+        function primary() {
+          const tk = next();
+          if (/^\d/.test(tk.t)) return { k: "num", v: Number(tk.t), line: tk.line };
+          if (tk.t[0] === '"') return { k: "str", v: tk.t.slice(1, -1), line: tk.line };
+          if (tk.t === "true" || tk.t === "false") return { k: "bool", v: tk.t === "true", line: tk.line };
+          if (tk.t === "(") { const e = expr(); expect(")"); return e; }
+          if (/^[A-Za-z_]/.test(tk.t) && !["let", "print", "if", "then", "else"].includes(tk.t)) return { k: "var", name: tk.t, line: tk.line };
+          throw new Error("[構文] " + tk.line + " 行目: 式が必要ですが " + JSON.stringify(tk.t) + " がありました");
+        }
+        const bin = (sub, ops) => () => { let l = sub(); while (ops.includes(peek())) { const tk = next(); l = { k: "bin", op: tk.t, l, r: sub(), line: tk.line }; } return l; };
+        const mul = bin(primary, ["*"]), add = bin(mul, ["+", "-"]), eq = bin(add, ["=="]);
+        function expr() {
+          if (peek() === "if") { const tk = next(); const c = expr(); expect("then"); const a = expr(); expect("else"); return { k: "if", c, a, b: expr(), line: tk.line }; }
+          return eq();
+        }
+        const stmts = [];
+        while (peek() !== "<EOF>") {
+          const tk = next();
+          if (tk.t === "let") { const name = next().t; expect("="); const e = expr(); expect(";"); stmts.push({ k: "let", name, e, line: tk.line }); }
+          else if (tk.t === "print") { const e = expr(); expect(";"); stmts.push({ k: "print", e, line: tk.line }); }
+          else throw new Error("[構文] " + tk.line + " 行目: 文は let か print で始めます");
+        }
+        return stmts;
+      }
+      const opRule = (op, a, b) => {
+        if (op === "+") return a === "number" && b === "number" ? "number" : a === "string" && b === "string" ? "string" : null;
+        if (op === "-" || op === "*") return a === "number" && b === "number" ? "number" : null;
+        if (op === "==") return a === b ? "bool" : null;
+      };
+      function typeOf(e, env, errors) {
+        if (e.k === "num") return "number";
+        if (e.k === "str") return "string";
+        if (e.k === "bool") return "bool";
+        if (e.k === "var") { if (!(e.name in env)) { errors.push(e.line + " 行目: 変数 " + e.name + " は定義されていません"); return "?"; } return env[e.name]; }
+        if (e.k === "if") {
+          const c = typeOf(e.c, env, errors), a = typeOf(e.a, env, errors), b = typeOf(e.b, env, errors);
+          if (c !== "bool" && c !== "?") errors.push(e.line + " 行目: if の条件は bool が必要ですが " + c + " です");
+          if (a !== b && a !== "?" && b !== "?") { errors.push(e.line + " 行目: then は " + a + "、else は " + b + "。両方の型をそろえてください"); return "?"; }
+          return a;
+        }
+        const a = typeOf(e.l, env, errors), b = typeOf(e.r, env, errors);
+        if (a === "?" || b === "?") return "?";
+        const r = opRule(e.op, a, b);
+        if (!r) { errors.push(e.line + " 行目: " + a + " " + e.op + " " + b + " はできません"); return "?"; }
+        return r;
+      }
+      const tname = (v) => typeof v === "boolean" ? "bool" : typeof v;
+      function evaluate(e, env) {
+        if (e.k === "num" || e.k === "str" || e.k === "bool") return e.v;
+        if (e.k === "var") { if (!(e.name in env)) throw new Error(e.line + " 行目で実行時エラー: 変数 " + e.name + " は定義されていません"); return env[e.name]; }
+        if (e.k === "if") { const c = evaluate(e.c, env); if (typeof c !== "boolean") throw new Error(e.line + " 行目で実行時エラー: if の条件が " + tname(c)); return c ? evaluate(e.a, env) : evaluate(e.b, env); }
+        const a = evaluate(e.l, env), b = evaluate(e.r, env);
+        if (!opRule(e.op, tname(a), tname(b))) throw new Error(e.line + " 行目で実行時エラー (TypeError): " + tname(a) + " " + e.op + " " + tname(b) + " はできません");
+        return e.op === "+" ? a + b : e.op === "-" ? a - b : e.op === "*" ? a * b : a === b;
+      }
+      return {
+        check(src) {
+          const stmts = parse(lex(src)), env = {}, errors = [], lines = [];
+          for (const s of stmts) {
+            const t = typeOf(s.e, env, errors);
+            if (s.k === "let") { env[s.name] = t; lines.push("  " + s.name + " : " + (t === "?" ? "（エラー）" : t)); }
+          }
+          return { stmts, errors, lines };
+        },
+        both(src) {
+          const { stmts, errors, lines } = this.check(src);
+          const out = ["■ 静的型検査（実行する前に、全部の行を調べる）"];
+          out.push(...(lines.length ? ["  推論した変数の型:", ...lines] : []));
+          out.push(errors.length ? "  ✗ 型エラー " + errors.length + " 件 → コンパイル失敗（1 行も実行されない）" : "  ✓ 型エラーなし");
+          for (const e of errors) out.push("    " + e);
+          out.push("", "■ 動的型（型検査せずに上から実行し、演算のたびに値の型を確かめる）");
+          const env = {};
+          try {
+            for (const s of stmts) {
+              const v = evaluate(s.e, env);
+              if (s.k === "let") env[s.name] = v; else out.push("  出力: " + (typeof v === "string" ? v : String(v)));
+            }
+            out.push("  ✓ 最後まで実行できた");
+          } catch (e) { out.push("  ✗ " + e.message + "（ここまでの出力は済んでいる）"); }
+          return out.join("\n");
+        },
+        infer(src) {
+          const { errors, lines } = this.check(src);
+          return "型注釈を 1 つも書いていないプログラムから推論した型:\n" + lines.join("\n") + (errors.length ? "\n\n型エラー:\n  " + errors.join("\n  ") : "");
+        }
+      };
+    })();
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "型システム — 値の種類を言語はどう扱うか",
+        badge: "Computer",
+        storageKey: "tg_hw_types_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#a78bfa",
+        sidebarNote: "MiniTyped のラボは、このページに入っている小さな言語処理系で本当に型検査と実行をしています。JavaScript のラボはブラウザでそのまま動いています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ty1)"/>
+          <text x="16" y="21" text-anchor="middle" font-family="Menlo, monospace" font-weight="800" font-size="12" fill="#0b0d12">T:</text>
+          <defs><linearGradient id="ty1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "型とは",
+          titleHtml: "型 — 「その値で何ができるか」の約束",
+          leadHtml: "メモリの中では、数値も文字列も同じ 0 と 1 の並びです。<strong>型</strong>は「このビット列を何として扱い、どんな演算をしてよいか」の約束です。数値なら足し算ができ、文字列なら連結や大文字化ができる。この約束を<strong>いつ</strong>確かめるか（実行前か実行中か）と、約束から外れたときに<strong>どれだけ厳しく</strong>扱うか（エラーにするか、勝手に変換するか）で、言語の性格が大きく分かれます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "2 つの軸で言語を分ける",
+              tag: { text: "地図", kind: "" },
+              highlightCol: 0,
+              headers: ["", "強い型付け（勝手に変換しない）", "弱い型付け（暗黙に変換する）"],
+              rows: [
+                ["<strong>静的型</strong>（実行前に検査）", "Rust、Haskell、Java、Go、Kotlin、Swift、TypeScript", "C（ポインタや整数の暗黙変換が多い）"],
+                ["<strong>動的型</strong>（実行中に検査）", "Python、Ruby", "JavaScript、PHP（<code>\"1\" + 1</code> などで変換する）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "この解説で扱うこと",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "static", title: "静的と動的", sub: "いつ検査するか",
+                  detailTitle: "実行前に全部の行を調べるか、実行しながら調べるか", badge: "第 2 章",
+                  descHtml: "静的型の言語は、実行前（コンパイル時）にプログラム全体の型をチェックします。動的型の言語は、実際にその行を実行したときに初めて型を確かめます。",
+                  lang: "py",
+                  code: `def f(flag):\n    if flag:\n        return 1 + "a"   # Python は flag が真のときだけ実行時エラー\n    return 0`
+                },
+                {
+                  id: "strong", title: "強いと弱い", sub: "どれだけ厳しいか",
+                  detailTitle: "型が合わないとき、エラーにするか変換するか", badge: "第 3 章",
+                  descHtml: "強い・弱いは厳密な定義のない言葉ですが、「暗黙の型変換がどれだけ多いか」の目安として使われます。",
+                  lang: "js",
+                  code: `"5" * "2"   // JavaScript: 10（数値に変換して計算）\n"5" + 2     // JavaScript: "52"（文字列に変換して連結）`
+                },
+                {
+                  id: "infer", title: "型推論", sub: "書かなくても分かる",
+                  detailTitle: "静的型でも型を書く量は減らせる", badge: "第 4 章",
+                  descHtml: "多くの静的型言語は、代入される値や使われ方から型を推論します。静的型 = 型を全部書く、ではありません。",
+                  lang: "rust",
+                  code: `let x = 42;              // i32 と推論\nlet names = vec!["a"];   // Vec<&str> と推論`
+                },
+                {
+                  id: "safety", title: "null と直和型", sub: "無いかもしれない値",
+                  detailTitle: "「値が無い」を型で表す", badge: "第 6 章",
+                  descHtml: "null 参照によるエラーは、型で「null かもしれない」を区別すれば実行前に防げます。Kotlin・Swift・Rust・TypeScript（strict）が採用しています。",
+                  lang: "kt",
+                  code: `val name: String? = findUser()?.name   // ? が付くと null かもしれない\nprintln(name.length)                   // コンパイルエラー`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "静的型と動的型",
+          titleHtml: "静的型と動的型 — 同じプログラムを 2 通りで動かす",
+          leadHtml: "下のラボは、MiniTyped という小さな言語のプログラムを、①実行前に全体を<strong>型検査</strong>してから実行する方式（静的型）と、②型検査せずに<strong>実行しながら</strong>演算のたびに型を確かめる方式（動的型）の両方で処理します。「通らない分岐の中の型エラー」をどちらが見つけるかに注目してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "program.mt",
+              lang: "js",
+              runLabel: "▶ 検査 & 実行",
+              autoRunInitial: true,
+              run: (code) => MiniTyped.both(code),
+              presets: [
+                { id: "ok", label: "正しいプログラム", code: `let price = 1200;\nlet label = "合計: ";\nprint price * 2;\nprint label + "OK";` },
+                { id: "branch", label: "通らない分岐のエラー", code: `let debug = false;\nlet count = 3;\n// debug が false なので、この then は実行されない\nlet msg = if debug then count + " 件" else "完了";\nprint msg;` },
+                { id: "late", label: "途中で落ちる", code: `print "処理 1 完了";\nprint "処理 2 完了";\nlet total = 100 + "円";\nprint "処理 3 完了";` },
+                { id: "if", label: "if の型をそろえる", code: `let vip = true;\nlet discount = if vip then 20 else "なし";\nprint discount;` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "静的型と動的型の得失",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 0,
+              headers: ["観点", "静的型", "動的型"],
+              rows: [
+                ["<strong>エラーに気付く時期</strong>", "コンパイル時・エディタ上（書いた瞬間）", "その行を実行したとき（テストで通らなければ本番まで気付かない）"],
+                ["<strong>書く量</strong>", "型の宣言が増える（型推論である程度減る）", "少なく、試作が速い"],
+                ["<strong>道具の支援</strong>", "補完・リネーム・定義ジャンプが正確", "実行してみないと分からない部分が残る"],
+                ["<strong>実行速度</strong>", "型が決まっているので最適化しやすい", "実行時の型チェックが要る（JIT で速くする処理系もある）"],
+                ["<strong>流れ</strong>", "—", "Python の型ヒント（mypy）、Ruby の RBS、JS に対する TypeScript など、後から静的検査を足す動きが広がっている"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "強い型と弱い型",
+          titleHtml: "暗黙の型変換 — JavaScript の「親切」と落とし穴",
+          leadHtml: "JavaScript は、型が合わない演算で値を<strong>暗黙に変換</strong>して計算を続けます。<code>+</code> はどちらかが文字列なら連結、<code>-</code> や <code>*</code> は数値に変換、<code>==</code> は型をそろえてから比較、という具合です。エラーにならない代わりに、思わぬ結果が静かに混ざります。下のラボはこのブラウザの JavaScript で本当に計算しています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "coercion.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "plus",
+                  label: "+ と -",
+                  code: `const fmt = (v) => typeof v === "string" ? JSON.stringify(v) : String(v);
+const show = (label, v) => console.log(label.padEnd(16), "→", fmt(v), "(" + typeof v + ")");
+show('"5" + 2', "5" + 2);
+show('"5" - 2', "5" - 2);
+show('"5" * "2"', "5" * "2");
+show('[] + []', [] + []);
+show('[1, 2] + [3]', [1, 2] + [3]);
+show('true + 1', true + 1);
+show('"abc" * 2', "abc" * 2);`
+                },
+                {
+                  id: "eq",
+                  label: "== と ===",
+                  code: `// == は型をそろえてから比べる。=== は型も含めて比べる
+const pairs = [[0, ""], [0, "0"], ["", "0"], [null, undefined], [null, 0], [false, "0"], [NaN, NaN]];
+const fmt = (v) => typeof v === "string" ? JSON.stringify(v) : String(v);
+for (const [a, b] of pairs) {
+  console.log(fmt(a).padEnd(9), fmt(b).padEnd(11), " ==:", String(a == b).padEnd(5), " ===:", a === b);
+}
+// 0 == "" と 0 == "0" は true なのに、"" == "0" は false（推移律が成り立たない）`
+                },
+                {
+                  id: "form",
+                  label: "フォームの値",
+                  code: `// HTML の input の値は常に文字列。数値のつもりで足すと…
+const quantity = "3";     // input.value
+const price = 1200;
+console.log("そのまま足す :", quantity + price);
+console.log("Number() で  :", Number(quantity) + price);
+console.log("空欄だと     :", Number(""), "← 0 になる。parseInt('') は", parseInt(""));`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "同じ式を Python（強い動的型）で",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "JavaScript（変換して続ける）",
+              rightTitle: "Python（例外を投げる）",
+              lang: "py",
+              tabs: [
+                {
+                  id: "plus",
+                  label: "文字列 + 数値",
+                  summary: "変換するか、止めるか",
+                  left: [
+                    { t: "> \"5\" + 2", d: "" },
+                    { t: "'52'", d: "del" },
+                    { t: "> \"5\" * \"2\"", d: "" },
+                    { t: "10", d: "del" }
+                  ],
+                  right: [
+                    { t: ">>> \"5\" + 2", d: "" },
+                    { t: "TypeError: can only concatenate str (not \"int\") to str", d: "add" },
+                    { t: ">>> int(\"5\") + 2   # 変換は明示的に", d: "" },
+                    { t: "7", d: "add" }
+                  ]
+                },
+                {
+                  id: "eq",
+                  label: "等価比較",
+                  summary: "Python の == は型をそろえない",
+                  left: [
+                    { t: "> 0 == \"0\"", d: "" },
+                    { t: "true", d: "del" }
+                  ],
+                  right: [
+                    { t: ">>> 0 == \"0\"", d: "" },
+                    { t: "False", d: "add" },
+                    { t: ">>> 1 == 1.0     # 数値どうしは比較できる", d: "" },
+                    { t: "True", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "型推論",
+          titleHtml: "型推論 — 型を書かなくても、静的に型が決まる",
+          leadHtml: "「静的型 = 型を全部書く」はもう昔の話です。多くの言語は、代入される値や演算から型を<strong>推論</strong>します。MiniTyped も、型注釈を 1 つも書いていないのに、各変数の型を決めて型エラーを見つけています。関数の引数や公開 API のように「境界」には型を書き、中身は推論に任せる、という書き方が主流です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "program.mt",
+              lang: "js",
+              runLabel: "▶ 型を推論",
+              autoRunInitial: true,
+              run: (code) => MiniTyped.infer(code),
+              presets: [
+                { id: "basic", label: "推論の連鎖", code: `let a = 10;\nlet b = a * 3;\nlet name = "Taro";\nlet greeting = "Hi, " + name;\nlet isBig = b == 30;\nlet result = if isBig then greeting else "small";` },
+                { id: "error", label: "推論した型で矛盾", code: `let count = 5;\nlet label = "件数";\nlet text = label + count;` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "言語ごとの型推論",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["言語", "書き方の例", "推論の範囲"],
+              rows: [
+                ["TypeScript", "<code>const n = 1;</code>", "変数・戻り値。関数の引数は基本的に書く"],
+                ["Go", "<code>n := 1</code>", "<code>:=</code> での変数宣言。関数のシグネチャは書く"],
+                ["Rust", "<code>let v = Vec::new(); v.push(1);</code>", "関数の中では後の使われ方からも推論する。関数のシグネチャは必須"],
+                ["Kotlin / Swift", "<code>val n = 1</code> / <code>let n = 1</code>", "変数・式。公開 API は書くのが推奨"],
+                ["Java / C#", "<code>var n = 1;</code>", "ローカル変数（Java 10〜、C# 3.0〜）"],
+                ["Haskell / OCaml", "<code>add x y = x + y</code>", "関数の引数まで含めて全体を推論（Hindley–Milner 型推論）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ジェネリクス",
+          titleHtml: "ジェネリクス — 「何かの型」のまま安全に書く",
+          leadHtml: "「数値のリスト」と「文字列のリスト」で同じ処理を書きたいとき、型ごとに関数を書き分けるのは面倒で、何でも入る型（<code>any</code> や <code>Object</code>）にすると型の安全性が失われます。<strong>ジェネリクス</strong>は「型を引数にとる」仕組みで、<code>List&lt;T&gt;</code> のように中身の型を保ったまま 1 つのコードで書けます。実装の方法は言語によって違います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "any とジェネリクス（TypeScript）",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "any（型の情報が消える）",
+              rightTitle: "ジェネリクス（型を保つ）",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "first",
+                  label: "先頭の要素",
+                  summary: "戻り値の型が分かる",
+                  left: [
+                    { t: "function first(items: any[]): any {", d: "del" },
+                    { t: "  return items[0];", d: "" },
+                    { t: "}", d: "" },
+                    { t: "const n = first([1, 2, 3]);   // n: any", d: "del" },
+                    { t: "n.toUpperCase();               // コンパイルは通り、実行時に落ちる", d: "del" }
+                  ],
+                  right: [
+                    { t: "function first<T>(items: T[]): T | undefined {", d: "add" },
+                    { t: "  return items[0];", d: "" },
+                    { t: "}", d: "" },
+                    { t: "const n = first([1, 2, 3]);   // n: number | undefined", d: "add" },
+                    { t: "n.toUpperCase();               // コンパイルエラー", d: "add" }
+                  ]
+                },
+                {
+                  id: "constraint",
+                  label: "制約付き",
+                  summary: "T に条件を付ける",
+                  left: [
+                    { t: "function longest(a: any, b: any) {", d: "del" },
+                    { t: "  return a.length >= b.length ? a : b;", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "function longest<T extends { length: number }>(a: T, b: T): T {", d: "add" },
+                    { t: "  return a.length >= b.length ? a : b;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "longest(\"abc\", \"de\");   // OK: string", d: "" },
+                    { t: "longest(10, 20);         // エラー: number に length は無い", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "ジェネリクスの実装方式",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["言語", "方式", "影響"],
+              rows: [
+                ["Java", "<strong>型消去</strong>: コンパイル後は型引数が消え、Object として扱われる", "実行時に <code>List&lt;String&gt;</code> と <code>List&lt;Integer&gt;</code> を区別できない。<code>int</code> などの基本型は直接使えずボクシングが必要"],
+                ["C++ / Rust", "<strong>単相化</strong>: 使われた型ごとに専用のコードを生成", "実行は速いが、生成コードとコンパイル時間が増える"],
+                ["C#（.NET）", "実行時も型引数を保持（値型には専用コードを生成）", "実行時に型引数を調べられる"],
+                ["Go（1.18〜）", "型の「形」（GC shape）ごとにコードを共有し、辞書で補う", "単相化と共有の中間"],
+                ["TypeScript", "型はコンパイル時だけ。JavaScript に変換すると型は全部消える", "実行時の型チェックは別途（zod などのバリデータ）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "null 安全と直和型",
+          titleHtml: "null 安全 — 「無いかもしれない」を型で表す",
+          leadHtml: "null 参照を発明したトニー・ホーアは、2009 年の講演でそれを「10 億ドルの過ち」と呼びました。どんな参照にも null が入りうる言語では、どこで <code>NullPointerException</code> や <code>Cannot read properties of null</code> が起きるかを型が教えてくれません。最近の言語は「<strong>null になりうる型</strong>」と「ならない型」を区別し、確認せずに使うとコンパイルエラーにします。さらに Rust の <code>Option</code> や <code>Result</code> のような<strong>直和型</strong>（いくつかの形のどれか 1 つ）で、「無い」「失敗」を値として扱います。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "null.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "crash",
+                  label: "null で落ちる",
+                  code: `const users = [{ id: 1, name: "Taro", address: { city: "Tokyo" } }, { id: 2, name: "Hanako", address: null }];
+const findUser = (id) => users.find((u) => u.id === id) ?? null;
+
+for (const id of [1, 2, 3]) {
+  try {
+    console.log(id, findUser(id).address.city);
+  } catch (e) {
+    console.log(id, "→", e.constructor.name + ":", e.message);
+  }
+}`
+                },
+                {
+                  id: "safe",
+                  label: "?. と ?? で書く",
+                  code: `const users = [{ id: 1, name: "Taro", address: { city: "Tokyo" } }, { id: 2, name: "Hanako", address: null }];
+const findUser = (id) => users.find((u) => u.id === id) ?? null;
+
+for (const id of [1, 2, 3]) {
+  // ?. は null / undefined なら undefined を返して止まる。?? は null / undefined のときの代わりの値
+  console.log(id, findUser(id)?.address?.city ?? "（住所なし）");
+}
+// TypeScript の strictNullChecks なら、?. を付け忘れた所がコンパイルエラーで分かる`
+                },
+                {
+                  id: "result",
+                  label: "Result 型をまねる",
+                  code: `// 成功か失敗かを「値」で返す（Rust の Result<T, E> の考え方）
+const parseAge = (text) => {
+  const n = Number(text);
+  if (text.trim() === "" || !Number.isInteger(n)) return { ok: false, error: "整数ではありません: " + JSON.stringify(text) };
+  if (n < 0 || n > 150) return { ok: false, error: "範囲外です: " + n };
+  return { ok: true, value: n };
+};
+for (const input of ["42", "abc", "-5", ""]) {
+  const r = parseAge(input);
+  console.log(JSON.stringify(input).padEnd(7), r.ok ? "成功 → " + r.value : "失敗 → " + r.error);
+}`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "言語ごとの「無いかもしれない値」",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "null が何にでも入る",
+              rightTitle: "型で区別する",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "kotlin",
+                  label: "Java → Kotlin",
+                  summary: "String と String?",
+                  left: [
+                    { t: "String name = user.getName();   // null かもしれない", d: "" },
+                    { t: "name.length();                  // 実行時に NullPointerException", d: "del" }
+                  ],
+                  right: [
+                    { t: "val name: String? = user.name", d: "" },
+                    { t: "name.length                // コンパイルエラー", d: "add" },
+                    { t: "name?.length ?: 0          // 安全呼び出しとエルビス演算子", d: "add" }
+                  ]
+                },
+                {
+                  id: "rust",
+                  label: "Rust の Option",
+                  summary: "match で両方の場合を書かせる",
+                  left: [
+                    { t: "// Rust には null 参照が無い", d: "" }
+                  ],
+                  right: [
+                    { t: "fn find(id: u32) -> Option<User> { ... }", d: "" },
+                    { t: "match find(1) {", d: "" },
+                    { t: "    Some(user) => println!(\"{}\", user.name),", d: "add" },
+                    { t: "    None => println!(\"見つかりません\"),   // 書き忘れるとコンパイルエラー", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "構造的型と名前的型",
+          titleHtml: "構造的型付けと名前的型付け — 「形が同じなら同じ型」か",
+          leadHtml: "Java や C# では、<code>class Dog implements Animal</code> と<strong>宣言した</strong>ものだけが Animal として扱えます（<strong>名前的型付け</strong>）。TypeScript や Go のインターフェースでは、<strong>必要なプロパティやメソッドを持っていれば</strong>宣言なしで代入できます（<strong>構造的型付け</strong>）。動的型言語の「アヒルのように歩き、アヒルのように鳴くならアヒル」（ダックタイピング）を、静的にチェックする考え方です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "同じ「形」の扱い",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "名前的（Java）",
+              rightTitle: "構造的（TypeScript）",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "assign",
+                  label: "代入できるか",
+                  summary: "宣言が要るか",
+                  left: [
+                    { t: "interface Named { String name(); }", d: "" },
+                    { t: "record User(String name) {}            // Named を implements していない", d: "" },
+                    { t: "Named n = new User(\"Taro\");            // コンパイルエラー", d: "del" }
+                  ],
+                  right: [
+                    { t: "interface Named { name: string }", d: "" },
+                    { t: "class User { constructor(public name: string) {} }", d: "" },
+                    { t: "const n: Named = new User(\"Taro\");     // OK: 形が合っている", d: "add" }
+                  ]
+                },
+                {
+                  id: "brand",
+                  label: "取り違えを防ぐ",
+                  summary: "構造的型の弱点と対策",
+                  left: [
+                    { t: "type UserId = string;", d: "" },
+                    { t: "type OrderId = string;", d: "" },
+                    { t: "function getOrder(id: OrderId) {}", d: "" },
+                    { t: "getOrder(userId);   // 同じ string なので通ってしまう", d: "del" }
+                  ],
+                  right: [
+                    { t: "type UserId = string & { readonly __brand: \"UserId\" };", d: "add" },
+                    { t: "type OrderId = string & { readonly __brand: \"OrderId\" };", d: "add" },
+                    { t: "getOrder(userId);   // コンパイルエラー（ブランド型）", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "duck.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "duck",
+                  label: "ダックタイピング",
+                  code: `// JavaScript は実行時に「そのメソッドがあるか」だけを見る
+const duck = { speak: () => "ガーガー" };
+const robot = { speak: () => "ピポパ", charge: () => "充電中" };
+const rock = { weight: 10 };
+
+for (const [name, thing] of Object.entries({ duck, robot, rock })) {
+  try {
+    console.log(name.padEnd(6), thing.speak());
+  } catch (e) {
+    console.log(name.padEnd(6), "→", e.message);
+  }
+}
+// TypeScript なら speak を持たない rock を渡した時点でコンパイルエラーになる`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 型まわりのチートシート",
+          leadHtml: "ここまでの振り返りと、言語ごとの型の書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "型システム 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 実行されない if の分岐に型エラーがある。静的型の言語ではどうなる？",
+                  options: ["実行時にその分岐を通ったときだけエラー", "実行前の型検査でエラーになる", "警告も出ない", "自動で修正される"],
+                  ans: 1,
+                  exp: "静的型検査は実行するかどうかに関係なく、すべてのコードを調べます。動的型ではその分岐を通るまで気付けません。"
+                },
+                {
+                  q: "Q2. JavaScript で <code>\"5\" - 2</code> の結果は？",
+                  options: ["\"52\"", "3", "TypeError", "NaN"],
+                  ans: 1,
+                  exp: "<code>-</code> は数値の演算なので、文字列が数値に変換されて 3 になります。<code>+</code> なら文字列連結で \"52\" です。"
+                },
+                {
+                  q: "Q3. 型推論について正しいのは？",
+                  options: ["動的型の言語だけの機能", "静的型の言語でも、値や使われ方から型を決めて、型を書く量を減らせる", "型推論すると型検査が行われない", "TypeScript には無い"],
+                  ans: 1,
+                  exp: "Rust・Go・Kotlin・TypeScript などは、静的型のまま推論で型注釈を省けます。"
+                },
+                {
+                  q: "Q4. Java のジェネリクスの「型消去」の影響は？",
+                  options: ["実行時に List&lt;String&gt; と List&lt;Integer&gt; を区別できない", "コンパイルできない", "実行が必ず遅くなる", "ジェネリクスが使えない"],
+                  ans: 0,
+                  exp: "型引数はコンパイル時の検査に使われた後に消えるため、実行時には同じ List として扱われます。"
+                },
+                {
+                  q: "Q5. Kotlin の <code>String?</code> が表すのは？",
+                  options: ["空文字列", "null かもしれない String", "文字列の配列", "任意の型"],
+                  ans: 1,
+                  exp: "<code>?</code> 付きの型は null を許し、確認（<code>?.</code> や null チェック）せずに使うとコンパイルエラーになります。"
+                },
+                {
+                  q: "Q6. TypeScript で、宣言していないクラスのインスタンスをインターフェース型の変数に代入できる理由は？",
+                  options: ["型検査をしていないから", "構造的型付けで、必要なプロパティを持っていれば同じ型とみなすから", "any になるから", "実行時に変換されるから"],
+                  ans: 1,
+                  exp: "TypeScript や Go のインターフェースは構造的型付けです。取り違えを防ぎたい場合はブランド型などで区別します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "型まわりのチートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["実行時の型を調べる（JS）", "プリミティブ", "typeof value"],
+                ["型ごと比較する（JS）", "暗黙変換なし", "a === b"],
+                ["文字列を数値に（JS）", "明示的に変換", "Number(text)"],
+                ["null / undefined を安全に辿る（JS / TS）", "オプショナルチェーン", "user?.address?.city ?? '不明'"],
+                ["null チェックを厳しく（TS）", "tsconfig.json", "\"strict\": true"],
+                ["ジェネリック関数（TS）", "型引数", "function first<T>(items: T[]): T | undefined { return items[0]; }"],
+                ["実行時の型を調べる（Python）", "組み込み", "type(value), isinstance(value, int)"],
+                ["型ヒント（Python）", "3.10〜の書き方", "def find(id: int) -> User | None: ..."],
+                ["型ヒントを検査（Python）", "mypy", "mypy app.py"],
+                ["null かもしれない型（Kotlin）", "? と ?:", "val len = name?.length ?: 0"],
+                ["無いかもしれない値（Rust）", "Option", "if let Some(user) = find(1) { ... }"],
+                ["失敗するかもしれない処理（Rust）", "Result と ?", "let n: i32 = text.parse()?;"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
