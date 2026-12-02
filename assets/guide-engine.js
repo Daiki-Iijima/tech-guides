@@ -935,7 +935,7 @@
           </div>
           <div class="chip-row">${block.presets.map((p, i) => `<button class="chip" data-ap="${i}">${esc(p.label)}</button>`).join("")}</div>
           <div class="http-bar">
-            <select class="select" data-m><option>GET</option><option>POST</option><option>DELETE</option></select>
+            <select class="select" data-m>${["GET", "POST", "PUT", "PATCH", "DELETE"].map(m => `<option>${m}</option>`).join("")}</select>
             <input class="input" data-p value="${esc(block.presets[0]?.path || "/")}" style="flex:1; min-width:0;" />
             <button class="btn btn-primary btn-sm" data-send>送信</button>
           </div>
