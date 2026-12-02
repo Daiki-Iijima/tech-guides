@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>find と xargs — ファイルを探して処理する</title>
+  <meta name="description" content="名前・種類・サイズ・更新日時で探す、-o と -prune、-exec と xargs、空白入りの名前と -print0。ブラウザ内で実際に動く find で練習" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+    // ===== ミニシェル: パイプ・リダイレクトと基本コマンドを JS で本当に処理する =====
+    // shortcut: 対応はよく使うオプションだけ。正規表現は JS の RegExp で近似（基本的な ^ $ . * [] は GNU と同じ結果）
+    function miniShell(src, fs, extra = {}) {
+      const out = [];
+      const tokenize = (line) => {
+        const toks = []; let cur = "", q = null, has = false;
+        for (const ch of line) {
+          if (q) { if (ch === q) q = null; else cur += ch; continue; }
+          if (ch === "'" || ch === '"') { q = ch; has = true; continue; }
+          if (ch === " " || ch === "\t") { if (cur || has) toks.push(cur); cur = ""; has = false; continue; }
+          if (ch === "|" || ch === ">" || ch === "<") { if (cur || has) toks.push(cur); cur = ""; has = false; toks.push({ op: ch }); continue; }
+          cur += ch;
+        }
+        if (cur || has) toks.push(cur);
+        // >> を 1 つの演算子に
+        const res = [];
+        for (const t of toks) {
+          if (t.op === ">" && res.length && res[res.length - 1].op === ">") res[res.length - 1] = { op: ">>" };
+          else res.push(t);
+        }
+        return res;
+      };
+      const splitLines = (s) => (s === "" ? [] : s.replace(/\n$/, "").split("\n"));
+      const join = (arr) => (arr.length ? arr.join("\n") + "\n" : "");
+      const pad7 = (n) => String(n).padStart(7, " ");
+      const parseFlags = (args, withValue = []) => {
+        const flags = {}, rest = [];
+        for (let i = 0; i < args.length; i++) {
+          const a = args[i];
+          if (a.startsWith("-") && a.length > 1 && !/^-\d/.test(a)) {
+            const k = a[1];
+            if (withValue.includes(k)) { flags[k] = a.length > 2 ? a.slice(2) : args[++i]; }
+            else for (const c of a.slice(1)) flags[c] = true;
+          } else if (/^-\d+$/.test(a)) flags.n = a.slice(1);
+          else rest.push(a);
+        }
+        return { flags, rest };
+      };
+      const readInput = (name, files, stdin, err) => {
+        if (!files.length) return stdin;
+        let s = "";
+        for (const f of files) {
+          if (!(f in fs)) { err.push(`${name}: ${f}: No such file or directory`); continue; }
+          s += fs[f];
+        }
+        return s;
+      };
+      const expandTr = (set) => set.replace(/(.)-(.)/g, (_, a, b) => {
+        let r = ""; for (let c = a.charCodeAt(0); c <= b.charCodeAt(0); c++) r += String.fromCharCode(c); return r;
+      }).replace(/\\n/g, "\n");
+      const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+      const numOf = (s) => { const m = s.match(/^\s*(-?\d+(\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+
+      // GNU の基本正規表現(BRE) → JS: ( ) { } + ? | は \ 付きの時だけ特別
+      function bre2js(p) {
+        let r = "";
+        for (let i = 0; i < p.length; i++) {
+          const c = p[i];
+          if (c === "\\" && i + 1 < p.length) { const n = p[++i]; r += "(){}+?|".includes(n) ? n : "\\" + n; }
+          else r += "(){}+?|".includes(c) ? "\\" + c : c;
+        }
+        return r;
+      }
+      const COMMANDS = {
+        echo: (args) => ({ out: args.join(" ") + "\n" }),
+        cat: (args, stdin) => { const err = []; const s = readInput("cat", args, stdin, err); return { out: s, err }; },
+        head: (args, stdin) => { const { flags, rest } = parseFlags(args, ["n"]); const err = []; const n = Number(flags.n ?? 10); return { out: join(splitLines(readInput("head", rest, stdin, err)).slice(0, n)), err }; },
+        tail: (args, stdin) => { const { flags, rest } = parseFlags(args, ["n"]); const err = []; const n = Number(flags.n ?? 10); const l = splitLines(readInput("tail", rest, stdin, err)); return { out: join(n ? l.slice(-n) : []), err }; },
+        wc: (args, stdin) => {
+          const { flags, rest } = parseFlags(args); const err = [];
+          const s = readInput("wc", rest, stdin, err);
+          const l = (s.match(/\n/g) || []).length, w = s.split(/\s+/).filter(Boolean).length, c = new TextEncoder().encode(s).length;
+          const vals = []; if (flags.l) vals.push(l); if (flags.w) vals.push(w); if (flags.c) vals.push(c);
+          const list = vals.length ? vals : [l, w, c];
+          const suffix = rest.length ? " " + rest[0] : "";
+          const width = list.length === 1 ? 0 : (rest.length ? Math.max(...list.map(v => String(v).length)) : 7);
+          return { out: list.map(v => String(v).padStart(width, " ")).join(" ") + suffix + "\n", err };
+        },
+        sort: (args, stdin) => {
+          const { flags, rest } = parseFlags(args, ["k", "t"]); const err = [];
+          let l = splitLines(readInput("sort", rest, stdin, err));
+          const key = (s) => {
+            if (!flags.k) return s;
+            const parts = flags.t ? s.split(flags.t) : s.trim().split(/\s+/);
+            return parts.slice(Number(flags.k) - 1).join(flags.t || " ");
+          };
+          l.sort((a, b) => {
+            let r = flags.n ? numOf(key(a)) - numOf(key(b)) : cmp(key(a), key(b));
+            if (r === 0) r = cmp(a, b);
+            return flags.r ? -r : r;
+          });
+          if (flags.u) l = l.filter((x, i) => i === 0 || (flags.n ? numOf(x) !== numOf(l[i - 1]) : x !== l[i - 1]));
+          return { out: join(l), err };
+        },
+        uniq: (args, stdin) => {
+          const { flags, rest } = parseFlags(args); const err = [];
+          const groups = [];
+          for (const x of splitLines(readInput("uniq", rest, stdin, err))) {
+            if (groups.length && groups[groups.length - 1][0] === x) groups[groups.length - 1][1]++;
+            else groups.push([x, 1]);
+          }
+          const sel = groups.filter(([, n]) => (flags.d ? n > 1 : flags.u ? n === 1 : true));
+          return { out: join(sel.map(([x, n]) => (flags.c ? `${pad7(n)} ${x}` : x))), err };
+        },
+        grep: (args, stdin) => {
+          const { flags, rest } = parseFlags(args, ["e"]);
+          const pat = flags.e ?? rest.shift();
+          if (pat === undefined) return { err: ["Usage: grep [OPTION]... PATTERNS [FILE]..."], code: 2 };
+          const err = [];
+          let src = flags.F ? pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : flags.E ? pat : bre2js(pat);
+          if (flags.w) src = "(?<![A-Za-z0-9_])(?:" + src + ")(?![A-Za-z0-9_])";
+          const re = new RegExp(src, flags.i ? "i" : "");
+          const l = splitLines(readInput("grep", rest, stdin, err));
+          const hits = [];
+          let lineHits = 0;
+          l.forEach((x, i) => {
+            if (re.test(x) === !!flags.v) return;
+            lineHits++;
+            if (flags.o && !flags.v) { for (const m of x.matchAll(new RegExp(re.source, re.flags + "g"))) if (m[0]) hits.push(flags.n ? `${i + 1}:${m[0]}` : m[0]); }
+            else hits.push(flags.n ? `${i + 1}:${x}` : x);
+          });
+          return { out: flags.c ? lineHits + "\n" : join(hits), err, code: lineHits ? 0 : 1 };
+        },
+        cut: (args, stdin) => {
+          const { flags, rest } = parseFlags(args, ["d", "f", "c"]); const err = [];
+          const d = flags.d ?? "\t";
+          const pick = (spec, n) => spec.split(",").flatMap(p => { const [a, b] = p.split("-"); const s = Number(a || 1), e = p.includes("-") ? Number(b || n) : s; return Array.from({ length: Math.max(0, e - s + 1) }, (_, i) => s + i); });
+          const l = splitLines(readInput("cut", rest, stdin, err)).map(x => {
+            if (flags.c) { const chars = [...x]; return pick(flags.c, chars.length).filter(i => i <= chars.length).map(i => chars[i - 1]).join(""); }
+            if (!x.includes(d)) return x;
+            const parts = x.split(d);
+            return pick(flags.f, parts.length).filter(i => i <= parts.length).map(i => parts[i - 1]).join(d);
+          });
+          return { out: join(l), err };
+        },
+        tr: (args, stdin) => {
+          if (args[0] === "-d") { const del = expandTr(args[1] || ""); return { out: [...stdin].filter(c => !del.includes(c)).join("") }; }
+          const a = expandTr(args[0] || ""), b = expandTr(args[1] || "");
+          return { out: [...stdin].map(c => { const i = a.indexOf(c); return i < 0 ? c : (b[Math.min(i, b.length - 1)] ?? c); }).join("") };
+        },
+        rev: (args, stdin) => ({ out: join(splitLines(stdin).map(x => [...x].reverse().join(""))) }),
+        seq: (args) => { const [a, b] = args.length > 1 ? args.map(Number) : [1, Number(args[0])]; const r = []; for (let i = a; i <= b; i++) r.push(i); return { out: join(r) }; },
+        ls: () => ({ out: join(Object.keys(fs).sort()) })
+      };
+
+      for (const raw of src.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const toks = tokenize(line);
+        const stages = [[]];
+        for (const t of toks) { if (t.op === "|") stages.push([]); else stages[stages.length - 1].push(t); }
+        let stdin = "", lastOut = "";
+        let redirect = null;
+        for (let si = 0; si < stages.length; si++) {
+          const st = stages[si]; const args = []; let inFile = null;
+          for (let i = 0; i < st.length; i++) {
+            const t = st[i];
+            if (t.op === ">" || t.op === ">>") redirect = { mode: t.op, file: st[++i] };
+            else if (t.op === "<") inFile = st[++i];
+            else args.push(t);
+          }
+          if (inFile !== null) {
+            if (!(inFile in fs)) { out.push(`bash: ${inFile}: No such file or directory`); stdin = ""; lastOut = ""; continue; }
+            stdin = fs[inFile];
+          }
+          const name = args.shift();
+          const fn = extra[name] || COMMANDS[name];
+          let r;
+          if (!fn) r = { err: [`bash: ${name}: command not found`] };
+          else r = fn(args, stdin, fs);
+          (r.err || []).forEach(e => out.push(e));
+          lastOut = r.out || "";
+          stdin = lastOut;
+        }
+        if (redirect && redirect.file) {
+          fs[redirect.file] = redirect.mode === ">>" ? (fs[redirect.file] || "") + lastOut : lastOut;
+        } else if (lastOut) out.push(lastOut.replace(/\n$/, ""));
+      }
+      return out.join("\n");
+    }
+
+    // ===== find のシミュレーター（GNU find と同じ評価規則: 暗黙の -a、-o、!、( )、-prune、サイズの切り上げ、-mtime の日数切り捨て） =====
+    // shortcut: 並び順は名前順（本物の find は readdir 順で決まっていない）。-newer・-perm・-user などは未対応
+    const DAY = 86400;
+    const FIND_TREE = [
+      // [パス, 種類, バイト数, 何日前に更新]
+      ["README.md", "f", 2048, 30.2], ["my notes.txt", "f", 900, 7.5], [".env", "f", 300, 5.1],
+      ["src", "d", 4096, 1.1], ["src/app.js", "f", 12288, 1.1], ["src/util.js", "f", 3072, 10.4],
+      ["src/old", "d", 4096, 200.3], ["src/old/legacy.js", "f", 40960, 200.3],
+      ["test", "d", 4096, 1.2], ["test/app.test.js", "f", 5120, 1.2],
+      ["logs", "d", 4096, 0.1], ["logs/app.log", "f", 314572800, 0.1], ["logs/app.log.1", "f", 125829120, 3.2], ["logs/error.log", "f", 0, 2.4],
+      ["node_modules", "d", 4096, 60.5], ["node_modules/lodash", "d", 4096, 60.5], ["node_modules/lodash/index.js", "f", 552960, 60.5], ["node_modules/lodash/package.json", "f", 2048, 60.5],
+      ["build", "d", 4096, 4.0],
+      ["tmp", "d", 4096, 0.2], ["tmp/cache.tmp", "f", 8388608, 15.6], ["tmp/session.tmp", "f", 4096, 0.2]
+    ];
+    function makeFindEnv() {
+      const tree = new Map(FIND_TREE.map(([p, t, s, d]) => ["./" + p, { type: t, size: s, age: d }]));
+      tree.set(".", { type: "d", size: 4096, age: 0.1 });
+      const children = (dir) => [...tree.keys()].filter(p => p !== dir && p.slice(0, p.lastIndexOf("/")) === dir).sort();
+      const glob = (pat, s, ci) => {
+        let re = "^";
+        for (let i = 0; i < pat.length; i++) {
+          const c = pat[i];
+          if (c === "*") re += ".*"; else if (c === "?") re += ".";
+          else if (c === "[") { const j = pat.indexOf("]", i + 1); if (j > 0) { re += "[" + pat.slice(i + 1, j).replace(/^!/, "^") + "]"; i = j; } else re += "\\["; }
+          else re += c.replace(/[.+^${}()|\\\/]/g, "\\$&");
+        }
+        return new RegExp(re + "$", ci ? "is" : "s").test(s);
+      };
+      const unit = { c: 1, k: 1024, M: 1048576, G: 1073741824 };
+      const find = (args) => {
+        const errs = [];
+        args = args.map(a => (a === "\\(" ? "(" : a === "\\)" ? ")" : a));
+        let i = 0; const starts = [];
+        while (i < args.length && !args[i].startsWith("-") && args[i] !== "(" && args[i] !== "!") starts.push(args[i++]);
+        if (!starts.length) starts.push(".");
+        let maxdepth = Infinity, mindepth = 0, hasAction = false;
+        // 式を木にする
+        const toks = args.slice(i);
+        let k = 0;
+        const parseOr = () => { let l = parseAnd(); while (toks[k] === "-o" || toks[k] === "-or") { k++; const r = parseAnd(); const a = l; l = (e) => a(e) || r(e); } return l; };
+        const parseAnd = () => { let l = parseNot(); while (k < toks.length && toks[k] !== "-o" && toks[k] !== "-or" && toks[k] !== ")") { if (toks[k] === "-a" || toks[k] === "-and") k++; const r = parseNot(); const a = l; l = (e) => a(e) && r(e); } return l; };
+        const parseNot = () => { if (toks[k] === "!" || toks[k] === "-not") { k++; const x = parseNot(); return (e) => !x(e); } return parsePrim(); };
+        const num = (s, f) => { const m = String(s).match(/^([+-]?)(\d+)(.?)$/); if (!m) throw new Error(`find: invalid argument \`${s}'`); return { sign: m[1], n: Number(m[2]), u: m[3] }; };
+        const cmpN = (v, { sign, n }) => (sign === "+" ? v > n : sign === "-" ? v < n : v === n);
+        const parsePrim = () => {
+          const t = toks[k++];
+          const arg = () => { if (k >= toks.length) throw new Error(`find: missing argument to \`${t}'`); return toks[k++]; };
+          switch (t) {
+            case "(": { const x = parseOr(); if (toks[k++] !== ")") throw new Error("find: invalid expression; you have too many '('"); return x; }
+            case "-name": { const p = arg(); return (e) => glob(p, e.name, false); }
+            case "-iname": { const p = arg(); return (e) => glob(p, e.name, true); }
+            case "-path": case "-wholename": { const p = arg(); return (e) => glob(p, e.path, false); }
+            case "-type": { const ty = arg(); return (e) => e.type === ty; }
+            case "-empty": return (e) => (e.type === "f" ? e.size === 0 : children(e.key).length === 0);
+            case "-size": { const s = num(arg()); const u = unit[s.u] || 512; return (e) => cmpN(Math.ceil(e.size / u), s); }
+            case "-mtime": { const s = num(arg()); return (e) => cmpN(Math.floor(e.age), s); }
+            case "-maxdepth": maxdepth = Number(arg()); return () => true;
+            case "-mindepth": mindepth = Number(arg()); return () => true;
+            case "-prune": return (e) => { e.prune = true; return true; };
+            case "-print": hasAction = true; return (e) => { e.out.push(e.path + "\n"); return true; };
+            case "-print0": hasAction = true; return (e) => { e.out.push(e.path + "\0"); return true; };
+            case "-printf": { hasAction = true; const f = arg(); return (e) => { e.out.push(f.replace(/%([psfh])/g, (_, c) => (c === "p" ? e.path : c === "s" ? String(e.size) : c === "f" ? e.name : e.path.slice(0, e.path.lastIndexOf("/")) || ".")).replace(/\\n/g, "\n").replace(/\\t/g, "\t")); return true; }; }
+            case "-delete": hasAction = true; depthFirst = true; return (e) => { e.del.push(e.key); return true; };
+            case "-exec": {
+              hasAction = true; const cmd = [];
+              while (k < toks.length && toks[k] !== ";" && toks[k] !== "\\;" && toks[k] !== "+") cmd.push(toks[k++]);
+              const plus = toks[k++] === "+";
+              return (e) => { e.exec.push({ cmd, plus, path: e.path }); return true; };
+            }
+            default: throw new Error(t === undefined ? "find: expected an expression" : `find: unknown predicate \`${t}'`);
+          }
+        };
+        let depthFirst = false;
+        const expr = toks.length ? parseOr() : () => true;
+        if (k < toks.length) throw new Error(`find: paths must precede expression: \`${toks[k]}'`);
+        const out = [], del = [], exec = [];
+        let shown = (p) => p;
+        const visit = (key, depth) => {
+          const node = tree.get(key);
+          const path = shown(key);
+          if (!node) { errs.push(`find: '${path}': No such file or directory`); return; }
+          const e = { path, key, name: path === "." ? "." : path.slice(path.lastIndexOf("/") + 1), type: node.type, size: node.size, age: node.age, out, del, exec, prune: false };
+          const evalHere = () => { if (depth >= mindepth) { const ok = expr(e); if (ok && !hasAction) out.push(path + "\n"); } };
+          if (!depthFirst) evalHere();
+          if (node.type === "d" && !e.prune && depth < maxdepth) for (const c of children(key)) visit(c, depth + 1);
+          if (depthFirst) evalHere();
+        };
+        for (const s0 of starts) {
+          const s = s0.replace(/\/$/, "") || ".";
+          const key = s === "." || s.startsWith("./") ? s : "./" + s;
+          shown = (p) => s + p.slice(key.length);
+          visit(key, 0);
+        }
+        for (const p of del) {
+          if (p === ".") continue;
+          if (tree.get(p).type === "d" && children(p).length) { errs.push(`find: cannot delete '${p}': Directory not empty`); continue; }
+          tree.delete(p);
+        }
+        // -exec はまとめて実行（{} + は 1 回、{} ; はファイルごと）
+        let execOut = "";
+        const groups = [];
+        for (const x of exec) { if (x.plus) { const g = groups.find(g => g.cmd === x.cmd); if (g) g.paths.push(x.path); else groups.push({ cmd: x.cmd, paths: [x.path] }); } else groups.push({ cmd: x.cmd, paths: [x.path], single: true }); }
+        for (const g of groups) {
+          const argv = g.cmd.flatMap(a => (a === "{}" ? g.paths : [a]));
+          execOut += runCmd(argv, errs);
+        }
+        return { out: out.join("") + execOut, err: errs, code: errs.length ? 1 : 0 };
+      };
+      const runCmd = (argv, errs) => {
+        const [c, ...a] = argv;
+        if (c === "echo") return a.join(" ") + "\n";
+        if (c === "rm") {
+          let out = "";
+          for (const p of a.filter(x => !x.startsWith("-"))) {
+            const key = p.startsWith("./") || p === "." ? p : "./" + p;
+            if (!tree.has(key)) errs.push(`rm: cannot remove '${p}': No such file or directory`);
+            else if (tree.get(key).type === "d" && !a.includes("-r") && !a.includes("-rf")) errs.push(`rm: cannot remove '${p}': Is a directory`);
+            else { for (const q of [...tree.keys()]) if (q === key || q.startsWith(key + "/")) tree.delete(q); if (a.includes("-v")) out += `removed '${p}'\n`; }
+          }
+          return out;
+        }
+        errs.push(`（このデモの -exec / xargs は echo と rm だけに対応しています: ${c}）`);
+        return "";
+      };
+      const xargs = (args, stdin) => {
+        const errs = [];
+        let i = 0, zero = false, n = Infinity, rep = null;
+        while (i < args.length && args[i].startsWith("-")) {
+          if (args[i] === "-0") zero = true; else if (args[i] === "-n") n = Number(args[++i]); else if (args[i] === "-I") rep = args[++i]; else if (args[i] === "-r") {} 
+          i++;
+        }
+        const cmd = args.slice(i).length ? args.slice(i) : ["echo"];
+        const items = zero ? stdin.split("\0").filter(Boolean) : stdin.split(/\s+/).filter(Boolean);
+        let out = "";
+        if (rep) { for (const line of (zero ? items : stdin.split("\n").filter(Boolean))) out += runCmd(cmd.map(a => a.split(rep).join(line)), errs); }
+        else for (let s = 0; s < items.length; s += n) out += runCmd([...cmd, ...items.slice(s, s + n)], errs);
+        return { out, err: errs };
+      };
+      const ls = () => ({ out: [...tree.keys()].filter(p => p !== ".").sort().join("\n") + "\n" });
+      return { find: (args) => { try { return find(args); } catch (e) { return { err: [e.message], code: 1 }; } }, xargs, rm: (args) => { const errs = []; return { out: runCmd(["rm", ...args], errs), err: errs }; }, tree };
+    }
+    const findRun = (code) => {
+      const env = makeFindEnv();
+      const out = miniShell(code, {}, { find: env.find, xargs: env.xargs, rm: env.rm });
+      return (out.replace(/\0/g, "␀") || "(出力なし)");
+    };
+
+    const TREE_ROWS = FIND_TREE.map(([p, t, s, d]) => [`<code>./${escH(p)}${t === "d" ? "/" : ""}</code>`, t === "d" ? "ディレクトリ" : s >= 1048576 ? `${Math.round(s / 1048576)} MiB` : s >= 1024 ? `${Math.round(s / 1024)} KiB` : `${s} B`, `${d} 日前`]);
+    const findPlayground = (presets) => ({
+      type: "code-playground",
+      filename: "find.sh",
+      lang: "bash",
+      runLabel: "▶ 実行",
+      autoRunInitial: true,
+      presets,
+      run: findRun
+    });
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "find と xargs — ファイルを探して処理する",
+        badge: "Linux · find",
+        storageKey: "tg_linux_find_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "find のデモはブラウザ内のシミュレーターで本当に処理しています（Ubuntu 24.04 の GNU find と同じ木を作って結果を突き合わせ済み）。毎回、元の木から始まります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgf)"/>
+          <circle cx="14" cy="14" r="6" stroke="#0b0d12" stroke-width="2.6"/>
+          <path d="M18.5 18.5L25 25" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgf" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "find の形",
+          titleHtml: "find — 「どこで」「何を」「どうする」",
+          leadHtml: "<code>find 場所 条件… 動作</code> の形で、ディレクトリの木を下りながら条件に合うファイルを探します。動作を書かなければ見つけたパスを表示します（<code>-print</code>）。この解説のデモは、下の表の木（<code>project</code> ディレクトリ）で実際に find を動かします。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "デモで使う木（今いる場所 = project）",
+              tag: { text: "データ", kind: "" },
+              headers: ["パス", "大きさ", "最終更新"],
+              rows: TREE_ROWS
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う条件",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["条件", "意味"],
+              rows: [
+                ["<code>-name '*.js'</code> / <code>-iname</code>", "ファイル名がパターンに合う（-iname は大文字小文字を区別しない）。<strong>クォート必須</strong>"],
+                ["<code>-type f</code> / <code>-type d</code>", "普通のファイル / ディレクトリ"],
+                ["<code>-size +100M</code>", "100 MiB より大きい（単位: c=バイト、k、M、G）"],
+                ["<code>-mtime -2</code> / <code>-mtime +30</code>", "更新が 2 日以内 / 30 日より前（日数は切り捨て）"],
+                ["<code>-path './node_modules/*'</code>", "パス全体がパターンに合う"],
+                ["<code>-empty</code>", "空のファイル・空のディレクトリ"],
+                ["<code>-maxdepth 1</code>", "1 階層だけ（下に潜らない）"],
+                ["<code>!</code> / <code>-not</code>、<code>-o</code>、<code>\\( \\)</code>", "否定、または、まとめる（並べただけなら「かつ」）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "名前と種類",
+          titleHtml: "名前と種類で探す",
+          leadHtml: "書き換えて実行してみてください（対応: <code>-name -iname -path -type -size -mtime -empty -maxdepth -mindepth -prune -print -print0 -printf -exec -delete</code>、パイプで <code>xargs wc sort head grep</code> など）。",
+          blocks: [
+            findPlayground([
+              { id: "name", label: "-name", code: "# .js ファイルを全部\nfind . -name '*.js'" },
+              { id: "type", label: "-type d", code: "# ディレクトリだけ\nfind . -type d" },
+              { id: "iname", label: "-iname", code: "# 大文字小文字を区別しない\nfind . -iname 'readme*'" },
+              { id: "depth", label: "-maxdepth", code: "# 今いる場所の直下のファイルだけ（隠しファイルも出る）\nfind . -maxdepth 1 -type f" },
+              { id: "start", label: "場所を指定", code: "# 探し始める場所を変えると、表示も その場所/… になる\nfind src -name '*.js'" },
+              { id: "count", label: "数える", code: "find . -name '*.js' | wc -l" }
+            ]),
+            {
+              type: "code-compare",
+              heading: "-name のクォート",
+              tag: { text: "注意", kind: "diff" },
+              leftTitle: "クォートなし",
+              rightTitle: "クォートあり",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "quote", label: "* の展開",
+                  summary: "クォートしないと、シェルが先に * を展開してしまう",
+                  left: [
+                    { t: "find . -name *.md", d: "del" },
+                    { t: "# 今いる場所に README.md があると、シェルが", d: "" },
+                    { t: "# find . -name README.md に書き換えてから実行する", d: "" }
+                  ],
+                  right: [
+                    { t: "find . -name '*.md'", d: "add" },
+                    { t: "# * は find が受け取り、すべての階層で照合する", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "サイズと日付",
+          titleHtml: "サイズと更新日時で探す — 「ディスクを食っているのは？」",
+          leadHtml: "<code>-size</code> と <code>-mtime</code> は数字の前の <code>+</code>（より大きい / より前）と <code>-</code>（より小さい / 以内）で範囲を表します。<strong>どちらも単位で切り上げ・切り捨てしてから比べる</strong> ので、思った結果にならないことがあります。",
+          blocks: [
+            findPlayground([
+              { id: "big", label: "大きいファイル", code: "# 100 MiB より大きいファイル\nfind . -type f -size +100M" },
+              { id: "range", label: "範囲", code: "# 1 KiB より大きく 100 KiB より小さい\nfind . -type f -size +1k -size -100k" },
+              { id: "trap", label: "-size -1M の罠", code: "# 「1 MiB 未満」のつもりが…\n# サイズを MiB 単位で切り上げてから < 1 を比べるので、0 バイトしか合わない\nfind . -type f -size -1M" },
+              { id: "recent", label: "最近の更新", code: "# 2 日以内に更新されたファイル\nfind . -type f -mtime -2" },
+              { id: "old", label: "古いファイル", code: "# 30 日より前（日数を切り捨てて 30 より大きい）\nfind . -type f -mtime +30" },
+              { id: "printf", label: "サイズ付きで", code: "# -printf で好きな形に。%s = バイト数、%p = パス\nfind . -type f -size +1M -printf '%s %p\\n' | sort -rn" }
+            ])
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "組み合わせと -prune",
+          titleHtml: "条件の組み合わせと <code>-prune</code>",
+          leadHtml: "条件を並べると「かつ」、<code>-o</code> で「または」、<code>!</code> で否定です。<code>-o</code> は「かつ」より弱いので、混ぜる時は <code>\\( \\)</code> で囲みます。<code>node_modules</code> のような巨大なディレクトリは <strong><code>-prune</code> で中に入らない</strong> のが速くて確実です。",
+          blocks: [
+            findPlayground([
+              { id: "or", label: "-o", code: "find . -name '*.log' -o -name '*.tmp'" },
+              { id: "paren", label: "\\( \\)", code: "# 「.log か .tmp」かつ「1 MiB より大きい」\nfind . -type f \\( -name '*.log*' -o -name '*.tmp' \\) -size +1M" },
+              { id: "not", label: "! / -not", code: "# node_modules の下を除く（ただし中は全部たどってから捨てる）\nfind . -name '*.js' -not -path './node_modules/*'" },
+              { id: "prune", label: "-prune", code: "# node_modules に入らない（定番の書き方。最後の -print が必要）\nfind . -path ./node_modules -prune -o -name '*.js' -print" },
+              { id: "noprint", label: "-print 忘れ", code: "# -print を書かないと、刈り取った ./node_modules 自体も表示される\nfind . -path ./node_modules -prune -o -name '*.js'" },
+              { id: "empty", label: "-empty", code: "find . -empty" }
+            ])
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "見つけた物を処理",
+          titleHtml: "見つけた物を処理する — <code>-exec</code>・<code>-delete</code>・<code>xargs</code>",
+          leadHtml: "見つけたファイルに対してコマンドを実行するには、find の <code>-exec</code> か、パイプで <code>xargs</code> に渡します。<strong>名前にスペースが入っていると <code>| xargs</code> は壊れる</strong> ので、<code>-print0 | xargs -0</code> か <code>-exec … {} +</code> を使います。消す前は必ず一度表示だけして確かめます。",
+          blocks: [
+            findPlayground([
+              { id: "broken", label: "xargs が壊れる", code: "# \"my notes.txt\" が my と notes.txt に分かれてしまう\nfind . -name '*.txt' | xargs rm" },
+              { id: "print0", label: "-print0 | xargs -0", code: "# NUL 文字で区切れば空白入りの名前も安全\nfind . -name '*.txt' -print0 | xargs -0 rm -v" },
+              { id: "execplus", label: "-exec {} +", code: "# {} + はまとめて 1 回で実行（xargs と同じく速い）\nfind . -name '*.tmp' -exec rm -v {} +" },
+              { id: "execsemi", label: "-exec {} \\;", code: "# {} \\; は 1 ファイルごとに 1 回実行\nfind . -type f -name '*.log' -exec echo found {} \\;" },
+              { id: "dryrun", label: "まず確認", code: "# 消す前に echo で何が起きるか見る（dry run）\nfind . -type f -mtime +30 -exec echo rm {} +" },
+              { id: "delete", label: "-delete", code: "# 空のファイルとディレクトリを消して、残りを確認\nfind . -empty -delete\nfind . -empty\nfind . -name '*.log*'" }
+            ]),
+            {
+              type: "comparison-table",
+              heading: "処理の渡し方の比較",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["書き方", "実行回数", "空白入りの名前", "メモ"],
+              rows: [
+                ["<code>-exec cmd {} \\;</code>", "1 ファイルごと", "安全", "ファイルが多いと遅い"],
+                ["<code>-exec cmd {} +</code>", "まとめて", "安全", "まずこれ"],
+                ["<code>| xargs cmd</code>", "まとめて", "<strong>壊れる</strong>", "名前に空白が無いと分かっている時だけ"],
+                ["<code>-print0 | xargs -0 cmd</code>", "まとめて", "安全", "<code>-P 4</code> で並列実行もできる"],
+                ["<code>-delete</code>", "—", "安全", "find の中で消す。<strong>条件より前に書くと全部消える</strong>ので最後に書く"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ほかの探し方",
+          titleHtml: "find 以外の探し方",
+          leadHtml: "目的によっては、もっと速い・短い道具があります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "探し物別の道具",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["探したいもの", "コマンド", "特徴"],
+              rows: [
+                ["コマンドの場所", "<code>type -a python3</code> / <code>which python3</code>", "PATH から探す。<code>type</code> は alias や組み込みも分かる"],
+                ["名前で今すぐ（システム全体）", "<code>locate nginx.conf</code>", "事前に作った索引（<code>updatedb</code>）を引くので一瞬。新しいファイルは出ない"],
+                ["名前で（開発中のプロジェクト）", "<code>fd '\\.js$'</code>", "find の速くて短い代替。<code>.gitignore</code> を尊重（Ubuntu ではコマンド名が fdfind）"],
+                ["中身の文字列で", "<code>grep -rn TODO src/</code> / <code>rg TODO</code>", "ファイルの中を探す（ripgrep は速く .gitignore も尊重）"],
+                ["容量の大きい物", "<code>du -xh --max-depth=1 / | sort -h</code>", "ディレクトリ単位で集計"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "find と fd",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "find",
+              rightTitle: "fd",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "js", label: ".js を探す",
+                  summary: "fd は node_modules・.git を既定で無視",
+                  left: [
+                    { t: "find . -path ./node_modules -prune -o -name '*.js' -print", d: "del" }
+                  ],
+                  right: [
+                    { t: "fd -e js", d: "add" }
+                  ]
+                },
+                {
+                  id: "exec", label: "処理する",
+                  summary: "書き方は似ている",
+                  left: [
+                    { t: "find . -name '*.tmp' -exec rm {} +", d: "del" }
+                  ],
+                  right: [
+                    { t: "fd -e tmp -X rm", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; find チートシート",
+          leadHtml: "条件と処理の渡し方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "find クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>find . -name *.md</code>（クォートなし）の問題は？",
+                  options: ["問題ない", "シェルが先に * を展開してしまうことがある", "md ファイルが消える", "隠しファイルしか探さない"],
+                  ans: 1,
+                  exp: "今いる場所に .md があると展開されて意図と違う検索になります。<code>'*.md'</code> と書きます。"
+                },
+                {
+                  q: "Q2. <code>find . -type f -size -1M</code> で見つかるのは？",
+                  options: ["1 MiB 未満のファイル全部", "0 バイトのファイルだけ", "1 MiB ちょうど", "何も見つからない"],
+                  ans: 1,
+                  exp: "サイズを MiB 単位で切り上げてから比べるので、1 バイトでも「1」になり &lt; 1 に合いません。<code>-size -1024k</code> などと書きます。"
+                },
+                {
+                  q: "Q3. node_modules の中に入らずに .js を探す定番の書き方は？",
+                  options: ["<code>find . -name '*.js' -maxdepth 1</code>", "<code>find . -path ./node_modules -prune -o -name '*.js' -print</code>", "<code>find . -name '*.js' | grep node_modules</code>", "<code>find . -not -name node_modules</code>"],
+                  ans: 1,
+                  exp: "-prune はディレクトリの中に入らないようにします。最後の -print を忘れると node_modules 自体も表示されます。"
+                },
+                {
+                  q: "Q4. 空白入りの名前を含むファイルを安全にまとめて消すのは？",
+                  options: ["<code>find . -name '*.txt' | xargs rm</code>", "<code>find . -name '*.txt' -print0 | xargs -0 rm</code>", "<code>rm $(find . -name '*.txt')</code>", "<code>find . | rm</code>"],
+                  ans: 1,
+                  exp: "NUL 文字はファイル名に使えないので、区切りとして安全です。<code>-exec rm {} +</code> でも可。"
+                },
+                {
+                  q: "Q5. <code>-mtime +30</code> の意味は？",
+                  options: ["30 日以内に更新", "更新から 30 日より前（日数を切り捨てて 30 より大きい）", "ちょうど 30 日前", "30 分以内"],
+                  ans: 1,
+                  exp: "+ は「より大きい」。日数は切り捨てるので、実際には 31 日以上前になります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "find チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["名前で", "", "find . -name '*.log'"],
+                ["大文字小文字無視", "", "find . -iname 'readme*'"],
+                ["ディレクトリだけ", "", "find . -type d -name build"],
+                ["大きいファイル", "", "find / -xdev -type f -size +500M 2>/dev/null"],
+                ["最近の更新", "", "find . -type f -mtime -1"],
+                ["古いファイル", "", "find /var/log -type f -mtime +30"],
+                ["空の物", "", "find . -empty"],
+                ["除外して探す", "", "find . -path ./node_modules -prune -o -name '*.js' -print"],
+                ["または", "", "find . \\( -name '*.log' -o -name '*.tmp' \\)"],
+                ["まとめて実行", "", "find . -name '*.tmp' -exec rm {} +"],
+                ["空白に強い xargs", "", "find . -name '*.txt' -print0 | xargs -0 rm"],
+                ["消す前の確認", "", "find . -mtime +30 -exec echo rm {} +"],
+                ["消す", "最後に書く", "find . -name '*.tmp' -delete"],
+                ["サイズ付き表示", "", "find . -type f -printf '%s %p\\n' | sort -rn | head"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
