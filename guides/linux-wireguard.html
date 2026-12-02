@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WireGuard — シンプルで速い VPN</title>
+  <meta name="description" content="WireGuard の仕組みと他の VPN との違い、鍵と wg0.conf、AllowedIPs の判定ツール、LAN やインターネットへの転送、ピアの追加と運用" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- WireGuard の AllowedIPs（暗号鍵ルーティング）を本当に計算する ----
+    const ip4n = (a) => a.split(".").reduce((n, o) => n * 256 + Number(o), 0) >>> 0;
+    const inC = (ip, c) => { const [net, b] = c.split("/"); const bits = Number(b ?? 32); const m = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0; return ((ip4n(ip) & m) >>> 0) === ((ip4n(net) & m) >>> 0); };
+    const wgRun = (code) => {
+      const peers = [], tests = [];
+      let cur = null;
+      for (const raw of code.split("\n")) {
+        const nm = raw.match(/^\s*#\s*name:\s*(\S+)/i);
+        if (nm && cur) { cur.name = nm[1]; continue; }
+        const line = raw.replace(/#.*/, "").trim();
+        if (!line) continue;
+        if (/^\[Peer\]/i.test(line)) { cur = { name: `Peer ${peers.length + 1}`, ips: [] }; peers.push(cur); continue; }
+        if (/^\[Interface\]/i.test(line)) { cur = null; continue; }
+        const kv = line.match(/^(\w+)\s*=\s*(.*)$/);
+        if (kv && cur) {
+          if (/^AllowedIPs$/i.test(kv[1])) cur.ips.push(...kv[2].split(/\s*,\s*/).filter(x => /^\d+\.\d+\.\d+\.\d+(\/\d+)?$/.test(x)));
+          continue;
+        }
+        const t = line.match(/^(送る|受け取る)\s+(\d+\.\d+\.\d+\.\d+)(?:\s+from\s+(.+))?$/);
+        if (t) tests.push(t);
+      }
+      const best = (ip) => {
+        let hit = null, len = -1;
+        for (const p of peers) for (const c of p.ips) { const b = Number(c.split("/")[1] ?? 32); if (inC(ip, c) && b > len) { hit = { p, c }; len = b; } }
+        return hit;
+      };
+      const out = ["AllowedIPs の表:", ...peers.map(p => `  ${p.name.padEnd(10)} ${p.ips.join(", ") || "（なし）"}`), ""];
+      for (const [, dir, ip, from] of tests) {
+        const h = best(ip);
+        if (dir === "送る") {
+          out.push(`送る → ${ip}`, h ? `  ✓ ${h.p.name} に暗号化して送る（${h.c} に一致。一番長く一致した物が選ばれる）` : "  ✗ どのピアにも一致しない → wg0 からは送れない（wg0 に回ってきた場合は ping: sendmsg: Required key not available）");
+        } else {
+          const src = peers.find(p => p.name === (from || "").trim());
+          if (!src) { out.push(`受け取る ${ip} from ?`, "  （from の後にピアの名前を書いてください）"); continue; }
+          out.push(`受け取る 送信元 ${ip}（${src.name} の鍵で暗号化されたパケット）`, h && h.p === src ? `  ✓ ${h.c} は ${src.name} の AllowedIPs → 受け取る` : `  ✗ ${src.name} の AllowedIPs に入っていない送信元 → 捨てる（なりすまし防止）`);
+        }
+        out.push("");
+      }
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "WireGuard — シンプルで速い VPN",
+        badge: "Linux · VPN",
+        storageKey: "tg_linux_wireguard_v1",
+        defaultTheme: "dark",
+        accent: "#ef4444",
+        accentWarm: "#f59e0b",
+        sidebarNote: "wg の出力は wireguard-tools v1.0.20210914（Ubuntu 24.04）で、2 つのネットワーク名前空間の間に実際にトンネルを張って実行した結果を元にしています（鍵は伏せ字）。AllowedIPs の判定はブラウザ内で計算しています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgwg)"/>
+          <path d="M7 16h18" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="3 3"/>
+          <circle cx="8" cy="16" r="3.2" fill="#0b0d12"/><circle cx="24" cy="16" r="3.2" fill="#0b0d12"/>
+          <defs><linearGradient id="lxgwg" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#ef4444"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "WireGuard とは",
+          titleHtml: "WireGuard — 鍵を交換するだけの VPN",
+          leadHtml: "WireGuard は Linux カーネルに組み込まれた VPN です。各マシンが <strong>鍵のペア</strong> を持ち、相手の <strong>公開鍵</strong> と <strong>その相手に送ってよい IP（AllowedIPs）</strong> を登録するだけで、暗号化された仮想のネットワークインターフェース <code>wg0</code> ができます。SSH の鍵認証に近い感覚です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他の VPN との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "WireGuard", "OpenVPN / IPsec"],
+              rows: [
+                ["<strong>認証</strong>", "公開鍵だけ（証明書・ユーザー名は無い）", "証明書・パスワード・多くの選択肢"],
+                ["<strong>設定</strong>", "数行の ini 形式", "選択肢が多く長い"],
+                ["<strong>暗号</strong>", "固定（ChaCha20・Curve25519 など）。選ぶ必要がない", "選べる（古い方式の無効化が必要）"],
+                ["<strong>実装</strong>", "カーネル内（Linux 5.6 以降は標準）", "ユーザー空間 / カーネル"],
+                ["<strong>通信</strong>", "UDP 1 ポートだけ（既定 51820）", "TCP / UDP・複数ポート"],
+                ["<strong>外から見ると</strong>", "正しい鍵でないパケットには一切返事をしない", "ポートが開いていることが分かる"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "よくある使い方",
+              cards: [
+                {
+                  title: "構成",
+                  items: [
+                    "自宅や社内のネットワークに外から入る（リモートアクセス）",
+                    "クラウドのサーバー同士をつなぐ（サイト間）",
+                    "スマホから自宅経由でインターネットへ",
+                    "Tailscale などのサービスも中身は WireGuard"
+                  ]
+                },
+                {
+                  title: "用意する物",
+                  items: [
+                    "<code>sudo apt install wireguard</code>（wg と wg-quick）",
+                    "少なくとも片方は外から UDP で届くこと（ポートを開ける）",
+                    "VPN 用の IP 範囲（例: 10.8.0.0/24）を決める",
+                    "各マシンの鍵のペア"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "鍵と設定",
+          titleHtml: "鍵を作って、設定ファイルを書く",
+          leadHtml: "<code>wg genkey</code> で秘密鍵、<code>wg pubkey</code> で公開鍵を作ります。設定は <code>/etc/wireguard/wg0.conf</code> に <strong>[Interface]（自分）</strong> と <strong>[Peer]（相手、複数可）</strong> を書きます。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "vpn-server",
+              runtimeLabel: "実行結果 · wireguard-tools v1.0.20210914",
+              initialFiles: {},
+              welcomeCommand: "sudo apt install wireguard",
+              welcomeButtonLabel: "▶ インストール",
+              commands: [
+                { cmd: "wg --version", step: "STEP 1", stepLabel: "version", desc: "Ubuntu 24.04 の wireguard-tools", output: lines("wireguard-tools v1.0.20210914 - https://git.zx2c4.com/wireguard-tools/") },
+                { cmd: "umask 077; wg genkey | sudo tee /etc/wireguard/server.key | wg pubkey | sudo tee /etc/wireguard/server.pub", step: "STEP 2", stepLabel: "鍵", desc: "秘密鍵（他人に見せない）と公開鍵（相手に渡す）。どちらも 44 文字の Base64", output: lines("<SERVER_PUBLIC_KEY>=") },
+                {
+                  cmd: "sudo nano /etc/wireguard/wg0.conf", step: "STEP 3", stepLabel: "wg0.conf", desc: "サーバー側の設定", openFile: "wg0.conf", output: [],
+                  mutate: (files) => files.set("wg0.conf", "[Interface]\nAddress = 10.8.0.1/24\nListenPort = 51820\nPrivateKey = <SERVER_PRIVATE_KEY>\n\n[Peer]\n# laptop\nPublicKey = <LAPTOP_PUBLIC_KEY>\nAllowedIPs = 10.8.0.2/32\n")
+                },
+                {
+                  cmd: "cat laptop-wg0.conf", step: "STEP 4", stepLabel: "クライアント", desc: "ノート PC 側の設定（Endpoint にサーバーの住所）", openFile: "laptop-wg0.conf", output: [],
+                  mutate: (files) => files.set("laptop-wg0.conf", "[Interface]\nAddress = 10.8.0.2/24\nPrivateKey = <LAPTOP_PRIVATE_KEY>\n\n[Peer]\n# server\nPublicKey = <SERVER_PUBLIC_KEY>\nEndpoint = vpn.example.com:51820\nAllowedIPs = 10.8.0.0/24\nPersistentKeepalive = 25\n")
+                },
+                { cmd: "sudo ufw allow 51820/udp && sudo systemctl enable --now wg-quick@wg0", step: "STEP 5", stepLabel: "起動", desc: "ポートを開けて、起動時にも上がるように", output: lines("Rule added\nRule added (v6)\nCreated symlink /etc/systemd/system/multi-user.target.wants/wg-quick@wg0.service → /usr/lib/systemd/system/wg-quick@.service.") },
+                { cmd: "ping -c2 10.8.0.2", desc: "トンネル越しに相手へ", output: lines("…\n2 packets transmitted, 2 received, 0% packet loss, time 1058ms\nrtt min/avg/max/mdev = 0.216/0.311/0.407/0.095 ms") },
+                { cmd: "sudo wg show", desc: "状態。latest handshake が出ていればつながっている", output: lines("interface: wg0\n  public key: <SERVER_PUBLIC_KEY>\n  private key: (hidden)\n  listening port: 51820\n\npeer: <LAPTOP_PUBLIC_KEY>\n  endpoint: 203.0.113.50:51820\n  allowed ips: 10.8.0.2/32\n  latest handshake: 1 second ago\n  transfer: 348 B received, 404 B sent") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "AllowedIPs",
+          titleHtml: "AllowedIPs — 送り先の表であり、受け取りの許可リスト",
+          leadHtml: "AllowedIPs は 2 つの役割を持ちます。<strong>送る時</strong>: 宛先 IP に一番長く一致するピアの鍵で暗号化して送る（どれにも一致しないと送れない）。<strong>受け取る時</strong>: 復号できたパケットの送信元 IP が、そのピアの AllowedIPs に入っていなければ捨てる。下の設定とテストを書き換えて実行してください（<code># name:</code> はピアに付けたメモ。ブラウザ内で計算）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "wg0.conf",
+              lang: "ini",
+              runLabel: "▶ 判定する",
+              autoRunInitial: true,
+              presets: [
+                { id: "hub", label: "サーバー（2 台の PC）", code: "[Peer]\n# name: laptop\nAllowedIPs = 10.8.0.2/32\n\n[Peer]\n# name: phone\nAllowedIPs = 10.8.0.3/32\n\n# テスト\n送る 10.8.0.2\n送る 10.8.0.9\n受け取る 10.8.0.3 from phone\n受け取る 10.8.0.2 from phone" },
+                { id: "site", label: "拠点の LAN へ", code: "[Peer]\n# name: office\nAllowedIPs = 10.8.0.10/32, 192.168.10.0/24\n\n[Peer]\n# name: laptop\nAllowedIPs = 10.8.0.2/32\n\n# テスト\n送る 192.168.10.25\n送る 192.168.20.5\n受け取る 192.168.10.25 from office" },
+                { id: "full", label: "全部を VPN へ", code: "# クライアント側。0.0.0.0/0 = すべての通信をサーバー経由に\n[Peer]\n# name: server\nAllowedIPs = 0.0.0.0/0\n\n# テスト\n送る 8.8.8.8\n送る 10.8.0.1\n受け取る 142.250.196.110 from server" },
+                { id: "lpm", label: "長い一致が優先", code: "[Peer]\n# name: gw\nAllowedIPs = 10.0.0.0/8\n\n[Peer]\n# name: db\nAllowedIPs = 10.0.5.0/24\n\n# テスト\n送る 10.0.5.7\n送る 10.1.2.3" }
+              ],
+              run: wgRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "LAN へ転送",
+          titleHtml: "VPN の先の LAN やインターネットへ出る",
+          leadHtml: "VPN サーバーを経由して自宅の LAN やインターネットへ出るには、サーバー側で <strong>IP 転送</strong> を有効にし、<strong>NAT（マスカレード）</strong> を設定します。wg-quick の <code>PostUp</code> / <code>PostDown</code> に書くと、インターフェースを上げ下げする時に一緒に実行されます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "サーバー側に足す設定",
+              tag: { text: "設定", kind: "diff" },
+              leftTitle: "トンネルだけ",
+              rightTitle: "LAN・インターネットへ出られる",
+              lang: "ini",
+              tabs: [
+                {
+                  id: "nat", label: "/etc/wireguard/wg0.conf",
+                  summary: "eth0 はサーバーの外向きのインターフェース名（ip route で確認）",
+                  left: [
+                    { t: "[Interface]", d: "" },
+                    { t: "Address = 10.8.0.1/24", d: "" },
+                    { t: "ListenPort = 51820", d: "" },
+                    { t: "PrivateKey = <SERVER_PRIVATE_KEY>", d: "" }
+                  ],
+                  right: [
+                    { t: "[Interface]", d: "" },
+                    { t: "Address = 10.8.0.1/24", d: "" },
+                    { t: "ListenPort = 51820", d: "" },
+                    { t: "PrivateKey = <SERVER_PRIVATE_KEY>", d: "" },
+                    { t: "PostUp = iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o eth0 -j MASQUERADE", d: "add" },
+                    { t: "PostDown = iptables -t nat -D POSTROUTING -s 10.8.0.0/24 -o eth0 -j MASQUERADE", d: "add" }
+                  ]
+                },
+                {
+                  id: "fwd", label: "IP 転送",
+                  summary: "/etc/sysctl.d/99-wireguard.conf に書いて sudo sysctl --system",
+                  left: [
+                    { t: "net.ipv4.ip_forward = 0", d: "del" }
+                  ],
+                  right: [
+                    { t: "net.ipv4.ip_forward = 1", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "つながらない時",
+              cards: [
+                {
+                  title: "latest handshake が出ない",
+                  items: [
+                    "サーバーの UDP 51820 が開いているか（ufw・クラウドのセキュリティグループ・ルーター）",
+                    "Endpoint の住所とポートが正しいか",
+                    "公開鍵を逆に貼っていないか（自分の公開鍵ではなく相手の公開鍵）",
+                    "NAT の内側のクライアントは <code>PersistentKeepalive = 25</code>"
+                  ]
+                },
+                {
+                  title: "handshake はあるが通信できない",
+                  items: [
+                    "AllowedIPs に宛先・送信元が入っているか（前の章の計算）",
+                    "サーバーで ip_forward と NAT が設定されているか",
+                    "<code>Required key not available</code> = 送り先に一致するピアが無い",
+                    "DNS も VPN 経由にするならクライアントに <code>DNS = 10.8.0.1</code> など"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "運用",
+          titleHtml: "ピアの追加と運用",
+          leadHtml: "ピアは動かしたまま追加・削除できます。<code>wg set</code> で今の状態を変え、設定ファイルにも書いておきます。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "vpn-server",
+              runtimeLabel: "サンプル出力 · wireguard-tools",
+              initialFiles: {},
+              welcomeCommand: "sudo wg show wg0 allowed-ips",
+              welcomeButtonLabel: "▶ allowed-ips",
+              commands: [
+                { cmd: "sudo wg show wg0 allowed-ips", step: "STEP 1", stepLabel: "一覧", desc: "ピアごとの AllowedIPs（公開鍵 タブ IP）", output: lines("<LAPTOP_PUBLIC_KEY>\t10.8.0.2/32") },
+                { cmd: "sudo wg set wg0 peer <PHONE_PUBLIC_KEY> allowed-ips 10.8.0.3/32", step: "STEP 2", stepLabel: "追加", desc: "止めずにピアを追加", output: [] },
+                { cmd: "sudo wg-quick save wg0", step: "STEP 3", stepLabel: "save", desc: "今の状態を wg0.conf に書き戻す（SaveConfig と同じ考え方）", output: [] },
+                { cmd: "sudo wg set wg0 peer <PHONE_PUBLIC_KEY> remove", step: "STEP 4", stepLabel: "削除", desc: "スマホを無くした時など、すぐに締め出す", output: [] },
+                { cmd: "qrencode -t ansiutf8 < phone-wg0.conf", desc: "スマホのアプリには QR コードで設定を渡せる（qrencode パッケージ）", output: lines("█████████████████████████\n██ ▄▄▄▄▄ █▀█ █▄▀▄█ ▄▄▄▄▄ ██\n…（QR コード）") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; WireGuard チートシート",
+          leadHtml: "WireGuard の仕組みを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "WireGuard クイズ",
+              questions: [
+                {
+                  q: "Q1. 相手のマシンに渡すのは？",
+                  options: ["自分の秘密鍵", "自分の公開鍵", "パスワード", "証明書"],
+                  ans: 1,
+                  exp: "秘密鍵はそのマシンから出しません。"
+                },
+                {
+                  q: "Q2. <code>ping: sendmsg: Required key not available</code> の意味は？",
+                  options: ["鍵のファイルが無い", "宛先がどのピアの AllowedIPs にも一致しない", "相手が落ちている", "DNS の失敗"],
+                  ans: 1,
+                  exp: "送り先のピアが決まらないので送れません。"
+                },
+                {
+                  q: "Q3. AllowedIPs が 10.0.0.0/8 のピアと 10.0.5.0/24 のピア。10.0.5.7 宛ては？",
+                  options: ["10.0.0.0/8 のピア", "10.0.5.0/24 のピア（長く一致する方）", "両方", "送れない"],
+                  ans: 1,
+                  exp: "ルーティング表と同じく、最も長く一致した物が選ばれます。"
+                },
+                {
+                  q: "Q4. クライアントの AllowedIPs = 0.0.0.0/0 の意味は？",
+                  options: ["何も送らない", "すべての IPv4 の通信を VPN 経由にする", "LAN だけ", "IPv6 だけ"],
+                  ans: 1,
+                  exp: "サーバー側で転送と NAT が必要です。"
+                },
+                {
+                  q: "Q5. NAT の内側のクライアントで接続が切れやすい時に足す設定は？",
+                  options: ["MTU = 9000", "PersistentKeepalive = 25", "ListenPort = 0", "AllowedIPs を消す"],
+                  ans: 1,
+                  exp: "定期的に小さなパケットを送り、ルーターの NAT の対応を保ちます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "WireGuard チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["インストール", "", "sudo apt install wireguard"],
+                ["鍵のペア", "", "umask 077; wg genkey | tee private.key | wg pubkey > public.key"],
+                ["起動", "", "sudo wg-quick up wg0"],
+                ["停止", "", "sudo wg-quick down wg0"],
+                ["起動時にも", "", "sudo systemctl enable --now wg-quick@wg0"],
+                ["状態", "", "sudo wg show"],
+                ["ピアを追加", "", "sudo wg set wg0 peer <公開鍵> allowed-ips 10.8.0.3/32"],
+                ["ピアを削除", "", "sudo wg set wg0 peer <公開鍵> remove"],
+                ["設定に保存", "", "sudo wg-quick save wg0"],
+                ["IP 転送", "", "sudo sysctl -w net.ipv4.ip_forward=1"],
+                ["ポートを開ける", "", "sudo ufw allow 51820/udp"],
+                ["スマホに QR", "", "qrencode -t ansiutf8 < phone.conf"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
