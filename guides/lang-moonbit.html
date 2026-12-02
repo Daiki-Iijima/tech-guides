@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MoonBit 入門 — WebAssembly・JS・ネイティブに出力できる新しい言語</title>
+  <meta name="description" content="WebAssembly を主な出力先として設計された MoonBit を、moon コマンドでのプロジェクト作成とビルド、wasm-gc・js・native の出力サイズ比較、enum とパターンマッチ、raise による型付きエラー、inspect によるスナップショットテストのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは moon を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは moon を実行できません。moon 0.1.20261126 / moonc v1.0.0-rc1（macOS arm64）で実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"main": "///|\n/// 図形を表す列挙型（代数的データ型）\nenum Shape {\n  Circle(Double)\n  Rect(Double, Double)\n}\n\n///|\nfn area(s : Shape) -> Double {\n  match s {\n    Circle(r) => 3.14159 * r * r\n    Rect(w, h) => w * h\n  }\n}\n\n///|\n/// 失敗しうる関数は raise を型に書く\nfn safe_div(a : Int, b : Int) -> Int raise Failure {\n  if b == 0 {\n    fail(\"division by zero\")\n  }\n  a / b\n}\n\n///|\nfn main {\n  println(\"Hello, MoonBit!\")\n  let shapes = [Circle(1.0), Rect(2.0, 3.0)]\n  for s in shapes {\n    println(area(s))\n  }\n  let total = [1, 2, 3, 4, 5].map(fn(x) { x * x }).fold(init=0, fn(acc, x) { acc + x })\n  println(\"sum of squares = \\{total}\")\n  let ok = safe_div(10, 2) catch { _ => -1 }\n  println(ok)\n  let r = try safe_div(10, 0) catch {\n    Failure(msg) => { println(\"error: \\{msg}\"); -1 }\n  }\n  println(r)\n}", "lib": "///|\n/// 階乗（ライブラリ側の関数）\npub fn fact(n : Int) -> Int {\n  if n <= 1 {\n    1\n  } else {\n    n * fact(n - 1)\n  }\n}\n\n///|\ntest \"fact\" {\n  inspect(fact(5), content=\"120\")\n  inspect(fact(10), content=\"3628800\")\n}", "half": "///|\nfn safe_div(a : Int, b : Int) -> Int raise Failure {\n  if b == 0 {\n    fail(\"division by zero\")\n  }\n  a / b\n}\n\n///|\nfn half(x : Int) -> Int {\n  safe_div(x, 2) // raise を書いていない関数の中で、エラーを処理せずに呼ぶ\n}\n\n///|\nfn main {\n  println(half(10))\n}", "unhandled": "///|\nfn safe_div(a : Int, b : Int) -> Int raise Failure {\n  if b == 0 {\n    fail(\"division by zero\")\n  }\n  a / b\n}\n\n///|\nfn main {\n  println(safe_div(10, 0)) // エラーを処理せずに呼ぶ\n}", "pkg": "// import {\n//   \"username/demo\" @lib,\n// }\n\npkgtype(kind: \"executable\")"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "MoonBit 入門ガイド",
+        badge: "MoonBit 1.0 RC",
+        storageKey: "tg_lang_moonbit_v1",
+        defaultTheme: "dark",
+        accent: "#c4b5fd",
+        accentWarm: "#f9a8d4",
+        sidebarNote: "MoonBit の実行結果はすべて moon 0.1.20261126 / moonc v1.0.0-rc1（macOS arm64）で実際に実行したサンプル出力です。言語は 1.0 正式版の前で、文法が変わることがあります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gmoon)"/>
+          <path d="M20 8a9 9 0 1 0 4 13 7 7 0 1 1-4-13z" fill="#0b0d12"/>
+          <defs><linearGradient id="gmoon" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#c4b5fd"/><stop offset="1" stop-color="#f9a8d4"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "MoonBit とは・位置づけ",
+          titleHtml: "MoonBit とは — WebAssembly 時代のために作られた言語",
+          leadHtml: "MoonBit は、深圳の IDEA 研究院のチーム（ReScript の作者 Hongbo Zhang が率いる）が 2023 年に公開した言語です。<strong>WebAssembly（特に GC 付きの wasm-gc）を主な出力先</strong>として設計され、<strong>小さくて速いバイナリ</strong>を出すことを重視しています。Rust や Go に似た文法で、<strong>代数的データ型・パターンマッチ・型推論・型付きのエラー</strong>を持ち、<strong>JavaScript とネイティブ（C 経由）</strong>にも出力できます。ビルド・テスト・パッケージ管理をまとめた <code>moon</code> コマンドが付属します。まだ 1.0 正式版の前で、文法は変化しています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Rust・Go・AssemblyScript との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "MoonBit", "Rust（wasm）", "Go（wasm）", "AssemblyScript"],
+              rows: [
+                ["<strong>主な出力</strong>", "wasm-gc・wasm・JS・ネイティブ", "ネイティブ・wasm", "ネイティブ・wasm", "wasm"],
+                ["<strong>メモリ</strong>", "wasm-gc / JS では実行環境の GC を使う", "所有権（GC なし）", "GC（ランタイムを同梱）", "GC（ランタイムを同梱）"],
+                ["<strong>wasm のサイズ</strong>", "小さい（下の例で約 12 KB）", "小さい", "大きくなりやすい", "小さい"],
+                ["<strong>エラー処理</strong>", "<code>raise</code> を型に書く", "<code>Result</code>", "戻り値の error", "例外"],
+                ["<strong>成熟度</strong>", "1.0 の前", "成熟", "成熟", "成熟"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "MoonBit の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "target", title: "複数の出力先", sub: "--target", detailTitle: "同じコードを wasm・JS・ネイティブに", badge: "第 2 章", descHtml: "<code>moon build --target wasm-gc / wasm / js / native</code> で切り替えます。", lang: "bash", code: `moon build --release --target wasm-gc` },
+                { id: "adt", title: "enum と match", sub: "代数的データ型", detailTitle: "取りこぼしのない分岐", badge: "第 3 章", descHtml: "<code>enum</code> で選択肢と中身を定義し、<code>match</code> で分解します。", lang: "rust", code: `enum Shape {\n  Circle(Double)\n  Rect(Double, Double)\n}` },
+                { id: "raise", title: "型付きエラー", sub: "raise", detailTitle: "失敗しうることを型に書く", badge: "第 4 章", descHtml: "<code>-&gt; Int raise Failure</code> のように書き、呼び出し側は <code>catch</code> で処理するか、自分の型にも <code>raise</code> を書きます。", lang: "rust", code: `fn safe_div(a : Int, b : Int) -> Int raise Failure` },
+                { id: "test", title: "組み込みテスト", sub: "test と inspect", detailTitle: "スナップショットテスト", badge: "第 5 章", descHtml: "<code>test</code> ブロックと <code>inspect</code> でテストを書き、<code>moon test</code> で実行します。", lang: "rust", code: `test "fact" {\n  inspect(fact(5), content="120")\n}` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "unix", label: "macOS / Linux", cmd: "curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash   # ~/.moon/bin に入る" },
+                { id: "win", label: "Windows", cmd: "irm https://cli.moonbitlang.com/install/powershell.ps1 | iex" },
+                { id: "ver", label: "確認", cmd: "moon version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "moon とビルド",
+          titleHtml: "ビルドの流れ — moon new・run・build・test",
+          leadHtml: "<code>moon new</code> でプロジェクトを作ると、モジュール設定 <code>moon.mod</code>、パッケージ設定 <code>moon.pkg</code>、ライブラリ（<code>demo.mbt</code>）と実行可能パッケージ（<code>cmd/main</code>）ができます。<code>moon run cmd/main</code> で実行し、<code>--target</code> で出力先を選びます。<strong>リリースビルドの大きさは wasm-gc が約 12 KB、JS が約 11 KB、ネイティブが約 280 KB</strong>でした（出力は moon 0.1.20261126 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "demo",
+              runtimeLabel: "moon 0.1.20261126 · サンプル出力",
+              initialExpanded: ["cmd", "cmd/main"],
+              welcomeCommand: "moon run cmd/main",
+              welcomeButtonLabel: "▶ moon run",
+              initialFiles: { "moon.mod": "name = \"username/demo\"\n\nversion = \"0.1.0\"\n\npreferred_target = \"wasm\"", "moon.pkg": "", "demo.mbt": SRC.lib, "cmd/main/moon.pkg": SRC.pkg, "cmd/main/main.mbt": SRC.main },
+              commands: [
+                { cmd: "moon run cmd/main", step: "STEP 1", stepLabel: "run", desc: "ビルドして実行（既定の出力先は moon.mod の preferred_target = wasm）", openFile: "cmd/main/main.mbt", output: [`Hello, MoonBit!`, `3.14159`, `6`, `sum of squares = 55`, `5`, `error: cmd/main/main.mbt:20:5-20:29@username/demo FAILED: division by zero`, `-1`] },
+                { cmd: "moon run cmd/main --target native", step: "STEP 2", stepLabel: "native", desc: "C 経由でネイティブにして実行（js・wasm-gc でも同じ結果）", output: [`Hello, MoonBit!`, `3.14159`, `6`, `...`] },
+                { cmd: "moon build --release --target wasm-gc", step: "STEP 3", stepLabel: "build", desc: "リリースビルド（wasm-gc・js・native で繰り返す）", output: [`Finished. moon: ran 2 tasks, now up to date`], mutate: (f) => { f.set("_build/wasm-gc/release/build/cmd/main/main.wasm", "(バイナリ: 12313 バイト)"); f.set("_build/js/release/build/cmd/main/main.js", "// 10873 バイト"); f.set("_build/native/release/build/cmd/main/main.exe", "(バイナリ: 286040 バイト)"); } },
+                { cmd: "ls -l _build/*/release/build/cmd/main/main.*", step: "STEP 4", stepLabel: "size", desc: "出力先ごとの大きさ", output: [`10873 _build/js/release/build/cmd/main/main.js`, `286040 _build/native/release/build/cmd/main/main.exe`, `12313 _build/wasm-gc/release/build/cmd/main/main.wasm`] },
+                { cmd: "moon test", step: "STEP 5", stepLabel: "test", desc: "test ブロックを実行", openFile: "demo.mbt", output: [`Total tests: 1, passed: 1, failed: 0.`] },
+                { cmd: "moon version", desc: "バージョン確認", output: [`moon 0.1.20261126 (ccd306a 2026-11-26)`] }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "出力先", items: ["<code>wasm-gc</code>: ブラウザや新しい wasm ランタイムの GC を使う。最も小さい", "<code>wasm</code>: GC 提案に対応していない環境向け（線形メモリ）", "<code>js</code>: JavaScript", "<code>native</code>: C を生成して C コンパイラでネイティブに"] },
+                { title: "ツール", items: ["<code>moon check</code>: 型検査だけ", "<code>moon fmt</code>: 整形", "<code>moon add</code>: パッケージを追加（mooncakes.io）", "VS Code 拡張あり。ブラウザの試用環境（try.moonbitlang.com）もある"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型とパターン",
+          titleHtml: "型とパターン — enum・match・高階関数",
+          leadHtml: "MoonBit の文法は Rust に似ていますが、型注釈は <code>x : Int</code> のように<strong>コロンの前後に空白</strong>を入れて書く習慣です。<code>enum</code> で選択肢と中身を持つ型を定義し、<code>match</code> で分解します。配列には <code>map</code>・<code>fold</code> などの高階関数があり、文字列の中に <code>\\{式}</code> で値を埋め込めます。<code>///|</code> はトップレベルの定義の区切りを表す印です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cmd/main/main.mbt",
+              lang: "rust",
+              runLabel: "▶ moon run（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "main", label: "enum・match・エラー", code: SRC.main }
+              ],
+              run: (code) => sampleRun(code, [
+                ["enum Shape", "Hello, MoonBit!\n3.14159\n6\nsum of squares = 55\n5\nerror: cmd/main/main.mbt:20:5-20:29@username/demo FAILED: division by zero\n-1\n\n※ Rect(2.0, 3.0) の面積 6.0 は「6」と表示される。fail のメッセージには発生位置が付く"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Rust と MoonBit",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Rust",
+              rightTitle: "MoonBit",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "enum", label: "enum と match", summary: "ほぼ同じ形",
+                  left: [
+                    { t: "enum Shape { Circle(f64), Rect(f64, f64) }", d: "" },
+                    { t: "fn area(s: &Shape) -> f64 {", d: "" },
+                    { t: "    match s {", d: "" },
+                    { t: "        Shape::Circle(r) => 3.14159 * r * r,", d: "" },
+                    { t: "        Shape::Rect(w, h) => w * h,", d: "" },
+                    { t: "    }", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "enum Shape { Circle(Double); Rect(Double, Double) }", d: "" },
+                    { t: "fn area(s : Shape) -> Double {", d: "" },
+                    { t: "  match s {", d: "" },
+                    { t: "    Circle(r) => 3.14159 * r * r", d: "add" },
+                    { t: "    Rect(w, h) => w * h", d: "add" },
+                    { t: "  }", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型付きエラー",
+          titleHtml: "エラー処理 — raise を型に書き、処理を強制する",
+          leadHtml: "失敗しうる関数は戻り値の型に <code>raise エラー型</code> を書きます。それを呼ぶ関数は、<strong><code>catch</code> で処理するか、自分の型にも <code>raise</code> を書く</strong>必要があり、どちらもしないとコンパイルエラーです。例外のように見えますが、<strong>どの関数が失敗しうるかが型で分かる</strong>点が違います。なお <code>main</code> の中では処理せずに呼べ、失敗すると実行時にプログラムが止まります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cmd/main/main.mbt",
+              lang: "rust",
+              runLabel: "▶ moon check / run（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "half", label: "raise の無い関数から呼ぶ", code: SRC.half },
+                { id: "unhandled", label: "main で処理せずに呼ぶ", code: SRC.unhandled }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("fn half"), "$ moon check\nError: [4122]\n    ╭─[ cmd/main/main.mbt:11:3 ]\n    │\n 11 │   safe_div(x, 2) // raise を書いていない関数の中で、エラーを処理せずに呼ぶ\n    │   ───────┬──────\n    │          ╰──────── Function with error can only be used inside a function with error types in its signature. Please fix the return type of this function.\n────╯\nFailed with 0 warnings, 1 errors.\n\n※ fn half(x : Int) -> Int raise Failure にするか、catch で処理すると通る"],
+                ["println(safe_div(10, 0))", "$ moon run cmd/main\nFailure: cmd/main/main.mbt:4:5-4:29@username/demo FAILED: division by zero\nRuntimeError: unreachable\n    at __moonbit_main (wasm://wasm/0001605e:wasm-function[92]:0x209f)\n    ...\n\n※ main ではコンパイルは通るが、失敗すると実行時に止まる（wasm の unreachable 命令）"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "エラー処理の書き方",
+              tag: { text: "エラー", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>fn f() -&gt; Int raise Failure</code>", "Failure を投げうる関数"],
+                ["<code>fail(\"msg\")</code>", "Failure を投げる"],
+                ["<code>f() catch { _ =&gt; -1 }</code>", "失敗したら -1"],
+                ["<code>try f() catch { Failure(msg) =&gt; ... }</code>", "エラーの種類で分岐"],
+                ["<code>try Ok(f()) catch { e =&gt; Err(e) }</code>", "Result に変換（古い <code>try?</code> は廃止された）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "テスト",
+          titleHtml: "テスト — test ブロックと inspect のスナップショット",
+          leadHtml: "MoonBit はテストを言語に組み込んでいます。<code>test \"名前\" { ... }</code> の中で <code>inspect(値, content=\"期待する表示\")</code> を書くと、値の文字列表現が比較されます。食い違うと<strong>差分（期待 - / 実際 +）</strong>が表示され、<code>moon test --update</code> で期待値を自動で書き換えることもできます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "demo.mbt",
+              lang: "rust",
+              runLabel: "▶ moon test（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "正しいテスト", code: SRC.lib },
+                { id: "ng", label: "期待値が違う", code: SRC.lib.replace('content="120"', 'content="100"') }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes('content="100"'), "[username/demo] test demo.mbt:12 (\"fact\") failed\nexpect test failed at demo.mbt:13:3-13:34\nDiff: (- expected, + actual)\n----\n-100\n+120\n----\nTotal tests: 1, passed: 0, failed: 1."],
+                ['content="120"', "Total tests: 1, passed: 1, failed: 0."]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "テストの種類",
+              cards: [
+                { title: "ファイル", items: ["<code>*_test.mbt</code>: 外から公開 API を試すブラックボックステスト", "<code>*_wbtest.mbt</code>: 非公開の関数も試せるホワイトボックステスト", "同じファイルに <code>test</code> ブロックを書いてもよい"] },
+                { title: "便利な機能", items: ["<code>inspect</code>: 文字列表現のスナップショット", "<code>moon test --update</code>: 期待値を実際の値で更新", "<code>assert_eq</code>: 値の比較", "<code>moon coverage</code>: カバレッジ"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "MoonBit を選ぶ場面",
+          leadHtml: "MoonBit は<strong>ブラウザやエッジで動く小さな wasm</strong>を、型の安全な言語で書きたい場面を狙っています。若い言語なので、ライブラリの少なさと文法の変化には注意が必要です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "MoonBit の評価"],
+              rows: [
+                ["ブラウザ・エッジ向けの小さな wasm", "<strong>向く</strong>: wasm-gc で非常に小さい"],
+                ["JS と wasm の両方に出したいライブラリ", "<strong>向く</strong>: 同じコードから出力"],
+                ["長期保守する本番システム", "<strong>要検討</strong>: 1.0 の前で、文法がまだ変わる（例: <code>try?</code> の廃止）"],
+                ["豊富なライブラリが必要", "<strong>不向き</strong>: エコシステムは発展途上"],
+                ["他の選択肢", "Rust（wasm-bindgen）、AssemblyScript、Go（TinyGo）"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Go と MoonBit のエラー処理",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Go",
+              rightTitle: "MoonBit",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "err", label: "失敗しうる関数", summary: "戻り値 vs raise",
+                  left: [
+                    { t: "func safeDiv(a, b int) (int, error) {", d: "" },
+                    { t: "    if b == 0 { return 0, errors.New(\"division by zero\") }", d: "" },
+                    { t: "    return a / b, nil", d: "" },
+                    { t: "}", d: "" },
+                    { t: "v, err := safeDiv(10, 0)   // err を無視してもコンパイルは通る", d: "del" }
+                  ],
+                  right: [
+                    { t: "fn safe_div(a : Int, b : Int) -> Int raise Failure {", d: "" },
+                    { t: "  if b == 0 { fail(\"division by zero\") }", d: "" },
+                    { t: "  a / b", d: "" },
+                    { t: "}", d: "" },
+                    { t: "let v = safe_div(10, 0) catch { _ => -1 }   // 処理しないとエラー", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; MoonBit チートシート",
+          leadHtml: "出力先・enum・raise・テストの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "MoonBit 理解度クイズ",
+              questions: [
+                { q: "Q1. MoonBit が主な出力先として設計されたのは？", options: ["JVM", "WebAssembly（wasm-gc）", "Python", "Lua"], ans: 1, exp: "JS とネイティブにも出力できます。" },
+                { q: "Q2. 出力先を切り替えるには？", options: ["ソースを書き換える", "moon build --target wasm-gc / js / native", "別のコンパイラを入れる", "できない"], ans: 1, exp: "同じソースから出力できます。" },
+                { q: "Q3. raise を書いていない関数の中で、raise する関数を処理せずに呼ぶと？", options: ["実行時に例外", "コンパイルエラー", "無視される", "警告だけ"], ans: 1, exp: "catch するか、自分の型に raise を書きます。" },
+                { q: "Q4. <code>inspect(fact(5), content=\"100\")</code> のテスト結果は？", options: ["成功", "失敗し、-100 / +120 の差分が出る", "コンパイルエラー", "スキップ"], ans: 1, exp: "moon test --update で期待値を更新できます。" },
+                { q: "Q5. リリースビルドで最も小さかった出力（この例）は？", options: ["native（約 280 KB）", "wasm-gc（約 12 KB）と js（約 11 KB）", "すべて同じ", "native が最小"], ans: 1, exp: "wasm-gc は実行環境の GC を使うので、ランタイムを同梱しません。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "MoonBit チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "MoonBit の書き方（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "moon new", "moon new demo"],
+                ["実行", "moon run", "moon run cmd/main"],
+                ["出力先を指定", "--target", "moon build --release --target wasm-gc"],
+                ["型検査", "moon check", "moon check"],
+                ["テスト", "moon test", "moon test --update"],
+                ["関数", "fn", "fn add(a : Int, b : Int) -> Int { a + b }"],
+                ["変数", "let / let mut", "let mut n = 0"],
+                ["列挙型", "enum", "enum Color { Red; Green; Blue }"],
+                ["文字列埋め込み", "\\{ }", "println(\"n = \\{n}\")"],
+                ["失敗しうる関数", "raise", "fn f() -> Int raise Failure { fail(\"oops\") }"],
+                ["エラーを処理", "catch", "let v = f() catch { _ => -1 }"],
+                ["テスト", "inspect", "test { inspect(1 + 1, content=\"2\") }"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
