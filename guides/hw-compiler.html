@@ -1,0 +1,930 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>コンパイラとインタプリタ入門 — 字句解析から JIT まで</title>
+  <meta name="description" content="ソースコードが実行されるまでの流れ（字句解析・構文解析・コード生成・VM・JIT）を、ブラウザで動く小さな言語処理系と本物の gcc / Python / Java の出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ---------------------------------------------------------------------
+    // MiniLang: このページ専用の小さな言語処理系（字句解析 → 構文解析 → 意味解析 → 最適化 → コード生成 → VM）
+    //   文法:  program := stmt*      stmt := "let" IDENT "=" expr ";" | "print" expr ";"
+    //          expr := term (("+"|"-") term)*      term := unary (("*"|"/") unary)*
+    //          unary := "-" unary | primary          primary := NUMBER | IDENT | "(" expr ")"
+    // ---------------------------------------------------------------------
+    const MiniLang = (() => {
+      const KEYWORDS = new Set(["let", "print"]);
+      const fail = (stage, tok, msg) => { throw new Error("[" + stage + "] " + (tok ? tok.line + "行" + tok.col + "列: " : "") + msg); };
+      const show = (t) => (t.type === "EOF" ? "ファイルの終わり" : '"' + t.text + '"');
+
+      function lex(src) {
+        const re = /\s+|\/\/[^\n]*|\d+(?:\.\d+)?|[A-Za-z_]\w*|[+\-*\/()=;]/y;
+        const tokens = [];
+        let i = 0, line = 1, col = 1;
+        while (i < src.length) {
+          re.lastIndex = i;
+          const m = re.exec(src);
+          if (!m) fail("字句解析", { line, col }, '知らない文字 "' + src[i] + '" があります');
+          const text = m[0];
+          const type = /^\s/.test(text) || text.startsWith("//") ? null
+            : /^\d/.test(text) ? "NUMBER"
+            : /^[A-Za-z_]/.test(text) ? (KEYWORDS.has(text) ? "KEYWORD" : "IDENT")
+            : "SYMBOL";
+          if (type) tokens.push({ type, text, line, col });
+          for (const ch of text) { if (ch === "\n") { line++; col = 1; } else col++; }
+          i += text.length;
+        }
+        tokens.push({ type: "EOF", text: "", line, col });
+        return tokens;
+      }
+
+      function parse(tokens) {
+        let p = 0;
+        const peek = () => tokens[p];
+        const next = () => tokens[p++];
+        const expect = (text, what) => {
+          if (peek().text !== text) fail("構文解析", peek(), (what || '"' + text + '"') + " が必要ですが " + show(peek()) + " がありました");
+          return next();
+        };
+        const level = (sub, ops) => () => {
+          let left = sub();
+          while (ops.includes(peek().text)) {
+            const t = next();
+            left = { type: "Bin", op: t.text, left, right: sub(), tok: t };
+          }
+          return left;
+        };
+        function primary() {
+          const t = next();
+          if (t.type === "NUMBER") return { type: "Num", value: Number(t.text), tok: t };
+          if (t.type === "IDENT") return { type: "Var", name: t.text, tok: t };
+          if (t.text === "(") { const e = expr(); expect(")", '閉じかっこ ")"'); return e; }
+          fail("構文解析", t, "式が必要ですが " + show(t) + " がありました");
+        }
+        function unary() {
+          if (peek().text === "-") { const t = next(); return { type: "Neg", arg: unary(), tok: t }; }
+          return primary();
+        }
+        const term = level(unary, ["*", "/"]);
+        const expr = level(term, ["+", "-"]);
+        function stmt() {
+          const t = next();
+          if (t.text === "let") {
+            const id = next();
+            if (id.type !== "IDENT") fail("構文解析", id, "変数名が必要ですが " + show(id) + " がありました");
+            expect("=");
+            const value = expr();
+            expect(";", '文の終わりの ";"');
+            return { type: "Let", name: id.text, value, tok: id };
+          }
+          if (t.text === "print") {
+            const value = expr();
+            expect(";", '文の終わりの ";"');
+            return { type: "Print", value, tok: t };
+          }
+          fail("構文解析", t, "文は let か print で始めます（" + show(t) + " がありました）");
+        }
+        const body = [];
+        while (peek().type !== "EOF") body.push(stmt());
+        return { type: "Program", body };
+      }
+
+      const kids = (n) => n.type === "Program" ? n.body : n.type === "Let" || n.type === "Print" ? [n.value]
+        : n.type === "Bin" ? [n.left, n.right] : n.type === "Neg" ? [n.arg] : [];
+      const label = (n) => ({ Program: "Program", Let: "Let " + n.name, Print: "Print", Bin: "Bin " + n.op, Neg: "Neg -", Num: "Num " + n.value, Var: "Var " + n.name })[n.type];
+      function tree(n, prefix = "", last = true, root = true) {
+        const lines = [(root ? "" : prefix + (last ? "└─ " : "├─ ")) + label(n)];
+        const ks = kids(n);
+        const childPrefix = root ? "" : prefix + (last ? "   " : "│  ");
+        ks.forEach((k, i) => lines.push(...tree(k, childPrefix, i === ks.length - 1, false)));
+        return lines;
+      }
+
+      function check(ast) {
+        const defined = new Set();
+        const visit = (n) => {
+          if (n.type === "Var" && !defined.has(n.name)) fail("意味解析", n.tok, "変数 " + n.name + " は let で定義される前に使われています");
+          kids(n).forEach(visit);
+        };
+        for (const s of ast.body) { visit(s.value); if (s.type === "Let") defined.add(s.name); }
+        return ast;
+      }
+
+      const calc = (op, a, b) => op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : a / b;
+      function fold(n) {
+        if (n.type === "Program") return { ...n, body: n.body.map(fold) };
+        if (n.type === "Let" || n.type === "Print") return { ...n, value: fold(n.value) };
+        if (n.type === "Neg") { const a = fold(n.arg); return a.type === "Num" ? { type: "Num", value: -a.value, tok: n.tok } : { ...n, arg: a }; }
+        if (n.type === "Bin") {
+          const l = fold(n.left), r = fold(n.right);
+          if (l.type === "Num" && r.type === "Num" && !(n.op === "/" && r.value === 0)) return { type: "Num", value: calc(n.op, l.value, r.value), tok: n.tok };
+          return { ...n, left: l, right: r };
+        }
+        return n;
+      }
+
+      const OPS = { "+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV" };
+      function compile(ast) {
+        const code = [];
+        const gen = (n) => {
+          if (n.type === "Num") code.push({ op: "PUSH", arg: n.value });
+          else if (n.type === "Var") code.push({ op: "LOAD", arg: n.name });
+          else if (n.type === "Neg") { gen(n.arg); code.push({ op: "NEG" }); }
+          else if (n.type === "Bin") { gen(n.left); gen(n.right); code.push({ op: OPS[n.op] }); }
+          else if (n.type === "Let") { gen(n.value); code.push({ op: "STORE", arg: n.name }); }
+          else if (n.type === "Print") { gen(n.value); code.push({ op: "PRINT" }); }
+        };
+        ast.body.forEach(gen);
+        code.push({ op: "HALT" });
+        return code;
+      }
+      const fmtIns = (ins, i) => String(i).padStart(3, "0") + "  " + (ins.op + (ins.arg !== undefined ? " " + ins.arg : "")).padEnd(14);
+      const listing = (code) => code.map((ins, i) => fmtIns(ins, i)).join("\n");
+
+      function runVM(code) {
+        const stack = [], vars = {}, out = [], trace = [];
+        for (let pc = 0; pc < code.length; pc++) {
+          const ins = code[pc];
+          if (ins.op === "PUSH") stack.push(ins.arg);
+          else if (ins.op === "LOAD") stack.push(vars[ins.arg]);
+          else if (ins.op === "STORE") vars[ins.arg] = stack.pop();
+          else if (ins.op === "NEG") stack.push(-stack.pop());
+          else if (ins.op === "PRINT") out.push(String(stack.pop()));
+          else if (ins.op === "HALT") { trace.push(fmtIns(ins, pc) + "（停止）"); break; }
+          else {
+            const b = stack.pop(), a = stack.pop();
+            if (ins.op === "DIV" && b === 0) throw new Error("[実行時エラー] " + pc + " 番の DIV で 0 による割り算が起きました（コンパイルは通っています）");
+            stack.push(calc({ ADD: "+", SUB: "-", MUL: "*", DIV: "/" }[ins.op], a, b));
+          }
+          if (ins.op !== "HALT") trace.push(fmtIns(ins, pc) + "stack: [" + stack.join(", ") + "]" + (ins.op === "PRINT" ? "  → 出力 " + out[out.length - 1] : ""));
+        }
+        return { out, trace, vars };
+      }
+
+      function interpret(ast) {
+        const vars = {}, out = [];
+        const ev = (n) => {
+          if (n.type === "Num") return n.value;
+          if (n.type === "Var") return vars[n.name];
+          if (n.type === "Neg") return -ev(n.arg);
+          const a = ev(n.left), b = ev(n.right);
+          if (n.op === "/" && b === 0) throw new Error("[実行時エラー] " + n.tok.line + "行" + n.tok.col + "列の / で 0 による割り算");
+          return calc(n.op, a, b);
+        };
+        for (const s of ast.body) { if (s.type === "Let") vars[s.name] = ev(s.value); else out.push(String(ev(s.value))); }
+        return out;
+      }
+
+      const front = (src) => check(parse(lex(src)));
+      return {
+        tokens(src) {
+          const toks = lex(src);
+          const rows = toks.map((t) => (t.line + ":" + t.col).padEnd(7) + t.type.padEnd(9) + t.text);
+          return "位置   種類     文字列\n" + rows.join("\n") + "\n\n→ " + toks.length + " 個のトークン（空白とコメントは捨てられた）";
+        },
+        ast(src) {
+          const ast = parse(lex(src));
+          return tree(ast).join("\n") + "\n\n→ 文 " + ast.body.length + " 個。かっこは木の形に吸収され、AST には残らない";
+        },
+        compile(src) {
+          const ast = front(src);
+          const plain = compile(ast), opt = compile(fold(ast));
+          return "■ 最適化なし（" + plain.length + " 命令）\n" + listing(plain)
+            + "\n\n■ 定数畳み込みあり（" + opt.length + " 命令）\n" + listing(opt)
+            + "\n\n→ 実行前に計算できる部分をコンパイル時に計算済みにした";
+        },
+        run(src) {
+          const ast = front(src);
+          const code = compile(ast);
+          const vm = runVM(code);
+          const tw = interpret(ast);
+          return "■ スタック VM の実行トレース\n" + vm.trace.join("\n")
+            + "\n\n■ 出力\n" + (vm.out.join("\n") || "(なし)")
+            + "\n\n■ 木をそのまま辿るインタプリタの出力: " + (tw.join(", ") || "(なし)")
+            + (tw.join() === vm.out.join() ? "（一致）" : "（不一致）");
+        }
+      };
+    })();
+
+    const HELLO_C = String.raw`#include <stdio.h>
+
+#define GREETING "Hello, compiler!"
+
+int square(int x) {
+  return x * x;
+}
+
+int main(void) {
+  printf("%s %d\n", GREETING, square(7));
+  return 0;
+}
+`;
+    const ASM_O0 = String.raw`	.build_version macos, 26, 0	sdk_version 27, 2
+	.section	__TEXT,__text,regular,pure_instructions
+	.globl	_square                         ; -- Begin function square
+	.p2align	2
+_square:                                ; @square
+	.cfi_startproc
+; %bb.0:
+	sub	sp, sp, #16
+	.cfi_def_cfa_offset 16
+	str	w0, [sp, #12]
+	ldr	w8, [sp, #12]
+	ldr	w9, [sp, #12]
+	mul	w0, w8, w9
+	add	sp, sp, #16
+	ret
+	.cfi_endproc
+                                        ; -- End function
+	.globl	_main                           ; -- Begin function main
+	.p2align	2
+_main:                                  ; @main
+	.cfi_startproc
+; %bb.0:
+	sub	sp, sp, #48
+	stp	x29, x30, [sp, #32]             ; 16-byte Folded Spill
+	add	x29, sp, #32
+	.cfi_def_cfa w29, 16
+	.cfi_offset w30, -8
+	.cfi_offset w29, -16
+	mov	w8, #0                          ; =0x0
+	stur	w8, [x29, #-8]                  ; 4-byte Folded Spill
+	stur	wzr, [x29, #-4]
+	mov	w0, #7                          ; =0x7
+	bl	_square
+	mov	x9, sp
+	adrp	x8, l_.str.1@PAGE
+	add	x8, x8, l_.str.1@PAGEOFF
+	str	x8, [x9]
+                                        ; implicit-def: $x8
+	mov	x8, x0
+	str	x8, [x9, #8]
+	adrp	x0, l_.str@PAGE
+	add	x0, x0, l_.str@PAGEOFF
+	bl	_printf
+	ldur	w0, [x29, #-8]                  ; 4-byte Folded Reload
+	ldp	x29, x30, [sp, #32]             ; 16-byte Folded Reload
+	add	sp, sp, #48
+	ret
+	.cfi_endproc
+                                        ; -- End function
+	.section	__TEXT,__cstring,cstring_literals
+l_.str:                                 ; @.str
+	.asciz	"%s %d\n"
+
+l_.str.1:                               ; @.str.1
+	.asciz	"Hello, compiler!"
+
+.subsections_via_symbols
+`;
+    const ASM_O2 = String.raw`	.build_version macos, 26, 0	sdk_version 27, 2
+	.section	__TEXT,__text,regular,pure_instructions
+	.globl	_square                         ; -- Begin function square
+	.p2align	2
+_square:                                ; @square
+	.cfi_startproc
+; %bb.0:
+	mul	w0, w0, w0
+	ret
+	.cfi_endproc
+                                        ; -- End function
+	.globl	_main                           ; -- Begin function main
+	.p2align	2
+_main:                                  ; @main
+	.cfi_startproc
+; %bb.0:
+	sub	sp, sp, #32
+	stp	x29, x30, [sp, #16]             ; 16-byte Folded Spill
+	add	x29, sp, #16
+	.cfi_def_cfa w29, 16
+	.cfi_offset w30, -8
+	.cfi_offset w29, -16
+Lloh0:
+	adrp	x8, l_.str.1@PAGE
+Lloh1:
+	add	x8, x8, l_.str.1@PAGEOFF
+	mov	w9, #49                         ; =0x31
+	stp	x8, x9, [sp]
+Lloh2:
+	adrp	x0, l_.str@PAGE
+Lloh3:
+	add	x0, x0, l_.str@PAGEOFF
+	bl	_printf
+	mov	w0, #0                          ; =0x0
+	ldp	x29, x30, [sp, #16]             ; 16-byte Folded Reload
+	add	sp, sp, #32
+	ret
+	.loh AdrpAdd	Lloh2, Lloh3
+	.loh AdrpAdd	Lloh0, Lloh1
+	.cfi_endproc
+                                        ; -- End function
+	.section	__TEXT,__cstring,cstring_literals
+l_.str:                                 ; @.str
+	.asciz	"%s %d\n"
+
+l_.str.1:                               ; @.str.1
+	.asciz	"Hello, compiler!"
+
+.subsections_via_symbols
+`;
+
+    const SAMPLE = `// MiniLang: let と print だけの小さな言語
+let price = 1200;
+let tax = price * 10 / 100;
+print price + tax;
+print (2 + 3) * 4;`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "コンパイラとインタプリタ — ソースが動くまで",
+        badge: "Computer",
+        storageKey: "tg_hw_compiler_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#f472b6",
+        sidebarNote: "第 2〜5 章のラボは、このページに入っている小さな言語処理系 MiniLang を本当に動かしています。第 6 章のターミナルは実機で取ったサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#cc1)"/>
+          <path d="M9 11l-3 5 3 5M23 11l3 5-3 5M18 9l-4 14" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="cc1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "全体像: 翻訳か、通訳か",
+          titleHtml: "コンパイラとインタプリタ — ソースコードが動くまでの道筋",
+          leadHtml: "CPU が直接実行できるのは機械語だけです。人間の書いたソースコードを動かす方法は大きく 2 つ。前もって機械語などに<strong>まとめて翻訳しておく</strong>のがコンパイラ、実行しながら<strong>その場で解釈する</strong>のがインタプリタです。ただし現実の言語処理系の多くは両方の混ぜ合わせで、「Python はインタプリタ言語」のような分類は正確ではありません。言語ではなく<strong>処理系（実装）</strong>の性質だと考えると見通しが良くなります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "4 つの実行方式",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 0,
+              headers: ["方式", "何をするか", "代表例", "得意 / 苦手"],
+              rows: [
+                ["<strong>事前コンパイル（AOT）</strong>", "実行前に機械語の実行ファイルを作る", "C / C++（gcc, clang）、Rust、Go", "実行が速い・配布が楽 / ビルドに時間、OS・CPU ごとにビルド"],
+                ["<strong>ツリー走査インタプリタ</strong>", "構文木をそのまま辿って実行", "教育用の処理系、初期の Ruby（1.8 まで）", "作るのが簡単 / 遅い"],
+                ["<strong>バイトコード VM</strong>", "仮想マシン用の命令列に翻訳し、VM が 1 命令ずつ実行", "CPython、CRuby（YARV）、Lua、JVM の解釈実行", "移植しやすい・起動が速い / 機械語よりは遅い"],
+                ["<strong>JIT コンパイル</strong>", "実行中によく使われる部分を機械語に翻訳", "V8（JavaScript）、HotSpot（Java）、.NET、PyPy", "長く動くと速い / ウォームアップが必要、メモリを使う"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "言語処理系の部品",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "lexer", title: "字句解析", sub: "文字列 → トークン",
+                  detailTitle: "Lexer / Tokenizer", badge: "第 2 章",
+                  descHtml: "ソースの文字の並びを、意味のある最小単位（キーワード・名前・数値・記号）に切り分けます。空白やコメントはここで消えます。",
+                  lang: "bash",
+                  code: `let tax = price * 10;\n→ [let] [tax] [=] [price] [*] [10] [;]`
+                },
+                {
+                  id: "parser", title: "構文解析", sub: "トークン → 構文木",
+                  detailTitle: "Parser → AST", badge: "第 3 章",
+                  descHtml: "文法に従ってトークンを木構造（抽象構文木 = AST）に組み立てます。演算子の優先順位や、かっこの対応はここで決まります。",
+                  lang: "bash",
+                  code: `price * 10\n→ Bin *\n   ├─ Var price\n   └─ Num 10`
+                },
+                {
+                  id: "sema", title: "意味解析・最適化", sub: "木を調べて整える",
+                  detailTitle: "Semantic analysis / Optimization", badge: "第 4 章",
+                  descHtml: "未定義の変数や型の不一致を検出し、実行前に計算できる部分を計算しておく（定数畳み込み）などの最適化をかけます。",
+                  lang: "bash",
+                  code: `print 2 * 3 + x;\n→ print 6 + x;     # 定数畳み込み\nprint y;  → エラー: y は未定義`
+                },
+                {
+                  id: "backend", title: "コード生成・実行", sub: "命令列にして動かす",
+                  detailTitle: "Code generation → VM / 機械語", badge: "第 5〜6 章",
+                  descHtml: "木を命令の列に変換します。行き先が仮想マシンならバイトコード、CPU なら機械語（アセンブリ）です。",
+                  lang: "bash",
+                  code: `PUSH 6\nLOAD x\nADD\nPRINT`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "字句解析（Lexer）",
+          titleHtml: "字句解析 — 文字の列をトークンに切り分ける",
+          leadHtml: "最初の工程は、ただの文字の並びを「単語」に切ることです。<code>price</code> は 5 文字ではなく 1 つの<strong>識別子</strong>、<code>1200</code> は 1 つの<strong>数値</strong>。ここでは文法の正しさは気にせず、知らない文字があればエラーにするだけです。下のエディタは MiniLang という小さな言語で、「▶ 字句解析」で本当にトークン列を作ります。コードを書き換えて試してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "program.mini",
+              lang: "js",
+              runLabel: "▶ 字句解析",
+              autoRunInitial: true,
+              run: (code) => MiniLang.tokens(code),
+              presets: [
+                { id: "basic", label: "サンプル", code: SAMPLE },
+                { id: "space", label: "空白は意味を持たない", code: `let   a=1+2 ;\nprint a*a;   // 詰めても広げても同じトークン列` },
+                { id: "bad", label: "知らない文字", code: `let total = 100 # 50;\nprint total;` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "字句解析のポイント",
+              cards: [
+                {
+                  title: "ここで決まること",
+                  items: [
+                    "<strong>最長一致</strong>: <code>letter</code> は <code>let</code> + <code>ter</code> ではなく 1 つの識別子",
+                    "キーワード（<code>let</code>, <code>print</code>）と変数名の区別",
+                    "コメントと空白の除去（Python のようにインデントを意味のあるトークンにする言語もある）",
+                    "各トークンの<strong>行・列</strong>を覚えておき、後のエラーメッセージに使う"
+                  ]
+                },
+                {
+                  title: "実際の処理系では",
+                  items: [
+                    "Python は標準ライブラリの <code>tokenize</code> モジュールで同じ処理を見られる",
+                    "C は字句解析の前に<strong>プリプロセッサ</strong>が <code>#include</code> や <code>#define</code> を展開する",
+                    "多くの処理系は手書きの字句解析器を使う（エラーメッセージを丁寧にしやすいため）",
+                    "エディタのシンタックスハイライトも、簡易的な字句解析の一種"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "構文解析と AST",
+          titleHtml: "構文解析 — トークンから抽象構文木（AST）を組み立てる",
+          leadHtml: "トークンの並びを文法に照らして、木構造に組み立てます。<code>1 + 2 * 3</code> が <code>1 + (2 * 3)</code> と解釈されるのは、文法で「<code>*</code> の方が <code>+</code> より内側（先）にまとまる」と決めているからです。MiniLang は<strong>再帰下降構文解析</strong>という、文法の規則 1 つを関数 1 つに対応させる素直な方法で書かれています（gcc や clang の C パーサも手書きの再帰下降です）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "program.mini",
+              lang: "js",
+              runLabel: "▶ 構文解析",
+              autoRunInitial: true,
+              run: (code) => MiniLang.ast(code),
+              presets: [
+                { id: "prec", label: "優先順位", code: `print 1 + 2 * 3;\nprint (1 + 2) * 3;` },
+                { id: "assoc", label: "左結合", code: `// 10 - 3 - 2 は (10 - 3) - 2。木の左側が深くなる\nprint 10 - 3 - 2;` },
+                { id: "sample", label: "サンプル", code: SAMPLE },
+                { id: "err", label: "構文エラー", code: `let x = (1 + 2;\nprint x;` },
+                { id: "err2", label: "セミコロン忘れ", code: `let x = 1\nprint x;` }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "文法の規則と、パーサの関数の対応",
+              tag: { text: "対応", kind: "diff" },
+              leftTitle: "文法（BNF 風）",
+              rightTitle: "MiniLang のパーサ（抜粋）",
+              lang: "js",
+              tabs: [
+                {
+                  id: "expr",
+                  label: "足し算と掛け算",
+                  summary: "規則 1 つ = 関数 1 つ",
+                  left: [
+                    { t: "expr := term ((\"+\" | \"-\") term)*", d: "" },
+                    { t: "term := unary ((\"*\" | \"/\") unary)*", d: "" },
+                    { t: "", d: "" },
+                    { t: "// term の方が内側 → * が先にまとまる", d: "add" }
+                  ],
+                  right: [
+                    { t: "const term = level(unary, [\"*\", \"/\"]);", d: "" },
+                    { t: "const expr = level(term, [\"+\", \"-\"]);", d: "" },
+                    { t: "", d: "" },
+                    { t: "// level は「左を読んで、演算子が続く限り右を読む」", d: "add" }
+                  ]
+                },
+                {
+                  id: "primary",
+                  label: "かっこ",
+                  summary: "かっこで expr に戻る = 再帰",
+                  left: [
+                    { t: "primary := NUMBER | IDENT | \"(\" expr \")\"", d: "" }
+                  ],
+                  right: [
+                    { t: "if (t.type === \"NUMBER\") return { type: \"Num\", ... };", d: "" },
+                    { t: "if (t.type === \"IDENT\") return { type: \"Var\", ... };", d: "" },
+                    { t: "if (t.text === \"(\") { const e = expr(); expect(\")\"); return e; }", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "意味解析・最適化・コード生成",
+          titleHtml: "意味解析と最適化、そしてバイトコード生成",
+          leadHtml: "文法的に正しくても、意味的におかしいプログラムはあります。定義していない変数を使う、型が合わない、などです。これを<strong>実行前に</strong>見つけるのが意味解析で、静的型付け言語のコンパイラはここで型検査もします。そのあと実行前に計算できる部分を計算しておく<strong>定数畳み込み</strong>などの最適化をかけ、最後に命令列（ここではスタックマシン用のバイトコード）を生成します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "program.mini",
+              lang: "js",
+              runLabel: "▶ コンパイル",
+              autoRunInitial: true,
+              run: (code) => MiniLang.compile(code),
+              presets: [
+                { id: "fold", label: "定数畳み込み", code: `let secondsPerDay = 60 * 60 * 24;\nlet days = 7;\nprint secondsPerDay * days;` },
+                { id: "partial", label: "変数が混ざると", code: `let x = 5;\n// x は実行するまで分からない扱いなので、2 * 3 の部分だけ計算される\nprint 2 * 3 + x;` },
+                { id: "undef", label: "未定義の変数", code: `let a = 1;\nprint a + b;` },
+                { id: "sample", label: "サンプル", code: SAMPLE }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "gcc / clang の段階とオプション",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "stage",
+                  label: "どこで止める？",
+                  options: [
+                    { value: "E", label: "-E プリプロセスまで" },
+                    { value: "S", label: "-S アセンブリまで" },
+                    { value: "c", label: "-c オブジェクトまで" },
+                    { value: "link", label: "リンクして実行ファイル" }
+                  ]
+                },
+                {
+                  id: "opt",
+                  label: "最適化",
+                  options: [
+                    { value: "-O0", label: "-O0（なし・デバッグ向け）" },
+                    { value: "-O2", label: "-O2（一般的なリリース）" },
+                    { value: "-Os", label: "-Os（サイズ優先）" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "wall", flag: "-Wall", desc: "よくある間違いを警告する（付けるのが基本）", checked: true },
+                { id: "g", flag: "-g", desc: "デバッガ用の情報を埋め込む", checked: false }
+              ],
+              build: (st) => {
+                const tokens = ["gcc"];
+                if (st.stage !== "link") tokens.push("-" + st.stage);
+                tokens.push(st.opt);
+                if (st.wall) tokens.push("-Wall");
+                if (st.g) tokens.push("-g");
+                tokens.push("hello.c");
+                const outFile = { E: "（標準出力）", S: "hello.s", c: "hello.o", link: "hello" }[st.stage];
+                if (st.stage === "link") tokens.push("-o", "hello");
+                const what = {
+                  E: "#include と #define を展開しただけの C ソース",
+                  S: "CPU 向けのアセンブリ（人が読める機械語）",
+                  c: "機械語のオブジェクトファイル（printf などはまだ未解決）",
+                  link: "ライブラリと結合した実行ファイル"
+                }[st.stage];
+                return {
+                  tokens,
+                  plain: tokens.join(" "),
+                  previewHtml: `<strong>出力:</strong> <code>${outFile}</code> &nbsp;|&nbsp; <strong>中身:</strong> ${what}${st.stage === "E" ? "（最適化オプションはまだ効かない段階）" : ""}`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "実行: VM とインタプリタ",
+          titleHtml: "実行 — スタック VM で 1 命令ずつ動かす",
+          leadHtml: "生成したバイトコードを、仮想マシン（VM）が先頭から 1 命令ずつ実行します。MiniLang の VM は<strong>スタックマシン</strong>で、<code>PUSH</code> で値を積み、<code>ADD</code> は上の 2 つを取り出して足した結果を積みます。CPython や JVM も同じくスタックマシン型です（Lua 5 はレジスタマシン型）。比較のために、AST を直接辿る<strong>ツリー走査インタプリタ</strong>でも同じプログラムを実行しています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "program.mini",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              run: (code) => MiniLang.run(code),
+              presets: [
+                { id: "small", label: "小さな式", code: `print 1 + 2 * 3;` },
+                { id: "sample", label: "サンプル", code: SAMPLE },
+                { id: "float", label: "小数", code: `// 数値は倍精度浮動小数点。0.1 は 2 進数で正確に表せない\nprint 0.1 + 0.2;` },
+                { id: "zero", label: "実行時エラー", code: `let zero = 0;\n// 値は実行するまで分からないので、コンパイルは通る\nprint 10 / zero;` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "ツリー走査・バイトコード VM・機械語の違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "ツリー走査", "バイトコード VM", "機械語（AOT / JIT）"],
+              rows: [
+                ["<strong>実行するもの</strong>", "AST のノード", "VM 用の命令列", "CPU の命令列"],
+                ["<strong>1 ステップの重さ</strong>", "ノードごとに関数呼び出しや分岐", "命令を読んで分岐（ディスパッチ）", "CPU が直接実行"],
+                ["<strong>移植性</strong>", "高い", "高い（VM を移植すれば動く）", "CPU・OS ごとに生成が必要"],
+                ["<strong>実装の手間</strong>", "小", "中", "大（レジスタ割り当てなど）"],
+                ["<strong>例</strong>", "MiniLang の interpret()、Ruby 1.8", "MiniLang の runVM()、CPython、CRuby", "gcc / clang / rustc、V8・HotSpot の JIT"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "本物の処理系を覗く",
+          titleHtml: "本物を覗く — gcc・Python・Java は何を作っているか",
+          leadHtml: "同じ「x の 2 乗」を、C・Python・Java の処理系がどう翻訳するかを見てみましょう。<strong>ターミナルの出力はサンプル出力</strong>で、macOS（Apple Silicon）上の Apple clang 21（<code>gcc</code> コマンドは clang を指します）、Python 3.11、OpenJDK 17 で実際に実行した結果を写したものです。バージョンや CPU が違えば細部は変わります。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "compiler-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "gcc -E hello.c | tail -8",
+              welcomeButtonLabel: "▶ gcc -E hello.c | tail -8 を実行",
+              initialFiles: {
+                "hello.c": HELLO_C,
+                "sq.py": "def square(x):\n    return x * x\n",
+                "Square.java": "public class Square {\n  static int square(int x) {\n    return x * x;\n  }\n  public static void main(String[] args) {\n    System.out.println(square(7));\n  }\n}\n"
+              },
+              commands: [
+                {
+                  cmd: "gcc -E hello.c | tail -8",
+                  step: "STEP 1",
+                  stepLabel: "プリプロセス",
+                  desc: "#define が展開され、GREETING が文字列に置き換わったソースを見る",
+                  openFile: "hello.c",
+                  output: [
+                    "int square(int x) {",
+                    "  return x * x;",
+                    "}",
+                    " ",
+                    "int main(void) {",
+                    "  printf(\"%s %d\\n\", <span style=\"color:#fde047;\">\"Hello, compiler!\"</span>, square(7));",
+                    "  return 0;",
+                    "}"
+                  ]
+                },
+                {
+                  cmd: "gcc -S -O0 hello.c",
+                  step: "STEP 2",
+                  stepLabel: "-O0 でアセンブリ",
+                  desc: "最適化なしでアセンブリ hello.s を出力。square を素直に呼んでいる",
+                  openFile: "hello.s",
+                  output: [`<span class="tok-com"># 成功すると何も表示されない。hello.s ができる</span>`],
+                  mutate: (files) => { files.set("hello.s", ASM_O0); }
+                },
+                {
+                  cmd: "gcc -S -O2 hello.c",
+                  step: "STEP 3",
+                  stepLabel: "-O2 で再生成",
+                  desc: "最適化ありで上書き。差分で、square(7) が 49 に置き換わった（インライン化 + 定数畳み込み）のが見える",
+                  openFile: "hello.s",
+                  output: [`<span class="tok-com"># mov w9, #49 に注目。実行時の掛け算と関数呼び出しが消えた</span>`],
+                  mutate: (files) => { files.set("hello.s", ASM_O2); }
+                },
+                {
+                  cmd: "gcc -c hello.c && nm hello.o",
+                  step: "STEP 4",
+                  stepLabel: "オブジェクト",
+                  desc: "機械語のオブジェクトを作り、シンボル表を見る。U _printf は「まだどこにあるか知らない」印",
+                  output: ["000000000000001c T _main","                 U _printf","0000000000000000 T _square","0000000000000070 s l_.str","0000000000000077 s l_.str.1","0000000000000000 t ltmp0","0000000000000070 s ltmp1","0000000000000088 s ltmp2"],
+                  mutate: (files) => { files.set("hello.o", "（バイナリ: Mach-O 64-bit object arm64）"); }
+                },
+                {
+                  cmd: "gcc hello.o -o hello && ./hello",
+                  step: "STEP 5",
+                  stepLabel: "リンクして実行",
+                  desc: "リンカが printf の在りかを解決して実行ファイルを作る",
+                  output: [`<span style="color:#34d399;">Hello, compiler! 49</span>`],
+                  mutate: (files) => { files.set("hello", "（バイナリ: Mach-O 64-bit executable arm64）"); }
+                },
+                {
+                  cmd: "python3 -c \"import dis, sq; dis.dis(sq.square)\"",
+                  step: "STEP 6",
+                  stepLabel: "Python のバイトコード",
+                  desc: "CPython がコンパイルしたバイトコードを dis で逆アセンブル。MiniLang の LOAD / MUL とそっくり",
+                  openFile: "sq.py",
+                  output: ["  1           0 RESUME                   0"," ","  2           2 LOAD_FAST                0 (x)","              4 LOAD_FAST                0 (x)","              6 BINARY_OP                5 (*)","             10 RETURN_VALUE"]
+                },
+                {
+                  cmd: "javac Square.java && javap -c Square",
+                  step: "STEP 7",
+                  stepLabel: "Java のバイトコード",
+                  desc: "javac は JVM バイトコードを出すだけ。square(7) はまだ呼び出しのまま（インライン化は実行時の JIT の仕事）",
+                  openFile: "Square.java",
+                  output: ["Compiled from \"Square.java\"","public class Square {","  public Square();","    Code:","       0: aload_0","       1: invokespecial #1                  // Method java/lang/Object.\"&lt;init&gt;\":()V","       4: return"," ","  static int square(int);","    Code:","       0: iload_0","       1: iload_0","       2: imul","       3: ireturn"," ","  public static void main(java.lang.String[]);","    Code:","       0: getstatic     #7                  // Field java/lang/System.out:Ljava/io/PrintStream;","       3: bipush        7","       5: invokestatic  #13                 // Method square:(I)I","       8: invokevirtual #19                 // Method java/io/PrintStream.println:(I)V","      11: return","}"],
+                  mutate: (files) => { files.set("Square.class", "（バイナリ: JVM クラスファイル）"); }
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "main 関数の中身: -O0 と -O2（arm64）",
+              tag: { text: "差分", kind: "diff" },
+              leftTitle: "-O0（書いたとおりに呼ぶ）",
+              rightTitle: "-O2（計算済みの 49 を渡す）",
+              lang: "asm",
+              tabs: [
+                {
+                  id: "call",
+                  label: "square(7) の扱い",
+                  summary: "関数呼び出し → 定数",
+                  left: [
+                    { t: "mov  w0, #7        ; 引数 7 を w0 に", d: "del" },
+                    { t: "bl   _square       ; square を呼ぶ", d: "del" },
+                    { t: "mov  x8, x0        ; 戻り値を受け取る", d: "del" },
+                    { t: "str  x8, [x9, #8]  ; printf の引数に積む", d: "" },
+                    { t: "bl   _printf", d: "" }
+                  ],
+                  right: [
+                    { t: "mov  w9, #49       ; 7 * 7 はコンパイル時に計算済み", d: "add" },
+                    { t: "stp  x8, x9, [sp]  ; printf の引数に積む", d: "" },
+                    { t: "bl   _printf", d: "" }
+                  ]
+                },
+                {
+                  id: "square",
+                  label: "square 本体",
+                  summary: "メモリ経由 → レジスタだけ",
+                  left: [
+                    { t: "sub  sp, sp, #16", d: "del" },
+                    { t: "str  w0, [sp, #12]  ; 引数をスタックに保存", d: "del" },
+                    { t: "ldr  w8, [sp, #12]  ; また読み出す", d: "del" },
+                    { t: "ldr  w9, [sp, #12]", d: "del" },
+                    { t: "mul  w0, w8, w9", d: "" },
+                    { t: "add  sp, sp, #16", d: "del" },
+                    { t: "ret", d: "" }
+                  ],
+                  right: [
+                    { t: "mul  w0, w0, w0     ; レジスタ同士で 1 命令", d: "add" },
+                    { t: "ret", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "JIT と言語ごとの実行方式",
+          titleHtml: "JIT — 実行しながら機械語に翻訳する",
+          leadHtml: "JIT（Just-In-Time）コンパイラは、まずインタプリタで動かしながら「よく呼ばれる関数」や「よく回るループ」を見つけ、そこだけ機械語に翻訳します。実行中に分かった情報（いつも数値が渡される、など）を前提に大胆に最適化でき、前提が崩れたら解釈実行に戻ります（脱最適化）。このページを動かしているブラウザの JavaScript エンジンも JIT を持っています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "warmup.js",
+              lang: "js",
+              runLabel: "▶ 計測",
+              presets: [
+                {
+                  id: "warm",
+                  label: "ウォームアップ",
+                  code: `// 同じ処理を 10 回計測する。数字はこのブラウザ・この PC での実測（毎回変わる）
+function sumOfSquares(n) {
+  let s = 0;
+  for (let i = 0; i < n; i++) s += i * i;
+  return s;
+}
+
+const times = [];
+for (let round = 1; round <= 10; round++) {
+  const t0 = performance.now();
+  for (let k = 0; k < 200; k++) sumOfSquares(1000);
+  times.push(round + "回目: " + (performance.now() - t0).toFixed(3) + " ms");
+}
+console.log(times.join("\\n"));
+// 最初の数回が遅く、その後速くなる傾向が見えれば、JIT による最適化が効いた可能性が高い`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "主な処理系の実行方式",
+              tag: { text: "地図", kind: "" },
+              highlightCol: 1,
+              headers: ["言語（処理系）", "ソースから先の流れ", "補足"],
+              rows: [
+                ["<strong>C / C++ / Rust / Go / Zig</strong>", "AOT で機械語の実行ファイルへ", "gcc・clang・rustc・Go 公式コンパイラ。clang と rustc は LLVM を共有"],
+                ["<strong>Java / Kotlin（JVM）</strong>", "javac / kotlinc → JVM バイトコード → HotSpot が解釈実行 + JIT（C1 / C2）", "GraalVM Native Image で AOT もできる"],
+                ["<strong>C#（.NET）</strong>", "Roslyn → IL（中間言語）→ 実行時に JIT（RyuJIT）", "Native AOT で事前コンパイルも可能"],
+                ["<strong>JavaScript（V8）</strong>", "バイトコード → Ignition が解釈実行 → Sparkplug / Maglev / TurboFan で段階的に JIT", "Chrome・Node.js・Deno のエンジン"],
+                ["<strong>Python（CPython）</strong>", "バイトコード（.pyc にキャッシュ）→ VM が解釈実行", "3.13 から実験的な JIT をビルドオプションで有効化できる。PyPy は JIT 処理系"],
+                ["<strong>Ruby（CRuby）</strong>", "YARV バイトコード → VM", "YJIT（3.1〜）を有効にすると JIT"],
+                ["<strong>PHP</strong>", "オペコード → Zend VM（OPcache でキャッシュ）", "PHP 8.0 から JIT を搭載"],
+                ["<strong>TypeScript</strong>", "tsc が型検査して JavaScript に変換（トランスパイル）", "実行するのは結局 JS エンジン"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 処理系を覗くチートシート",
+          leadHtml: "ここまでの振り返りと、手元の処理系の中身を覗くためのコマンド集です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "コンパイラとインタプリタ 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 字句解析（Lexer）の仕事は？",
+                  options: ["文字の並びをキーワード・識別子・数値などのトークンに切り分ける", "演算子の優先順位を決める", "機械語を生成する", "未定義の変数を見つける"],
+                  ans: 0,
+                  exp: "字句解析は「単語に切る」だけです。優先順位は構文解析、未定義変数は意味解析、機械語はコード生成の仕事です。"
+                },
+                {
+                  q: "Q2. <code>1 + 2 * 3</code> の AST で根（一番上）に来る演算子は？",
+                  options: ["*", "+", "どちらも同じ高さ", "かっこが無いので決まらない"],
+                  ans: 1,
+                  exp: "<code>*</code> が先にまとまって <code>+</code> の右の子になるので、根は <code>+</code> です。根に近いほど後で計算されます。"
+                },
+                {
+                  q: "Q3. MiniLang で <code>print 10 / zero;</code>（zero は 0）がコンパイルを通って実行時にエラーになるのはなぜ？",
+                  options: ["コンパイラのバグだから", "変数の値は実行するまで分からない扱いなので、定数畳み込みもエラー検出もできないから", "割り算は実行時にしか書けないから", "字句解析で / を読み飛ばすから"],
+                  ans: 1,
+                  exp: "定数どうしなら実行前に計算できますが、変数の値はこの処理系では実行時にしか分かりません。静的な検査で見つけられる誤りには限界があります。"
+                },
+                {
+                  q: "Q4. <code>gcc -S -O2</code> の出力で <code>square(7)</code> の呼び出しが <code>mov w9, #49</code> に変わっていた。起きた最適化は？",
+                  options: ["JIT コンパイル", "インライン化と定数畳み込み", "ガベージコレクション", "字句解析"],
+                  ans: 1,
+                  exp: "関数の中身を呼び出し元に展開（インライン化）し、<code>7 * 7</code> をコンパイル時に計算（定数畳み込み）しています。"
+                },
+                {
+                  q: "Q5. 「Python はインタプリタ言語」が正確でない理由として正しいのは？",
+                  options: ["Python は機械語に AOT コンパイルされるから", "CPython はソースをバイトコードにコンパイルしてから VM で実行するから（PyPy のような JIT 処理系もある）", "Python には構文解析が無いから", "Python は JVM 上で動くから"],
+                  ans: 1,
+                  exp: "コンパイル／インタプリタは言語ではなく処理系の性質です。CPython もバイトコードへのコンパイル工程を持っています。"
+                },
+                {
+                  q: "Q6. JIT コンパイラの弱点として当てはまるものは？",
+                  options: ["実行中に最適化できない", "起動直後はまだ遅く（ウォームアップが必要）、翻訳のためのメモリや CPU も使う", "OS ごとにソースを書き換える必要がある", "インタプリタを持てない"],
+                  ans: 1,
+                  exp: "JIT は実行しながら翻訳するので、起動直後は解釈実行で遅く、翻訳コストもかかります。長く動くサーバーなどで真価を発揮します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "処理系の中身を覗くチートシート",
+              leftHeader: "見たいもの",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["C のプリプロセス結果", "マクロ展開後のソース", "gcc -E hello.c"],
+                ["C のアセンブリ", "-O0 と -O2 で比べる", "gcc -S -O2 hello.c -o -"],
+                ["オブジェクトのシンボル", "未解決の関数は U", "nm hello.o"],
+                ["実行ファイルの逆アセンブル", "Linux / macOS", "objdump -d hello"],
+                ["Python のバイトコード", "dis モジュール", "python3 -m dis script.py"],
+                ["Python のトークン列", "tokenize モジュール", "python3 -m tokenize script.py"],
+                ["Python の AST", "ast モジュール（3.9 以降）", "python3 -c \"import ast; print(ast.dump(ast.parse('1+2*3'), indent=2))\""],
+                ["Java のバイトコード", "javap", "javap -c Square"],
+                ["JIT されたメソッドの一覧（Java）", "HotSpot のログ", "java -XX:+PrintCompilation Square"],
+                ["Rust の中間表現（LLVM IR）", "rustc", "rustc --emit=llvm-ir main.rs"],
+                ["Go のアセンブリ", "go build", "go build -gcflags=-S ."],
+                ["TypeScript の変換結果", "tsc", "tsc hello.ts && cat hello.js"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
