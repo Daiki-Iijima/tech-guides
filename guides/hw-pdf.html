@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF の仕組み（オブジェクト・描画命令・相互参照表・増分更新）</title>
+  <meta name="description" content="最小の PDF の組み立て・オブジェクトと参照のたどり方・コンテンツストリームの描画命令・相互参照表と増分更新・フォントと黒塗りの安全性を、実際に計算して qpdf の実出力で確かめる" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "PDF の仕組み 実践ガイド",
+    badge: "Computer · PDF",
+    storageKey: "tg_hw_pdf_v1",
+    defaultTheme: "dark",
+    accent: "#dc2626",
+    accentWarm: "#f59e0b",
+    sidebarNote: "最小の PDF の組み立て・参照の追跡・コンテンツストリームの解釈・相互参照表の検証は、ページ内で実際に計算します。qpdf / pdfinfo の出力は実出力です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gpdf)"/>
+      <path d="M10 6h9l5 5v15H10z" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M19 6v5h5M13 16h8M13 20h6" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <defs><linearGradient id="gpdf" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#dc2626"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "PDF の骨組み",
+      titleHtml: "PDF の骨組み — 実はテキストで書ける",
+      leadHtml: "PDF は、どの環境でも <strong>同じ見た目</strong>で表示・印刷できることを目的にした文書形式で、ISO 32000 として標準化されています。中身は、<strong>ヘッダ</strong>（<code>%PDF-1.4</code>）、番号付きの <strong>オブジェクト</strong>の並び、各オブジェクトがファイルの何バイト目にあるかの一覧（<strong>相互参照表 xref</strong>）、そして入口を示す <strong>トレーラ</strong>でできています。圧縮していなければテキストエディタで読めるので、まずは 1 ページの最小の PDF を組み立ててみましょう。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "最小の PDF を組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "make-pdf.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "make",
+              label: "1 ページ・1 行の文字",
+              code: `const objs = [
+  "<< /Type /Catalog /Pages 2 0 R >>",                                  // 1: 文書の入口
+  "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",                          // 2: ページの一覧
+  "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+  null,                                                                 // 4: 描く命令（下で作る）
+  "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",             // 5: フォント
+];
+const content = "BT /F1 24 Tf 40 70 Td (Hello, PDF!) Tj ET";
+objs[3] = \`<< /Length \${content.length} >>\\nstream\\n\${content}\\nendstream\`;
+
+const bytes = (s) => new TextEncoder().encode(s).length;
+let pdf = "%PDF-1.4\\n";
+const offsets = objs.map((o, i) => { const at = bytes(pdf); pdf += \`\${i + 1} 0 obj\\n\${o}\\nendobj\\n\`; return at; });
+const xrefAt = bytes(pdf);
+pdf += \`xref\\n0 \${objs.length + 1}\\n0000000000 65535 f \\n\` + offsets.map((n) => String(n).padStart(10, "0") + " 00000 n \\n").join("");
+pdf += \`trailer\\n<< /Size \${objs.length + 1} /Root 1 0 R >>\\nstartxref\\n\${xrefAt}\\n%%EOF\\n\`;
+console.log(pdf);
+console.log(\`全部で \${bytes(pdf)} バイト。これを hello.pdf として保存すれば、普通の PDF ビューアで開ける\`);`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "pdf-lab",
+          runtimeLabel: "qpdf / pdfinfo（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "qpdf --check hello.pdf",
+          welcomeButtonLabel: "▶ 作った PDF を検査",
+          initialFiles: { "README.md": "# pdf-lab\n\n上のコードと同じ内容の hello.pdf（585 バイト）を、qpdf と pdfinfo（Homebrew）で実際に検査した出力です。" },
+          commands: [
+            {
+              cmd: "qpdf --check hello.pdf", step: "STEP 1", stepLabel: "qpdf", desc: "構造に誤りが無いかの検査",
+              output: ["checking hello.pdf", "PDF Version: 1.4", "File is not encrypted", "File is not linearized", "No syntax or stream encoding errors found; the file may still contain", "errors that qpdf cannot detect"]
+            },
+            {
+              cmd: "pdfinfo hello.pdf", step: "STEP 2", stepLabel: "pdfinfo", desc: "ページ数や大きさ",
+              output: ["Custom Metadata: no", "Metadata Stream: no", "Tagged:          no", "UserProperties:  no", "Suspects:        no", "Form:            none", "JavaScript:      no", "Pages:           1", "Encrypted:       no", "Page size:       300 x 144 pts", "Page rot:        0", "File size:       585 bytes", "…"]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "オブジェクトと参照",
+      titleHtml: "オブジェクトと参照 — 入口からたどる木",
+      leadHtml: "PDF のデータは、数・文字列・<strong>名前</strong>（<code>/Type</code> のようにスラッシュで始まる）・配列・<strong>辞書</strong>（<code>&lt;&lt; /キー 値 &gt;&gt;</code>）・<strong>ストリーム</strong>（大きなバイト列）などの <strong>オブジェクト</strong>でできています。<code>3 0 R</code> は「3 番のオブジェクトを参照」という意味です。ビューアは、ファイルの <strong>末尾</strong>から読み始め、トレーラの <code>/Root</code>（カタログ）→ <code>/Pages</code> → 各ページ → 中身とフォント、と参照をたどります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "参照をたどってページを見つける",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "walk.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "walk",
+              label: "トレーラからたどる",
+              code: `// 前の章で作ったオブジェクト（番号 → 中身）
+const objects = {
+  1: "<< /Type /Catalog /Pages 2 0 R >>",
+  2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+  3: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+  4: "<< /Length 41 >> stream … endstream",
+  5: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+};
+const trailer = "<< /Size 6 /Root 1 0 R >>";
+const get = (dict, key) => dict.match(new RegExp("/" + key + "\\\\s+(\\\\d+) 0 R"))?.[1];   // /Key n 0 R を探す
+
+const root = get(trailer, "Root");
+console.log(\`トレーラ: /Root → \${root} 番\`);
+const pages = get(objects[root], "Pages");
+console.log(\`\${root} 番（\${objects[root].match(/\\/Type \\/(\\w+)/)[1]}）: /Pages → \${pages} 番\`);
+const kids = [...objects[pages].matchAll(/(\\d+) 0 R/g)].map((m) => m[1]);
+console.log(\`\${pages} 番（Pages）: /Kids → \${kids.join(", ")} 番\`);
+for (const k of kids) {
+  console.log(\`\${k} 番（Page）: 大きさ \${objects[k].match(/MediaBox \\[([^\\]]+)\\]/)[1]}、/Contents → \${get(objects[k], "Contents")} 番、/F1 → \${get(objects[k], "F1")} 番\`);
+}
+console.log("\\nページ数が多い文書では、Pages が木構造（Pages の下に Pages）になっていて、目的のページを速く探せる");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "PDF のオブジェクトの種類",
+          tag: { text: "整理", kind: "" },
+          headers: ["種類", "書き方の例"],
+          rows: [
+            ["<strong>真偽値・数・null</strong>", "true / 42 / 3.14 / null"],
+            ["<strong>文字列</strong>", "(Hello) または <48656C6C6F>（16 進）"],
+            ["<strong>名前</strong>", "/Type /Page"],
+            ["<strong>配列</strong>", "[0 0 595 842]"],
+            ["<strong>辞書</strong>", "&lt;&lt; /Type /Font /BaseFont /Helvetica &gt;&gt;"],
+            ["<strong>ストリーム</strong>", "辞書＋ stream … endstream（画像・ページの命令・フォントの中身。多くは圧縮）"],
+            ["<strong>間接参照</strong>", "5 0 R（5 番・世代 0 のオブジェクト）"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ページの描き方",
+      titleHtml: "コンテンツストリーム — ページは描画命令の列",
+      leadHtml: "ページの見た目は、<strong>コンテンツストリーム</strong>の中の描画命令で決まります。命令は、引数を先に書いてから演算子を書く <strong>後置記法</strong>で、<code>BT</code>…<code>ET</code> が文字の開始と終了、<code>/F1 24 Tf</code> がフォントと大きさ、<code>40 70 Td</code> が位置、<code>(Hello) Tj</code> が文字の表示です。座標の原点は <strong>左下</strong>、単位は <strong>ポイント（1/72 インチ）</strong>で、A4 は 595 × 842 ポイントです。PDF の文字は「この位置にこのグリフを置く」という命令なので、コピーしたときに文字の順番が崩れることがあります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "命令を解釈して描く",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "content.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "interp",
+              label: "文字と四角",
+              code: `// 小さなコンテンツストリームの解釈器（BT/ET/Tf/Td/Tj と、四角形 re・塗り f だけ）
+const content = \`
+0 0 1 rg 20 20 100 30 re f
+BT /F1 12 Tf 30 110 Td (Title) Tj 0 -40 Td (Body text) Tj ET
+\`;
+const tokens = content.match(/\\([^)]*\\)|\\/\\w+|[-\\d.]+|\\w+/g);
+const W = 40, H = 14, scale = 4;                     // 1 文字 = 4 ポイント四方として表示
+const canvas = Array.from({ length: H }, () => Array(W).fill("·"));
+const stack = [];
+let tx = 0, ty = 0;
+const put = (x, y, ch) => { const c = Math.floor(x / scale), r = H - 1 - Math.floor(y / 10); if (canvas[r]?.[c] !== undefined) canvas[r][c] = ch; };
+for (const t of tokens) {
+  if (/^[-\\d.]+$/.test(t) || t.startsWith("(") || t.startsWith("/")) { stack.push(t); continue; }
+  const args = stack.splice(0);
+  if (t === "BT") { tx = 0; ty = 0; }
+  if (t === "Td") { tx += +args[0]; ty += +args[1]; }
+  if (t === "Tj") [...args[0].slice(1, -1)].forEach((ch, i) => put(tx + i * scale, ty, ch));
+  if (t === "re") { const [x, y, w, h] = args.map(Number); for (let yy = y; yy < y + h; yy += 10) for (let xx = x; xx < x + w; xx += scale) put(xx, yy, "█"); }
+  console.log(\`命令 \${t.padEnd(2)} 引数 [\${args.join(" ")}]\`);
+}
+console.log("\\n描いた結果（下が y = 0）:");
+console.log(canvas.map((r) => r.join("")).join("\\n"));`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "相互参照と増分更新",
+      titleHtml: "相互参照表と増分更新 — 末尾に書き足していく",
+      leadHtml: "相互参照表（<strong>xref</strong>）には、各オブジェクトがファイルの先頭から何バイト目にあるかが、1 行 20 バイトの固定の形式で書かれています。ビューアは末尾の <code>startxref</code> から xref を見つけ、必要なオブジェクトだけに直接ジャンプできるので、巨大な PDF でもすぐに開けます。PDF を編集すると、元の内容は残したまま、変更したオブジェクトと新しい xref を <strong>末尾に追加</strong>する <strong>増分更新</strong>ができます。電子署名は、署名した時点までのバイトを守るためにこの仕組みを使っています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "xref の位置が正しいか確かめる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "xref.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "xref",
+              label: "オフセットの検証と増分更新",
+              code: `// 小さな PDF を作り、xref の各行が指す位置に本当に「n 0 obj」があるか確かめる
+const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"];
+const len = (s) => new TextEncoder().encode(s).length;
+let pdf = "%PDF-1.4\\n";
+const offsets = objs.map((o, i) => { const at = len(pdf); pdf += \`\${i + 1} 0 obj\\n\${o}\\nendobj\\n\`; return at; });
+const xrefAt = len(pdf);
+pdf += "xref\\n0 3\\n0000000000 65535 f \\n" + offsets.map((n) => String(n).padStart(10, "0") + " 00000 n \\n").join("");
+pdf += \`trailer\\n<< /Size 3 /Root 1 0 R >>\\nstartxref\\n\${xrefAt}\\n%%EOF\\n\`;
+
+const bytes = new TextEncoder().encode(pdf);
+const at = (n, k) => new TextDecoder().decode(bytes.slice(n, n + k));
+const lines = pdf.split("\\n");
+const xrefLine = lines.indexOf("xref");
+lines.slice(xrefLine + 3, xrefLine + 5).forEach((l, i) => console.log(\`xref の行 "\${l}" → \${+l.slice(0, 10)} バイト目: "\${at(+l.slice(0, 10), 7)}"\`));
+console.log(\`startxref \${xrefAt} → "\${at(xrefAt, 4)}"\`);
+
+// 増分更新: 2 番のオブジェクトを書き換えた版を末尾に追加（元のバイトはそのまま）
+const newObj = "2 0 obj\\n<< /Type /Pages /Kids [] /Count 0 /Note (edited) >>\\nendobj\\n";
+const newObjAt = bytes.length;
+const xref2At = newObjAt + len(newObj);
+const update = newObj + \`xref\\n2 1\\n\${String(newObjAt).padStart(10, "0")} 00000 n \\ntrailer\\n<< /Size 3 /Root 1 0 R /Prev \${xrefAt} >>\\nstartxref\\n\${xref2At}\\n%%EOF\\n\`;
+console.log("\\n増分更新で追加した部分:\\n" + update);
+console.log("/Prev で前の xref を指す。ビューアは新しい xref を優先し、無いものは前の xref で探す");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "フォントと安全",
+      titleHtml: "フォント・圧縮・安全性",
+      leadHtml: "実際の PDF では、ストリームは <strong>FlateDecode</strong>（zlib と同じ Deflate）などで圧縮され、文字が正しく表示されるよう <strong>フォントを埋め込む</strong>のが普通です（Helvetica などの標準 14 フォント以外は、埋め込まないと別のフォントで代用されます）。また PDF は JavaScript・フォーム・外部へのリンク・添付ファイルなども持てるため、不審な PDF が攻撃に使われることもあります。長期保存には、外部に依存しない制限付きの規格 <strong>PDF/A</strong> が使われます。",
+      blocks: [
+        {
+          type: "checklist",
+          heading: "PDF を作る・受け取るときの注意",
+          cards: [
+            { title: "作るとき", items: [
+              "フォントを埋め込む（サブセット化すればファイルは小さい）",
+              "文字を画像にしない。検索・コピー・読み上げができなくなる",
+              "タグ付き PDF（見出し・読む順番の情報）にすると、スクリーンリーダーで読みやすい",
+              "黒塗り（墨消し）は、上に四角を描くだけでは下の文字が残る。専用の墨消し機能で本当に削除する"
+            ] },
+            { title: "受け取るとき", items: [
+              "知らない差出人の PDF は、ビューアの JavaScript を無効にするか、ブラウザの PDF ビューアで開く",
+              "増分更新で、見た目の裏に古い版の内容が残っていることがある",
+              "電子署名の「署名後に変更されていない」表示を確認する",
+              "パスワード付き PDF の「印刷禁止」などの制限は、ビューアが守っているだけで強い保護ではない"
+            ] }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "PDF の黒塗り",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "危ない（四角を重ねただけ）",
+          rightTitle: "安全（文字そのものを削除）",
+          lang: "bash",
+          tabs: [
+            {
+              id: "redact", label: "墨消し", summary: "コンテンツストリームに文字が残るか",
+              left: [
+                { t: "BT /F1 12 Tf 72 700 Td (Secret: 1234-5678) Tj ET", d: "del" },
+                { t: "0 0 0 rg 70 695 150 16 re f   % 上から黒い四角を描いただけ", d: "del" },
+                { t: "% → 文字を選択・コピーすれば読めてしまう", d: "" }
+              ],
+              right: [
+                { t: "BT /F1 12 Tf 72 700 Td (Secret: ) Tj ET   % 文字列そのものを消す", d: "add" },
+                { t: "0 0 0 rg 120 695 100 16 re f", d: "add" },
+                { t: "% さらに保存し直して増分更新の古い版も消す（qpdf などで作り直す）", d: "" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "PDF の骨組み・オブジェクト・描画命令・xref・安全性の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "PDF 理解度クイズ",
+          questions: [
+            { q: "Q1. PDF ビューアが最初に読むのはファイルのどこ？", options: ["先頭のヘッダだけ", "末尾の startxref とトレーラ", "真ん中", "ランダム"], ans: 1, exp: "末尾から xref の位置を知り、/Root からたどります。" },
+            { q: "Q2. 「5 0 R」の意味は？", options: ["5 ページ目", "5 番（世代 0）のオブジェクトへの参照", "5 ポイント", "赤色"], ans: 1, exp: "R は Reference。間接参照です。" },
+            { q: "Q3. PDF の座標の原点は？", options: ["左上", "左下", "中央", "右下"], ans: 1, exp: "単位はポイント（1/72 インチ）で、y は上に向かって増えます。" },
+            { q: "Q4. 増分更新とは？", options: ["ファイル全体を書き直す", "変更したオブジェクトと新しい xref を末尾に追加する", "ページを増やす", "圧縮率を上げる"], ans: 1, exp: "元のバイトが残るので、電子署名と両立できます。" },
+            { q: "Q5. 黒い四角を重ねただけの黒塗りが危ない理由は？", options: ["色が薄いから", "下の文字のデータがそのまま残り、コピーや抽出で読めるから", "印刷できないから", "危なくない"], ans: 1, exp: "専用の墨消し機能で文字そのものを削除し、古い版も残さないようにします。" },
+            { q: "Q6. 長期保存向けの PDF の規格は？", options: ["PDF/A", "PDF/X", "PDF/JS", "PDF/Z"], ans: 0, exp: "フォントの埋め込み必須・JavaScript 禁止など、外部に依存しない制限があります（PDF/X は印刷向け）。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["構造の検査", "qpdf", "qpdf --check file.pdf"],
+            ["圧縮を解いて読めるように", "qpdf", "qpdf --qdf --object-streams=disable in.pdf readable.pdf"],
+            ["増分更新をまとめて作り直す", "qpdf", "qpdf in.pdf out.pdf"],
+            ["ページを抜き出す", "qpdf", "qpdf in.pdf --pages . 1-3 -- out.pdf"],
+            ["情報を見る", "poppler", "pdfinfo file.pdf"],
+            ["使っているフォント", "poppler", "pdffonts file.pdf"],
+            ["テキストを抜き出す", "poppler", "pdftotext -layout file.pdf -"],
+            ["画像として書き出す", "poppler", "pdftoppm -png -r 150 file.pdf page"],
+            ["Python で読む", "pypdf", "from pypdf import PdfReader; PdfReader(\"f.pdf\").pages[0].extract_text()"],
+            ["国際規格", "", "ISO 32000"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
