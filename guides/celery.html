@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Celery 実践ガイド</title>
+  <meta name="description" content="Web アプリから重い処理を切り離す Python の分散タスクキュー。タスク・ワーカー・結果・Canvas・リトライ・定期実行を触って学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = (() => {
+  const NOTE = "※ サンプル出力: ブラウザでは Python を実行できないため、実際に実行した時の出力を表示しています。\n\n";
+  const g = (s) => `<span style="color:#34d399;">${s}</span>`;
+  const y = (s) => `<span style="color:#fde047;">${s}</span>`;
+  const c = (s) => `<span class="tok-com">${s}</span>`;
+  const TASKS = `from celery import Celery\n\napp = Celery(\n    "tasks",\n    broker="redis://localhost:6379/0",\n    backend="redis://localhost:6379/1",\n)\n\n\n@app.task\ndef add(x, y):\n    return x + y\n`;
+  return {
+    meta: {
+      title: "Celery 実践ガイド",
+      badge: "Python Task Queue",
+      storageKey: "tg_celery_v1",
+      defaultTheme: "dark",
+      accent: "#a3e635",
+      accentWarm: "#34d399",
+      sidebarNote: "Django や Flask の Web アプリから重い処理を切り離す Python の分散タスクキュー Celery を、タスク・ワーカー・結果・Canvas・リトライ・定期実行まで触って学びます。Python のコードはサンプル出力です。",
+      logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+        <rect x="2" y="2" width="28" height="28" rx="8" fill="#1f2a12"/>
+        <path d="M11 7c-2 4-2 14 0 18M16 6v20M21 7c2 4 2 14 0 18" stroke="#a3e635" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>`
+    },
+    chapters: [
+      {
+        navTitle: "Celery とは",
+        titleHtml: "Celery とは — 重い処理を Web リクエストから切り離す",
+        leadHtml: "Celery は Python の<strong>分散タスクキュー</strong>。Web アプリはメール送信や画像変換のような重い処理を<strong>タスクとしてキュー（ブローカー）に積むだけ</strong>ですぐ応答し、別プロセスの<strong>ワーカー</strong>がそれを取り出して実行します。Django や Flask と組み合わせる定番です。",
+        blocks: [
+          {
+            type: "comparison-table",
+            heading: "非同期処理の選択肢",
+            tag: { text: "比較", kind: "diff" },
+            highlightCol: 3,
+            headers: ["項目", "その場で実行", "スレッド / BackgroundTasks", "Celery"],
+            rows: [
+              ["<strong>応答の速さ</strong>", "処理が終わるまで待たせる", "すぐ返せる", "すぐ返せる"],
+              ["<strong>プロセスが落ちたら</strong>", "—", "処理が消える", "キューに残る（設定次第で再実行）"],
+              ["<strong>スケール</strong>", "Web と一緒", "Web と一緒", "ワーカーを別マシンで増やせる"],
+              ["<strong>リトライ・定期実行</strong>", "自前", "自前", "標準機能（retry・beat）"],
+              ["<strong>必要な物</strong>", "無し", "無し", "ブローカー（Redis / RabbitMQ など）"]
+            ]
+          },
+          {
+            type: "pillars",
+            heading: "Celery の登場人物",
+            tag: { text: "構成", kind: "" },
+            items: [
+              { id: "task", title: "タスク", sub: "@app.task", detailTitle: "ただの Python 関数", badge: "引数は JSON にできる値", descHtml: "デコレータを付けた関数がタスクになります。", lang: "py", code: `@app.task\ndef send_welcome_email(user_id):\n    user = User.objects.get(pk=user_id)\n    ...` },
+              { id: "broker", title: "ブローカー", sub: "Redis / RabbitMQ", detailTitle: "タスクを積むキュー", badge: "broker=", descHtml: "呼び出し側がメッセージを積み、ワーカーが取り出します。", lang: "py", code: `app = Celery("tasks", broker="redis://localhost:6379/0")` },
+              { id: "worker", title: "ワーカー", sub: "celery worker", detailTitle: "タスクを実行するプロセス", badge: "並列数を指定", descHtml: "何台でも起動でき、キューごとに担当を分けられます。", lang: "bash", code: `celery -A tasks worker --loglevel=INFO --concurrency=4` },
+              { id: "backend", title: "結果バックエンド", sub: "backend=", detailTitle: "戻り値を保存（任意）", badge: "AsyncResult", descHtml: "<code>result.get()</code> で戻り値を受け取りたい時に設定します。", lang: "py", code: `result = add.delay(4, 4)\nresult.get(timeout=10)  # 8` }
+            ]
+          },
+          {
+            type: "install",
+            heading: "インストール",
+            tabs: [
+              { id: "pip", label: "pip（Redis 込み）", cmd: "pip install \"celery[redis]\"" },
+              { id: "redis", label: "Redis を起動", cmd: "docker run -d -p 6379:6379 redis:7" },
+              { id: "flower", label: "監視ツール", cmd: "pip install flower && celery -A tasks flower" }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "最初のタスク",
+        titleHtml: "最初のタスク — ワーカーを起動して呼ぶ",
+        leadHtml: "タスクを定義したファイルを <code>-A</code> で渡してワーカーを起動し、別のターミナルから <code>add.delay()</code> で呼びます（出力はサンプル）。",
+        blocks: [
+          {
+            type: "vsc-workbench",
+            workspaceName: "celery-demo",
+            runtimeLabel: "Python 3 · Celery 5",
+            initialFiles: { "tasks.py": TASKS },
+            commands: [
+              { cmd: "celery -A tasks worker --loglevel=INFO", step: "STEP 1", stepLabel: "worker", desc: "ワーカーを起動（tasks.py の app を使う）", openFile: "tasks.py", output: [" -------------- celery@myhost v5.x", "--- ***** -----", "-- ******* ---- [config]", "- *** --- * --- .> app:         tasks", "- ** ---------- .> transport:   redis://localhost:6379/0", "- ** ---------- .> results:     redis://localhost:6379/1", "- *** --- * --- .> concurrency: 8 (prefork)", "", "[tasks]", "  . tasks.add", "", `[INFO/MainProcess] Connected to redis://localhost:6379/0`, g("[INFO/MainProcess] celery@myhost ready.")] },
+              { cmd: "python -c \"from tasks import add; r = add.delay(4, 4); print(r.id); print(r.get(timeout=5))\"", step: "STEP 2", stepLabel: "delay", desc: "タスクを積んで結果を待つ", output: ["d6b3aea2-fb9b-4ebc-8da4-848818db9114", "8", c("# ワーカー側: Task tasks.add[d6b3aea2-…] received → succeeded in 0.0012s: 8")] },
+              { cmd: "celery -A tasks inspect active", step: "STEP 3", stepLabel: "inspect", desc: "いま実行中のタスクをワーカーに問い合わせる", output: ["-&gt;  celery@myhost: OK", "    - empty -", "", "1 node online."] },
+              { cmd: "celery -A tasks status", desc: "起動しているワーカーの一覧", output: ["-&gt;  celery@myhost: OK", "", "1 node online."] },
+              { cmd: "cat tasks.py", desc: "tasks.py を表示" }
+            ]
+          },
+          {
+            type: "flag-builder",
+            heading: "<code>celery worker</code> オプションビルダー",
+            tag: { text: "ライブ", kind: "live" },
+            selects: [
+              { id: "pool", label: "--pool", options: [{ value: "prefork", label: "prefork（既定・CPU 処理向け）" }, { value: "threads", label: "threads（I/O 待ちが多い）" }, { value: "solo", label: "solo（1 つずつ・デバッグ）" }] },
+              { id: "c", label: "--concurrency", options: [{ value: "", label: "既定（CPU コア数）" }, { value: "4", label: "4" }, { value: "16", label: "16" }] }
+            ],
+            flags: [
+              { id: "queue", flag: "-Q emails,default", desc: "担当するキューを指定", checked: false },
+              { id: "beat", flag: "-B", desc: "定期実行のスケジューラも同じプロセスで（開発向け）", checked: false },
+              { id: "name", flag: "-n worker1@%h", desc: "ワーカー名（1 台で複数起動する時）", checked: false }
+            ],
+            build: (st) => {
+              const t = ["celery", "-A", "tasks", "worker", "--loglevel=INFO"];
+              if (st.pool !== "prefork") t.push(`--pool=${st.pool}`);
+              if (st.c && st.pool !== "solo") t.push(`--concurrency=${st.c}`);
+              if (st.queue) t.push("-Q", "emails,default");
+              if (st.name) t.push("-n", "worker1@%h");
+              if (st.beat) t.push("-B");
+              return { tokens: t, plain: t.join(" "), previewHtml: `<strong>同時実行:</strong> ${st.pool === "solo" ? "1" : (st.c || "CPU コア数")}（${st.pool}）${st.beat ? '<br><span style="color:var(--accent-warm)">-B は本番では使わず、celery beat を 1 つだけ別に起動する</span>' : ""}` };
+            }
+          }
+        ]
+      },
+      {
+        navTitle: "呼び出しと結果",
+        titleHtml: "呼び出し方と結果の受け取り",
+        leadHtml: "<code>delay()</code> は手軽な書き方、<code>apply_async()</code> は遅延実行やキュー指定などのオプション付き。戻り値は <code>AsyncResult</code> で、あとから状態や結果を問い合わせられます。",
+        blocks: [
+          {
+            type: "code-playground",
+            filename: "client.py",
+            lang: "py",
+            runLabel: "▶ サンプル出力を表示",
+            autoRunInitial: true,
+            presets: [
+              { id: "state", label: "状態を見る", code: `from tasks import add\n\nresult = add.delay(2, 3)\nprint(result.state)      # すぐに見る\nprint(result.get(timeout=5))\nprint(result.state, result.successful())` },
+              { id: "async", label: "apply_async", code: `from tasks import add\n\n# 10 秒後に、emails キューで実行\nr = add.apply_async((10, 20), countdown=10, queue="emails")\nprint(r.state)\n\n# 期限を過ぎたら実行しない\nadd.apply_async((1, 1), expires=60)` },
+              { id: "error", label: "失敗したタスク", code: `@app.task\ndef div(x, y):\n    return x / y\n\nr = div.delay(1, 0)\ntry:\n    r.get(timeout=5)\nexcept ZeroDivisionError as e:\n    print("failed:", e)\nprint(r.state)` },
+              { id: "bad", label: "やってはいけない例", code: `# Web のビューの中で\ndef signup(request):\n    user = User.objects.create(...)\n    send_welcome_email.delay(user)        # ✘ モデルを丸ごと渡す\n    send_welcome_email.delay(user.id)     # ✔ ID を渡し、タスク側で取り直す\n    result = send_welcome_email.delay(user.id)\n    result.get()                          # ✘ Web の中で結果を待つと非同期の意味が無い` }
+            ],
+            run: (code) => {
+              if (code.includes("やってはいけない") || code.includes("✘")) return NOTE + "send_welcome_email.delay(user)\n→ kombu.exceptions.EncodeError: Object of type User is not JSON serializable\n\n→ 引数は JSON にできる値（ID・文字列・数値）にし、タスクの中で DB から取り直す";
+              if (code.includes("ZeroDivisionError")) return NOTE + "failed: division by zero\nFAILURE";
+              if (code.includes("countdown=10")) return NOTE + "PENDING\n\n→ ETA 付きのタスクはワーカーが受け取って時刻まで保持する（長すぎる遅延は beat のほうが向く）";
+              if (code.includes("result.state")) return NOTE + "PENDING\n5\nSUCCESS True\n\n→ PENDING は「まだ知らない」状態（存在しない ID でも PENDING になる）";
+              return NOTE + "（このプリセット以外の入力にはサンプル出力がありません）";
+            }
+          }
+        ]
+      },
+      {
+        navTitle: "Canvas",
+        titleHtml: "Canvas — タスクを組み合わせる",
+        leadHtml: "<code>add.s(2, 2)</code> のような<strong>シグネチャ</strong>（呼び出し方の予約）を、<code>chain</code>（順番に）・<code>group</code>（並列に）・<code>chord</code>（並列のあと集計）で組み合わせられます。",
+        blocks: [
+          {
+            type: "code-playground",
+            filename: "canvas.py",
+            lang: "py",
+            runLabel: "▶ サンプル出力を表示",
+            autoRunInitial: true,
+            presets: [
+              { id: "chain", label: "chain", code: `from celery import chain\nfrom tasks import add, mul\n\n# (2 + 2) → 結果に 4 を足す → 結果に 8 を掛ける\nres = chain(add.s(2, 2), add.s(4), mul.s(8))()\nprint(res.get())` },
+              { id: "group", label: "group", code: `from celery import group\nfrom tasks import add\n\nres = group(add.s(i, i) for i in range(5))()\nprint(res.get())` },
+              { id: "chord", label: "chord", code: `from celery import chord\nfrom tasks import add, tsum\n\n# 並列に計算して、全部終わったら合計\nres = chord(add.s(i, i) for i in range(10))(tsum.s())\nprint(res.get())` },
+              { id: "pipe", label: "| 演算子", code: `from tasks import add, mul\n\nres = (add.s(1, 2) | mul.s(10))()\nprint(res.get())` }
+            ],
+            run: (code) => {
+              if (code.includes("chord(")) return NOTE + "90\n\n→ 0+0, 1+1, … 9+9 を並列に計算し、tsum([0, 2, …, 18]) = 90";
+              if (code.includes("group(")) return NOTE + "[0, 2, 4, 6, 8]";
+              if (code.includes("chain(")) return NOTE + "64\n\n→ add(2, 2)=4 → add(4, 4)=8 → mul(8, 8)=64（前の結果が次の第 1 引数になる）";
+              if (code.includes("|")) return NOTE + "30";
+              return NOTE + "（このプリセット以外の入力にはサンプル出力がありません）";
+            }
+          }
+        ]
+      },
+      {
+        navTitle: "リトライ・定期実行・Django",
+        titleHtml: "リトライ・定期実行・Django との組み合わせ",
+        leadHtml: "外部 API の失敗に備えたリトライ、cron のような定期実行（<strong>celery beat</strong>）、そして Django プロジェクトへの組み込み方です。",
+        blocks: [
+          {
+            type: "code-compare",
+            heading: "よく使う設定",
+            tag: { text: "比較", kind: "diff" },
+            leftTitle: "基本",
+            rightTitle: "実運用向け",
+            lang: "py",
+            tabs: [
+              { id: "retry", label: "リトライ", summary: "失敗したら間隔を空けて再実行", left: [{ t: "@app.task", d: "" }, { t: "def fetch(url):", d: "" }, { t: "    return requests.get(url, timeout=10).json()  # 失敗したら終わり", d: "del" }], right: [{ t: "@app.task(", d: "add" }, { t: "    autoretry_for=(requests.RequestException,),", d: "add" }, { t: "    retry_backoff=True,      # 1, 2, 4, 8… 秒と間隔を広げる", d: "add" }, { t: "    max_retries=5,", d: "add" }, { t: ")", d: "add" }, { t: "def fetch(url):", d: "" }, { t: "    return requests.get(url, timeout=10).json()", d: "" }] },
+              { id: "beat", label: "定期実行", summary: "beat がスケジュールどおりにタスクを積む", left: [{ t: "# crontab: */30 * * * * python cleanup.py", d: "del" }], right: [{ t: "from celery.schedules import crontab", d: "add" }, { t: "", d: "" }, { t: "app.conf.beat_schedule = {", d: "add" }, { t: '    "cleanup-every-30-min": {', d: "add" }, { t: '        "task": "tasks.cleanup",', d: "add" }, { t: '        "schedule": crontab(minute="*/30"),', d: "add" }, { t: "    },", d: "add" }, { t: "}", d: "add" }, { t: "# $ celery -A tasks beat --loglevel=INFO（1 つだけ起動）", d: "" }] },
+              { id: "django", label: "Django", summary: "proj/celery.py + @shared_task", left: [{ t: "# proj/celery.py", d: "" }, { t: "import os", d: "add" }, { t: "from celery import Celery", d: "add" }, { t: "", d: "" }, { t: 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "proj.settings")', d: "add" }, { t: 'app = Celery("proj")', d: "add" }, { t: 'app.config_from_object("django.conf:settings", namespace="CELERY")', d: "add" }, { t: "app.autodiscover_tasks()", d: "add" }], right: [{ t: "# settings.py", d: "" }, { t: 'CELERY_BROKER_URL = "redis://localhost:6379/0"', d: "add" }, { t: "", d: "" }, { t: "# 各アプリの tasks.py", d: "" }, { t: "from celery import shared_task", d: "add" }, { t: "", d: "" }, { t: "@shared_task", d: "add" }, { t: "def send_welcome_email(user_id): ...", d: "add" }, { t: "", d: "" }, { t: "# $ celery -A proj worker -l INFO", d: "" }] }
+            ]
+          },
+          {
+            type: "checklist",
+            heading: "運用の注意",
+            cards: [
+              { title: "タスクの書き方", items: ["引数は ID などの小さな値に", "同じタスクが 2 回実行されても大丈夫に（冪等）", "長い処理には <code>time_limit</code> / <code>soft_time_limit</code>", "DB のトランザクション確定後に積む（Django は <code>transaction.on_commit</code>）"] },
+              { title: "監視と構成", items: ["Flower で実行状況・失敗を確認", "重い処理と軽い処理はキューを分ける（<code>-Q</code>）", "beat は必ず 1 プロセスだけ", "結果が不要なら <code>ignore_result=True</code> で保存しない"] }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "クイズ & チートシート",
+        titleHtml: "理解度クイズ &amp; Celery チートシート",
+        leadHtml: "振り返りと、よく使うコマンド・書き方の一覧です。",
+        blocks: [
+          {
+            type: "quiz",
+            title: "Celery 理解度クイズ",
+            questions: [
+              { q: "Q1. タスクを積んでおく場所（キュー）の役割を持つのは？", options: ["ワーカー", "ブローカー（Redis / RabbitMQ）", "結果バックエンド", "beat"], ans: 1, exp: "呼び出し側はブローカーにメッセージを積み、ワーカーが取り出して実行します。" },
+              { q: "Q2. <code>add.delay(4, 4)</code> の戻り値は？", options: ["8", "AsyncResult（あとで状態や結果を問い合わせる）", "None", "タスク関数"], ans: 1, exp: "すぐに返り、<code>.get()</code> で結果を待てます（結果バックエンドが必要）。" },
+              { q: "Q3. タスクの引数として望ましいのは？", options: ["Django のモデルのインスタンス", "ファイルオブジェクト", "ID などの JSON にできる小さな値", "DB 接続"], ans: 2, exp: "既定のシリアライザは JSON。モデルは ID で渡してタスク内で取り直します。" },
+              { q: "Q4. 定期実行を担当するプロセスは？", options: ["celery worker", "celery beat", "celery flower", "celery inspect"], ans: 1, exp: "beat がスケジュールどおりにタスクを積み、実行はワーカーが行います。beat は 1 つだけ起動します。" },
+              { q: "Q5. 複数のタスクを並列に実行し、全部終わったら集計するのは？", options: ["chain", "group", "chord", "map"], ans: 2, exp: "chord はヘッダー（group）の完了後にボディのタスクを結果のリストで呼びます。" }
+            ]
+          },
+          {
+            type: "cheatsheet",
+            heading: "Celery チートシート",
+            leftHeader: "説明",
+            rightHeader: "コマンド / コード（クリックでコピー）",
+            rows: [
+              ["インストール", "", "pip install \"celery[redis]\""],
+              ["ワーカー起動", "", "celery -A tasks worker --loglevel=INFO"],
+              ["定期実行", "", "celery -A tasks beat --loglevel=INFO"],
+              ["監視", "", "celery -A tasks flower"],
+              ["実行中を確認", "", "celery -A tasks inspect active"],
+              ["タスク定義", "", "@app.task def add(x, y): return x + y"],
+              ["積む", "", "add.delay(4, 4)"],
+              ["オプション付き", "", "add.apply_async((4, 4), countdown=10, queue=\"emails\")"],
+              ["結果を待つ", "", "result.get(timeout=10)"],
+              ["順番に", "", "chain(add.s(2, 2), add.s(4))()"],
+              ["自動リトライ", "", "@app.task(autoretry_for=(Exception,), retry_backoff=True, max_retries=5)"],
+              ["Django で", "", "@shared_task"]
+            ]
+          }
+        ]
+      }
+    ]
+  };
+})();
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
