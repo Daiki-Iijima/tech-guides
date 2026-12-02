@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Haskell 入門 — 純粋関数・遅延評価・型クラス・STM を触って理解</title>
+  <meta name="description" content="純粋関数型言語 Haskell を、型推論とパターンマッチ、無限リストと遅延評価、Maybe と型クラス、IO の分離、スペースリーク、STM のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Haskell を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Haskell を実行できません。GHC 9.14 でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Haskell 入門ガイド",
+        badge: "GHC 9.x",
+        storageKey: "tg_lang_haskell_v1",
+        defaultTheme: "dark",
+        accent: "#c084fc",
+        accentWarm: "#818cf8",
+        sidebarNote: "Haskell の実行結果はすべて GHC 9.14 で実際にコンパイル・実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ghs)"/>
+          <path d="M6 24l5-8-5-8h3.5l5 8-5 8H6z" fill="#0b0d12"/>
+          <path d="M11.5 24l5-8-5-8H15l10.5 16H22l-3.3-5-3.2 5h-4z" fill="#0b0d12" opacity="0.75"/>
+          <path d="M21 13.3h5v2.2h-3.5zM22.4 17h3.6v2.2h-2.2z" fill="#0b0d12" opacity="0.55"/>
+          <defs><linearGradient id="ghs" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#c084fc"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Haskell とは・位置づけ",
+          titleHtml: "Haskell とは — 純粋・遅延・強い静的型",
+          leadHtml: "Haskell は 1990 年に研究者の委員会が定めた<strong>純粋関数型言語</strong>です（現在の標準は Haskell 2010、実装は事実上 GHC）。<strong>関数は副作用を持たず（純粋）、値は必要になるまで計算されず（遅延評価）、型はほぼ全て推論される</strong>のが特徴です。他言語の型推論・Maybe/Option・パターンマッチ・async の設計に大きな影響を与えました。文書変換ツール Pandoc や シェルスクリプト検査の ShellCheck などが Haskell 製です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ほかの言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Haskell", "Rust", "Java / Go"],
+              rows: [
+                ["<strong>副作用</strong>", "<code>IO</code> 型の中でだけ起こせる", "どこでも起こせる", "どこでも起こせる"],
+                ["<strong>評価戦略</strong>", "遅延評価（必要になるまで計算しない）", "正格評価", "正格評価"],
+                ["<strong>変数</strong>", "全て不変（再代入できない）", "既定で不変（mut で可変）", "可変"],
+                ["<strong>メモリ</strong>", "GC（世代別のコピー GC）", "所有権", "GC"],
+                ["<strong>ジェネリクス</strong>", "型クラス（Rust のトレイトの元ネタ）", "トレイト", "インターフェース・ジェネリクス"],
+                ["<strong>並行処理</strong>", "軽量スレッド + STM", "スレッド・async", "スレッド / goroutine"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Haskell の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "pure", title: "純粋関数", sub: "副作用は IO 型に閉じ込める", detailTitle: "同じ入力なら必ず同じ出力", badge: "第 5 章", descHtml: "ファイル・画面・乱数などの副作用は <code>IO</code> 型の値（アクション）としてしか書けません。型を見れば副作用の有無が分かります。", lang: "hs", code: `double :: Int -> Int        -- 純粋\ndouble x = x * 2\n\nmain :: IO ()               -- 副作用あり\nmain = print (double 21)` },
+                { id: "lazy", title: "遅延評価", sub: "必要な分だけ計算", detailTitle: "無限リストが書ける", badge: "第 4 章", descHtml: "式は値が必要になるまで評価されません。無限リストから必要な分だけ取り出せます。", lang: "hs", code: `take 5 [1 ..]   -- [1,2,3,4,5]` },
+                { id: "types", title: "代数的データ型", sub: "data と Maybe", detailTitle: "null が無い", badge: "第 3 章", descHtml: "「値があるか無いか」は <code>Maybe a</code>（<code>Just x</code> / <code>Nothing</code>）。パターンマッチで全ケースを扱います。", lang: "hs", code: `data Shape = Circle Double | Rect Double Double` },
+                { id: "class", title: "型クラス", sub: "Show / Eq / Num …", detailTitle: "アドホックな多相", badge: "第 3 章", descHtml: "「足し算できる型」「表示できる型」などの能力を型クラスで表し、後から instance を足せます。", lang: "hs", code: `(+) :: Num a => a -> a -> a` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（GHCup が公式推奨）",
+              tabs: [
+                { id: "unix", label: "macOS / Linux", cmd: "curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | sh   # GHC・cabal・HLS を入れる" },
+                { id: "win", label: "Windows", cmd: "# https://www.haskell.org/ghcup/ の PowerShell コマンドを実行" },
+                { id: "brew", label: "Homebrew", cmd: "brew install ghc cabal-install" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "GHC と GHCi",
+          titleHtml: "ビルドの流れ — ghc でコンパイル、ghci で対話",
+          leadHtml: "Haskell の実装 <strong>GHC</strong> はネイティブコードを出力するコンパイラ（<code>ghc</code>）と、対話環境（<code>ghci</code>）を持ちます。GHCi の <code>:t</code> で式の型を調べながら書くのが Haskell らしい進め方です。実際のプロジェクトは <strong>cabal</strong> か <strong>Stack</strong> で依存（Hackage のパッケージ）とビルドを管理します（出力は GHC 9.14 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-hs",
+              runtimeLabel: "GHC 9.14 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "ghc -O2 Main.hs",
+              welcomeButtonLabel: "▶ ghc でコンパイル",
+              initialFiles: {
+                "Main.hs": `module Main where\n\nmain :: IO ()\nmain = putStrLn "Hello, Haskell!"`
+              },
+              commands: [
+                {
+                  cmd: "ghc -O2 Main.hs", step: "STEP 1", stepLabel: "ghc",
+                  desc: "ネイティブの実行ファイル Main を作る（.hi と .o も出る）",
+                  output: [`[1 of 2] Compiling Main             ( Main.hs, Main.o )`, `[2 of 2] Linking Main`],
+                  mutate: (f) => { f.set("Main.o", "(オブジェクトファイル)"); f.set("Main.hi", "(インターフェースファイル: 他モジュールから使うための型情報)"); f.set("Main", "(バイナリ: 実行ファイル。GHC のランタイムと GC を含む)"); }
+                },
+                { cmd: "./Main", step: "STEP 2", stepLabel: "run", desc: "実行する", output: [`<span style="color:#fde047;">Hello, Haskell!</span>`] },
+                { cmd: "ghci", step: "STEP 3", stepLabel: "ghci", desc: "対話環境で型を調べる（:t map などを入力した例）", output: [
+                  `GHCi, version 9.14.1: https://www.haskell.org/ghc/  :? for help`,
+                  `ghci&gt; :t map`, `map :: (a -&gt; b) -&gt; [a] -&gt; [b]`,
+                  `ghci&gt; :t (+)`, `(+) :: Num a =&gt; a -&gt; a -&gt; a`,
+                  `ghci&gt; :t Just 3`, `Just 3 :: Num a =&gt; Maybe a`,
+                  `ghci&gt; let sq x = x * x`, `ghci&gt; map sq [1..5]`, `[1,4,9,16,25]`,
+                  `<span class="tok-com"># 「a -> b」は a を受け取り b を返す関数。Num a => は「a は数値型」という制約</span>`
+                ] },
+                { cmd: "runghc Main.hs", step: "STEP 4", stepLabel: "runghc", desc: "コンパイルせずにスクリプトのように実行", output: [`<span style="color:#fde047;">Hello, Haskell!</span>`] },
+                { cmd: "ghc --version", desc: "GHC のバージョン確認", output: [`The Glorious Glasgow Haskell Compilation System, version 9.14.1`] },
+                { cmd: "cat Main.hs", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "実際のプロジェクトでは",
+              cards: [
+                { title: "cabal", items: ["<code>cabal init</code> でプロジェクトと <code>.cabal</code> ファイルを作成", "<code>build-depends:</code> に依存パッケージ（Hackage）を書く", "<code>cabal build</code> / <code>cabal run</code> / <code>cabal test</code>", "<code>cabal repl</code> で依存込みの GHCi"] },
+                { title: "Stack と開発環境", items: ["<strong>Stack</strong>: Stackage の「互いにビルドできることを確認済みのパッケージ集合」を使う", "<strong>HLS</strong>（Haskell Language Server）で VS Code などから型表示・補完", "<strong>GHCup</strong> で GHC・cabal・Stack・HLS の版をまとめて管理", "型を書いて <code>_</code>（型穴）を置くと、GHC が「ここに必要な型」を教えてくれる"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "関数・型・型クラス",
+          titleHtml: "関数と型 — パターンマッチ・Maybe・型クラス",
+          leadHtml: "Haskell のプログラムは関数の組み合わせです。関数はパターンマッチで場合分けし、ループの代わりに再帰や <code>map</code>・<code>filter</code> を使います。自分で型を作るときは <code>data</code> で「どれか 1 つ」の形（直和型）を定義し、失敗しうる計算は <code>Maybe</code> で表します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Main.hs",
+              lang: "hs",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "basics", label: "関数とリスト", code: `-- 型注釈は省略しても推論される（書くのが慣習）\nsquare :: Int -> Int\nsquare x = x * x\n\n-- パターンマッチと再帰\nfactorial :: Integer -> Integer\nfactorial 0 = 1\nfactorial n = n * factorial (n - 1)\n\nmain :: IO ()\nmain = do\n  print (map square [1 .. 5])\n  print (filter even [1 .. 10])\n  print [(x, y) | x <- [1 .. 3], y <- "ab"]   -- リスト内包表記\n  print (factorial 25)                         -- Integer は桁あふれしない\n  print (sum (map square [1 .. 100]))` },
+                { id: "types", label: "data・Maybe・型クラス", code: `data Shape\n  = Circle Double\n  | Rect Double Double\n  deriving (Show, Eq)\n\narea :: Shape -> Double\narea (Circle r) = pi * r * r\narea (Rect w h) = w * h\n\n-- 型クラス: 「この操作ができる型」の集まり\nclass Describable a where\n  describe :: a -> String\n\ninstance Describable Shape where\n  describe s = show s ++ " has area " ++ show (fromIntegral (round (area s * 100)) / 100)\n\nsafeDiv :: Int -> Int -> Maybe Int\nsafeDiv _ 0 = Nothing\nsafeDiv a b = Just (a \`div\` b)\n\nmain :: IO ()\nmain = do\n  mapM_ (putStrLn . describe) [Circle 1, Rect 2 3]\n  print (safeDiv 10 2, safeDiv 1 0)\n  print (maybe 0 (* 10) (safeDiv 10 2))\n  print (Circle 1 == Circle 1)` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["factorial", "[1,4,9,16,25]\n[2,4,6,8,10]\n[(1,'a'),(1,'b'),(2,'a'),(2,'b'),(3,'a'),(3,'b')]\n15511210043330985984000000\n338350"],
+                [(c) => c.includes("data Shape") && !/area \(Rect/.test(c), "(-Wall を付けると) warning: [GHC-62161] [-Wincomplete-patterns]\n    Pattern match(es) are non-exhaustive\n    In an equation for ‘area’: Patterns of type ‘Shape’ not matched: Rect _ _\n\n※ Haskell ではパターンの取りこぼしは既定では警告。実行時にそのケースが来ると例外になる"],
+                ["data Shape", "Circle 1.0 has area 3.14\nRect 2.0 3.0 has area 6.0\n(Just 5,Nothing)\n50\nTrue\n\n※ deriving (Show, Eq) で表示と比較が自動で実装される"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "命令型と関数型",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "命令型（Python）",
+              rightTitle: "Haskell",
+              lang: "hs",
+              tabs: [
+                {
+                  id: "sum", label: "偶数の 2 乗の合計", summary: "ループ → 関数合成",
+                  left: [
+                    { t: "total = 0", d: "del" },
+                    { t: "for x in range(1, 11):", d: "del" },
+                    { t: "    if x % 2 == 0:", d: "del" },
+                    { t: "        total += x * x", d: "del" }
+                  ],
+                  right: [
+                    { t: "total = sum (map (^ 2) (filter even [1 .. 10]))", d: "add" },
+                    { t: "-- 関数合成で: (sum . map (^ 2) . filter even) [1 .. 10]", d: "add" }
+                  ]
+                },
+                {
+                  id: "null", label: "見つからない場合", summary: "null → Maybe",
+                  left: [
+                    { t: "user = find_user(id)   # None かもしれない", d: "" },
+                    { t: "name = user.name       # AttributeError の可能性", d: "del" }
+                  ],
+                  right: [
+                    { t: "case findUser uid of", d: "add" },
+                    { t: "  Just user -> name user", d: "add" },
+                    { t: "  Nothing   -> \"guest\"", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "遅延評価とメモリ",
+          titleHtml: "遅延評価とメモリ — 無限リストとスペースリーク",
+          leadHtml: "Haskell は式を<strong>必要になるまで評価しません</strong>。未評価の式は「サンク（thunk）」としてヒープに置かれ、GC が管理します。おかげで無限リストや「使わない値はそもそも計算しない」が自然に書けますが、<strong>サンクが溜まり続けてメモリを食う（スペースリーク）</strong>という特有の落とし穴もあります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Main.hs",
+              lang: "hs",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "lazy", label: "無限リスト", code: `-- 無限リストも、必要な分だけしか計算されない\nnaturals :: [Integer]\nnaturals = [1 ..]\n\nfibs :: [Integer]\nfibs = 0 : 1 : zipWith (+) fibs (drop 1 fibs)\n\nprimes :: [Int]\nprimes = sieve [2 ..]\n  where sieve (p : xs) = p : sieve [x | x <- xs, x \`mod\` p /= 0]\n\nmain :: IO ()\nmain = do\n  print (take 5 naturals)\n  print (take 12 fibs)\n  print (takeWhile (< 40) primes)\n  let pair = (42, undefined)   -- undefined は評価されると例外\n  print (fst pair)             -- snd は使わないので評価されない` },
+                { id: "leak", label: "foldl のスペースリーク", code: `-- ghc -O0 -rtsopts Main.hs && ./Main +RTS -s\nmain :: IO ()\nmain = print (foldl (+) 0 [1 .. 10000000 :: Int])` },
+                { id: "strict", label: "foldl' で直す", code: `-- ghc -O0 -rtsopts Main.hs && ./Main +RTS -s\nimport Data.List (foldl')\n\nmain :: IO ()\nmain = print (foldl' (+) 0 [1 .. 10000000 :: Int])` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["foldl'", "50000005000000\n          44,328 bytes maximum residency (2 sample(s))\n               6 MiB total memory in use (0 MiB lost due to fragmentation)\n  Total   time    0.077s  (  0.083s elapsed)\n\n※ foldl' は 1 歩ごとに足し算を実行（正格）するので、メモリは一定"],
+                ["foldl (+)", "50000005000000\n     619,453,504 bytes maximum residency (9 sample(s))\n            1159 MiB total memory in use (0 MiB lost due to fragmentation)\n  Total   time    1.133s  (  1.147s elapsed)\n\n※ (((0 + 1) + 2) + 3) ... という未評価の式が 1000 万個ヒープに積まれてから計算される。\n   -O2 を付けると GHC の正格性解析で解消されることも多いが、頼り切らないのが無難"],
+                ["naturals", "[1,2,3,4,5]\n[0,1,1,2,3,5,8,13,21,34,55,89]\n[2,3,5,7,11,13,17,19,23,29,31,37]\n42"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "GHC のメモリと評価を制御する道具",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["道具", "使い方"],
+              rows: [
+                ["<code>+RTS -s</code>", "実行後に GC 回数・最大メモリ使用量などを表示（<code>-rtsopts</code> 付きでビルド）"],
+                ["<code>foldl'</code> / <code>seq</code> / <code>$!</code>", "その場で評価を強制してサンクを溜めない"],
+                ["正格フィールド <code>!</code>", "<code>data P = P !Int !Int</code> でフィールドを即評価"],
+                ["<code>{-# LANGUAGE Strict #-}</code>", "モジュール単位で既定を正格評価にする拡張"],
+                ["GC", "世代別のコピー GC。不変データ中心なので若い世代の回収が安い。<code>+RTS -N</code> でマルチコア実行"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "IO と並行処理",
+          titleHtml: "IO の分離と並行処理 — 軽量スレッドと STM",
+          leadHtml: "副作用は <code>IO</code> 型の中でしか起こせないので、<strong>純粋な計算と I/O が型で分かれます</strong>。<code>do</code> 記法で手続きのように書けますが、<code>IO String</code> をそのまま String として使うことはできません。並行処理は <code>forkIO</code> の軽量スレッドと、ロックの代わりにトランザクションでメモリを更新する <strong>STM</strong>（Software Transactional Memory）が特徴です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Main.hs",
+              lang: "hs",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "io", label: "純粋関数と IO", code: `import Data.Char (toUpper)\n\n-- 純粋な関数: 同じ入力なら必ず同じ出力。副作用なし\nshout :: String -> String\nshout s = map toUpper s ++ "!"\n\n-- IO アクション: 副作用はこの型の中でしか起こせない\ngreet :: String -> IO ()\ngreet name = putStrLn ("hello, " ++ shout name)\n\nmain :: IO ()\nmain = do\n  greet "haskell"\n  let names = ["alice", "bob"]\n  mapM_ greet names\n  print (length (shout "abc"))` },
+                { id: "ioerr", label: "IO を String として使う", code: `main :: IO ()\nmain = putStrLn ("you said: " ++ getLine)` },
+                { id: "stm", label: "forkIO + STM", code: `-- ghc -O2 -threaded Main.hs && ./Main +RTS -N4\nimport Control.Concurrent\nimport Control.Concurrent.STM\nimport Control.Monad\n\nmain :: IO ()\nmain = do\n  counter <- newTVarIO (0 :: Int)\n  done <- newEmptyMVar\n  forM_ [1 .. 4 :: Int] $ \\_ -> forkIO $ do\n    replicateM_ 10000 $ atomically $ modifyTVar' counter (+ 1)   -- トランザクションとして加算\n    putMVar done ()\n  replicateM_ 4 (takeMVar done)          -- 4 スレッドの終了を待つ\n  readTVarIO counter >>= print` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /\+\+ getLine/.test(c), "Main.hs:2:34: error: [GHC-83865]\n    • Couldn't match expected type: [Char]\n                  with actual type: IO String\n    • In the second argument of ‘(++)’, namely ‘getLine’\n\n※ getLine は「実行すると String を返す IO アクション」で、String そのものではない。\n   main = do { s <- getLine; putStrLn (\"you said: \" ++ s) } のように <- で取り出す"],
+                ["atomically", "40000\n\n※ atomically の中は他スレッドと衝突したら自動でやり直される。ロックの取り忘れ・デッドロックが起きにくい"],
+                ["shout", "hello, HASKELL!\nhello, ALICE!\nhello, BOB!\n4"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "IO と並行処理のポイント",
+              cards: [
+                { title: "IO", items: ["<code>x &lt;- action</code> で IO の結果を取り出す（do の中だけ）", "<code>let y = pure_expr</code> は純粋な計算に名前を付けるだけ", "<code>IO</code> は Monad。<code>Maybe</code> や <code>Either</code> も同じ do 記法で書ける", "ロジックは純粋関数に、I/O は外側の薄い層に寄せるのが定石"] },
+                { title: "並行・並列", items: ["<code>forkIO</code>: GHC ランタイムの軽量スレッド（数万個も可）", "<code>MVar</code>: 1 つだけ値を入れられる箱（ロック・受け渡し）", "<code>STM</code> / <code>TVar</code>: トランザクションで共有状態を更新", "<code>-threaded</code> でビルドし <code>+RTS -N</code> で複数コアを使う。<code>async</code> パッケージも定番"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Haskell を選ぶ場面・選ばない場面",
+          leadHtml: "Haskell を仕事で使う場面は限られますが、学ぶと他の言語の書き方（不変データ・Option/Result・型による設計）が大きく変わる言語です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Rust に受け継がれたもの",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Haskell",
+              rightTitle: "Rust",
+              lang: "hs",
+              tabs: [
+                {
+                  id: "class", label: "型クラスとトレイト", summary: "ほぼ同じ考え方",
+                  left: [
+                    { t: "class Describable a where", d: "" },
+                    { t: "  describe :: a -> String", d: "" },
+                    { t: "instance Describable Shape where", d: "" },
+                    { t: "  describe s = show s", d: "" }
+                  ],
+                  right: [
+                    { t: "trait Describable {", d: "" },
+                    { t: "    fn describe(&self) -> String;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "impl Describable for Shape { ... }", d: "" }
+                  ]
+                },
+                {
+                  id: "maybe", label: "Maybe と Option", summary: "null の代わり",
+                  left: [
+                    { t: "safeDiv :: Int -> Int -> Maybe Int", d: "" },
+                    { t: "safeDiv _ 0 = Nothing", d: "" },
+                    { t: "safeDiv a b = Just (a `div` b)", d: "" }
+                  ],
+                  right: [
+                    { t: "fn safe_div(a: i32, b: i32) -> Option<i32> {", d: "" },
+                    { t: "    if b == 0 { None } else { Some(a / b) }", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Haskell の評価"],
+              rows: [
+                ["コンパイラ・言語処理・変換ツール", "<strong>向く</strong>: 代数的データ型とパターンマッチが強力（Pandoc・ShellCheck など）"],
+                ["正しさが重要な業務ロジック・金融", "<strong>向く</strong>: 型で不正な状態を表現できなくする設計がしやすい"],
+                ["関数型の考え方を学ぶ", "<strong>非常に向く</strong>"],
+                ["一般的な Web 開発・チーム開発", "<strong>要検討</strong>: 採用できる人・ライブラリ・情報が少ない"],
+                ["メモリ使用量・レイテンシを厳密に読みたい処理", "<strong>不向き寄り</strong>: 遅延評価と GC で予測が難しい"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Haskell チートシート",
+          leadHtml: "純粋性・遅延評価・Maybe・IO の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Haskell 理解度クイズ",
+              questions: [
+                { q: "Q1. 型 <code>String -&gt; Int</code> の関数について言えることは？", options: ["ファイルを読むかもしれない", "副作用は無く、同じ入力なら同じ結果", "例外を必ず投げる", "IO の中でしか呼べない"], ans: 1, exp: "副作用がある関数は戻り値が <code>IO</code> 型になります。型を見れば分かります。" },
+                { q: "Q2. <code>take 3 [1 ..]</code> の結果は？", options: ["無限ループ", "[1,2,3]", "コンパイルエラー", "[]"], ans: 1, exp: "遅延評価なので、必要な 3 つだけが計算されます。" },
+                { q: "Q3. <code>foldl (+) 0 [1 .. 10000000]</code> が大量のメモリを使う理由は？", options: ["リストが大きいから", "未評価の足し算（サンク）が積み上がるから", "GC が無いから", "Int が大きいから"], ans: 1, exp: "<code>foldl'</code> で 1 歩ずつ評価すればメモリは一定です。" },
+                { q: "Q4. Haskell で「値が無いかもしれない」を表すのは？", options: ["null", "nil", "Maybe a（Just / Nothing）", "undefined"], ans: 2, exp: "<code>undefined</code> は評価すると例外になる値で、null の代わりではありません。" },
+                { q: "Q5. <code>getLine</code> の型は？", options: ["String", "IO String", "Maybe String", "IO ()"], ans: 1, exp: "「実行すると String を返すアクション」。do の中で <code>s &lt;- getLine</code> と取り出します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Haskell チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Haskell の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル", "最適化", "ghc -O2 Main.hs"],
+                ["スクリプト実行", "runghc", "runghc Main.hs"],
+                ["対話環境 / 型を見る", "GHCi", "ghci  →  :t map"],
+                ["プロジェクト", "cabal", "cabal init && cabal run"],
+                ["型注釈", "Int を 2 つ取り Int を返す", "add :: Int -> Int -> Int"],
+                ["無名関数", "ラムダ", "map (\\x -> x * 2) xs"],
+                ["関数合成", "ドット", "(sum . map (^ 2) . filter even) xs"],
+                ["直和型", "data", "data Shape = Circle Double | Rect Double Double"],
+                ["失敗しうる値", "Maybe", "case lookup k m of Just v -> v; Nothing -> 0"],
+                ["IO から取り出す", "do と <-", "main = do { s <- getLine; putStrLn s }"],
+                ["正格な畳み込み", "foldl'", "foldl' (+) 0 xs"],
+                ["軽量スレッド", "forkIO", "forkIO (putStrLn \"hi\")"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
