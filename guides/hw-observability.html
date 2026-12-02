@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>オブザーバビリティの仕組み（ログ・メトリクス・トレース・SLO）</title>
+  <meta name="description" content="構造化ログ・平均とパーセンタイル・Prometheus の rate とヒストグラム・分散トレーシング・SLO とエラーバジェットを、動くコードで計算して体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "オブザーバビリティの仕組み 実践ガイド",
+    badge: "Computer · Observability",
+    storageKey: "tg_hw_observability_v1",
+    defaultTheme: "dark",
+    accent: "#f97316",
+    accentWarm: "#eab308",
+    sidebarNote: "ログの集計・パーセンタイル・rate()・トレースの描画・エラーバジェットはページ内のコードで実際に計算します。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gob)"/>
+      <path d="M6 22l5-6 4 3 5-8 6 5" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <defs><linearGradient id="gob" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f97316"/><stop offset="1" stop-color="#eab308"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "3 本の柱",
+      titleHtml: "オブザーバビリティ — 外から中の状態を知る",
+      leadHtml: "本番のシステムでは、デバッガを止めて中を覗くことはできません。代わりに、システム自身が出す <strong>ログ・メトリクス・トレース</strong>から「いま何が起きているか」「なぜ遅いのか」を推測できるようにしておくことを <strong>オブザーバビリティ（可観測性）</strong>と呼びます。3 つは得意なことが違うので組み合わせて使い、最近は <strong>OpenTelemetry</strong> という共通の規格で集めるのが主流です。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "ログ・メトリクス・トレース",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["種類", "中身", "答えられる問い", "代表的な道具"],
+          rows: [
+            ["<strong>ログ</strong>", "出来事 1 つ 1 つの記録（時刻・内容・属性）", "このリクエストで何が起きた？ どんなエラー？", "Loki, Elasticsearch, CloudWatch Logs"],
+            ["<strong>メトリクス</strong>", "数値の時系列（件数・時間・使用率）", "全体として遅くなっている？ いつから？", "Prometheus, Datadog, CloudWatch"],
+            ["<strong>トレース</strong>", "1 リクエストが通った処理の木（スパン）と所要時間", "どのサービスのどこで時間を使っている？", "Jaeger, Tempo, Zipkin, X-Ray"],
+            ["<strong>（プロファイル）</strong>", "関数ごとの CPU・メモリの使い方", "どの関数が CPU を食っている？", "pprof, Pyroscope"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "構造化ログ",
+      titleHtml: "構造化ログ — 人が読むだけでなく、機械が集計できる形に",
+      leadHtml: "<code>console.log(\"user 42 failed to pay\")</code> のような文章のログは、人には読めても「エラーをユーザーごとに数える」といった集計がしにくいものです。<strong>構造化ログ</strong>は、1 行を JSON などの <strong>キーと値</strong>で出します。リクエストごとに <strong>request_id（やトレース ID）</strong>を付けておけば、複数のサーバーにまたがるログも 1 つのリクエストとして追いかけられます。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: "文章のログと構造化ログ",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "文章のログ",
+          rightTitle: "構造化ログ（JSON Lines）",
+          lang: "json",
+          tabs: [
+            {
+              id: "log", label: "決済の失敗", summary: "集計・検索がしやすい",
+              left: [
+                { t: "2026-12-02 10:00:01 ERROR user 42 failed to pay 3000 yen (card declined)", d: "del" }
+              ],
+              right: [
+                { t: "{\"ts\":\"2026-12-02T10:00:01Z\",\"level\":\"error\",\"msg\":\"payment failed\",", d: "add" },
+                { t: " \"user_id\":42,\"amount\":3000,\"reason\":\"card_declined\",", d: "add" },
+                { t: " \"request_id\":\"req-7f3a\",\"trace_id\":\"4bf92f3577b34da6a3ce929d0e0e4736\"}", d: "add" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "構造化ログを集計する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "logs.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "aggregate",
+              label: "数える・追いかける",
+              code: `// 1 行 1 JSON のログ（JSON Lines）
+const raw = \`{"ts":"10:00:01","level":"info","path":"/api/items","status":200,"ms":12,"request_id":"r1"}
+{"ts":"10:00:01","level":"info","path":"/api/pay","status":200,"ms":340,"request_id":"r2"}
+{"ts":"10:00:02","level":"error","path":"/api/pay","status":502,"ms":3001,"request_id":"r3","msg":"upstream timeout"}
+{"ts":"10:00:02","level":"info","path":"/api/items","status":200,"ms":9,"request_id":"r4"}
+{"ts":"10:00:03","level":"warn","path":"/api/pay","status":200,"ms":2100,"request_id":"r5","msg":"slow"}
+{"ts":"10:00:03","level":"error","path":"/api/pay","status":502,"ms":3002,"request_id":"r6","msg":"upstream timeout"}\`;
+const logs = raw.split("\\n").map((l) => JSON.parse(l));
+
+// パスごとの件数・エラー率・最大時間
+const byPath = {};
+for (const l of logs) {
+  const s = (byPath[l.path] ??= { count: 0, errors: 0, maxMs: 0 });
+  s.count++; if (l.status >= 500) s.errors++; s.maxMs = Math.max(s.maxMs, l.ms);
+}
+for (const [p, s] of Object.entries(byPath)) console.log(\`\${p.padEnd(11)} \${s.count} 件  エラー率 \${(s.errors / s.count * 100).toFixed(0)}%  最大 \${s.maxMs} ms\`);
+
+// 「level が error のもの」を取り出す（Loki なら {app="shop"} | json | level="error"）
+console.log("\\nエラー:", logs.filter((l) => l.level === "error").map((l) => \`\${l.request_id} \${l.msg}\`).join(" / "));
+console.log("文章のログだと、正規表現で頑張って切り出すしかない");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "平均とパーセンタイル",
+      titleHtml: "メトリクス — 平均ではなくパーセンタイルを見る",
+      leadHtml: "応答時間の <strong>平均</strong>は、ほとんどのリクエストが速く一部がとても遅いと、どちらの実態も表しません。そこで「速い順に並べて 99% の位置の値」= <strong>p99</strong> のような <strong>パーセンタイル</strong>を見ます。p50（中央値）は典型的な体験、p99 は「100 回に 1 回の遅さ」です。1 ページで何十回も API を呼ぶなら、p99 の遅さに当たる利用者は意外に多くなります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "平均・パーセンタイル・ヒストグラム",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "percentile.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "pct",
+              label: "平均にだまされる",
+              code: `// 1000 件の応答時間（ms）: 97% は 20ms 前後、3% だけ DB のロック待ちで 2 秒前後
+let seed = 9;
+const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+const ms = Array.from({ length: 1000 }, () => (rand() < 0.97 ? 15 + rand() * 10 : 1800 + rand() * 400));
+
+const sorted = [...ms].sort((a, b) => a - b);
+const pct = (p) => sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];   // nearest-rank 法
+const avg = ms.reduce((a, b) => a + b, 0) / ms.length;
+console.log(\`平均 \${avg.toFixed(0)} ms ← 実在しない値（20ms 前後か 2 秒前後しか無い）\`);
+console.log(\`p50 \${pct(50).toFixed(0)} ms / p90 \${pct(90).toFixed(0)} ms / p99 \${pct(99).toFixed(0)} ms / 最大 \${sorted.at(-1).toFixed(0)} ms\`);
+
+// ページを開くと API を 30 回呼ぶなら、1 回以上「遅い 3%」に当たる確率は？
+const calls = 30;
+console.log(\`\\n1 ページで \${calls} 回呼ぶと、遅いリクエストに 1 回以上当たる確率: \${((1 - 0.97 ** calls) * 100).toFixed(0)}%\`);
+
+// ヒストグラム: Prometheus はバケット（〜以下の件数）で記録し、後からパーセンタイルを推定する
+const buckets = [10, 25, 50, 100, 500, 1000, 2500];
+console.log("\\nバケット（le = 以下）:");
+for (const le of buckets) console.log(\`  le=\${String(le).padStart(4)}ms  \${String(ms.filter((x) => x <= le).length).padStart(4)} 件\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Prometheus と rate()",
+      titleHtml: "Prometheus — カウンタと rate()",
+      leadHtml: "Prometheus は、各サーバーの <code>/metrics</code> を定期的に読みに行き（<strong>pull 型</strong>）、時系列として保存します。メトリクスには、増えるだけの <strong>カウンタ</strong>（リクエスト総数）、上下する <strong>ゲージ</strong>（メモリ使用量）、<strong>ヒストグラム</strong>（応答時間の分布）などの型があります。カウンタは累計なので、そのままでは役に立たず、<code>rate()</code> で <strong>1 秒あたりの増加量</strong>に直して使います。プロセスが再起動して 0 に戻っても、rate() はそれを検出して補正します。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "/metrics の中身（Prometheus のテキスト形式の例）",
+          tag: { text: "整理", kind: "" },
+          headers: ["行", "意味"],
+          rows: [
+            ["<code># TYPE http_requests_total counter</code>", "メトリクスの型の宣言"],
+            ["<code>http_requests_total{method=\"GET\",status=\"200\"} 1027</code>", "ラベル付きのカウンタ。起動してからの累計"],
+            ["<code>process_resident_memory_bytes 5.2e+07</code>", "ゲージ（今の値）"],
+            ["<code>http_request_duration_seconds_bucket{le=\"0.1\"} 940</code>", "ヒストグラムのバケット: 0.1 秒以下だった件数（累積）"],
+            ["<code>http_request_duration_seconds_sum 53.4</code> / <code>_count 1027</code>", "合計と件数（割れば平均）"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "rate() と histogram_quantile() の中身",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "promql.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "rate",
+              label: "rate とカウンタのリセット",
+              code: `// 15 秒ごとに読んだ http_requests_total の値。途中でプロセスが再起動して 0 に戻っている
+const samples = [[0, 1000], [15, 1150], [30, 1300], [45, 1460], [60, 40], [75, 190]];   // [秒, 累計]
+
+function rate(samples) {
+  let increase = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const d = samples[i][1] - samples[i - 1][1];
+    increase += d >= 0 ? d : samples[i][1];     // 減っていたらリセット → 0 から数え直したとみなす
+  }
+  return increase / (samples.at(-1)[0] - samples[0][0]);
+}
+console.log(\`rate(http_requests_total[75s]) ≒ \${rate(samples).toFixed(2)} 件/秒\`);
+console.log("単純に (最後 − 最初) / 時間 だと:", ((190 - 1000) / 75).toFixed(2), "件/秒（マイナスになってしまう）");
+console.log("※ 本物の rate() は範囲の端の外挿もするので、値は少し違うことがある");
+
+// histogram_quantile: バケットの中は均等に散らばっていると仮定して線形補間する
+const buckets = [[0.05, 600], [0.1, 940], [0.25, 990], [0.5, 1000], [Infinity, 1027]];   // [le, 累積件数]
+function quantile(q, buckets) {
+  const total = buckets.at(-1)[1], rank = q * total;
+  let prevLe = 0, prevCount = 0;
+  for (const [le, count] of buckets) {
+    if (count >= rank) {
+      if (le === Infinity) return prevLe;          // 最後のバケットは上限が無いので、1 つ前の上限を返す
+      return prevLe + (le - prevLe) * (rank - prevCount) / (count - prevCount);
+    }
+    prevLe = le; prevCount = count;
+  }
+}
+console.log(\`\\nhistogram_quantile(0.5)  ≒ \${quantile(0.5, buckets).toFixed(3)} 秒\`);
+console.log(\`histogram_quantile(0.99) ≒ \${quantile(0.99, buckets).toFixed(3)} 秒 ← 0.5 秒を超えた 27 件の実際の遅さは分からない\`);
+console.log("バケットの境界の決め方で推定の精度が決まる。SLO の閾値（例 0.3 秒）を境界に入れておく");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "分散トレーシング",
+      titleHtml: "分散トレーシング — 1 リクエストの旅路を描く",
+      leadHtml: "マイクロサービスでは、1 つのリクエストが API ゲートウェイ → 注文サービス → 在庫サービス → DB … と何か所も通ります。<strong>トレース</strong>は、その全体に共通の <strong>トレース ID</strong> を付け、各処理を <strong>スパン</strong>（開始時刻・所要時間・親スパン）として記録したものです。サービス間では W3C の <code>traceparent</code> ヘッダで ID を受け渡します。描くと、どこで時間を使っているかが一目で分かります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "traceparent を読んでウォーターフォールを描く",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "trace.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "waterfall",
+              label: "スパンの木",
+              code: `// W3C Trace Context: version-traceid(16 バイト)-親のスパン ID(8 バイト)-フラグ
+const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const [version, traceId, parentId, flags] = traceparent.split("-");
+console.log(\`trace_id=\${traceId} parent=\${parentId} sampled=\${(parseInt(flags, 16) & 1) === 1}\`);
+
+// 同じトレースに属するスパン（開始 ms・長さ ms・親）
+const spans = [
+  { id: "a", parent: null, name: "GET /checkout (gateway)", start: 0, dur: 420 },
+  { id: "b", parent: "a", name: "order-service: createOrder", start: 5, dur: 400 },
+  { id: "c", parent: "b", name: "inventory: reserve", start: 10, dur: 60 },
+  { id: "d", parent: "b", name: "payment: charge (外部 API)", start: 75, dur: 300 },
+  { id: "e", parent: "b", name: "db: INSERT orders", start: 380, dur: 20 },
+];
+const SCALE = 10;   // 1 文字 = 10ms
+function draw(id, depth) {
+  const s = spans.find((x) => x.id === id);
+  const bar = " ".repeat(Math.round(s.start / SCALE)) + "█".repeat(Math.max(1, Math.round(s.dur / SCALE)));
+  console.log(\`\${("  ".repeat(depth) + s.name).padEnd(34)} \${String(s.dur).padStart(4)}ms |\${bar}\`);
+  spans.filter((x) => x.parent === id).forEach((c) => draw(c.id, depth + 1));
+}
+draw("a", 0);
+const slowest = spans.filter((s) => !spans.some((c) => c.parent === s.id)).sort((x, y) => y.dur - x.dur)[0];
+console.log(\`\\n一番時間を使っている末端の処理: \${slowest.name}（全体の \${(slowest.dur / spans[0].dur * 100).toFixed(0)}%）\`);`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "トレースを始めるには",
+          cards: [
+            { title: "OpenTelemetry", items: [
+              "言語ごとの SDK と自動計装（HTTP サーバー・クライアント・DB ドライバにスパンを自動で付ける）がある",
+              "集めたデータは OTLP という共通の形式で、Collector を通して Jaeger・Tempo・各社の SaaS に送れる",
+              "ログにも trace_id を入れておくと、トレースから該当のログへ飛べる"
+            ] },
+            { title: "サンプリング", items: [
+              "全部のリクエストを記録すると量が膨大になるので、一部だけ記録する（<code>traceparent</code> の末尾のフラグが sampled）",
+              "<strong>ヘッドサンプリング</strong>: 入口で 1% などと決める。簡単だが、エラーの起きたリクエストを取り逃しうる",
+              "<strong>テールサンプリング</strong>: 終わってから「エラー・遅いものは全部残す」と決める（Collector で行う）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "SLO とエラーバジェット",
+      titleHtml: "SLO とエラーバジェット — どこまで壊れてよいかを決める",
+      leadHtml: "「絶対に落ちない」は目標になりません。そこで、利用者の体験を表す指標（<strong>SLI</strong>: 成功したリクエストの割合・300ms 以内に返った割合など）に対して、目標（<strong>SLO</strong>: 30 日間で 99.9% など）を決めます。100% − SLO が <strong>エラーバジェット</strong>で、これを使い切りそうなら新機能のリリースより安定化を優先する、という判断の物差しになります。",
+      blocks: [
+        {
+          type: "flag-builder",
+          heading: "SLO から許される停止時間を計算する",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "slo", label: "SLO", options: [
+              { value: "99.9", label: "99.9%" }, { value: "99", label: "99%" }, { value: "99.5", label: "99.5%" }, { value: "99.95", label: "99.95%" }, { value: "99.99", label: "99.99%" }
+            ] },
+            { id: "days", label: "期間", options: [
+              { value: "30", label: "30 日" }, { value: "7", label: "7 日" }, { value: "365", label: "1 年" }
+            ] },
+            { id: "rps", label: "リクエスト数", options: [
+              { value: "100", label: "100 件/秒" }, { value: "10", label: "10 件/秒" }, { value: "1000", label: "1000 件/秒" }
+            ] }
+          ],
+          flags: [
+            { id: "burn", flag: "--burn-rate", desc: "今のエラー率が 1% 続いたら、バジェットを何日で使い切るか（バーンレート）も出す", checked: true }
+          ],
+          build: (st) => {
+            const slo = Number(st.slo), days = Number(st.days), rps = Number(st.rps);
+            const budget = 1 - slo / 100;
+            const minutes = days * 24 * 60 * budget;
+            const failures = Math.round(rps * days * 86400 * budget);
+            const fmt = (m) => (m >= 60 ? `${Math.floor(m / 60)} 時間 ${(m % 60).toFixed(0)} 分` : m >= 1 ? `${m.toFixed(1)} 分` : `${(m * 60).toFixed(0)} 秒`);
+            const tokens = ["slo", `--target=${slo}%`, `--window=${days}d`, `--rps=${rps}`];
+            let burnHtml = "";
+            if (st.burn) {
+              tokens.push("--burn-rate");
+              const burnRate = 0.01 / budget;
+              burnHtml = `<br><strong>エラー率 1% が続くと:</strong> バーンレート ${burnRate.toFixed(1)} 倍 → バジェットを <strong>${(days / burnRate).toFixed(1)} 日</strong>で使い切る${burnRate <= 1 ? "（SLO 内なので使い切らない）" : ""}`;
+            }
+            return {
+              tokens,
+              plain: tokens.join(" "),
+              previewHtml: `<strong>エラーバジェット:</strong> ${(budget * 100).toFixed(2)}% &nbsp;|&nbsp; <strong>全停止に換算すると:</strong> <span style="color:var(--accent); font-family:var(--mono); font-weight:700;">${fmt(minutes)}</span> / ${days} 日 &nbsp;|&nbsp; <strong>失敗してよいリクエスト:</strong> ${failures.toLocaleString()} 件${burnHtml}<br><span style="color:var(--text-muted); font-size:0.8rem;">99.9% と 99.99% の差は 10 倍。9 を 1 つ増やすたびに、作り・運用・費用の難しさが大きく上がる</span>`
+            };
+          }
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "ログ・メトリクス・トレース・SLO の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "オブザーバビリティ 理解度クイズ",
+          questions: [
+            { q: "Q1. 「どのサービスのどの処理で時間を使っているか」を見るのに最も向いているのは？", options: ["ログ", "メトリクス", "トレース", "バックアップ"], ans: 2, exp: "トレースは 1 リクエストのスパンの木と所要時間を記録するので、時間の使い道がそのまま見えます。" },
+            { q: "Q2. 応答時間の監視で平均より p99 を見る理由は？", options: ["計算が簡単だから", "一部のとても遅いリクエストを平均が隠してしまうから", "p99 の方が小さいから", "決まりだから"], ans: 1, exp: "平均は少数の極端な値と多数の速い値を混ぜた、実在しない値になりがちです。" },
+            { q: "Q3. Prometheus のカウンタに rate() をかけるのはなぜ？", options: ["値を小さくするため", "累計値を 1 秒あたりの増加量に直し、再起動による 0 戻りも補正するため", "ゲージに変えるため", "保存量を減らすため"], ans: 1, exp: "カウンタは起動からの累計なので、変化の速さに直して初めて「今どれだけ来ているか」が分かります。" },
+            { q: "Q4. 30 日間で SLO 99.9% のとき、全停止に換算したエラーバジェットは？", options: ["約 4.3 分", "約 43 分", "約 7.2 時間", "約 3 日"], ans: 1, exp: "30 × 24 × 60 × 0.001 = 43.2 分です。" },
+            { q: "Q5. サービスをまたいでトレース ID を受け渡す標準のヘッダは？", options: ["X-Request-Id", "traceparent", "Authorization", "Via"], ans: 1, exp: "W3C Trace Context の traceparent ヘッダに、トレース ID・親スパン ID・サンプリングのフラグが入ります。" },
+            { q: "Q6. 構造化ログの利点は？", options: ["ファイルが小さくなる", "キーと値で出すので、集計・検索・フィルタが機械的にできる", "暗号化される", "書き込みが速い"], ans: 1, exp: "status や user_id で絞り込んだり数えたりが、正規表現の工夫なしにできます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "PromQL & 用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "クエリ / 用語（クリックでコピー）",
+          rows: [
+            ["1 秒あたりのリクエスト数", "PromQL", "sum(rate(http_requests_total[5m]))"],
+            ["エラー率", "PromQL", "sum(rate(http_requests_total{status=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m]))"],
+            ["p99 の応答時間", "PromQL", "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))"],
+            ["メモリが多い上位 5 つ", "PromQL", "topk(5, process_resident_memory_bytes)"],
+            ["エラーのログだけ", "LogQL (Loki)", "{app=\"shop\"} | json | level=\"error\""],
+            ["サービス間の ID の受け渡し", "W3C", "traceparent: 00-<trace-id>-<span-id>-01"],
+            ["利用者体験の指標", "", "SLI"],
+            ["指標の目標", "", "SLO"],
+            ["100% − SLO", "", "エラーバジェット"],
+            ["バジェットを使う速さ", "", "バーンレート"],
+            ["共通の計装の規格", "", "OpenTelemetry"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
