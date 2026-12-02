@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>bash の基本 — パイプとリダイレクト</title>
+  <meta name="description" content="シェルの役割、ファイル操作、標準入出力とリダイレクト、パイプでの集計（ブラウザ内で実際に動く）、クォートと展開、終了ステータス" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 の bash 5.2 で実行した結果です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+    // ===== ミニシェル: パイプ・リダイレクトと基本コマンドを JS で本当に処理する =====
+    // shortcut: 対応はよく使うオプションだけ。正規表現は JS の RegExp で近似（基本的な ^ $ . * [] は GNU と同じ結果）
+    function miniShell(src, fs) {
+      const out = [];
+      const tokenize = (line) => {
+        const toks = []; let cur = "", q = null, has = false;
+        for (const ch of line) {
+          if (q) { if (ch === q) q = null; else cur += ch; continue; }
+          if (ch === "'" || ch === '"') { q = ch; has = true; continue; }
+          if (ch === " " || ch === "\t") { if (cur || has) toks.push(cur); cur = ""; has = false; continue; }
+          if (ch === "|" || ch === ">" || ch === "<") { if (cur || has) toks.push(cur); cur = ""; has = false; toks.push({ op: ch }); continue; }
+          cur += ch;
+        }
+        if (cur || has) toks.push(cur);
+        // >> を 1 つの演算子に
+        const res = [];
+        for (const t of toks) {
+          if (t.op === ">" && res.length && res[res.length - 1].op === ">") res[res.length - 1] = { op: ">>" };
+          else res.push(t);
+        }
+        return res;
+      };
+      const splitLines = (s) => (s === "" ? [] : s.replace(/\n$/, "").split("\n"));
+      const join = (arr) => (arr.length ? arr.join("\n") + "\n" : "");
+      const pad7 = (n) => String(n).padStart(7, " ");
+      const parseFlags = (args, withValue = []) => {
+        const flags = {}, rest = [];
+        for (let i = 0; i < args.length; i++) {
+          const a = args[i];
+          if (a.startsWith("-") && a.length > 1 && !/^-\d/.test(a)) {
+            const k = a[1];
+            if (withValue.includes(k)) { flags[k] = a.length > 2 ? a.slice(2) : args[++i]; }
+            else for (const c of a.slice(1)) flags[c] = true;
+          } else if (/^-\d+$/.test(a)) flags.n = a.slice(1);
+          else rest.push(a);
+        }
+        return { flags, rest };
+      };
+      const readInput = (name, files, stdin, err) => {
+        if (!files.length) return stdin;
+        let s = "";
+        for (const f of files) {
+          if (!(f in fs)) { err.push(`${name}: ${f}: No such file or directory`); continue; }
+          s += fs[f];
+        }
+        return s;
+      };
+      const expandTr = (set) => set.replace(/(.)-(.)/g, (_, a, b) => {
+        let r = ""; for (let c = a.charCodeAt(0); c <= b.charCodeAt(0); c++) r += String.fromCharCode(c); return r;
+      }).replace(/\\n/g, "\n");
+      const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+      const numOf = (s) => { const m = s.match(/^\s*(-?\d+(\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+
+      const COMMANDS = {
+        echo: (args) => ({ out: args.join(" ") + "\n" }),
+        cat: (args, stdin) => { const err = []; const s = readInput("cat", args, stdin, err); return { out: s, err }; },
+        head: (args, stdin) => { const { flags, rest } = parseFlags(args, ["n"]); const err = []; const n = Number(flags.n ?? 10); return { out: join(splitLines(readInput("head", rest, stdin, err)).slice(0, n)), err }; },
+        tail: (args, stdin) => { const { flags, rest } = parseFlags(args, ["n"]); const err = []; const n = Number(flags.n ?? 10); const l = splitLines(readInput("tail", rest, stdin, err)); return { out: join(n ? l.slice(-n) : []), err }; },
+        wc: (args, stdin) => {
+          const { flags, rest } = parseFlags(args); const err = [];
+          const s = readInput("wc", rest, stdin, err);
+          const l = (s.match(/\n/g) || []).length, w = s.split(/\s+/).filter(Boolean).length, c = new TextEncoder().encode(s).length;
+          const vals = []; if (flags.l) vals.push(l); if (flags.w) vals.push(w); if (flags.c) vals.push(c);
+          const list = vals.length ? vals : [l, w, c];
+          const suffix = rest.length ? " " + rest[0] : "";
+          const width = list.length === 1 ? 0 : (rest.length ? Math.max(...list.map(v => String(v).length)) : 7);
+          return { out: list.map(v => String(v).padStart(width, " ")).join(" ") + suffix + "\n", err };
+        },
+        sort: (args, stdin) => {
+          const { flags, rest } = parseFlags(args, ["k", "t"]); const err = [];
+          let l = splitLines(readInput("sort", rest, stdin, err));
+          const key = (s) => {
+            if (!flags.k) return s;
+            const parts = flags.t ? s.split(flags.t) : s.trim().split(/\s+/);
+            return parts.slice(Number(flags.k) - 1).join(flags.t || " ");
+          };
+          l.sort((a, b) => {
+            let r = flags.n ? numOf(key(a)) - numOf(key(b)) : cmp(key(a), key(b));
+            if (r === 0) r = cmp(a, b);
+            return flags.r ? -r : r;
+          });
+          if (flags.u) l = l.filter((x, i) => i === 0 || (flags.n ? numOf(x) !== numOf(l[i - 1]) : x !== l[i - 1]));
+          return { out: join(l), err };
+        },
+        uniq: (args, stdin) => {
+          const { flags, rest } = parseFlags(args); const err = [];
+          const groups = [];
+          for (const x of splitLines(readInput("uniq", rest, stdin, err))) {
+            if (groups.length && groups[groups.length - 1][0] === x) groups[groups.length - 1][1]++;
+            else groups.push([x, 1]);
+          }
+          const sel = groups.filter(([, n]) => (flags.d ? n > 1 : flags.u ? n === 1 : true));
+          return { out: join(sel.map(([x, n]) => (flags.c ? `${pad7(n)} ${x}` : x))), err };
+        },
+        grep: (args, stdin) => {
+          const { flags, rest } = parseFlags(args, ["e"]);
+          const pat = flags.e ?? rest.shift();
+          if (pat === undefined) return { err: ["Usage: grep [OPTION]... PATTERNS [FILE]..."], code: 2 };
+          const err = [];
+          const re = new RegExp(flags.F ? pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : pat, flags.i ? "i" : "");
+          const l = splitLines(readInput("grep", rest, stdin, err));
+          const hits = [];
+          l.forEach((x, i) => { if (re.test(x) !== !!flags.v) hits.push(flags.n ? `${i + 1}:${x}` : x); });
+          return { out: flags.c ? hits.length + "\n" : join(hits), err, code: hits.length ? 0 : 1 };
+        },
+        cut: (args, stdin) => {
+          const { flags, rest } = parseFlags(args, ["d", "f", "c"]); const err = [];
+          const d = flags.d ?? "\t";
+          const pick = (spec, n) => spec.split(",").flatMap(p => { const [a, b] = p.split("-"); const s = Number(a || 1), e = p.includes("-") ? Number(b || n) : s; return Array.from({ length: Math.max(0, e - s + 1) }, (_, i) => s + i); });
+          const l = splitLines(readInput("cut", rest, stdin, err)).map(x => {
+            if (flags.c) { const chars = [...x]; return pick(flags.c, chars.length).filter(i => i <= chars.length).map(i => chars[i - 1]).join(""); }
+            if (!x.includes(d)) return x;
+            const parts = x.split(d);
+            return pick(flags.f, parts.length).filter(i => i <= parts.length).map(i => parts[i - 1]).join(d);
+          });
+          return { out: join(l), err };
+        },
+        tr: (args, stdin) => {
+          if (args[0] === "-d") { const del = expandTr(args[1] || ""); return { out: [...stdin].filter(c => !del.includes(c)).join("") }; }
+          const a = expandTr(args[0] || ""), b = expandTr(args[1] || "");
+          return { out: [...stdin].map(c => { const i = a.indexOf(c); return i < 0 ? c : (b[Math.min(i, b.length - 1)] ?? c); }).join("") };
+        },
+        rev: (args, stdin) => ({ out: join(splitLines(stdin).map(x => [...x].reverse().join(""))) }),
+        seq: (args) => { const [a, b] = args.length > 1 ? args.map(Number) : [1, Number(args[0])]; const r = []; for (let i = a; i <= b; i++) r.push(i); return { out: join(r) }; },
+        ls: () => ({ out: join(Object.keys(fs).sort()) })
+      };
+
+      for (const raw of src.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const toks = tokenize(line);
+        const stages = [[]];
+        for (const t of toks) { if (t.op === "|") stages.push([]); else stages[stages.length - 1].push(t); }
+        let stdin = "", lastOut = "";
+        let redirect = null;
+        for (let si = 0; si < stages.length; si++) {
+          const st = stages[si]; const args = []; let inFile = null;
+          for (let i = 0; i < st.length; i++) {
+            const t = st[i];
+            if (t.op === ">" || t.op === ">>") redirect = { mode: t.op, file: st[++i] };
+            else if (t.op === "<") inFile = st[++i];
+            else args.push(t);
+          }
+          if (inFile !== null) {
+            if (!(inFile in fs)) { out.push(`bash: ${inFile}: No such file or directory`); stdin = ""; lastOut = ""; continue; }
+            stdin = fs[inFile];
+          }
+          const name = args.shift();
+          const fn = COMMANDS[name];
+          let r;
+          if (!fn) r = { err: [`bash: ${name}: command not found`] };
+          else r = fn(args, stdin);
+          (r.err || []).forEach(e => out.push(e));
+          lastOut = r.out || "";
+          stdin = lastOut;
+        }
+        if (redirect && redirect.file) {
+          fs[redirect.file] = redirect.mode === ">>" ? (fs[redirect.file] || "") + lastOut : lastOut;
+        } else if (lastOut) out.push(lastOut.replace(/\n$/, ""));
+      }
+      return out.join("\n");
+    }
+
+    const PIPE_FILES = {
+      "access.log": `192.168.0.10 GET /index.html 200
+192.168.0.11 GET /about.html 200
+192.168.0.10 POST /login 302
+10.0.0.5 GET /admin 403
+192.168.0.12 GET /index.html 200
+192.168.0.10 GET /missing 404
+10.0.0.5 GET /admin 403
+192.168.0.11 GET /index.html 200
+`,
+      "fruits.txt": "banana\napple\ncherry\napple\nbanana\napple\n"
+    };
+    const pipeRun = (code) => {
+      const fs = { ...PIPE_FILES };
+      const before = new Set(Object.keys(fs));
+      const out = miniShell(code, fs);
+      const created = Object.keys(fs).filter(k => !before.has(k) || fs[k] !== PIPE_FILES[k]);
+      const note = created.length ? `\n\n[リダイレクトで書き込まれたファイル]\n` + created.map(k => `── ${k} ──\n${fs[k].replace(/\n$/, "")}`).join("\n") : "";
+      return (out || "(標準出力なし)") + note;
+    };
+
+    // ls -la を今のファイル状態から組み立てる
+    const lsLa = (files) => {
+      const top = new Map();
+      for (const [p, v] of files) { const [first, ...rest] = p.split("/"); top.set(first, rest.length ? null : v); }
+      const enc = new TextEncoder();
+      const rows = [["drwxrwxr-x", 4096, "."], ["drwxr-x---", 4096, ".."]];
+      for (const n of [...top.keys()].sort()) rows.push(top.get(n) === null ? ["drwxrwxr-x", 4096, n] : ["-rw-rw-r--", enc.encode(top.get(n)).length, n]);
+      const total = rows.reduce((s, r) => s + Math.ceil(r[1] / 4096) * 4, 0);
+      const w = Math.max(...rows.map(r => String(r[1]).length));
+      return [`total ${total}`, ...rows.map(([perm, size, name]) => `${perm} ${perm[0] === "d" ? 2 : 1} dev dev ${String(size).padStart(w)} Dec  2 11:20 ${name}`)].map(escH);
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "bash の基本 — パイプとリダイレクト",
+        badge: "Linux 02",
+        storageKey: "tg_linux_shell_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "第 4 章のパイプはブラウザ内の小さなシェルで本当に処理しています。それ以外の出力は Ubuntu 24.04 での実行結果（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxg2)"/>
+          <path d="M9 11l5 5-5 5M16 22h7" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxg2" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "シェルとは",
+          titleHtml: "シェルとは — コマンドを読んでプログラムを起動する係",
+          leadHtml: "ターミナルに打った文字列を読み、<strong>どのプログラムをどんな引数で起動するか</strong> を決め、入出力をつなぐのがシェルです。Linux で最も標準的なシェルが <strong>bash</strong>。macOS の既定は zsh ですが、基本の書き方は共通です。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "1 行のコマンドの分解",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "cmd", title: "コマンド", sub: "最初の単語",
+                  detailTitle: "起動するプログラムの名前", badge: "PATH から探す",
+                  descHtml: "最初の単語がコマンド名です。シェルは環境変数 <code>PATH</code> に並んだディレクトリを順に探し、見つかった実行ファイルを起動します。<code>cd</code> のように <strong>シェル自身が処理する組み込みコマンド</strong> もあります。",
+                  lang: "bash",
+                  code: `type cd       # cd is a shell builtin\nwhich ls      # /usr/bin/ls\necho $PATH    # /usr/local/bin:/usr/bin:/bin:...`
+                },
+                {
+                  id: "opt", title: "オプション", sub: "- や -- で始まる",
+                  detailTitle: "動きを変えるスイッチ", badge: "-l / --long",
+                  descHtml: "短い形 <code>-l</code> は <code>-la</code> のようにまとめて書けます。長い形は <code>--all</code> のように書きます。何があるかは <code>--help</code> か <code>man</code> で調べます。",
+                  lang: "bash",
+                  code: `ls -l -a        # 同じ意味 → ls -la\nls --all\nls --help | head\nman ls          # q で終了`
+                },
+                {
+                  id: "arg", title: "引数", sub: "対象のファイルなど",
+                  detailTitle: "何に対して実行するか", badge: "スペース区切り",
+                  descHtml: "スペースで区切られます。スペースを含む名前は <code>\"...\"</code> か <code>'...'</code> で囲みます。<code>*.txt</code> のようなパターンは <strong>シェルが先にファイル名へ展開</strong> してからコマンドに渡します。",
+                  lang: "bash",
+                  code: `cp "my file.txt" backup/\nrm *.log        # シェルが rm a.log b.log に展開`
+                },
+                {
+                  id: "op", title: "演算子", sub: "| > < && ;",
+                  detailTitle: "コマンド同士・ファイルとつなぐ", badge: "シェルの仕事",
+                  descHtml: "<code>|</code>（パイプ）や <code>&gt;</code>（リダイレクト）はコマンドではなくシェルが解釈します。この章以降の主役です。",
+                  lang: "bash",
+                  code: `cat access.log | grep 404 > errors.txt\nmake && ./app`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "シェルの種類",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "bash", "zsh", "fish", "sh (dash)"],
+              rows: [
+                ["<strong>よく使われる場所</strong>", "多くの Linux の既定ログインシェル", "macOS の既定・Oh My Zsh", "対話向けに好む人が多い", "Debian/Ubuntu の <code>/bin/sh</code>"],
+                ["<strong>スクリプトの書き方</strong>", "POSIX sh + 拡張（配列・<code>[[ ]]</code>）", "bash とほぼ同じ書き方", "独自文法（bash と非互換）", "POSIX のみ（最小・高速）"],
+                ["<strong>補完・見た目</strong>", "素朴", "強力（プラグイン豊富）", "最初から強力", "最小"],
+                ["<strong>使い分け</strong>", "スクリプトはまず bash", "対話用に人気", "対話用", "<code>#!/bin/sh</code> のスクリプト"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ファイル操作",
+          titleHtml: "統合ターミナルでファイルを作る・動かす・消す",
+          leadHtml: "VS Code の統合ターミナル（<code>Ctrl + `</code>）で打つ基本操作です。左の Explorer はターミナルの操作に合わせて変化します。※ ターミナルはシミュレーションで、出力は Ubuntu 24.04 での実行結果をもとにしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "project",
+              runtimeLabel: "サンプル出力 · bash 5.2",
+              initialExpanded: ["src"],
+              initialFiles: {},
+              welcomeCommand: "pwd",
+              welcomeButtonLabel: "▶ pwd（今いる場所）",
+              commands: [
+                { cmd: "pwd", step: "STEP 1", stepLabel: "pwd", desc: "今いるディレクトリ（print working directory）", output: lines("/home/dev/project") },
+                {
+                  cmd: "mkdir -p src && touch README.md src/main.sh", step: "STEP 2", stepLabel: "mkdir/touch",
+                  desc: "ディレクトリを作り（-p は途中も作る）、空ファイルを 2 つ作る",
+                  output: [],
+                  mutate: (files) => { files.set("README.md", ""); files.set("src/main.sh", ""); }
+                },
+                {
+                  cmd: "echo hello > note.txt", step: "STEP 3", stepLabel: "> 上書き",
+                  desc: "標準出力をファイルへ（無ければ作る・あれば上書き）",
+                  openFile: "note.txt", output: [],
+                  mutate: (files) => files.set("note.txt", "hello\n")
+                },
+                {
+                  cmd: "echo world >> note.txt", step: "STEP 4", stepLabel: ">> 追記",
+                  desc: "ファイルの末尾に追記",
+                  openFile: "note.txt", output: [],
+                  mutate: (files) => files.set("note.txt", (files.get("note.txt") || "") + "world\n")
+                },
+                {
+                  cmd: "cp note.txt src/backup.txt", step: "STEP 5", stepLabel: "cp",
+                  desc: "コピー（コピー先がディレクトリならその中へ）",
+                  output: [],
+                  mutate: (files) => { if (files.has("note.txt")) files.set("src/backup.txt", files.get("note.txt")); }
+                },
+                {
+                  cmd: "mv README.md docs.md", step: "STEP 6", stepLabel: "mv",
+                  desc: "名前の変更も移動も mv",
+                  output: (files) => files.has("README.md") ? [] : [errL("mv: cannot stat 'README.md': No such file or directory")],
+                  mutate: (files) => { if (files.has("README.md")) { files.set("docs.md", files.get("README.md")); files.delete("README.md"); } }
+                },
+                {
+                  cmd: "ls -la", step: "STEP 7", stepLabel: "ls -la",
+                  desc: "隠しファイルも含めて詳細表示（権限・所有者・サイズ・日時）",
+                  output: (files) => lsLa(files)
+                },
+                {
+                  cmd: "rm docs.md",
+                  desc: "削除（ゴミ箱は無い。消したら戻らない）",
+                  output: (files) => files.has("docs.md") ? [] : [errL("rm: cannot remove 'docs.md': No such file or directory")],
+                  mutate: (files) => files.delete("docs.md")
+                },
+                { cmd: "cd src", desc: "ディレクトリを移動（このデモではプロンプトは変わりません）", output: [`<span class="tok-com">（cd はシェル組み込み。成功すると何も表示しない）</span>`] },
+                { cmd: "cat note.txt", desc: "ファイルの中身を表示" },
+                { cmd: "type ls", desc: "ls の正体（Ubuntu では色付けの alias）", output: lines("ls is aliased to `ls --color=auto'") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "標準入出力とリダイレクト",
+          titleHtml: "3 本の流れ — 標準入力・標準出力・標準エラー",
+          leadHtml: "どのプログラムも起動時に <strong>0 番: 標準入力 / 1 番: 標準出力 / 2 番: 標準エラー出力</strong> の 3 本を持っています（この番号を <strong>ファイルディスクリプタ</strong> と呼びます）。リダイレクトはこの行き先を差し替える操作です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "リダイレクト記号の一覧",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["書き方", "意味", "例"],
+              rows: [
+                ["<code>&gt; file</code>", "標準出力をファイルへ（上書き）", "<code>ls &gt; list.txt</code>"],
+                ["<code>&gt;&gt; file</code>", "標準出力をファイルへ（追記）", "<code>date &gt;&gt; run.log</code>"],
+                ["<code>2&gt; file</code>", "標準エラーだけをファイルへ", "<code>make 2&gt; errors.txt</code>"],
+                ["<code>&gt; file 2&gt;&amp;1</code>", "両方を同じファイルへ（順番が大事）", "<code>./build.sh &gt; all.log 2&gt;&amp;1</code>"],
+                ["<code>&amp;&gt; file</code>", "bash の省略形。上と同じ", "<code>./build.sh &amp;&gt; all.log</code>"],
+                ["<code>&lt; file</code>", "ファイルを標準入力にする", "<code>wc -l &lt; note.txt</code> → <code>2</code>"],
+                ["<code>2&gt;/dev/null</code>", "エラーを捨てる（/dev/null は何でも吸い込む）", "<code>find / -name '*.conf' 2&gt;/dev/null</code>"],
+                ["<code>&lt;&lt;EOF</code>", "ヒアドキュメント。複数行をその場で標準入力に", "<code>cat &lt;&lt;EOF &gt; config.txt</code>"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "よくある間違い",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "意図と違う",
+              rightTitle: "正しい",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "order", label: "2>&1 の順番",
+                  summary: "リダイレクトは左から順に処理される",
+                  left: [
+                    { t: "ls note.txt nope 2>&1 > all.log", d: "del" },
+                    { t: "# 2 を「今の 1（画面）」に向けてから 1 をファイルへ", d: "" },
+                    { t: "# → エラーは画面に出てしまう", d: "" }
+                  ],
+                  right: [
+                    { t: "ls note.txt nope > all.log 2>&1", d: "add" },
+                    { t: "# 1 をファイルへ向けてから 2 を「今の 1」へ", d: "" },
+                    { t: "# → 両方 all.log に入る", d: "" }
+                  ]
+                },
+                {
+                  id: "same", label: "同じファイルを読み書き",
+                  summary: "> は実行前にファイルを空にする",
+                  left: [
+                    { t: "sort data.txt > data.txt", d: "del" },
+                    { t: "# sort が読む前に data.txt が空になる → 中身が消える", d: "" }
+                  ],
+                  right: [
+                    { t: "sort data.txt > data.sorted && mv data.sorted data.txt", d: "add" },
+                    { t: "# または sort -o data.txt data.txt", d: "add" }
+                  ]
+                },
+                {
+                  id: "sudo", label: "sudo とリダイレクト",
+                  summary: "> を処理するのは sudo の外側のシェル",
+                  left: [
+                    { t: "sudo echo 'nameserver 1.1.1.1' > /etc/resolv.conf", d: "del" },
+                    { t: "# bash: /etc/resolv.conf: Permission denied", d: "" }
+                  ],
+                  right: [
+                    { t: "echo 'nameserver 1.1.1.1' | sudo tee /etc/resolv.conf", d: "add" },
+                    { t: "# 書き込むのは root で動く tee（追記なら tee -a）", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "パイプで組み合わせる",
+          titleHtml: "パイプ <code>|</code> — 小さなコマンドをつないで集計する",
+          leadHtml: "<code>A | B</code> は <strong>A の標準出力を B の標準入力につなぐ</strong> 操作です。1 つのことだけをする小さなコマンドを組み合わせて仕事をするのが Unix の流儀です。下のエディタは <strong>ブラウザ内の小さなシェルで本当に処理</strong> します（対応コマンド: cat echo grep sort uniq wc head tail cut tr rev seq ls、ファイル: <code>access.log</code> <code>fruits.txt</code>）。並び順はロケールが C の時と同じです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pipeline.sh",
+              lang: "bash",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "count", label: "出現回数ランキング", code: "# 同じ行を数えて多い順に（定番の 4 段パイプ）\nsort fruits.txt | uniq -c | sort -rn" },
+                { id: "ip", label: "アクセス元 IP 集計", code: "# 1 列目(IP)を切り出して回数順に\ncut -d ' ' -f 1 access.log | sort | uniq -c | sort -rn" },
+                { id: "status", label: "ステータス別", code: "# 4 列目(ステータス)ごとの件数\ncut -d ' ' -f 4 access.log | sort | uniq -c" },
+                { id: "grep", label: "grep で絞る", code: "# 403 の行だけ / その件数\ngrep 403 access.log\ngrep -c 403 access.log" },
+                { id: "redirect", label: "パイプ + リダイレクト", code: "# 結果をファイルに保存してから読む\ngrep -v ' 200$' access.log > problems.txt\nwc -l problems.txt\ncat problems.txt | tr a-z A-Z" },
+                { id: "stderr", label: "エラーはパイプを通らない", code: "# nope.txt のエラーは標準エラーなので wc には届かない\ncat fruits.txt nope.txt | wc -l" }
+              ],
+              run: pipeRun
+            },
+            {
+              type: "comparison-table",
+              heading: "パイプでよく使う部品",
+              tag: { text: "部品", kind: "" },
+              headers: ["コマンド", "やること", "よく使う形"],
+              rows: [
+                ["<code>grep</code>", "パターンに合う行だけ通す", "<code>grep -v</code>（合わない行）<code>-i</code>（大文字小文字無視）<code>-c</code>（件数）"],
+                ["<code>sort</code>", "並べ替え", "<code>sort -n</code>（数値）<code>-r</code>（逆順）<code>-k 2</code>（2 列目で）"],
+                ["<code>uniq</code>", "<strong>隣り合う</strong> 重複をまとめる（だから先に sort）", "<code>uniq -c</code>（回数付き）"],
+                ["<code>cut</code>", "列を切り出す", "<code>cut -d ',' -f 1,3</code>"],
+                ["<code>wc</code>", "行・単語・バイト数", "<code>wc -l</code>"],
+                ["<code>head</code> / <code>tail</code>", "先頭 / 末尾だけ", "<code>head -n 5</code> / <code>tail -f app.log</code>（追いかけ表示）"],
+                ["<code>tee</code>", "画面に出しつつファイルにも保存", "<code>make | tee build.log</code>"],
+                ["<code>xargs</code>", "標準入力を引数に変換", "<code>find . -name '*.tmp' | xargs rm</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "変数・クォート・展開",
+          titleHtml: "変数とクォート — シェルが「先に」書き換える物",
+          leadHtml: "シェルはコマンドを起動する前に、<code>$変数</code>・<code>$(コマンド)</code>・<code>*</code>・<code>{a,b}</code> などを <strong>展開</strong> します。シングルクォートは展開を止め、ダブルクォートは変数を展開しつつスペースで分割されないよう守ります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "expand.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "quote", label: "クォートの違い", code: "name=\"Linux\"          # = の前後にスペースを入れない\necho 'Hello $name'     # シングル: そのまま\necho \"Hello $name\"     # ダブル: 展開する\necho \"今日は $(date +%A)\"\necho \"1 + 2 = $((1 + 2))\"" },
+                { id: "glob", label: "ワイルドカードと波かっこ", code: "touch a.txt b.txt c.log\necho *.txt\necho file{1..3}.md\necho ~\nls *.md" },
+                { id: "space", label: "スペース入りの変数", code: "f=\"my notes.txt\"\ntouch \"$f\"\nls $f      # クォート無し → 2 つの引数に割れる\nls \"$f\"    # クォート有り → 1 つの引数" },
+                { id: "env", label: "環境変数と export", code: "GREETING=hi\nbash -c 'echo \"子プロセス: [$GREETING]\"'\nexport GREETING\nbash -c 'echo \"子プロセス: [$GREETING]\"'" }
+              ],
+              run: sampleRun([
+                ["Hello $name", "Hello $name\nHello Linux\n今日は Wednesday\n1 + 2 = 3"],
+                ["file{1..3}", "a.txt b.txt\nfile1.md file2.md file3.md\n/home/dev\nls: cannot access '*.md': No such file or directory\n\n→ 合うファイルが無い時、bash は *.md をそのまま ls に渡します。"],
+                ["my notes.txt", "ls: cannot access 'my': No such file or directory\nls: cannot access 'notes.txt': No such file or directory\n'my notes.txt'"],
+                ["GREETING", "子プロセス: []\n子プロセス: [hi]\n\n→ export していないシェル変数は、起動した子プロセスに渡りません。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "checklist",
+              heading: "展開の覚え方",
+              cards: [
+                {
+                  title: "書き方",
+                  items: [
+                    "<code>name=value</code> … 代入（<code>=</code> の前後にスペースを入れるとコマンド扱いになりエラー）",
+                    "<code>\"$name\"</code> … 変数は基本ダブルクォートで囲む",
+                    "<code>$(cmd)</code> … コマンドの出力を埋め込む（古い書き方は <code>`cmd`</code>）",
+                    "<code>$((式))</code> … 整数の計算"
+                  ]
+                },
+                {
+                  title: "展開の種類",
+                  items: [
+                    "<code>~</code> … ホームディレクトリ",
+                    "<code>*</code> <code>?</code> <code>[abc]</code> … ファイル名に合わせて展開（グロブ）",
+                    "<code>{a,b}</code> <code>{1..3}</code> … ファイルが無くても並べて展開",
+                    "<code>${var:-default}</code> … 未設定なら既定値"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "終了ステータスとスクリプト",
+          titleHtml: "終了ステータス・<code>&amp;&amp;</code> <code>||</code>・シェルスクリプト",
+          leadHtml: "コマンドは終わる時に <strong>終了ステータス</strong>（0 なら成功、それ以外は失敗）を返します。<code>$?</code> で直前の値が見え、<code>&amp;&amp;</code>（成功したら次）・<code>||</code>（失敗したら次）で分岐できます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "status.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "status", label: "$? と && ||", code: "ls /nope\necho \"終了ステータス: $?\"\ntrue && echo \"成功したので実行\"\nfalse || echo \"失敗したので実行\"\ngrep -q root /etc/passwd && echo \"root ユーザーがいる\"" },
+                { id: "script", label: "安全なスクリプト", code: "#!/usr/bin/env bash\nset -euo pipefail\nfor f in a b c; do\n  echo \"処理中: $f\"\ndone\ncount=$(printf 'x\\ny\\n' | wc -l)\nif [ \"$count\" -gt 1 ]; then\n  echo \"行数は $count\"\nfi\ncat /nope | wc -l\necho \"ここには来ない\"" }
+              ],
+              run: sampleRun([
+                ["終了ステータス", "ls: cannot access '/nope': No such file or directory\n終了ステータス: 2\n成功したので実行\n失敗したので実行\nroot ユーザーがいる"],
+                ["pipefail", "処理中: a\n処理中: b\n処理中: c\n行数は 2\ncat: /nope: No such file or directory\n0\n[スクリプトの終了ステータス: 1]\n\n→ pipefail によりパイプ全体が失敗扱いになり、-e でそこで止まります。\n  （wc -l の出力 0 は止まる前に表示済み）"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "flag-builder",
+              heading: "スクリプト冒頭の set を組み立てる",
+              tag: { text: "ライブ", kind: "live" },
+              flags: [
+                { id: "e", flag: "-e", desc: "コマンドが失敗したらそこで終了", checked: true },
+                { id: "u", flag: "-u", desc: "未定義の変数を使ったらエラー（打ち間違い対策）", checked: true },
+                { id: "p", flag: "-o pipefail", desc: "パイプの途中の失敗もパイプ全体の失敗にする", checked: true },
+                { id: "x", flag: "-x", desc: "実行するコマンドを + 付きで表示（デバッグ用）", checked: false }
+              ],
+              build: (st) => {
+                let short = (st.e ? "e" : "") + (st.u ? "u" : "") + (st.x ? "x" : "");
+                const tokens = ["set"];
+                if (short) tokens.push("-" + short + (st.p ? "o" : ""));
+                if (st.p) tokens.push(short ? "pipefail" : "-o pipefail");
+                const plain = tokens.length > 1 ? tokens.join(" ") : "# set なし";
+                const risk = [];
+                if (!st.e) risk.push("失敗しても次の行へ進む（rm の前の cd が失敗しても rm が走る）");
+                if (!st.u) risk.push("<code>rm -rf \"$DIR/\"</code> で DIR が空だと <code>/</code> を消しにいく");
+                if (!st.p) risk.push("<code>curl … | tar x</code> で curl が失敗しても気づかない");
+                return {
+                  tokens: ["#!/usr/bin/env bash", plain],
+                  plain: "#!/usr/bin/env bash\n" + plain,
+                  previewHtml: risk.length ? `<strong>外した時のリスク:</strong><br>${risk.map(r => "・" + r).join("<br>")}` : `<strong style="color:var(--accent-green);">定番の安全設定です。</strong> 途中で失敗したらそこで止まります。`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "キー操作と設定",
+          titleHtml: "速く打つキー操作と <code>~/.bashrc</code>",
+          leadHtml: "統合ターミナルでもそのまま使える bash のキー操作です（Emacs 風の既定キー）。VS Code が先にキーを取ってしまう場合は、設定の <code>terminal.integrated.commandsToSkipShell</code> などで調整します。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "覚えると効くキー",
+              tag: { text: "キー", kind: "" },
+              highlightCol: 0,
+              headers: ["キー", "動き"],
+              rows: [
+                ["<code>Tab</code>", "コマンド名・ファイル名を補完（2 回で候補一覧）"],
+                ["<code>Ctrl + C</code>", "実行中のコマンドを中断（SIGINT を送る）"],
+                ["<code>Ctrl + D</code>", "入力の終わり。空の行で押すとシェルを終了"],
+                ["<code>Ctrl + R</code>", "履歴を逆方向に検索（もう一度押すとさらに前へ）"],
+                ["<code>Ctrl + A</code> / <code>Ctrl + E</code>", "行頭 / 行末へ"],
+                ["<code>Ctrl + W</code> / <code>Ctrl + U</code>", "直前の 1 語 / カーソルより前を全部消す"],
+                ["<code>Ctrl + L</code>", "画面をクリア（<code>clear</code> と同じ）"],
+                ["<code>!!</code> / <code>sudo !!</code>", "直前のコマンドを再実行 / sudo 付きで再実行"],
+                ["<code>Alt + .</code>", "直前のコマンドの最後の引数を貼る"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "設定ファイル: どれに書く？",
+              tag: { text: "設定", kind: "diff" },
+              leftTitle: "~/.bash_profile（ログイン時に 1 回）",
+              rightTitle: "~/.bashrc（対話シェルを開くたび）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "rc", label: "書き分け",
+                  summary: "Ubuntu では ~/.profile が ~/.bashrc を読み込む",
+                  left: [
+                    { t: "# 環境変数（子プロセスに引き継ぐ物）", d: "" },
+                    { t: "export PATH=\"$HOME/.local/bin:$PATH\"", d: "add" },
+                    { t: "export EDITOR=vim", d: "add" },
+                    { t: "[ -f ~/.bashrc ] && . ~/.bashrc", d: "" }
+                  ],
+                  right: [
+                    { t: "# 対話で使う物（alias・プロンプト・補完）", d: "" },
+                    { t: "alias ll='ls -alF'", d: "add" },
+                    { t: "alias gs='git status'", d: "add" },
+                    { t: "HISTSIZE=10000", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; bash チートシート",
+          leadHtml: "パイプとリダイレクトの動きを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "bash の基本クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>echo hi &gt; a.txt</code> を 2 回実行した後の a.txt の行数は？",
+                  options: ["0 行", "1 行", "2 行", "エラーになる"],
+                  ans: 1,
+                  exp: "<code>&gt;</code> は毎回上書きです。追記したい時は <code>&gt;&gt;</code>。"
+                },
+                {
+                  q: "Q2. 標準出力と標準エラーの両方を out.log に入れる正しい書き方は？",
+                  options: ["<code>cmd 2&gt;&amp;1 &gt; out.log</code>", "<code>cmd &gt; out.log 2&gt;&amp;1</code>", "<code>cmd | out.log</code>", "<code>cmd &gt; out.log &gt; 2</code>"],
+                  ans: 1,
+                  exp: "リダイレクトは左から処理されます。先に 1 をファイルに向けてから、2 を 1 と同じ先に向けます。"
+                },
+                {
+                  q: "Q3. <code>sort fruits.txt | uniq -c</code> で sort が先に必要な理由は？",
+                  options: ["uniq は隣り合う重複しかまとめないから", "uniq はファイルを読めないから", "sort が無いと遅いから", "必要ない"],
+                  ans: 0,
+                  exp: "uniq は隣の行と同じかどうかだけを見ます。並べ替えて同じ行を隣に集めてから数えます。"
+                },
+                {
+                  q: "Q4. <code>name=Linux</code> の後、<code>echo '$name'</code> の出力は？",
+                  options: ["Linux", "$name", "空行", "エラー"],
+                  ans: 1,
+                  exp: "シングルクォートの中では展開が起きません。<code>\"$name\"</code> なら Linux。"
+                },
+                {
+                  q: "Q5. <code>make &amp;&amp; ./app</code> で ./app が実行されるのは？",
+                  options: ["make が成功（終了ステータス 0）した時", "make が失敗した時", "常に", "make と同時に"],
+                  ans: 0,
+                  exp: "<code>&amp;&amp;</code> は左が成功した時だけ右を実行します。失敗時に実行したいなら <code>||</code>。"
+                },
+                {
+                  q: "Q6. <code>sudo echo x &gt; /etc/foo</code> が Permission denied になる理由は？",
+                  options: ["echo に sudo が効かない", "リダイレクトは sudo の外の一般ユーザーのシェルが処理するから", "/etc は読み取り専用", "sudo にパスワードが要る"],
+                  ans: 1,
+                  exp: "<code>&gt;</code> を処理するのは今のシェルです。<code>echo x | sudo tee /etc/foo</code> のように書き込み側を root にします。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "bash チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["今いる場所", "print working directory", "pwd"],
+                ["詳細一覧", "隠しファイルも", "ls -la"],
+                ["ディレクトリ作成", "途中も作る", "mkdir -p a/b/c"],
+                ["コピー", "ディレクトリごと", "cp -r src/ backup/"],
+                ["上書き保存", "標準出力をファイルへ", "cmd > out.txt"],
+                ["追記", "末尾に足す", "cmd >> out.txt"],
+                ["全部保存", "出力とエラーを 1 つに", "cmd > all.log 2>&1"],
+                ["エラーを捨てる", "/dev/null へ", "cmd 2>/dev/null"],
+                ["画面とファイル両方", "tee", "cmd | tee out.log"],
+                ["回数ランキング", "定番パイプ", "sort | uniq -c | sort -rn"],
+                ["ログを追う", "増えた行を表示し続ける", "tail -f app.log"],
+                ["直前のステータス", "0 なら成功", "echo $?"],
+                ["成功したら次", "AND", "make && ./app"],
+                ["安全なスクリプト", "冒頭に書く", "set -euo pipefail"],
+                ["履歴検索", "キー", "Ctrl + R"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
