@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Linux のファイルシステム — FHS・マウント・inode</title>
+  <meta name="description" content="/ から始まる 1 本の木（FHS）、mount と fstab、inode とハードリンク・シンボリックリンク、/proc・/dev、容量の調べ方" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ls -li をハードリンク・シンボリックリンクの状態から組み立てる
+    const INODES = { "a.txt": 538718, "hard.txt": 538718, "soft.txt": 538719 };
+    const lsLi = (files) => {
+      const names = [...files.keys()].filter(k => k in INODES).sort();
+      const links = (n) => names.filter(m => m !== "soft.txt" && INODES[m] === INODES[n]).length;
+      const rows = names.map(n => n === "soft.txt"
+        ? `${INODES[n]} lrwxrwxrwx 1 dev dev  5 Dec  2 11:30 soft.txt -> a.txt`
+        : `${INODES[n]} -rw-rw-r-- ${links(n)} dev dev 12 Dec  2 11:30 ${n}`);
+      return [`total ${4 * names.filter(n => n !== "soft.txt").length}`, ...rows].map(escH);
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Linux のファイルシステム — FHS・マウント・inode",
+        badge: "Linux 03",
+        storageKey: "tg_linux_filesystem_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "ターミナルの出力は Ubuntu 24.04 での実行例（サンプル出力）です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxg3)"/>
+          <path d="M16 8v6M16 14l-7 5v5M16 14l7 5v5M16 14v10" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="lxg3" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "1 本の木",
+          titleHtml: "ドライブ文字のない世界 — すべては <code>/</code> から始まる 1 本の木",
+          leadHtml: "Windows は <code>C:\\</code> <code>D:\\</code> とディスクごとに別の木ですが、Linux は <strong>ルート <code>/</code> から始まる 1 本の木</strong> だけです。USB メモリも別ディスクも、木のどこかの枝に <strong>マウント</strong>（接ぎ木）して使います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Windows と Linux のパスの違い",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Windows",
+              rightTitle: "Linux",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "path", label: "パス",
+                  summary: "区切りは / 、大文字小文字は区別する",
+                  left: [
+                    { t: "C:\\Users\\dev\\Documents\\report.docx", d: "del" },
+                    { t: "D:\\backup\\2026\\", d: "del" },
+                    { t: "E:\\  (USB メモリ)", d: "del" }
+                  ],
+                  right: [
+                    { t: "/home/dev/Documents/report.docx", d: "add" },
+                    { t: "/mnt/backup/2026/     # 2 台目のディスクを /mnt/backup にマウント", d: "add" },
+                    { t: "/media/dev/USB01/     # USB は自動で /media の下に", d: "add" }
+                  ]
+                },
+                {
+                  id: "case", label: "名前の規則",
+                  summary: "Report.txt と report.txt は別ファイル",
+                  left: [
+                    { t: "Report.txt と report.txt は同じ", d: "del" },
+                    { t: "隠しファイルは属性で指定", d: "del" }
+                  ],
+                  right: [
+                    { t: "Report.txt と report.txt は別物", d: "add" },
+                    { t: ".bashrc のように . で始まる名前が隠しファイル", d: "add" },
+                    { t: "拡張子に意味はない（中身で判断する）", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "FHS — 主要ディレクトリの役割",
+              tag: { text: "FHS", kind: "" },
+              highlightCol: 0,
+              headers: ["ディレクトリ", "入っている物", "触る頻度"],
+              rows: [
+                ["<code>/etc</code>", "システム全体の設定ファイル（テキスト）", "よく編集する"],
+                ["<code>/home/ユーザー名</code>", "各ユーザーのファイル（<code>~</code> はここ）", "毎日"],
+                ["<code>/var</code>", "変化するデータ: ログ <code>/var/log</code>・キャッシュ・DB・メール", "ログを見る"],
+                ["<code>/tmp</code>", "一時ファイル（再起動で消えることがある）", "時々"],
+                ["<code>/usr</code>", "パッケージで入ったプログラムとライブラリ（<code>/usr/bin</code> <code>/usr/lib</code>）", "読むだけ"],
+                ["<code>/usr/local</code> / <code>/opt</code>", "自分で入れたソフト / 一式を丸ごと置くソフト", "時々"],
+                ["<code>/bin</code> <code>/sbin</code> <code>/lib</code>", "今の Ubuntu / Fedora / Arch では <code>/usr/bin</code> などへのシンボリックリンク", "意識しない"],
+                ["<code>/root</code>", "root ユーザーのホーム（<code>/home</code> には無い）", "まれ"],
+                ["<code>/boot</code>", "カーネルと initramfs・ブートローダ", "まれ"],
+                ["<code>/dev</code> <code>/proc</code> <code>/sys</code> <code>/run</code>", "ディスク上に無い特殊なファイルシステム（後の章）", "調べる時"],
+                ["<code>/mnt</code> / <code>/media</code>", "手動マウント用 / 自動マウント（USB など）用", "時々"],
+                ["<code>/srv</code>", "サーバーが配るデータを置く場所（使い方は管理者次第）", "まれ"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "木を歩く",
+          titleHtml: "統合ターミナルで <code>/</code> を歩く",
+          leadHtml: "Remote-SSH や WSL で Linux に接続した VS Code の統合ターミナルを想定しています。左の Explorer は <strong>/ の一部（etc と home）</strong> を表しています。※ 出力はシミュレーション（Ubuntu 24.04 でのサンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "rootfs",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialExpanded: ["etc"],
+              initialFiles: {
+                "etc/hostname": "devbox\n",
+                "etc/fstab": "# /etc/fstab: static file system information.\n# <file system>                           <mount point>  <type>  <options>        <dump>  <pass>\nUUID=3f1c9a2e-7b44-4d1e-9c55-0a8f2b6d4e11  /              ext4    defaults         0       1\nUUID=A1B2-C3D4                             /boot/efi      vfat    umask=0077       0       1\n/swap.img                                  none           swap    sw               0       0\n",
+                "etc/passwd": "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\ndev:x:1000:1000:Dev User:/home/dev:/bin/bash\n",
+                "home/dev/.bashrc": "# ~/.bashrc: executed by bash(1) for non-login shells.\nalias ll='ls -alF'\n"
+              },
+              commands: [
+                {
+                  cmd: "ls -l /", step: "STEP 1", stepLabel: "ls -l /",
+                  desc: "ルート直下を一覧（bin などはリンクになっている）",
+                  output: lines(`total 64
+lrwxrwxrwx   1 root root     7 Apr 22  2024 bin -> usr/bin
+drwxr-xr-x   4 root root  4096 Nov 20 09:12 boot
+drwxr-xr-x  19 root root  4100 Dec  2 09:00 dev
+drwxr-xr-x 108 root root  4096 Dec  2 09:00 etc
+drwxr-xr-x   3 root root  4096 Nov 20 09:05 home
+lrwxrwxrwx   1 root root     7 Apr 22  2024 lib -> usr/lib
+drwxr-xr-x   2 root root  4096 Aug 27 14:12 mnt
+drwxr-xr-x   2 root root  4096 Aug 27 14:12 opt
+dr-xr-xr-x 231 root root     0 Dec  2 09:00 proc
+drwx------   5 root root  4096 Nov 20 09:20 root
+drwxr-xr-x  31 root root   900 Dec  2 09:01 run
+lrwxrwxrwx   1 root root     8 Apr 22  2024 sbin -> usr/sbin
+dr-xr-xr-x  13 root root     0 Dec  2 09:00 sys
+drwxrwxrwt  12 root root  4096 Dec  2 11:00 tmp
+drwxr-xr-x  12 root root  4096 Aug 27 14:12 usr
+drwxr-xr-x  13 root root  4096 Nov 20 09:06 var`)
+                },
+                { cmd: "cd ~ && pwd", step: "STEP 2", stepLabel: "~", desc: "~ は自分のホームディレクトリ", output: lines("/home/dev") },
+                {
+                  cmd: "head -n 4 /etc/passwd", step: "STEP 3", stepLabel: "/etc/passwd",
+                  desc: "ユーザー一覧（パスワードは入っていない。x は /etc/shadow を見よという印）",
+                  openFile: "etc/passwd",
+                  output: lines("root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin")
+                },
+                {
+                  cmd: "ls /var/log | head -n 5", step: "STEP 4", stepLabel: "/var/log",
+                  desc: "ログはここ（今は journalctl で見るものも多い）",
+                  output: lines("apt\nauth.log\ncloud-init.log\ndmesg\ndpkg.log")
+                },
+                {
+                  cmd: "which python3 && readlink -f $(which python3)",
+                  desc: "コマンドの実体を辿る（リンクの先まで）",
+                  output: lines("/usr/bin/python3\n/usr/bin/python3.12")
+                },
+                {
+                  cmd: "find /etc -name '*.conf' -newer /etc/hostname 2>/dev/null | head -n 3",
+                  desc: "条件でファイルを探す（権限エラーは捨てる）",
+                  output: lines("/etc/ld.so.conf\n/etc/resolv.conf\n/etc/sysctl.d/99-sysctl.conf")
+                },
+                {
+                  cmd: "file /usr/bin/ls /etc/hostname",
+                  desc: "拡張子ではなく中身で種類を判定",
+                  output: lines("/usr/bin/ls:   ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, BuildID[sha1]=..., for GNU/Linux 3.2.0, stripped\n/etc/hostname: ASCII text")
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "マウント",
+          titleHtml: "マウント — ディスクを木の枝に接ぐ",
+          leadHtml: "ディスク（ブロックデバイス <code>/dev/sdb1</code> など）は、そのままではファイルとして読めません。<code>mount</code> でディレクトリ（<strong>マウントポイント</strong>）に接ぐと、そのディレクトリの下に中身が現れます。起動時に自動で接ぐ設定が <code>/etc/fstab</code> です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "lsblk", label: "lsblk", code: "# ディスクとパーティションの木\nlsblk" },
+                { id: "df", label: "df -h", code: "# マウント中のファイルシステムと空き容量\ndf -h -x tmpfs" },
+                { id: "mount", label: "mount する", code: "sudo mkdir -p /mnt/usb\nsudo mount /dev/sdb1 /mnt/usb\nls /mnt/usb\nsudo umount /mnt/usb" },
+                { id: "findmnt", label: "findmnt", code: "# マウントの親子関係を木で表示\nfindmnt -t ext4,vfat" },
+                { id: "busy", label: "umount できない", code: "cd /mnt/usb\nsudo umount /mnt/usb" }
+              ],
+              run: sampleRun([
+                ["lsblk", "NAME   MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS\nsda      8:0    0    64G  0 disk\n├─sda1   8:1    0     1G  0 part /boot/efi\n└─sda2   8:2    0    63G  0 part /\nsdb      8:16   1  14.6G  0 disk\n└─sdb1   8:17   1  14.6G  0 part"],
+                ["df -h", "Filesystem      Size  Used Avail Use% Mounted on\n/dev/sda2        62G   12G   47G  21% /\n/dev/sda1       1.1G  6.2M  1.1G   1% /boot/efi"],
+                ["cd /mnt/usb", "umount: /mnt/usb: target is busy.\n\n→ 自分のシェルがその中にいるので外せません。cd で外に出るか、\n  lsof +D /mnt/usb / fuser -vm /mnt/usb で使っているプロセスを探します。"],
+                ["mount /dev/sdb1", "photos  README.txt\n\n→ 最後の umount は成功すると何も表示しません。"],
+                ["findmnt", "TARGET    SOURCE    FSTYPE OPTIONS\n/         /dev/sda2 ext4   rw,relatime\n└─/boot/efi\n          /dev/sda1 vfat   rw,relatime,fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "flag-builder",
+              heading: "/etc/fstab の 1 行を組み立てる",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "fs", label: "種類", options: [{ value: "ext4", label: "ext4（Linux 用データディスク）" }, { value: "vfat", label: "vfat（USB・SD カード）" }, { value: "nfs", label: "nfs（ネットワーク共有）" }] }
+              ],
+              flags: [
+                { id: "ro", flag: "ro", desc: "読み取り専用", checked: false },
+                { id: "noexec", flag: "noexec", desc: "ここにあるファイルを実行させない", checked: false },
+                { id: "nosuid", flag: "nosuid", desc: "setuid ビットを無視（権限昇格を防ぐ）", checked: false },
+                { id: "noatime", flag: "noatime", desc: "読むたびに最終アクセス時刻を書かない（書き込みが減る）", checked: true },
+                { id: "nofail", flag: "nofail", desc: "ディスクが無くても起動を止めない（外付けに必須）", checked: true }
+              ],
+              build: (st) => {
+                const src = { ext4: "UUID=9b2d7c1e-4f3a-4a8e-b1c2-5d6e7f8a9b0c", vfat: "UUID=1A2B-3C4D", nfs: "nas.local:/export/share" }[st.fs];
+                const mp = { ext4: "/data", vfat: "/mnt/usb", nfs: "/mnt/nas" }[st.fs];
+                const opts = ["defaults", ...["ro", "noexec", "nosuid", "noatime", "nofail"].filter(k => st[k])];
+                if (st.fs === "nfs") opts.push("_netdev");
+                const pass = st.fs === "ext4" ? "2" : "0";
+                const line = `${src}  ${mp}  ${st.fs}  ${opts.join(",")}  0  ${pass}`;
+                return {
+                  tokens: line.split(/\s+/),
+                  plain: line,
+                  previewHtml: `<strong>列の意味:</strong> デバイス（UUID 推奨。<code>sudo blkid</code> で調べる） / マウントポイント / 種類 / オプション / dump（0 で良い） / 起動時 fsck の順番（ルートは 1、他は 2、しないなら 0）<br><span style="color:var(--text-muted); font-size:0.8rem;">書いたら <code>sudo mount -a</code> と <code>findmnt --verify</code> で確認。間違えると起動しなくなるので、再起動前に必ず確認します。</span>`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "inode とリンク",
+          titleHtml: "inode — ファイルの「本体」と「名前」は別",
+          leadHtml: "ファイルの中身・サイズ・所有者・権限・時刻は <strong>inode</strong> という管理番号の付いた構造に入っていて、<strong>ファイル名はディレクトリに書かれた「名前 → inode 番号」の対応</strong> にすぎません。だから 1 つの中身に複数の名前（ハードリンク）を付けられます。下で確かめましょう（サンプル出力）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "links",
+              runtimeLabel: "サンプル出力 · ext4",
+              initialFiles: {},
+              welcomeCommand: "echo 'hello inode' > a.txt",
+              welcomeButtonLabel: "▶ a.txt を作る",
+              commands: [
+                {
+                  cmd: "echo 'hello inode' > a.txt", step: "STEP 1", stepLabel: "作成",
+                  desc: "ファイルを作る（inode が 1 つ割り当てられる）",
+                  openFile: "a.txt", output: [],
+                  mutate: (files) => files.set("a.txt", "hello inode\n")
+                },
+                {
+                  cmd: "ln a.txt hard.txt", step: "STEP 2", stepLabel: "ln",
+                  desc: "ハードリンク: 同じ inode にもう 1 つ名前を付ける",
+                  output: (files) => files.has("a.txt") ? [] : [errL("ln: failed to access 'a.txt': No such file or directory")],
+                  mutate: (files) => { if (files.has("a.txt")) files.set("hard.txt", files.get("a.txt")); }
+                },
+                {
+                  cmd: "ln -s a.txt soft.txt", step: "STEP 3", stepLabel: "ln -s",
+                  desc: "シンボリックリンク: 「a.txt を見よ」というパスだけを持つ別ファイル",
+                  output: [],
+                  mutate: (files) => files.set("soft.txt", "（シンボリックリンク → a.txt）")
+                },
+                {
+                  cmd: "ls -li", step: "STEP 4", stepLabel: "ls -li",
+                  desc: "先頭の数字が inode 番号、3 列目がリンク数",
+                  output: (files) => lsLi(files)
+                },
+                {
+                  cmd: "rm a.txt", step: "STEP 5", stepLabel: "rm a.txt",
+                  desc: "元の名前を消す（rm は「名前を消す」操作。リンク数が 0 になるまで中身は残る）",
+                  output: [],
+                  mutate: (files) => files.delete("a.txt")
+                },
+                {
+                  cmd: "head hard.txt soft.txt", step: "STEP 6", stepLabel: "読む",
+                  desc: "ハードリンクは読める、シンボリックリンクは行き先が無いので壊れる",
+                  output: (files) => {
+                    const out = [];
+                    if (files.has("hard.txt")) out.push("==> hard.txt <==", "hello inode", "");
+                    else out.push("head: cannot open 'hard.txt' for reading: No such file or directory");
+                    if (!files.has("soft.txt")) out.push("head: cannot open 'soft.txt' for reading: No such file or directory");
+                    else if (files.has("a.txt")) out.push("==> soft.txt <==", "hello inode");
+                    else out.push("head: cannot open 'soft.txt' for reading: No such file or directory");
+                    return out.map(escH);
+                  }
+                },
+                {
+                  cmd: "stat hard.txt",
+                  desc: "inode の中身（サイズ・リンク数・権限・時刻）",
+                  output: (files) => lines(`  File: hard.txt
+  Size: 12        \tBlocks: 8          IO Block: 4096   regular file
+Device: 8,2\tInode: 538718      Links: ${files.has("a.txt") ? 2 : 1}
+Access: (0664/-rw-rw-r--)  Uid: ( 1000/     dev)   Gid: ( 1000/     dev)
+Access: 2026-12-02 11:30:05.767380153 +0900
+Modify: 2026-12-02 11:30:05.767525408 +0900
+Change: 2026-12-02 11:30:41.102938475 +0900
+ Birth: 2026-12-02 11:30:05.767380153 +0900`)
+                },
+                {
+                  cmd: "df -i /",
+                  desc: "inode の残り数（小さいファイルが大量だと容量より先に尽きる）",
+                  output: lines("Filesystem      Inodes  IUsed   IFree IUse% Mounted on\n/dev/sda2      4128768 312655 3816113    8% /")
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "ハードリンクとシンボリックリンク",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["項目", "ハードリンク <code>ln</code>", "シンボリックリンク <code>ln -s</code>"],
+              rows: [
+                ["<strong>正体</strong>", "同じ inode への 2 つ目の名前", "パス文字列を中身に持つ別の小さなファイル"],
+                ["<strong>元を消すと</strong>", "残る（リンク数が減るだけ）", "壊れる（ダングリングリンク）"],
+                ["<strong>ディレクトリ</strong>", "作れない", "作れる"],
+                ["<strong>別のファイルシステムへ</strong>", "作れない（inode 番号はファイルシステムごと）", "作れる"],
+                ["<strong>よくある用途</strong>", "バックアップの重複排除など", "<code>/bin → usr/bin</code>、バージョン切り替え、設定ファイルの置き場所変更"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "/proc・/sys・/dev",
+          titleHtml: "ディスクに無いファイル — <code>/proc</code>・<code>/sys</code>・<code>/dev</code>・<code>tmpfs</code>",
+          leadHtml: "Linux は「何でもファイルとして見せる」設計です。<code>/proc</code> と <code>/sys</code> は <strong>カーネルがその場で作る情報</strong>、<code>/dev</code> は <strong>デバイスの入り口</strong>、<code>/run</code> や <code>/dev/shm</code> は <strong>メモリ上のファイルシステム（tmpfs）</strong> です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "mem", label: "/proc/meminfo", code: "head -n 3 /proc/meminfo" },
+                { id: "self", label: "/proc/self", code: "# self は「読んでいるプロセス自身」\nls -l /proc/self/exe\ngrep -E '^(Name|Pid|PPid)' /proc/self/status" },
+                { id: "sys", label: "/sys", code: "cat /sys/class/net/eth0/address\ncat /sys/class/net/eth0/mtu" },
+                { id: "dev", label: "/dev", code: "ls -l /dev/null /dev/sda\necho 'どこにも行かない' > /dev/null\nhead -c 8 /dev/urandom | od -An -tx1" },
+                { id: "types", label: "ファイルの種類", code: "# ls -l の 1 文字目で種類が分かる\nls -ld /etc /etc/hostname /bin /dev/sda /dev/null /run/systemd/journal/stdout" }
+              ],
+              run: sampleRun([
+                ["meminfo", "MemTotal:        8130572 kB\nMemFree:         5121348 kB\nMemAvailable:    6902140 kB"],
+                ["/proc/self", "lrwxrwxrwx 1 dev dev 0 Dec  2 11:40 /proc/self/exe -> /usr/bin/ls\nName:\tgrep\nPid:\t4821\nPPid:\t1532\n\n→ ls と grep は別プロセスなので、それぞれ自分自身が見えています。"],
+                ["/sys/class", "52:54:00:12:34:56\n1500"],
+                ["urandom", "crw-rw-rw- 1 root root 1, 3 Dec  2 09:00 /dev/null\nbrw-rw---- 1 root disk 8, 0 Dec  2 09:00 /dev/sda\n 3f a1 9c 07 e2 5b 14 d8\n\n→ c = キャラクタデバイス、b = ブロックデバイス。\n  サイズの代わりに「1, 3」のようなデバイス番号が出ます。（乱数は毎回変わります）"],
+                ["ls -ld", "lrwxrwxrwx   1 root root    7 Apr 22  2024 /bin -> usr/bin\ncrw-rw-rw-   1 root root 1, 3 Dec  2 09:00 /dev/null\nbrw-rw----   1 root disk 8, 0 Dec  2 09:00 /dev/sda\ndrwxr-xr-x 108 root root 4096 Dec  2 09:00 /etc\n-rw-r--r--   1 root root    7 Nov 20 09:05 /etc/hostname\nsrw-rw-rw-   1 root root    0 Dec  2 09:00 /run/systemd/journal/stdout"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "comparison-table",
+              heading: "ls -l の 1 文字目",
+              tag: { text: "種類", kind: "" },
+              highlightCol: 0,
+              headers: ["文字", "種類", "例"],
+              rows: [
+                ["<code>-</code>", "普通のファイル", "<code>/etc/hostname</code>"],
+                ["<code>d</code>", "ディレクトリ", "<code>/etc</code>"],
+                ["<code>l</code>", "シンボリックリンク", "<code>/bin -&gt; usr/bin</code>"],
+                ["<code>c</code>", "キャラクタデバイス（1 文字ずつ流れる）", "<code>/dev/null</code> <code>/dev/tty</code>"],
+                ["<code>b</code>", "ブロックデバイス（ディスク）", "<code>/dev/sda</code> <code>/dev/nvme0n1</code>"],
+                ["<code>s</code>", "UNIX ドメインソケット（プロセス間通信）", "<code>/run/docker.sock</code>"],
+                ["<code>p</code>", "名前付きパイプ（FIFO）", "<code>mkfifo mypipe</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "容量を調べる",
+          titleHtml: "「ディスクがいっぱい」の調べ方 — <code>df</code> と <code>du</code>",
+          leadHtml: "<code>df</code> はファイルシステム単位の空き、<code>du</code> はディレクトリ単位の使用量です。まず df でどこが満杯かを知り、du で犯人のディレクトリを絞り込みます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "df", label: "1. df で場所を知る", code: "df -h /" },
+                { id: "du", label: "2. du で絞る", code: "# -x で他のファイルシステムに入らない、sort -h で 1K/1M/1G を正しく並べる\nsudo du -xh --max-depth=1 /var 2>/dev/null | sort -h | tail -n 4" },
+                { id: "journal", label: "3. ログを減らす", code: "journalctl --disk-usage\nsudo journalctl --vacuum-size=200M" },
+                { id: "deleted", label: "消したのに空かない", code: "# 削除済みでもプロセスが開いている間は領域が解放されない\nsudo lsof +L1 | head -n 3" }
+              ],
+              run: sampleRun([
+                ["df -h /", "Filesystem      Size  Used Avail Use% Mounted on\n/dev/sda2        62G   62G     0 100% /"],
+                ["du -xh", "1.2G\t/var/cache\n3.9G\t/var/lib\n41G\t/var/log\n46G\t/var"],
+                ["journalctl", "Archived and active journals take up 3.9G in the file system.\nVacuuming done, freed 3.7G of archived journals from /var/log/journal/…"],
+                ["lsof +L1", "COMMAND  PID USER   FD   TYPE DEVICE   SIZE/OFF NLINK   NODE NAME\nnode    2231  app   23w   REG    8,2 3700000000     0 917504 /var/log/app/debug.log (deleted)\n\n→ NLINK 0 = 名前はもう無いが inode はプロセスが握っている。\n  プロセスを再起動すると領域が解放されます。"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ファイルシステム チートシート",
+          leadHtml: "木の形・マウント・inode を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ファイルシステム クイズ",
+              questions: [
+                {
+                  q: "Q1. システム全体の設定ファイルが置かれるディレクトリは？",
+                  options: ["<code>/usr</code>", "<code>/etc</code>", "<code>/var</code>", "<code>/opt</code>"],
+                  ans: 1,
+                  exp: "<code>/etc</code> です。ログなど変化するデータは <code>/var</code>。"
+                },
+                {
+                  q: "Q2. USB メモリの中身を <code>/mnt/usb</code> に見えるようにする操作は？",
+                  options: ["コピー", "マウント", "リンク", "フォーマット"],
+                  ans: 1,
+                  exp: "<code>sudo mount /dev/sdb1 /mnt/usb</code> で木の枝に接ぎます。"
+                },
+                {
+                  q: "Q3. <code>ln a.txt b.txt</code> の後に <code>rm a.txt</code> すると b.txt は？",
+                  options: ["壊れる", "中身はそのまま読める", "一緒に消える", "空になる"],
+                  ans: 1,
+                  exp: "ハードリンクは同じ inode への別名です。リンク数が 0 になるまで中身は残ります。"
+                },
+                {
+                  q: "Q4. <code>df -h</code> では空きがあるのにファイルが作れない。考えられる原因は？",
+                  options: ["inode を使い切った", "CPU が足りない", "メモリが足りない", "ファイル名が長い"],
+                  ans: 0,
+                  exp: "<code>df -i</code> で確認します。小さなファイルが大量にあると容量より先に inode が尽きます。"
+                },
+                {
+                  q: "Q5. <code>/proc/meminfo</code> の正体は？",
+                  options: ["ディスク上のテキストファイル", "カーネルが読まれた瞬間に作る情報", "ログファイル", "設定ファイル"],
+                  ans: 1,
+                  exp: "<code>/proc</code> は procfs という仮想ファイルシステムで、ディスクには存在しません。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ファイルシステム チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["ディスクの木", "パーティションとマウント先", "lsblk -f"],
+                ["空き容量", "ファイルシステムごと", "df -h"],
+                ["inode の残り", "ファイル数の上限", "df -i"],
+                ["どこが大きい", "1 階層だけ集計", "sudo du -xh --max-depth=1 / | sort -h"],
+                ["マウント一覧", "親子を木で", "findmnt"],
+                ["マウント", "デバイスをディレクトリへ", "sudo mount /dev/sdb1 /mnt/usb"],
+                ["外す", "使用中だと失敗", "sudo umount /mnt/usb"],
+                ["UUID を調べる", "fstab に書く値", "sudo blkid"],
+                ["fstab を試す", "再起動前に必ず", "sudo mount -a && findmnt --verify"],
+                ["inode 番号", "ls に -i", "ls -li"],
+                ["詳細情報", "サイズ・リンク数・時刻", "stat file.txt"],
+                ["シンボリックリンク", "別名を作る", "ln -s /path/to/target name"],
+                ["リンク先を辿る", "最終的な実体", "readlink -f name"],
+                ["探す", "名前で", "find / -name '*.conf' 2>/dev/null"],
+                ["消した領域", "開いたままの削除済み", "sudo lsof +L1"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
