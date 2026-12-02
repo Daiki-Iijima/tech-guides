@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MikroORM 実践ガイド — Unit of Work で変更をまとめて保存する TypeScript ORM</title>
+  <meta name="description" content="エンティティの変更を自動で追跡し flush で 1 つのトランザクションにまとめる MikroORM 7 を、Identity Map・Unit of Work・RequestContext の実際の SQL ログで学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "MikroORM 実践ガイド",
+        badge: "MikroORM 7",
+        storageKey: "tg_mikro_orm_v1",
+        defaultTheme: "dark",
+        accent: "#22d3ee",
+        accentWarm: "#38bdf8",
+        sidebarNote: "SQL ログと結果は @mikro-orm/sqlite 7.2.13（Node.js 26）で実際に取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gmk)"/>
+          <path d="M8 23V10l8 7 8-7v13" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gmk" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "MikroORM とは",
+          titleHtml: "MikroORM とは — 「変えて、最後に flush」",
+          leadHtml: "MikroORM は TypeScript の ORM で、<strong>Data Mapper・Unit of Work・Identity Map</strong> というパターンで作られています。エンティティのプロパティを書き換えるだけで変更が追跡され、<code>em.flush()</code> を呼ぶと <strong>必要な INSERT / UPDATE / DELETE だけを 1 つのトランザクションでまとめて実行</strong> します。PostgreSQL・MySQL・MariaDB・SQLite・MSSQL・MongoDB などに対応し、v7 の SQL 系ドライバは内部で Kysely に依存しています（v6 までは Knex）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ほかの TypeScript ORM との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "MikroORM", "TypeORM", "Prisma"],
+              rows: [
+                ["<strong>保存の仕方</strong>", "変更して <code>flush()</code>（自動で差分だけ）", "<code>save()</code> をエンティティごとに", "<code>update()</code> をクエリごとに"],
+                ["<strong>同じ行を 2 回読むと</strong>", "同じオブジェクト（Identity Map）", "別のオブジェクト", "別のオブジェクト"],
+                ["<strong>トランザクション</strong>", "flush ごとに自動", "明示的に", "明示的に（<code>$transaction</code>）"],
+                ["<strong>エンティティ定義</strong>", "<code>defineEntity</code>（推奨）/ デコレータ", "デコレータ", "<code>schema.prisma</code>"],
+                ["<strong>リクエストごとの分離</strong>", "<code>em.fork()</code> / <code>RequestContext</code> が必須", "不要", "不要"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "MikroORM の 4 つの考え方",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "entity", title: "defineEntity", sub: "エンティティ定義",
+                  detailTitle: "プロパティと関連を宣言", badge: "p.string() など",
+                  descHtml: "<code>p</code> ヘルパーで型と制約を書き、そこから TypeScript の型も推論されます。",
+                  lang: "ts",
+                  code: `const UserSchema = defineEntity({\n  name: "User",\n  properties: {\n    id: p.integer().primary(),\n    email: p.string().unique(),\n    posts: () => p.oneToMany(Post).mappedBy("author"),\n  },\n});\nexport class User extends UserSchema.class {}\nUserSchema.setClass(User);`
+                },
+                {
+                  id: "em", title: "EntityManager", sub: "em",
+                  detailTitle: "読み書きの窓口", badge: "find / create / flush",
+                  descHtml: "<code>em.find()</code> で読み、<code>em.create()</code> で作り、<code>em.flush()</code> で DB に反映します。",
+                  lang: "ts",
+                  code: `const user = em.create(User, { name: "Aiko", email: "aiko@example.com" });\nawait em.flush();   // ここで INSERT`
+                },
+                {
+                  id: "uow", title: "Unit of Work", sub: "変更の追跡",
+                  detailTitle: "flush で差分だけ実行", badge: "begin … commit",
+                  descHtml: "読み込んだエンティティを書き換えると記録され、flush 時に <strong>値が変わった列だけ</strong> UPDATE されます。変わっていなければ何も送りません。",
+                  lang: "ts",
+                  code: `user.age = 21;\nawait em.flush();\n// begin\n// update \`user\` set \`age\` = 21 where \`id\` = 1\n// commit`
+                },
+                {
+                  id: "im", title: "Identity Map", sub: "1 行 = 1 オブジェクト",
+                  detailTitle: "同じ em では同じ行は同じオブジェクト", badge: "2 回目は DB に行かない",
+                  descHtml: "主キーで既に読み込んだ行をもう一度 <code>findOne</code> すると、DB に問い合わせずに同じオブジェクトを返します。",
+                  lang: "ts",
+                  code: `const a = await em.findOneOrFail(User, { email: "aiko@example.com" });\nconst b = await em.findOne(User, 1);   // SQL は送られない\na === b;   // true`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（ドライバパッケージを 1 つ選ぶ）",
+              tabs: [
+                { id: "sqlite", label: "SQLite", cmd: "npm install @mikro-orm/core @mikro-orm/sqlite" },
+                { id: "pg", label: "PostgreSQL", cmd: "npm install @mikro-orm/core @mikro-orm/postgresql" },
+                { id: "mysql", label: "MySQL", cmd: "npm install @mikro-orm/core @mikro-orm/mysql" },
+                { id: "mig", label: "CLI とマイグレーション", cmd: "npm install --save-dev @mikro-orm/cli @mikro-orm/migrations" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "セットアップ",
+          titleHtml: "エンティティを定義して保存する",
+          leadHtml: "User と Post の 2 つのエンティティを定義し、作成して flush します。<code>debug: true</code> にすると実行された SQL が表示されます。<strong>flush する前は <code>id</code> が <code>undefined</code></strong> で、flush すると 2 つの INSERT が <code>begin</code>〜<code>commit</code> の中でまとめて実行されることに注目してください。出力は実際のもの（一部省略）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "mikro-app",
+              runtimeLabel: "MikroORM 7 + SQLite",
+              welcomeCommand: "npm install @mikro-orm/core @mikro-orm/sqlite",
+              welcomeButtonLabel: "▶ インストール",
+              initialFiles: { "package.json": JSON.stringify({ name: "mikro-app", type: "module" }, null, 2) },
+              commands: [
+                {
+                  cmd: "npm install @mikro-orm/core @mikro-orm/sqlite", step: "STEP 1", stepLabel: "install",
+                  desc: "コアと SQLite ドライバを入れる",
+                  openFile: "package.json",
+                  output: [``, `added 6 packages in 2s`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"mikro-app","type":"module"}');
+                    p.dependencies = { "@mikro-orm/core": "^7.2.13", "@mikro-orm/sqlite": "^7.2.13" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code entities.ts", step: "STEP 2", stepLabel: "エンティティ",
+                  desc: "User と Post を定義（自動で書き込まれます）",
+                  openFile: "entities.ts",
+                  output: [`<span class="tok-com">entities.ts を作成しました</span>`],
+                  mutate: (files) => files.set("entities.ts", `import { defineEntity, p } from "@mikro-orm/sqlite";\n\nconst UserSchema = defineEntity({\n  name: "User",\n  properties: {\n    id: p.integer().primary(),\n    name: p.string(),\n    email: p.string().unique(),\n    age: p.integer().nullable(),\n    posts: () => p.oneToMany(Post).mappedBy("author"),\n  },\n});\nexport class User extends UserSchema.class {}\nUserSchema.setClass(User);\n\nconst PostSchema = defineEntity({\n  name: "Post",\n  properties: {\n    id: p.integer().primary(),\n    title: p.string(),\n    author: () => p.manyToOne(User).inversedBy("posts"),\n  },\n});\nexport class Post extends PostSchema.class {}\nPostSchema.setClass(Post);`)
+                },
+                {
+                  cmd: "code app.ts", step: "STEP 3", stepLabel: "app.ts",
+                  desc: "作成して flush（自動で書き込まれます）",
+                  openFile: "app.ts",
+                  output: [`<span class="tok-com">app.ts を作成しました</span>`],
+                  mutate: (files) => files.set("app.ts", `import { MikroORM } from "@mikro-orm/sqlite";\nimport { User, Post } from "./entities.ts";\n\nconst orm = await MikroORM.init({ entities: [User, Post], dbName: ":memory:", debug: true });\nawait orm.schema.create();   // 開発用: テーブルを作る\n\nconst em = orm.em.fork();     // 作業用の EntityManager\nconst aiko = em.create(User, { name: "Aiko", email: "aiko@example.com", age: 20 });\nem.create(Post, { title: "Hello MikroORM", author: aiko });\n\nconsole.log("before flush id:", aiko.id);\nawait em.flush();\nconsole.log("after flush id:", aiko.id);\n\nawait orm.close();`)
+                },
+                {
+                  cmd: "node app.ts", step: "STEP 4", stepLabel: "実行",
+                  desc: "テーブル作成と flush の SQL",
+                  openFile: "app.ts",
+                  output: [
+                    `<span class="tok-com">[info] MikroORM version: 7.2.13</span>`,
+                    `<span class="tok-com">[discovery] - entity discovery finished, found 2 entities, took 4 ms</span>`,
+                    `[query] create table \`user\` (\`id\` integer not null primary key autoincrement, \`name\` text not null, \`email\` text not null, \`age\` integer null) [took 0 ms, 0 results]`,
+                    `[query] create unique index \`user_email_unique\` on \`user\` (\`email\`); [took 0 ms, 0 results]`,
+                    `[query] create table \`post\` (… \`author_id\` integer not null, constraint \`post_author_id_foreign\` foreign key (\`author_id\`) references \`user\` (\`id\`)) [took 0 ms, 0 results]`,
+                    `before flush id: undefined`,
+                    `<span style="color:#fbbf24;">[query] begin</span>`,
+                    `[query] insert into \`user\` (\`name\`, \`email\`, \`age\`) values ('Aiko', 'aiko@example.com', 20) returning \`id\` [took 0 ms, 1 row affected]`,
+                    `[query] insert into \`post\` (\`title\`, \`author_id\`) values ('Hello MikroORM', 1) returning \`id\` [took 0 ms, 1 row affected]`,
+                    `<span style="color:#fbbf24;">[query] commit</span>`,
+                    `<span style="color:#34d399;">after flush id: 1</span>`,
+                    `<span class="tok-com">→ Post の author_id には flush 中に決まった User の id（1）が自動で入る</span>`
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "Unit of Work",
+          titleHtml: "Unit of Work と Identity Map を体験する",
+          leadHtml: "下のコードは MikroORM の変更追跡の考え方を <strong>小さく再現したもの</strong>（ブラウザで実行）です。読み込んだときの値を覚えておき、flush で今の値と比べて <strong>違う列だけ UPDATE</strong> します。同じ値を代入しても SQL は出ず、2 回目の flush は何もしません。右のプリセットで「同じ行を 2 回読む」も試せます。本物の MikroORM でも同じ SQL が出ることを確認済みです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "uow-sim.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "dirty",
+                  label: "差分だけ UPDATE",
+                  code: `// --- 小さな EntityManager（変更追跡の再現） ---
+    const db = { 1: { id: 1, name: "Aiko", email: "aiko@example.com", age: 20 } };
+    function createEm() {
+      const map = new Map();          // Identity Map: id → { entity, original }
+      return {
+        findOne(id) {
+          if (map.has(id)) { console.log("（Identity Map から返す: SQL なし）"); return map.get(id).entity; }
+          console.log(\`[query] select \\\`u0\\\`.* from \\\`user\\\` as \\\`u0\\\` where \\\`u0\\\`.\\\`id\\\` = \${id} limit 1\`);
+          const entity = { ...db[id] };
+          map.set(id, { entity, original: { ...db[id] } });
+          return entity;
+        },
+        flush() {
+          const sqls = [];
+          for (const { entity, original } of map.values()) {
+            const changed = Object.keys(entity).filter((k) => entity[k] !== original[k]);
+            if (changed.length) {
+              const set = changed.map((k) => \`\\\`\${k}\\\` = \${JSON.stringify(entity[k]).replace(/"/g, "'")}\`).join(", ");
+              sqls.push(\`update \\\`user\\\` set \${set} where \\\`id\\\` = \${entity.id}\`);
+              Object.assign(original, entity);  // 保存済みとして覚え直す
+            }
+          }
+          if (!sqls.length) return console.log("flush: 変更なし（SQL なし）");
+          console.log("[query] begin"); sqls.forEach((s) => console.log("[query] " + s)); console.log("[query] commit");
+        },
+      };
+    }
+
+    // --- 使ってみる ---
+    const em = createEm();
+    const user = em.findOne(1);
+    user.name = "Aiko";     // 同じ値 → 変更なし
+    user.age = 21;          // ← ここだけ変わった
+    em.flush();
+    em.flush();             // 2 回目は何もしない`
+                },
+                {
+                  id: "identity",
+                  label: "同じ行を 2 回読む",
+                  code: `const db = { 1: { id: 1, name: "Aiko", age: 20 } };
+    const map = new Map();
+    function findOne(id) {
+      if (map.has(id)) { console.log("findOne(" + id + "): Identity Map から（SQL なし）"); return map.get(id); }
+      console.log("findOne(" + id + "): [query] select … where id = " + id + " limit 1");
+      const e = { ...db[id] }; map.set(id, e); return e;
+    }
+    const a = findOne(1);
+    const b = findOne(1);
+    console.log("a === b →", a === b);
+    a.age = 30;
+    console.log("b.age →", b.age, "（同じオブジェクトなので片方の変更がもう片方にも見える）");
+    console.log("\\n→ だから em をリクエスト間で共有すると、他人のリクエストの変更が混ざる。fork() / RequestContext で分ける");`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "本物の MikroORM で確認したこと",
+              tag: { text: "実測", kind: "" },
+              headers: ["操作", "送られた SQL"],
+              rows: [
+                ["<code>em.findOneOrFail(User, { email })</code>", "<code>select `u0`.* from `user` as `u0` where `u0`.`email` = 'aiko@example.com' limit 1</code>"],
+                ["続けて <code>em.findOne(User, 1)</code>", "なし（結果は <code>a === b</code> で <code>true</code>）"],
+                ["<code>a.age = 21; a.name = \"Aiko\";</code> → <code>flush()</code>", "<code>begin</code> / <code>update `user` set `age` = 21 where `id` = 1</code> / <code>commit</code>"],
+                ["もう一度 <code>flush()</code>", "なし"],
+                ["<code>findOneOrFail(User, 1, { populate: [\"posts\"] })</code>", "user を 1 回 + <code>select `p0`.* from `post` as `p0` where `p0`.`author_id` in (1)</code>"]
+              ]
+            }
+          ]
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "API に組み込む",
+          titleHtml: "API に組み込む — リクエストごとに em を分ける",
+          leadHtml: "Web アプリでは <code>RequestContext.create(orm.em, next)</code> をミドルウェアに入れて、<strong>リクエストごとに別の Identity Map</strong> を使わせます（入れずにグローバルの <code>orm.em</code> を使うと <code>ValidationError: Using global EntityManager instance methods for context specific actions is disallowed.</code> になります）。右から送ってみましょう。応答・エラー名・SQL は実際のものです。",
+          blocks: (() => {
+            const users = [{ id: 1, name: "Aiko", email: "aiko@example.com", age: 20, posts: [{ id: 1, title: "Hello MikroORM", author: 1 }] }];
+            const J = "application/json; charset=utf-8";
+            const r = (routeId, label, status, body) => ({ routeId, routeLabel: label, status, contentType: J, body: JSON.stringify(body, null, 2), isJson: true });
+            return [
+              {
+                type: "api-tester",
+                filename: "server.ts",
+                lang: "ts",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "ctx", code: `app.use((req, res, next) => RequestContext.create(orm.em, next));   // リクエストごとに fork\n` },
+                  { id: "one", code: `app.get("/users/:id", async (req, res) => {\n  const user = await orm.em.findOneOrFail(User, Number(req.params.id), { populate: ["posts"] });\n  res.json(user);\n});` },
+                  { id: "create", code: `app.post("/users", async (req, res) => {\n  const user = orm.em.create(User, req.body);\n  await orm.em.flush();\n  res.status(201).json(user);\n});` },
+                  { id: "patch", code: `app.patch("/users/:id", async (req, res) => {\n  const user = await orm.em.findOneOrFail(User, Number(req.params.id));\n  orm.em.assign(user, req.body);   // 変わった列だけ UPDATE される\n  await orm.em.flush();\n  res.json(user);\n});` },
+                  { id: "err", code: `app.use((err, req, res, next) => {\n  if (err instanceof NotFoundError) return res.status(404).json({ error: err.message });\n  if (err instanceof UniqueConstraintViolationException) return res.status(409).json({ error: "email already exists" });\n  res.status(500).json({ error: "internal error" });\n});` }
+                ],
+                presets: [
+                  { method: "GET", path: "/users/1", label: "GET /users/1" },
+                  { method: "GET", path: "/users/99", label: "GET /users/99" },
+                  { method: "POST", path: '/users#{"name":"Ben","email":"ben@example.com","age":17}', label: "POST（新規）" },
+                  { method: "POST", path: '/users#{"name":"Dup","email":"aiko@example.com"}', label: "POST（重複）" },
+                  { method: "PATCH", path: '/users/1#{"age":21}', label: "PATCH age" },
+                  { method: "PATCH", path: '/users/1#{"age":21}', label: "PATCH（同じ値）" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const [p, hash = ""] = path.split("#");
+                  const m = p.match(/^\/users\/(\d+)$/);
+                  let b = {};
+                  try { b = JSON.parse(decodeURIComponent(hash) || "{}"); } catch {}
+                  if (method === "GET" && m) {
+                    const u = users.find(x => x.id === Number(m[1]));
+                    if (!u) return r("err", `NotFoundError → 404`, 404, { error: `User not found (${m[1]})` });
+                    return r("one", "select user + select post where author_id in (…)", 200, u);
+                  }
+                  if (method === "POST" && p === "/users") {
+                    if (users.some(u => u.email === b.email)) return r("err", "begin → insert → rollback（UniqueConstraintViolationException）", 409, { error: "email already exists" });
+                    const u = { id: users.length + 1, name: b.name, email: b.email, age: b.age ?? null, posts: [] };
+                    users.push(u);
+                    return r("create", "begin → insert … returning `id` → commit", 201, u);
+                  }
+                  if (method === "PATCH" && m) {
+                    const u = users.find(x => x.id === Number(m[1]));
+                    if (!u) return r("err", "NotFoundError → 404", 404, { error: `User not found (${m[1]})` });
+                    const changed = Object.keys(b).filter(k => k in u && u[k] !== b[k]);
+                    changed.forEach(k => { u[k] = b[k]; });
+                    const { posts, ...plain } = u;
+                    return r("patch", changed.length ? "begin → update `user` set " + changed.map(k => "`" + k + "` = " + JSON.stringify(b[k])).join(", ") + " where `id` = " + u.id + " → commit" : "flush: 変更なし（UPDATE は送られない）", 200, plain);
+                  }
+                  return r("err", "ルートなし", 404, { error: "not found" });
+                }
+              }
+            ];
+          })()
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "注意点",
+          titleHtml: "はまりやすい点と書き方",
+          leadHtml: "MikroORM は「em をどう分けるか」と「いつ flush するか」を押さえれば迷いません。左が間違いやすい書き方、右が正しい書き方です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よくある間違い",
+              tag: { text: "パターン", kind: "diff" },
+              leftTitle: "間違いやすい",
+              rightTitle: "正しい",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "global",
+                  label: "グローバル em",
+                  summary: "fork か RequestContext",
+                  left: [
+                    { t: "// スクリプトでいきなり orm.em を使う", d: "" },
+                    { t: 'orm.em.create(User, { name: "x", email: "x@x" });', d: "del" },
+                    { t: "// ValidationError: Using global EntityManager instance methods", d: "del" },
+                    { t: "//   for context specific actions is disallowed.", d: "del" }
+                  ],
+                  right: [
+                    { t: "const em = orm.em.fork();", d: "add" },
+                    { t: 'em.create(User, { name: "x", email: "x@x" });', d: "add" },
+                    { t: "await em.flush();", d: "add" },
+                    { t: "// Web では RequestContext.create(orm.em, next)", d: "" }
+                  ]
+                },
+                {
+                  id: "flush",
+                  label: "flush 忘れ",
+                  summary: "create / remove だけでは保存されない",
+                  left: [
+                    { t: 'em.create(User, { name: "Ben", email: "ben@example.com" });', d: "" },
+                    { t: "em.remove(user);", d: "" },
+                    { t: "// flush しないと DB は変わらない", d: "del" }
+                  ],
+                  right: [
+                    { t: 'em.create(User, { name: "Ben", email: "ben@example.com" });', d: "" },
+                    { t: "em.remove(user);", d: "" },
+                    { t: "await em.flush();   // begin → insert → delete → commit", d: "add" }
+                  ]
+                },
+                {
+                  id: "notfound",
+                  label: "見つからない",
+                  summary: "findOne と findOneOrFail",
+                  left: [
+                    { t: "const u = await em.findOne(User, 99);", d: "" },
+                    { t: "u.name;   // u は null → TypeError", d: "del" }
+                  ],
+                  right: [
+                    { t: "const u = await em.findOneOrFail(User, 99);", d: "add" },
+                    { t: "// NotFoundError: User not found (99) → 404 に変換", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "MikroORM.init 設定ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "driver", label: "DB", options: [{ value: "sqlite", label: "SQLite" }, { value: "postgresql", label: "PostgreSQL" }, { value: "mysql", label: "MySQL" }] }
+              ],
+              flags: [
+                { id: "debug", flag: "debug: true", desc: "実行した SQL を表示", checked: true },
+                { id: "mig", flag: "Migrator", desc: "マイグレーションを使う（@mikro-orm/migrations）", checked: false },
+                { id: "global", flag: "allowGlobalContext", desc: "グローバル em を許可（テスト用。本番では使わない）", checked: false }
+              ],
+              build: (st) => {
+                const db = st.driver === "sqlite" ? 'dbName: "app.db"' : `clientUrl: process.env.DATABASE_URL`;
+                const o = ["entities: [User, Post]", db];
+                if (st.debug) o.push("debug: true");
+                if (st.mig) o.push("extensions: [Migrator]");
+                if (st.global) o.push("allowGlobalContext: true");
+                const imports = [`import { MikroORM } from "@mikro-orm/${st.driver}";`];
+                if (st.mig) imports.push('import { Migrator } from "@mikro-orm/migrations";');
+                const code = `${imports.join("\n")}\n\nconst orm = await MikroORM.init({\n  ${o.join(",\n  ")},\n});`;
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return { tokens: o, plain: code, previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code)}</pre>${st.global ? `<span style="color:var(--accent-warm);">⚠ リクエスト間で Identity Map が共有され、変更が混ざる危険</span>` : ""}` };
+              }
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "MikroORM の考え方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "MikroORM 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>em.create(User, {...})</code> の直後、<code>user.id</code> は？",
+                  options: ["1", "undefined（flush で決まる）", "null", "ランダムな UUID"],
+                  ans: 1,
+                  exp: "INSERT は flush で実行されるので、それまで自動採番の id は入りません。"
+                },
+                {
+                  q: "Q2. 読み込んだエンティティに同じ値を代入して flush すると？",
+                  options: ["UPDATE が送られる", "何も送られない", "エラー", "INSERT される"],
+                  ans: 1,
+                  exp: "Unit of Work は読み込み時の値と比べ、変わった列だけを UPDATE します。"
+                },
+                {
+                  q: "Q3. 同じ em で同じ主キーを 2 回 <code>findOne</code> すると？",
+                  options: ["2 回 SELECT して別オブジェクト", "2 回目は SQL なしで同じオブジェクト", "エラー", "2 回目は null"],
+                  ans: 1,
+                  exp: "Identity Map により、1 行は 1 つのオブジェクトとして管理されます。"
+                },
+                {
+                  q: "Q4. Web アプリでリクエストごとに em を分ける方法は？",
+                  options: ["orm.em をそのまま使う", "RequestContext.create(orm.em, next) をミドルウェアに入れる", "毎回 MikroORM.init する", "allowGlobalContext: true"],
+                  ans: 1,
+                  exp: "RequestContext がリクエストごとに fork した em を使わせます。"
+                },
+                {
+                  q: "Q5. 見つからないときに NotFoundError を投げるのは？",
+                  options: ["findOne", "findOneOrFail", "find", "count"],
+                  ans: 1,
+                  exp: "<code>findOne</code> は null を返し、<code>findOneOrFail</code> は NotFoundError を投げます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "MikroORM チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["初期化", "", "const orm = await MikroORM.init({ entities: [User, Post], dbName: \"app.db\" });"],
+                ["作業用 em", "", "const em = orm.em.fork();"],
+                ["Web で分離", "", "app.use((req, res, next) => RequestContext.create(orm.em, next));"],
+                ["作成", "", "const user = em.create(User, { name, email });"],
+                ["保存", "", "await em.flush();"],
+                ["1 件", "", "await em.findOneOrFail(User, id);"],
+                ["条件で検索", "", "await em.find(User, { age: { $gte: 18 } }, { orderBy: { id: \"desc\" } });"],
+                ["関連も読む", "", "await em.findOneOrFail(User, id, { populate: [\"posts\"] });"],
+                ["値をまとめて代入", "", "em.assign(user, { age: 21 });"],
+                ["削除", "", "em.remove(user); await em.flush();"],
+                ["件数", "", "await em.count(User, { age: { $gte: 18 } });"],
+                ["スキーマ作成（開発）", "", "await orm.schema.create();"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
