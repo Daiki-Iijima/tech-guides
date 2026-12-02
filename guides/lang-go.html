@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Go 入門 — goroutine・チャネル・GC・go コマンドを触って理解</title>
+  <meta name="description" content="シンプルさと並行処理で選ばれる Go を、スライス・インターフェース・error、goroutine とチャネル、レース検出、go コマンドのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Go を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Go を実行できません。go run でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Go 入門ガイド",
+        badge: "Go 1.2x",
+        storageKey: "tg_lang_go_v1",
+        defaultTheme: "dark",
+        accent: "#22d3ee",
+        accentWarm: "#38bdf8",
+        sidebarNote: "Go の実行結果はすべて実機の go コマンドで出したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ggo)"/>
+          <path d="M15 12.5a4.5 4.5 0 1 0 0 7h0v-3h-3" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <circle cx="22" cy="16" r="3.6" stroke="#0b0d12" stroke-width="2.2"/>
+          <defs><linearGradient id="ggo" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Go とは・位置づけ",
+          titleHtml: "Go とは — 小さな言語仕様と強い並行処理",
+          leadHtml: "Go は Google で設計され、2009 年に公開、2012 年に 1.0 が出た言語です。<strong>言語機能をあえて少なく保ち、速いコンパイル・単一バイナリ・goroutine による並行処理・GC</strong>で「大人数で長く保守するサーバー」を書きやすくしています。Docker・Kubernetes・Terraform など、クラウドの基盤ソフトの多くが Go 製です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ほかの言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Go", "Java", "Rust", "Python"],
+              rows: [
+                ["<strong>実行形式</strong>", "ネイティブの単一バイナリ", "JVM 上のバイトコード", "ネイティブ", "インタプリタ"],
+                ["<strong>メモリ管理</strong>", "GC（低遅延重視）", "GC（種類を選べる）", "所有権（GC 無し）", "参照カウント + GC"],
+                ["<strong>並行処理</strong>", "goroutine + チャネル（言語機能）", "スレッド / 仮想スレッド", "スレッド / async（ランタイム別）", "GIL の制約あり（3.13 から無効化版も）"],
+                ["<strong>エラー処理</strong>", "戻り値の <code>error</code>", "例外", "<code>Result</code>", "例外"],
+                ["<strong>言語の大きさ</strong>", "小さい（キーワード 25 個）", "大きい", "大きい", "中くらい"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Go の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "gor", title: "goroutine", sub: "go f() で並行実行", detailTitle: "数 KB から始まる軽量スレッド", badge: "第 5 章", descHtml: "OS スレッドではなく Go のランタイムがスケジュールする軽量な実行単位。数万個起動しても動きます。", lang: "go", code: `go handle(conn)   // これだけで並行に動く` },
+                { id: "chan", title: "チャネル", sub: "goroutine 間の通信", detailTitle: "共有メモリではなく通信で", badge: "第 5 章", descHtml: "「メモリを共有して通信するな、通信してメモリを共有せよ」が Go の標語。<code>select</code> で複数チャネルを待てます。", lang: "go", code: `ch := make(chan int)\ngo func() { ch <- 42 }()\nfmt.Println(<-ch)` },
+                { id: "iface", title: "暗黙のインターフェース", sub: "implements 不要", detailTitle: "メソッドが揃えば満たす", badge: "第 4 章", descHtml: "型がメソッドを持っていれば、宣言なしでそのインターフェースとして使えます（構造的部分型）。", lang: "go", code: `type Stringer interface { String() string }` },
+                { id: "tool", title: "go コマンド", sub: "ビルド・テスト・整形", detailTitle: "道具が全部入り", badge: "第 2 章", descHtml: "<code>go build</code>・<code>go test</code>・<code>go mod</code>・<code>gofmt</code>・<code>go vet</code> が標準。書式で議論しない文化。", lang: "bash", code: `go mod init example.com/app\ngo run .\ngo test ./...` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "mac", label: "macOS", cmd: "brew install go" },
+                { id: "linux", label: "Linux", cmd: "sudo tar -C /usr/local -xzf go<版>.linux-amd64.tar.gz && export PATH=$PATH:/usr/local/go/bin   # tar.gz は https://go.dev/dl/ から" },
+                { id: "win", label: "Windows", cmd: "winget install GoLang.Go" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "go コマンドとビルド",
+          titleHtml: "go コマンド — モジュール作成から単一バイナリまで",
+          leadHtml: "Go のプロジェクトは <code>go.mod</code>（モジュール定義）から始まります。ビルドは依存も含めて静的にリンクされた<strong>単一の実行ファイル</strong>になり、<code>GOOS</code> / <code>GOARCH</code> を変えるだけで別 OS 向けにクロスコンパイルできます（出力は実機で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "go · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "go mod init example.com/hello",
+              welcomeButtonLabel: "▶ go mod init",
+              initialFiles: {
+                "main.go": `package main\n\nimport "fmt"\n\nfunc Add(a, b int) int { return a + b }\n\nfunc main() {\n\tfmt.Println("1 + 2 =", Add(1, 2))\n}`
+              },
+              commands: [
+                {
+                  cmd: "go mod init example.com/hello", step: "STEP 1", stepLabel: "mod init",
+                  desc: "go.mod を作成（モジュール名は import パスになる）",
+                  openFile: "go.mod",
+                  output: [`go: creating new go.mod: module example.com/hello`],
+                  mutate: (f) => f.set("go.mod", `module example.com/hello\n\ngo 1.26.1`)
+                },
+                { cmd: "go run .", step: "STEP 2", stepLabel: "run", desc: "一時ディレクトリでビルドして実行", output: [`<span style="color:#fde047;">1 + 2 = 3</span>`] },
+                {
+                  cmd: "go test -v ./...", step: "STEP 3", stepLabel: "test",
+                  desc: "*_test.go の TestXxx 関数を実行（テスト用ファイルを追加）",
+                  openFile: "main_test.go",
+                  output: [`=== RUN   TestAdd`, `--- <span style="color:#34d399;">PASS</span>: TestAdd (0.00s)`, `<span style="color:#34d399;">PASS</span>`, `ok  \texample.com/hello\t0.205s`],
+                  mutate: (f) => f.set("main_test.go", `package main\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif got := Add(1, 2); got != 3 {\n\t\tt.Errorf("Add(1, 2) = %d, want 3", got)\n\t}\n}`)
+                },
+                { cmd: "go build -o hello .", step: "STEP 4", stepLabel: "build", desc: "実行ファイル hello を作る（外部ランタイム不要）", output: [`<span class="tok-com"># 出力なし。hello（この例で約 2.5 MB）ができた。ランタイムと GC も中に入っている</span>`], mutate: (f) => f.set("hello", "(バイナリ: Mach-O 64-bit executable arm64)") },
+                {
+                  cmd: "GOOS=linux GOARCH=amd64 go build -o hello-linux .", step: "STEP 5", stepLabel: "cross",
+                  desc: "Mac 上で Linux x86-64 向けバイナリを作る",
+                  output: [`<span class="tok-com"># file hello-linux の結果:</span>`, `hello-linux: ELF 64-bit LSB executable, x86-64, version 1 (SYSV), <span style="color:#34d399;">statically linked</span>, ...`],
+                  mutate: (f) => f.set("hello-linux", "(バイナリ: ELF 64-bit LSB executable, x86-64, statically linked)")
+                },
+                { cmd: "go vet ./...", desc: "よくある間違い（Printf の書式ずれなど）を静的に検査", output: [`<span class="tok-com"># 問題が無ければ何も出ない</span>`] },
+                { cmd: "gofmt -l .", desc: "書式が整っていないファイルを列挙（-w で上書き整形）", output: [`<span class="tok-com"># 何も出なければ全て整形済み</span>`] },
+                { cmd: "cat go.mod", desc: "go.mod を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Go のプロジェクト構成の決まり",
+              cards: [
+                { title: "パッケージと公開範囲", items: ["1 ディレクトリ = 1 パッケージ", "<strong>大文字で始まる名前</strong>だけがパッケージ外に公開（<code>Add</code> は公開、<code>add</code> は非公開）", "<code>internal/</code> 配下は同じモジュール内からしか import できない", "実行ファイルは <code>package main</code> の <code>func main()</code> から"] },
+                { title: "依存の管理", items: ["<code>go get github.com/x/y@latest</code> で追加（go.mod と go.sum が更新）", "<code>go mod tidy</code> で使っていない依存を整理", "依存は GitHub などのリポジトリ URL がそのまま import パス", "go.sum に依存のハッシュを記録して改ざんを検知"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型・スライス・ポインタ",
+          titleHtml: "型とメモリ — 値・ポインタ・スライス",
+          leadHtml: "Go の代入や引数渡しは<strong>値のコピー</strong>です。元を書き換えたいときはポインタ <code>*T</code> を使います。C と違いポインタ演算はできず、ローカル変数の住所を返しても安全です（コンパイラの<strong>エスケープ解析</strong>が自動でヒープに置く）。可変長の配列<strong>スライス</strong>は「配列への窓」で、仕組みを知らないとハマります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.go",
+              lang: "go",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "ptr", label: "値渡しとポインタ", code: `package main\n\nimport "fmt"\n\ntype User struct {\n\tName string\n\tAge  int\n}\n\nfunc birthdayValue(u User)  { u.Age++ } // コピーを変更\nfunc birthdayPtr(u *User)   { u.Age++ } // 元を変更\n\nfunc newUser(name string) *User {\n\tu := User{Name: name} // ローカル変数の住所を返しても安全（ヒープへ逃がす）\n\treturn &u\n}\n\nfunc main() {\n\tu := User{Name: "gopher", Age: 10}\n\tbirthdayValue(u)\n\tfmt.Println("value:", u.Age)\n\tbirthdayPtr(&u)\n\tfmt.Println("ptr:  ", u.Age)\n\n\tp := newUser("tux")\n\tfmt.Printf("%+v\\n", *p)\n}` },
+                { id: "slice", label: "スライスの len と cap", code: `package main\n\nimport "fmt"\n\nfunc main() {\n\tvar s []int\n\tfor i := 0; i < 6; i++ {\n\t\ts = append(s, i)\n\t\tfmt.Printf("len=%d cap=%d %v\\n", len(s), cap(s), s)\n\t}\n\tt := s[1:3] // 同じ配列を共有する「窓」\n\tt[0] = 99\n\tfmt.Println("s =", s, "t =", t)\n}` },
+                { id: "escape", label: "エスケープ解析を見る", code: `// go build -gcflags=-m で、どの変数がヒープに逃げたか表示\n// （値渡しとポインタ プリセットと同じコードに対して実行）\npackage main\n\nfunc newUser(name string) *User {\n\tu := User{Name: name}\n\treturn &u\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["gcflags=-m", "$ go build -gcflags=-m .\n./main.go:10:20: u does not escape\n./main.go:11:18: u does not escape\n./main.go:14:2: moved to heap: u\n...\n\n※ newUser の u は関数の外へ住所が出ていくので「moved to heap」。スタックに置けるものはスタックに置き、GC の負担を減らします"],
+                ["birthdayValue", "value: 10\nptr:   11\n{Name:tux Age:0}"],
+                ["append(s, i)", "len=1 cap=1 [0]\nlen=2 cap=2 [0 1]\nlen=3 cap=4 [0 1 2]\nlen=4 cap=4 [0 1 2 3]\nlen=5 cap=8 [0 1 2 3 4]\nlen=6 cap=8 [0 1 2 3 4 5]\ns = [0 99 2 3 4 5] t = [99 2]\n\n※ cap を超えると新しい配列へ引っ越し（容量は増え方の規則に従って拡大）。\n   t は s と同じ配列を指すので、t[0] の変更が s[1] に見える"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "Go の GC について",
+              tag: { text: "GC", kind: "" },
+              headers: ["項目", "内容"],
+              rows: [
+                ["方式", "並行マーク＆スイープ。プログラムを止める時間（STW）を短く保つことを重視"],
+                ["チューニング", "<code>GOGC</code>（既定 100: 前回 GC 後の生存量の 100% 増えたら次の GC）と <code>GOMEMLIMIT</code>（メモリ上限の目安、Go 1.19〜）の 2 つだけ"],
+                ["世代別か", "世代別 GC ではない。代わりにエスケープ解析でヒープ確保自体を減らす"],
+                ["観察", "<code>GODEBUG=gctrace=1 ./app</code> で GC の度にログが出る"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "インターフェースと error",
+          titleHtml: "インターフェースとエラー処理",
+          leadHtml: "Go にはクラスも継承もありません。構造体にメソッドを生やし、<strong>インターフェース</strong>で抽象化します。エラーは例外ではなく<strong>最後の戻り値の <code>error</code></strong> で返し、呼び出し側が <code>if err != nil</code> で処理します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.go",
+              lang: "go",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "iface", label: "暗黙のインターフェース", code: `package main\n\nimport (\n\t"fmt"\n\t"math"\n)\n\ntype Shape interface {\n\tArea() float64\n}\n\ntype Circle struct{ R float64 }\ntype Rect struct{ W, H float64 }\n\n// implements と書かなくても、メソッドが揃えば Shape として使える\nfunc (c Circle) Area() float64 { return math.Pi * c.R * c.R }\nfunc (r Rect) Area() float64   { return r.W * r.H }\n\nfunc main() {\n\tshapes := []Shape{Circle{R: 1}, Rect{W: 2, H: 3}}\n\ttotal := 0.0\n\tfor _, s := range shapes {\n\t\tfmt.Printf("%T -> %.2f\\n", s, s.Area())\n\t\ttotal += s.Area()\n\t}\n\tfmt.Printf("total = %.2f\\n", total)\n}` },
+                { id: "err", label: "error と errors.Is", code: `package main\n\nimport (\n\t"errors"\n\t"fmt"\n\t"strconv"\n)\n\nvar ErrNegative = errors.New("negative value")\n\nfunc parseAge(s string) (int, error) {\n\tn, err := strconv.Atoi(s)\n\tif err != nil {\n\t\treturn 0, fmt.Errorf("parseAge(%q): %w", s, err)\n\t}\n\tif n < 0 {\n\t\treturn 0, ErrNegative\n\t}\n\treturn n, nil\n}\n\nfunc main() {\n\tfor _, in := range []string{"42", "abc", "-1"} {\n\t\tn, err := parseAge(in)\n\t\tif errors.Is(err, ErrNegative) {\n\t\t\tfmt.Println(in, "-> 負の値は不可")\n\t\t\tcontinue\n\t\t}\n\t\tif err != nil {\n\t\t\tfmt.Println(in, "->", err)\n\t\t\tcontinue\n\t\t}\n\t\tfmt.Println(in, "->", n)\n\t}\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["type Shape interface", "main.Circle -> 3.14\nmain.Rect -> 6.00\ntotal = 9.14"],
+                ["parseAge", "42 -> 42\nabc -> parseAge(\"abc\"): strconv.Atoi: parsing \"abc\": invalid syntax\n-1 -> 負の値は不可\n\n※ %w で包んだエラーは errors.Is / errors.As で中身を調べられる"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "例外の言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Java（例外）",
+              rightTitle: "Go（戻り値）",
+              lang: "go",
+              tabs: [
+                {
+                  id: "read", label: "ファイル読み込み", summary: "失敗が型に見える",
+                  left: [
+                    { t: "try {", d: "del" },
+                    { t: "    String s = Files.readString(Path.of(path));", d: "" },
+                    { t: "    return parse(s);", d: "" },
+                    { t: "} catch (IOException e) {", d: "del" },
+                    { t: "    throw new ConfigException(\"load failed\", e);", d: "del" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "b, err := os.ReadFile(path)", d: "" },
+                    { t: "if err != nil {", d: "add" },
+                    { t: "    return Config{}, fmt.Errorf(\"load failed: %w\", err)", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "return parse(b)", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "goroutine とチャネル",
+          titleHtml: "並行処理 — goroutine・チャネル・select",
+          leadHtml: "<code>go f()</code> と書くだけで f が並行に動き出します。goroutine 同士は<strong>チャネル</strong>で値を受け渡し、終了待ちは <code>sync.WaitGroup</code>、複数のチャネルやタイムアウトを待つときは <code>select</code> を使います。データ競合は <code>-race</code> フラグで検出できます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.go",
+              lang: "go",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "pool", label: "ワーカープール", code: `package main\n\nimport (\n\t"fmt"\n\t"sync"\n)\n\nfunc worker(id int, jobs <-chan int, results chan<- string, wg *sync.WaitGroup) {\n\tdefer wg.Done()\n\tfor j := range jobs {\n\t\tresults <- fmt.Sprintf("worker %d: %d^2 = %d", id, j, j*j)\n\t}\n}\n\nfunc main() {\n\tjobs := make(chan int)\n\tresults := make(chan string, 10)\n\tvar wg sync.WaitGroup\n\n\tfor id := 1; id <= 3; id++ {\n\t\twg.Add(1)\n\t\tgo worker(id, jobs, results, &wg)\n\t}\n\tfor j := 1; j <= 5; j++ {\n\t\tjobs <- j\n\t}\n\tclose(jobs)\n\twg.Wait()\n\tclose(results)\n\n\tcount := 0\n\tfor r := range results {\n\t\tfmt.Println(r)\n\t\tcount++\n\t}\n\tfmt.Println("done:", count, "results")\n}` },
+                { id: "select", label: "select とタイムアウト", code: `package main\n\nimport (\n\t"fmt"\n\t"time"\n)\n\nfunc main() {\n\tfast := make(chan string)\n\tslow := make(chan string)\n\tgo func() { time.Sleep(50 * time.Millisecond); fast <- "fast API" }()\n\tgo func() { time.Sleep(2 * time.Second); slow <- "slow API" }()\n\n\tfor i := 0; i < 2; i++ {\n\t\tselect {\n\t\tcase m := <-fast:\n\t\t\tfmt.Println("got:", m)\n\t\tcase m := <-slow:\n\t\t\tfmt.Println("got:", m)\n\t\tcase <-time.After(300 * time.Millisecond):\n\t\t\tfmt.Println("timeout")\n\t\t}\n\t}\n}` },
+                { id: "race", label: "データ競合と -race", code: `// go run -race main.go\npackage main\n\nimport (\n\t"fmt"\n\t"sync"\n)\n\nfunc main() {\n\tcounter := 0\n\tvar wg sync.WaitGroup\n\tfor i := 0; i < 2; i++ {\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\tfor j := 0; j < 1000; j++ {\n\t\t\t\tcounter++ // 2 つの goroutine が同時に書く\n\t\t\t}\n\t\t}()\n\t}\n\twg.Wait()\n\tfmt.Println("counter =", counter)\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["worker(id", "worker 3: 1^2 = 1\nworker 3: 3^2 = 9\nworker 3: 5^2 = 25\nworker 1: 2^2 = 4\nworker 2: 4^2 = 16\ndone: 5 results\n\n※ どの worker が担当するか・表示順は実行ごとに変わる"],
+                ["select {", "got: fast API\ntimeout\n\n※ 2 回目は slow（2 秒）より time.After（300ms）が先に届く"],
+                ["counter++", "$ go run main.go\ncounter = 2000          ← たまたま正しく見える\n\n$ go run -race main.go\n==================\nWARNING: DATA RACE\nRead at 0x00c000012318 by goroutine 8:\n  main.main.func1()\n      main.go:17 +0x88\n\nPrevious write at 0x00c000012318 by goroutine 7:\n  main.main.func1()\n      main.go:17 +0x98\n...\ncounter = 2000\nFound 2 data race(s)\nexit status 66\n\n※ sync.Mutex か sync/atomic の atomic.Int64 で守れば警告は消える"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "並行処理の作法",
+              cards: [
+                { title: "よく使う道具", items: ["<code>sync.WaitGroup</code>: goroutine の終了を待つ", "<code>sync.Mutex</code> / <code>sync/atomic</code>: 共有変数を守る", "<code>context.Context</code>: キャンセルとタイムアウトを下流へ伝える", "<code>errgroup</code>（golang.org/x/sync）: エラーを返す並行処理をまとめる"] },
+                { title: "ハマりどころ", items: ["誰も受け取らないチャネルへ送ると goroutine が永遠に止まる（リーク）", "閉じたチャネルへの送信は panic", "テストや CI では <code>go test -race ./...</code> を習慣に", "Go 1.22 から for ループ変数が反復ごとに新しくなり、クロージャの古い罠が解消"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Go を選ぶ場面・選ばない場面",
+          leadHtml: "Go は「書き方が 1 つに定まりやすい」ことを大事にする言語です。表現力より読みやすさ・ビルドの速さ・配布の楽さを取ります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "並行に HTTP を叩いて結果を集める",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Java（ExecutorService）",
+              rightTitle: "Go（goroutine）",
+              lang: "go",
+              tabs: [
+                {
+                  id: "fan", label: "ファンアウト", summary: "スレッドプール不要",
+                  left: [
+                    { t: "var pool = Executors.newFixedThreadPool(8);", d: "del" },
+                    { t: "List<Future<String>> fs = new ArrayList<>();", d: "del" },
+                    { t: "for (var url : urls) fs.add(pool.submit(() -> fetch(url)));", d: "" },
+                    { t: "for (var f : fs) System.out.println(f.get());", d: "" },
+                    { t: "pool.shutdown();", d: "del" }
+                  ],
+                  right: [
+                    { t: "ch := make(chan string)", d: "add" },
+                    { t: "for _, u := range urls {", d: "" },
+                    { t: "    go func() { ch <- fetch(u) }()", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "for range urls { fmt.Println(<-ch) }", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Go の評価"],
+              rows: [
+                ["API サーバー・マイクロサービス", "<strong>向く</strong>: 標準の net/http だけでも本番品質。gin・echo などの軽量フレームワークも"],
+                ["CLI・インフラツール", "<strong>向く</strong>: 単一バイナリでクロスコンパイルも簡単（docker・kubectl・terraform）"],
+                ["GC の停止が許されない処理", "<strong>要検討</strong>: GC の停止は短いがゼロではない。Rust / C++ が候補"],
+                ["表現力が欲しいドメイン", "<strong>不向き寄り</strong>: ジェネリクスは 1.18 から入ったが、enum（直和型）や例外は無い"],
+                ["データ分析・機械学習", "<strong>不向き</strong>: ライブラリは Python が圧倒的"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Go チートシート",
+          leadHtml: "goroutine・スライス・エラー処理の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Go 理解度クイズ",
+              questions: [
+                { q: "Q1. Go でパッケージ外に公開される名前は？", options: ["export を付けたもの", "public を付けたもの", "大文字で始まるもの", "全部"], ans: 2, exp: "識別子の先頭が大文字なら公開、小文字なら非公開です。" },
+                { q: "Q2. 関数がローカル変数のポインタを返すと？", options: ["ダングリングポインタになる", "コンパイルエラー", "エスケープ解析でヒープに置かれ、安全に使える", "毎回コピーされる"], ans: 2, exp: "Go はコンパイラが自動でヒープに逃がし、GC が回収します。<code>-gcflags=-m</code> で確認できます。" },
+                { q: "Q3. <code>t := s[1:3]</code> の後 <code>t[0] = 99</code> とすると？", options: ["t だけ変わる", "s[1] も 99 になる", "panic", "コンパイルエラー"], ans: 1, exp: "スライスは元の配列を共有する「窓」なので、s[1] も変わります。" },
+                { q: "Q4. データ競合を見つけるフラグは？", options: ["-v", "-race", "-gcflags=-m", "-trimpath"], ans: 1, exp: "<code>go run -race</code> / <code>go test -race</code> で実行時に競合を検出します。" },
+                { q: "Q5. Go のエラー処理の基本形は？", options: ["try / catch", "Result と ?", "最後の戻り値の error を if err != nil で確認", "例外を panic で投げる"], ans: 2, exp: "panic は回復不能な異常用。普段のエラーは戻り値で返します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Go チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Go の書き方（クリックでコピー）",
+              rows: [
+                ["モジュール作成", "go.mod", "go mod init example.com/app"],
+                ["実行", "ビルドして実行", "go run ."],
+                ["ビルド", "単一バイナリ", "go build -o app ."],
+                ["クロスコンパイル", "Linux x86-64 向け", "GOOS=linux GOARCH=amd64 go build ."],
+                ["テスト（競合検出つき）", "全パッケージ", "go test -race ./..."],
+                ["依存追加 / 整理", "go.mod 更新", "go get example.com/pkg@latest && go mod tidy"],
+                ["整形 / 静的検査", "gofmt / vet", "gofmt -w . && go vet ./..."],
+                ["エスケープ解析を見る", "ヒープ確保の確認", "go build -gcflags=-m ."],
+                ["goroutine", "並行実行", "go f(x)"],
+                ["チャネル", "作成・送受信", "ch := make(chan int); ch <- 1; v := <-ch"],
+                ["タイムアウト付き待ち", "select", "select { case v := <-ch: ...; case <-time.After(time.Second): ... }"],
+                ["エラーを包む", "%w", "fmt.Errorf(\"load: %w\", err)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
