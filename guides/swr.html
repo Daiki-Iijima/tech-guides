@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SWR 実践ガイド</title>
+  <meta name="description" content="Vercel 製のデータ取得フック SWR を、stale-while-revalidate の考え方・キャッシュと重複排除の模型・mutate と useSWRMutation・無限スクロールまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- SWR のキャッシュ・重複排除・再検証を仮想時間で再現する模型 ----
+    function runSWR(code) {
+      const logs = [];
+      let now = 0, q = [], seq = 0, fetchCount = 0;
+      const at = (ms, fn) => q.push({ t: ms, id: seq++, fn });
+      const after = (ms, fn) => q.push({ t: now + ms, id: seq++, fn });
+      const cache = new Map();   // key → { data, error }
+      const inflight = new Map(); // key → { start, waiters }
+      const subs = new Map();    // key → Set(component)
+      const opts = { dedupingInterval: 2000, revalidateOnFocus: true };
+      const stamp = () => `[${String(now).padStart(5)}ms]`;
+      const log = (s) => logs.push(`${stamp()} ${s}`);
+      let server = {};
+      const show = (name, key) => { const c = cache.get(key) || {}; log(`  🖼 ${name}: ${c.data === undefined ? (c.error ? "error" : "（読み込み中: data は undefined）") : "data = " + JSON.stringify(c.data)}${c.validating ? "（裏で再検証中）" : ""}`); };
+      const notify = (key) => (subs.get(key) || []).forEach((n) => show(n, key));
+      function revalidate(key, reason, latency = 300) {
+        const f = inflight.get(key);
+        if (f && now - f.start < opts.dedupingInterval) { log(`  ↺ ${reason}: "${key}" は ${now - f.start}ms 前に取得開始済み → 重複排除（リクエストしない）`); return; }
+        fetchCount++;
+        inflight.set(key, { start: now });
+        const c = cache.get(key) || {};
+        cache.set(key, { ...c, validating: true });
+        log(`  → fetch("${key}")（${reason}）#${fetchCount}`);
+        after(latency, () => {
+          const val = server[key];
+          cache.set(key, { data: val, validating: false });
+          log(`  ← 応答 "${key}": ${JSON.stringify(val)}`);
+          notify(key);
+        });
+      }
+      const api = {
+        server: (s) => { server = s; },
+        setServer: (key, v) => { server[key] = v; log(`（サーバー側で "${key}" が変わった）`); },
+        options: (o) => Object.assign(opts, o),
+        at,
+        mount: (name, key) => {
+          if (!subs.has(key)) subs.set(key, new Set());
+          subs.get(key).add(name);
+          log(`${name} をマウント useSWR("${key}")`);
+          show(name, key);
+          revalidate(key, "マウント");
+        },
+        focus: () => { log("ウィンドウにフォーカスが戻った"); if (opts.revalidateOnFocus) for (const k of subs.keys()) revalidate(k, "focus"); else log("  （revalidateOnFocus: false なので何もしない）"); },
+        mutate: (key, data, { revalidate: rv = true } = {}) => {
+          if (data !== undefined) { cache.set(key, { ...(cache.get(key) || {}), data }); log(`mutate("${key}", ${JSON.stringify(data)}) → キャッシュを即更新`); notify(key); }
+          else log(`mutate("${key}") → 再検証`);
+          if (rv) { inflight.delete(key); revalidate(key, "mutate"); }
+        }
+      };
+      try {
+        new Function(...Object.keys(api), code)(...Object.values(api));
+        let guard = 0;
+        while (q.length && guard++ < 500) { q.sort((a, b) => a.t - b.t || a.id - b.id); const j = q.shift(); now = j.t; j.fn(); }
+      } catch (e) { logs.push("エラー: " + e.message); }
+      return logs.join("\n") + `\n\nリクエスト回数: ${fetchCount}\n（SWR の動きを仮想時間で真似たページ内の模型。既定値 dedupingInterval = 2000ms を使用）`;
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "SWR 実践ガイド",
+        badge: "SWR 2",
+        storageKey: "tg_swr_v1",
+        defaultTheme: "dark",
+        accent: "#e5e7eb",
+        accentWarm: "#9ca3af",
+        sidebarNote: "Vercel 製のデータ取得フック SWR を、stale-while-revalidate の考え方・キャッシュと重複排除・mutate による更新まで、仮想時間の模型で確かめながら学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="#111" stroke="#e5e7eb" stroke-width="1.2"/>
+          <text x="16" y="20.5" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="800" fill="#fff">SWR</text>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・SWR とは",
+          titleHtml: "SWR とは — まず古いデータを見せ、裏で最新にする",
+          leadHtml: "SWR は Vercel が作る React 用のデータ取得フックで、名前は HTTP のキャッシュ戦略 <strong>stale-while-revalidate</strong> から来ています。<strong>キャッシュにある（少し古いかもしれない）データをすぐ返し、裏で再取得（再検証）して最新に差し替える</strong>ので、画面がすぐ表示され、しかも新しさも保たれます。<code>useSWR(key, fetcher)</code> 1 行で、キャッシュ・重複排除・フォーカス時の再取得まで入ります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "データ取得の方法の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "useEffect + fetch", "SWR", "TanStack Query"],
+              rows: [
+                ["<strong>キャッシュ</strong>", "なし（毎回取得）", "key 単位でアプリ全体に共有", "あり"],
+                ["<strong>重複排除</strong>", "なし", "同じ key は一定時間 1 回に", "あり"],
+                ["<strong>自動の再取得</strong>", "なし", "フォーカス・再接続・間隔指定", "あり"],
+                ["<strong>更新（mutation）</strong>", "自前", "<code>mutate</code> / <code>useSWRMutation</code>", "<code>useMutation</code> + 豊富なキャッシュ操作"],
+                ["<strong>特徴</strong>", "-", "API が小さく軽い", "機能が多い・DevTools"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "SWR の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "key", title: "key", sub: "キャッシュの名前", detailTitle: "同じ key = 同じデータ", badge: "多くは URL", descHtml: "key が同じなら、どのコンポーネントから呼んでも同じキャッシュを共有します。", lang: "tsx", code: `const { data } = useSWR('/api/user', fetcher);` },
+                { id: "fetcher", title: "fetcher", sub: "取得の関数", detailTitle: "key を受け取って Promise を返す", badge: "fetch でも axios でも", descHtml: "SWR はデータの取り方を問いません。key がそのまま引数として渡されます。", lang: "ts", code: `const fetcher = (url: string) => fetch(url).then((r) => r.json());` },
+                { id: "state", title: "戻り値", sub: "data / error / isLoading", detailTitle: "表示に必要な状態", badge: "isValidating も", descHtml: "<code>isLoading</code> は初回でデータが無い時、<code>isValidating</code> は裏で再取得中の時に true。", lang: "tsx", code: `const { data, error, isLoading, isValidating, mutate } = useSWR(key, fetcher);` },
+                { id: "config", title: "SWRConfig", sub: "共通設定", detailTitle: "アプリ全体の既定", badge: "fetcher を共通化", descHtml: "既定の fetcher や再取得の設定をまとめて渡します。", lang: "tsx", code: `<SWRConfig value={{ fetcher, revalidateOnFocus: false }}>\n  <App />\n</SWRConfig>` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install swr" },
+                { id: "import", label: "import", cmd: "import useSWR from 'swr';" },
+                { id: "mutation", label: "更新用", cmd: "import useSWRMutation from 'swr/mutation';" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最初の useSWR",
+          titleHtml: "useEffect からの置き換え",
+          leadHtml: "useEffect で書いていた「読み込み中・エラー・データ」の管理と、アンマウント後に state を更新しない工夫などが、すべて useSWR に入ります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "プロフィールの取得",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "useEffect + fetch",
+              rightTitle: "SWR",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "profile", label: "基本", summary: "状態管理がまるごと消える",
+                  left: [
+                    { t: "const [user, setUser] = useState(null);", d: "del" },
+                    { t: "const [error, setError] = useState(null);", d: "del" },
+                    { t: "const [loading, setLoading] = useState(true);", d: "del" },
+                    { t: "useEffect(() => {", d: "del" },
+                    { t: "  let ignore = false;", d: "del" },
+                    { t: "  fetch('/api/user').then((r) => r.json())", d: "del" },
+                    { t: "    .then((u) => { if (!ignore) setUser(u); })", d: "del" },
+                    { t: "    .catch((e) => { if (!ignore) setError(e); })", d: "del" },
+                    { t: "    .finally(() => { if (!ignore) setLoading(false); });", d: "del" },
+                    { t: "  return () => { ignore = true; };", d: "del" },
+                    { t: "}, []);", d: "del" }
+                  ],
+                  right: [
+                    { t: "const { data: user, error, isLoading } = useSWR('/api/user', fetcher);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "if (error) return <p>読み込みに失敗しました</p>;", d: "" },
+                    { t: "if (isLoading) return <p>読み込み中…</p>;", d: "" },
+                    { t: "return <p>こんにちは、{user.name} さん</p>;", d: "" }
+                  ]
+                },
+                {
+                  id: "conditional", label: "条件付き取得", summary: "key を null に",
+                  left: [
+                    { t: "// ログインしている時だけ取得したい", d: "" },
+                    { t: "useEffect(() => { if (userId) fetchOrders(userId); }, [userId]);", d: "del" }
+                  ],
+                  right: [
+                    { t: "const { data } = useSWR(userId ? `/api/orders?user=${userId}` : null, fetcher);", d: "add" },
+                    { t: "// key が null の間は取得しない", d: "" }
+                  ]
+                },
+                {
+                  id: "args", label: "複数の引数", summary: "配列の key",
+                  left: [
+                    { t: "useSWR('/api/search?q=' + q + '&page=' + page, fetcher);", d: "del" }
+                  ],
+                  right: [
+                    { t: "useSWR(['/api/search', q, page], ([url, q, page]) => search(url, q, page));", d: "add" },
+                    { t: "// 配列の key はそのまま fetcher の引数になる", d: "" }
+                  ]
+                },
+                {
+                  id: "hook", label: "フックにまとめる", summary: "再利用",
+                  left: [
+                    { t: "// 各コンポーネントで useSWR('/api/user', fetcher) を書く", d: "del" }
+                  ],
+                  right: [
+                    { t: "export function useUser() {", d: "add" },
+                    { t: "  const { data, error, isLoading } = useSWR('/api/user', fetcher);", d: "add" },
+                    { t: "  return { user: data, isLoading, isError: !!error };", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "// 何か所で呼んでもリクエストは重複排除される", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "キャッシュと重複排除",
+          titleHtml: "キャッシュ・重複排除・再検証を観察する",
+          leadHtml: "下の模型は仮想時間で SWR の動きを再現します。<code>mount</code> はコンポーネントの表示、<code>focus</code> はタブに戻ってきた時、<code>mutate</code> は更新です。<strong>同じ key のリクエストが何回飛ぶか</strong>に注目しましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "timeline.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "dedupe",
+                  label: "重複排除",
+                  code: `server({ "/api/user": { name: "Ada" } });
+
+    at(0, () => mount("Header", "/api/user"));
+    at(50, () => mount("Sidebar", "/api/user"));   // 同じ key → リクエストは 1 回
+    at(1000, () => mount("Profile", "/api/user")); // キャッシュがあるのですぐ表示`
+                },
+                {
+                  id: "swr",
+                  label: "stale-while-revalidate",
+                  code: `server({ "/api/user": { name: "Ada" } });
+
+    at(0, () => mount("Header", "/api/user"));
+    at(3000, () => setServer("/api/user", { name: "Ada Lovelace" }));
+    // 別タブから戻ってくる → 古いデータを見せたまま裏で再取得
+    at(5000, () => focus());`
+                },
+                {
+                  id: "mutate",
+                  label: "mutate（楽観的更新）",
+                  code: `server({ "/api/todos": ["牛乳"] });
+
+    at(0, () => mount("TodoList", "/api/todos"));
+    at(1000, () => {
+      setServer("/api/todos", ["牛乳", "卵"]);      // POST でサーバーに追加したとする
+      mutate("/api/todos", ["牛乳", "卵"]);         // 画面は即更新 → 裏で再検証
+    });`
+                },
+                {
+                  id: "nofocus",
+                  label: "focus を無効に",
+                  code: `options({ revalidateOnFocus: false });
+    server({ "/api/config": { theme: "dark" } });
+
+    at(0, () => mount("App", "/api/config"));
+    at(5000, () => focus());   // めったに変わらないデータなら再取得しない`
+                }
+              ],
+              run: (code) => runSWR(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "再検証に関わる主なオプション",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["オプション", "既定", "意味"],
+              rows: [
+                ["<code>revalidateOnFocus</code>", "true", "ウィンドウにフォーカスが戻ったら再取得"],
+                ["<code>revalidateOnReconnect</code>", "true", "ネットワークが復帰したら再取得"],
+                ["<code>refreshInterval</code>", "0（無効）", "ミリ秒ごとにポーリング"],
+                ["<code>dedupingInterval</code>", "2000", "この時間内の同じ key の取得は 1 回にまとめる"],
+                ["<code>revalidateIfStale</code>", "true", "キャッシュがあってもマウント時に再取得"],
+                ["<code>fallbackData</code>", "-", "初期値（SSR で取得した値など）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "データの更新",
+          titleHtml: "mutate と useSWRMutation",
+          leadHtml: "サーバーのデータを変えたら、キャッシュも更新します。<code>useSWR</code> が返す <code>mutate</code>（その key 専用）か、どこからでも使えるグローバルの <code>mutate</code> を使います。送信ボタンのような「押した時に実行する」処理には <code>useSWRMutation</code> が便利です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "更新のパターン",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "bound", label: "再取得", summary: "bound mutate",
+                  left: [
+                    { t: "const { data, mutate } = useSWR('/api/todos', fetcher);", d: "" },
+                    { t: "", d: "" },
+                    { t: "async function add(text: string) {", d: "" },
+                    { t: "  await fetch('/api/todos', { method: 'POST', body: JSON.stringify({ text }) });", d: "" },
+                    { t: "  mutate();   // 再検証して最新に", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "引数なしの mutate() は「この key を取り直して」", d: "" },
+                    { t: "一番簡単で確実", d: "" }
+                  ]
+                },
+                {
+                  id: "optimistic", label: "楽観的更新", summary: "optimisticData",
+                  left: [
+                    { t: "await mutate(addTodo(text), {", d: "add" },
+                    { t: "  optimisticData: (current) => [...(current ?? []), { text, done: false }],", d: "add" },
+                    { t: "  rollbackOnError: true,", d: "add" },
+                    { t: "  populateCache: true,", d: "add" },
+                    { t: "  revalidate: false,", d: "add" },
+                    { t: "});", d: "add" }
+                  ],
+                  right: [
+                    { t: "optimisticData: 応答を待たずに画面を更新", d: "" },
+                    { t: "rollbackOnError: 失敗したら元に戻す", d: "" },
+                    { t: "populateCache: 応答（addTodo の戻り値）をキャッシュに入れる", d: "" },
+                    { t: "revalidate: false: 応答が最新なら取り直さない", d: "" }
+                  ]
+                },
+                {
+                  id: "mutation", label: "useSWRMutation", summary: "押した時に実行",
+                  left: [
+                    { t: "import useSWRMutation from 'swr/mutation';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "async function post(url: string, { arg }: { arg: { text: string } }) {", d: "add" },
+                    { t: "  return fetch(url, { method: 'POST', body: JSON.stringify(arg) }).then((r) => r.json());", d: "" },
+                    { t: "}", d: "" },
+                    { t: "", d: "" },
+                    { t: "const { trigger, isMutating } = useSWRMutation('/api/todos', post);", d: "add" },
+                    { t: "<button disabled={isMutating} onClick={() => trigger({ text })}>追加</button>", d: "add" }
+                  ],
+                  right: [
+                    { t: "trigger を呼んだ時だけ実行", d: "" },
+                    { t: "完了後、同じ key（/api/todos）の useSWR が再検証される", d: "" },
+                    { t: "isMutating で二重送信を防ぐ", d: "" }
+                  ]
+                },
+                {
+                  id: "global", label: "別の場所から", summary: "global mutate",
+                  left: [
+                    { t: "import { useSWRConfig } from 'swr';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const { mutate } = useSWRConfig();", d: "add" },
+                    { t: "mutate('/api/user');                          // この key を再検証", d: "add" },
+                    { t: "mutate((key) => typeof key === 'string' && key.startsWith('/api/todos'));", d: "add" }
+                  ],
+                  right: [
+                    { t: "useSWR を使っていないコンポーネントからも更新できる", d: "" },
+                    { t: "関数を渡すと、条件に合う key をまとめて再検証", d: "" },
+                    { t: "ログアウト時のキャッシュ消去などに", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "応用",
+          titleHtml: "ページング・Suspense・Next.js",
+          leadHtml: "「もっと読む」形式の一覧には <code>useSWRInfinite</code>、Suspense で読み込み中を表すには <code>suspense: true</code> を使います。Next.js ではサーバーで取得した値を <code>fallback</code> で渡すと、初回からデータ入りで表示できます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "応用パターン",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "infinite", label: "無限スクロール", summary: "useSWRInfinite",
+                  left: [
+                    { t: "import useSWRInfinite from 'swr/infinite';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const getKey = (page: number, prev: Post[] | null) =>", d: "add" },
+                    { t: "  prev && prev.length === 0 ? null : `/api/posts?page=${page}`;", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const { data, size, setSize } = useSWRInfinite(getKey, fetcher);", d: "add" },
+                    { t: "const posts = data?.flat() ?? [];", d: "" },
+                    { t: "<button onClick={() => setSize(size + 1)}>もっと読む</button>", d: "" }
+                  ],
+                  right: [
+                    { t: "getKey はページ番号と前のページのデータから key を作る", d: "" },
+                    { t: "null を返すとそこで終わり", d: "" },
+                    { t: "data はページごとの配列の配列", d: "" }
+                  ]
+                },
+                {
+                  id: "fallback", label: "Next.js（App Router）", summary: "fallback で初期値",
+                  left: [
+                    { t: "// app/page.tsx（サーバーコンポーネント）", d: "" },
+                    { t: "export default async function Page() {", d: "" },
+                    { t: "  const user = await getUser();", d: "" },
+                    { t: "  return (", d: "" },
+                    { t: "    <SWRConfig value={{ fallback: { '/api/user': user } }}>", d: "add" },
+                    { t: "      <Profile />   {/* クライアントコンポーネント */}", d: "" },
+                    { t: "    </SWRConfig>", d: "add" },
+                    { t: "  );", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "Profile 内の useSWR('/api/user') は最初から data を持つ", d: "" },
+                    { t: "その後はクライアントで通常どおり再検証", d: "" },
+                    { t: "Promise をそのまま渡して、クライアント側で待たせることもできる", d: "" }
+                  ]
+                },
+                {
+                  id: "suspense", label: "Suspense", summary: "suspense: true",
+                  left: [
+                    { t: "function Profile() {", d: "" },
+                    { t: "  const { data } = useSWR('/api/user', fetcher, { suspense: true });", d: "add" },
+                    { t: "  return <p>{data.name}</p>;   // data は必ずある", d: "" },
+                    { t: "}", d: "" },
+                    { t: "", d: "" },
+                    { t: "<ErrorBoundary fallback={<p>エラー</p>}>", d: "add" },
+                    { t: "  <Suspense fallback={<p>読み込み中…</p>}><Profile /></Suspense>", d: "add" },
+                    { t: "</ErrorBoundary>", d: "add" }
+                  ],
+                  right: [
+                    { t: "読み込み中は Suspense、エラーは ErrorBoundary が担当", d: "" },
+                    { t: "コンポーネント側は成功時の表示だけ書けばよい", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ハマりどころ",
+              cards: [
+                {
+                  title: "key と fetcher",
+                  items: [
+                    "fetch は 404 / 500 でも reject しない → fetcher で <code>res.ok</code> を確認して throw",
+                    "key にオブジェクトを使うと毎回別物扱い → 配列か文字列で",
+                    "ログアウト時は global mutate でキャッシュを消す",
+                    "条件付き取得は key を <code>null</code> にする（フックを if の中で呼ばない）"
+                  ]
+                },
+                {
+                  title: "再取得の調整",
+                  items: [
+                    "めったに変わらないデータは <code>revalidateOnFocus: false</code> など",
+                    "まったく再取得しないなら <code>useSWRImmutable</code>（<code>swr/immutable</code>）",
+                    "ポーリングは <code>refreshInterval</code>（非表示のタブでは止まるのが既定）",
+                    "エラー時は自動で間隔を空けて再試行（onErrorRetry で調整）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; SWR 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "SWR 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. stale-while-revalidate の意味は？",
+                  options: ["古いデータは捨てて毎回待つ", "キャッシュの（古いかもしれない）データをすぐ返し、裏で再取得して差し替える", "データを永遠にキャッシュする", "サーバーで描画する"],
+                  ans: 1,
+                  exp: "すぐ表示できる速さと、最新に保つ正しさを両立する戦略です。"
+                },
+                {
+                  q: "Q2. 3 つのコンポーネントがほぼ同時に useSWR('/api/user') を呼ぶと？",
+                  options: ["3 回リクエストされる", "dedupingInterval 内なら 1 回にまとめられる", "エラーになる", "最初の 1 つだけデータを受け取る"],
+                  ans: 1,
+                  exp: "同じ key は重複排除され、結果は全員で共有されます。"
+                },
+                {
+                  q: "Q3. ログイン中だけ取得したい時の書き方は？",
+                  options: ["if の中で useSWR を呼ぶ", "key を null にする", "fetcher で何もしない", "enabled: false"],
+                  ans: 1,
+                  exp: "key が null（または null を返す関数）の間は取得しません。"
+                },
+                {
+                  q: "Q4. 応答を待たずに画面を更新し、失敗したら戻す指定は？",
+                  options: ["revalidate: true", "optimisticData + rollbackOnError", "suspense: true", "refreshInterval"],
+                  ans: 1,
+                  exp: "mutate のオプションで楽観的更新ができます。"
+                },
+                {
+                  q: "Q5. fetch で 404 が返った時に error に入れるには？",
+                  options: ["何もしなくても入る", "fetcher で res.ok を確認して throw する", "SWRConfig で設定", "status を key に入れる"],
+                  ans: 1,
+                  exp: "fetch は HTTP エラーでは reject しないので、fetcher 側で例外にします。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "SWR 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install swr"],
+                ["取得", "-", "const { data, error, isLoading } = useSWR('/api/user', fetcher)"],
+                ["fetcher", "-", "const fetcher = (url) => fetch(url).then((r) => r.json())"],
+                ["条件付き", "-", "useSWR(id ? `/api/items/${id}` : null, fetcher)"],
+                ["共通設定", "-", "<SWRConfig value={{ fetcher }}>"],
+                ["再取得", "-", "mutate()"],
+                ["キャッシュを書き換え", "-", "mutate(newData, { revalidate: false })"],
+                ["楽観的更新", "-", "mutate(promise, { optimisticData, rollbackOnError: true })"],
+                ["別の場所から", "-", "const { mutate } = useSWRConfig(); mutate('/api/user')"],
+                ["押した時に送信", "-", "const { trigger } = useSWRMutation(key, sender)"],
+                ["ポーリング", "-", "useSWR(key, fetcher, { refreshInterval: 5000 })"],
+                ["再取得しない", "-", "import useSWRImmutable from 'swr/immutable'"],
+                ["ページング", "-", "useSWRInfinite(getKey, fetcher)"],
+                ["初期値", "SSR", "<SWRConfig value={{ fallback: { key: data } }}>"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
