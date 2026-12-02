@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ソフトウェア RAID — mdadm</title>
+  <meta name="description" content="RAID レベルと容量（計算機付き）、mdadm で RAID 1 を作る、壊れたディスクの交換と作り直し、監視と S.M.A.R.T.、LVM・ZFS との関係" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- RAID の容量と耐障害性を本当に計算する ----
+    const raidCalc = (level, n, size) => {
+      const r = { 0: { min: 2, cap: n * size, tol: 0, name: "RAID 0（ストライプ）" },
+        1: { min: 2, cap: size, tol: n - 1, name: "RAID 1（ミラー）" },
+        5: { min: 3, cap: (n - 1) * size, tol: 1, name: "RAID 5（分散パリティ）" },
+        6: { min: 4, cap: (n - 2) * size, tol: 2, name: "RAID 6（二重パリティ）" },
+        10: { min: 4, cap: Math.floor(n / 2) * size, tol: 1, name: "RAID 10（ミラーのストライプ）" } }[level];
+      return { ...r, ok: n >= r.min && !(level === 10 && n % 2) };
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ソフトウェア RAID — mdadm",
+        badge: "Linux · RAID",
+        storageKey: "tg_linux_raid_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "容量の計算はブラウザ内で行っています。mdadm の出力は Ubuntu での実行例（サンプル出力）です。デバイス名やブロック数は例です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgrd)"/>
+          <rect x="6" y="9" width="8" height="14" rx="2" fill="#0b0d12"/><rect x="18" y="9" width="8" height="14" rx="2" fill="#0b0d12"/>
+          <path d="M14 13h4M14 19h4" stroke="#0b0d12" stroke-width="2"/>
+          <defs><linearGradient id="lxgrd" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "RAID とは",
+          titleHtml: "RAID — 複数のディスクを 1 つに見せる",
+          leadHtml: "RAID は複数のディスクを組み合わせて、<strong>速さ</strong>（分散して読み書き）や <strong>壊れにくさ</strong>（同じデータや計算した復元用データを別のディスクに持つ）を得る仕組みです。Linux では専用のカードが無くても、カーネルの <strong>md（マルチデバイス）</strong> と管理コマンド <code>mdadm</code> でソフトウェア RAID を組めます。<strong>RAID はバックアップの代わりにはなりません</strong>（消したファイルや壊れたファイルもそのまま全部のディスクに反映されます）。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "RAID 容量計算機",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "level", label: "RAID レベル", options: [{ value: "1", label: "RAID 1" }, { value: "5", label: "RAID 5" }, { value: "6", label: "RAID 6" }, { value: "10", label: "RAID 10" }, { value: "0", label: "RAID 0" }] },
+                { id: "n", label: "ディスクの数", options: ["2", "3", "4", "5", "6", "8"].map(v => ({ value: v, label: v + " 台" })) },
+                { id: "size", label: "1 台の容量", options: [{ value: "4", label: "4 TB" }, { value: "8", label: "8 TB" }, { value: "16", label: "16 TB" }] }
+              ],
+              flags: [],
+              build: (st) => {
+                const n = Number(st.n), size = Number(st.size), level = Number(st.level);
+                const r = raidCalc(level, n, size);
+                const t = ["sudo", "mdadm", "--create", "/dev/md0", `--level=${level}`, `--raid-devices=${n}`, ...Array.from({ length: n }, (_, i) => `/dev/sd${"bcdefghi"[i]}`)];
+                if (!r.ok) return { tokens: t, plain: t.join(" "), previewHtml: `<span style="color:#f87171;">✗ ${escH(r.name)} には ${r.min} 台以上${level === 10 ? "（偶数）" : ""}のディスクが必要です</span>` };
+                const eff = Math.round(r.cap / (n * size) * 100);
+                return {
+                  tokens: t,
+                  plain: t.join(" "),
+                  previewHtml: `<strong>${escH(r.name)}</strong><br>使える容量: <strong>${r.cap} TB</strong>（全体 ${n * size} TB の ${eff}%）<br>壊れても大丈夫な台数: <strong>${r.tol === 0 ? "0 台（1 台壊れると全部失う）" : level === 10 ? "最低 1 台（ペアの両方が壊れなければもっと耐えられる）" : r.tol + " 台"}</strong>${level === 5 && size >= 8 ? `<br><span style="color:var(--text-muted);">大容量ディスクの RAID 5 は、1 台壊れて作り直している間にもう 1 台壊れる危険が大きい → RAID 6 か RAID 10 を検討</span>` : ""}`
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "RAID レベルの比較",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["レベル", "最小台数", "使える容量", "壊れても良い台数", "向いている物"],
+              rows: [
+                ["<strong>RAID 0</strong>", "2", "全部", "0", "消えても良い一時データの速さ重視"],
+                ["<strong>RAID 1</strong>", "2", "1 台分", "台数 − 1", "OS ディスク・小さなサーバー"],
+                ["<strong>RAID 5</strong>", "3", "台数 − 1", "1", "読み出し中心・容量重視（大容量ディスクでは注意）"],
+                ["<strong>RAID 6</strong>", "4", "台数 − 2", "2", "大容量のファイルサーバー"],
+                ["<strong>RAID 10</strong>", "4（偶数）", "半分", "1〜（組み合わせ次第）", "DB など書き込みが多く速さも欲しい物"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "RAID 1 を作る",
+          titleHtml: "統合ターミナルで RAID 1 を作る",
+          leadHtml: "2 台のディスク <code>/dev/sdb</code> と <code>/dev/sdc</code> で RAID 1（ミラー）を作り、<code>/data</code> にマウントします。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "raid-lab",
+              runtimeLabel: "サンプル出力 · mdadm 4.3",
+              initialFiles: {},
+              welcomeCommand: "lsblk",
+              welcomeButtonLabel: "▶ lsblk",
+              commands: [
+                { cmd: "lsblk", step: "STEP 1", stepLabel: "lsblk", desc: "空のディスクが 2 台", output: lines("NAME   MAJ:MIN RM  SIZE RO TYPE MOUNTPOINTS\nsda      8:0    0   40G  0 disk\n└─sda1   8:1    0   40G  0 part /\nsdb      8:16   0   10G  0 disk\nsdc      8:32   0   10G  0 disk\nsdd      8:48   0   10G  0 disk") },
+                { cmd: "sudo mdadm --create /dev/md0 --level=1 --raid-devices=2 /dev/sdb /dev/sdc", step: "STEP 2", stepLabel: "create", desc: "RAID 1 を作る（中身は消える）", output: lines("mdadm: Note: this array has metadata at the start and\n    may not be suitable as a boot device.  If you plan to\n    store '/boot' on this device please ensure that\n    your boot-loader understands md/v1.x metadata, or use\n    --metadata=0.90\nContinue creating array? y\nmdadm: Defaulting to version 1.2 metadata\nmdadm: array /dev/md0 started.") },
+                { cmd: "cat /proc/mdstat", step: "STEP 3", stepLabel: "mdstat", desc: "最初の同期（resync）が裏で進む。[UU] は 2 台とも正常", output: lines("Personalities : [raid1]\nmd0 : active raid1 sdc[1] sdb[0]\n      10476544 blocks super 1.2 [2/2] [UU]\n      [====>................]  resync = 21.4% (2242560/10476544) finish=0.6min speed=213577K/sec\n\nunused devices: <none>") },
+                { cmd: "sudo mkfs.ext4 /dev/md0 && sudo mkdir -p /data && sudo mount /dev/md0 /data", step: "STEP 4", stepLabel: "mkfs", desc: "普通のディスクと同じようにフォーマットしてマウント（同期中でも使える）", output: lines("mke2fs 1.47.0 (5-Feb-2023)\n…\nWriting superblocks and filesystem accounting information: done") },
+                { cmd: "sudo mdadm --detail --scan | sudo tee -a /etc/mdadm/mdadm.conf && sudo update-initramfs -u", step: "STEP 5", stepLabel: "保存", desc: "起動時に同じ名前で組み立てられるように設定を保存", output: lines("ARRAY /dev/md0 metadata=1.2 UUID=6b3f0c1e:4d2a9b7c:8e1f5a3d:2c7b9e04\nupdate-initramfs: Generating /boot/initrd.img-6.8.0-49-generic") },
+                { cmd: "echo 'UUID=… /data ext4 defaults,nofail 0 2' | sudo tee -a /etc/fstab", desc: "fstab にも（UUID は sudo blkid /dev/md0 で）", output: lines("UUID=… /data ext4 defaults,nofail 0 2") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ディスクの交換",
+          titleHtml: "ディスクが壊れた — 外して、新しいディスクで作り直す",
+          leadHtml: "RAID 1 なら 1 台壊れてもデータは読めますが、その間は冗長性がありません。<strong>壊れたディスクを外し、新しいディスクを足して作り直し（recovery）</strong> を終わらせるまでが対応です。※ 出力はサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "raid-lab",
+              runtimeLabel: "サンプル出力 · mdadm 4.3",
+              initialFiles: {},
+              welcomeCommand: "cat /proc/mdstat",
+              welcomeButtonLabel: "▶ cat /proc/mdstat",
+              commands: [
+                { cmd: "cat /proc/mdstat", step: "STEP 1", stepLabel: "異常に気づく", desc: "sdc に (F)、[2/1] [U_] = 2 台中 1 台だけ動いている", output: lines("Personalities : [raid1]\nmd0 : active raid1 sdc[1](F) sdb[0]\n      10476544 blocks super 1.2 [2/1] [U_]\n\nunused devices: <none>") },
+                { cmd: "sudo mdadm --detail /dev/md0 | grep -E 'State|Devices|faulty'", step: "STEP 2", stepLabel: "detail", desc: "詳しい状態", output: lines("             State : clean, degraded\n    Raid Devices : 2\n   Total Devices : 2\n  Active Devices : 1\n Working Devices : 1\n  Failed Devices : 1\n       1       8       32        -      faulty   /dev/sdc") },
+                { cmd: "sudo mdadm /dev/md0 --remove /dev/sdc", step: "STEP 3", stepLabel: "remove", desc: "壊れたディスクを RAID から外す（物理的に交換する前に）", output: lines("mdadm: hot removed /dev/sdc from /dev/md0") },
+                { cmd: "sudo mdadm /dev/md0 --add /dev/sdd", step: "STEP 4", stepLabel: "add", desc: "新しいディスクを足す → 自動で作り直しが始まる", output: lines("mdadm: added /dev/sdd") },
+                { cmd: "watch -n 5 cat /proc/mdstat", step: "STEP 5", stepLabel: "recovery", desc: "作り直しの進み具合（終わると [UU] に戻る）", output: lines("Personalities : [raid1]\nmd0 : active raid1 sdd[2] sdb[0]\n      10476544 blocks super 1.2 [2/1] [U_]\n      [=====>...............]  recovery = 27.3% (2861056/10476544) finish=0.6min speed=204361K/sec\n\nunused devices: <none>") },
+                { cmd: "sudo mdadm /dev/md0 --fail /dev/sdb", desc: "（練習用）わざと故障させる", output: lines("mdadm: set /dev/sdb faulty in /dev/md0") }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "/proc/mdstat の読み方",
+              tag: { text: "読み方", kind: "" },
+              highlightCol: 0,
+              headers: ["表示", "意味"],
+              rows: [
+                ["<code>[2/2] [UU]</code>", "2 台中 2 台が動いている（正常）"],
+                ["<code>[2/1] [U_]</code>", "2 台中 1 台だけ（degraded。_ の位置のディスクが無い）"],
+                ["<code>sdc[1](F)</code>", "sdc が故障（Faulty）"],
+                ["<code>sdd[2](S)</code>", "予備（Spare）。故障時に自動で使われる"],
+                ["<code>resync</code> / <code>recovery</code>", "作った直後の同期 / 交換後の作り直し"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "監視",
+          titleHtml: "壊れたことに気づく — 監視とディスクの健康状態",
+          leadHtml: "RAID は 1 台壊れても動き続けるので、<strong>気づかないまま 2 台目が壊れる</strong> のが一番怖い事故です。mdadm の監視と、ディスク自身の健康情報（S.M.A.R.T.）を見ます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "mail", label: "mdadm の通知", code: "# /etc/mdadm/mdadm.conf に通知先を書く（mdmonitor が見張る）\ngrep MAILADDR /etc/mdadm/mdadm.conf\nsudo mdadm --monitor --scan --test --oneshot" },
+                { id: "smart", label: "S.M.A.R.T.", code: "sudo smartctl -H /dev/sdb\nsudo smartctl -A /dev/sdb | grep -E 'Reallocated_Sector|Current_Pending'" },
+                { id: "check", label: "定期チェック", code: "# 全ブロックを読んで不一致を探す（Debian/Ubuntu は月 1 回自動）\necho check | sudo tee /sys/block/md0/md/sync_action\ncat /sys/block/md0/md/mismatch_cnt" }
+              ],
+              run: sampleRun([
+                ["MAILADDR", "MAILADDR root\n\n→ --test で各アレイについてテストの通知を送る。メールが届くか確かめておく。"],
+                ["smartctl", "smartctl 7.4 2023-08-01 r5530 [x86_64-linux-6.8.0-49-generic] (local build)\n…\n=== START OF READ SMART DATA SECTION ===\nSMART overall-health self-assessment test result: PASSED\n  5 Reallocated_Sector_Ct   0x0033   100   100   010    Pre-fail  Always       -       0\n197 Current_Pending_Sector  0x0012   100   100   000    Old_age   Always       -       0\n\n→ 代替処理されたセクタや保留中のセクタが増えてきたら、交換を準備する。"],
+                ["sync_action", "check\n0\n\n→ mismatch_cnt が 0 なら、ミラーの両方の中身が一致している。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "checklist",
+              heading: "RAID 運用の約束",
+              cards: [
+                {
+                  title: "やること",
+                  items: [
+                    "通知（メールなど）が実際に届くか確かめる",
+                    "交換用のディスクを用意しておく（同じ容量以上）",
+                    "壊れたディスクのシリアル番号を <code>lsblk -o NAME,SERIAL</code> で確認してから抜く",
+                    "別の場所へのバックアップは必ず別に取る"
+                  ]
+                },
+                {
+                  title: "ほかの選択肢",
+                  items: [
+                    "LVM の RAID（<code>lvcreate --type raid1</code>）",
+                    "ZFS（ミラー・RAIDZ。スナップショットとデータの検査も一体）",
+                    "Btrfs の RAID 1（RAID 5/6 は今も推奨されていない）",
+                    "クラウドのディスクは裏側で冗長化されているので、OS で RAID を組まないことが多い"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "RAID と他の仕組み",
+          titleHtml: "RAID・LVM・ZFS の関係",
+          leadHtml: "似た言葉が多いので、何を担当しているかで整理します。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "担当の違い",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["仕組み", "担当", "組み合わせの例"],
+              rows: [
+                ["<strong>md（mdadm）</strong>", "ディスクを束ねて冗長化", "md0（RAID 1）の上に LVM や ext4"],
+                ["<strong>LVM</strong>", "容量の切り分けと拡張", "md0 を PV にして VG を作る"],
+                ["<strong>ext4 / XFS</strong>", "ファイルを置く形式", "LV や md0 の上に作る"],
+                ["<strong>ZFS / Btrfs</strong>", "冗長化・容量管理・ファイルシステム・スナップショットを 1 つで", "単体で完結"],
+                ["<strong>バックアップ</strong>", "過去の状態に戻す・別の場所に残す", "どれを使っていても別に必要"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "同じ「ミラー」を 2 通りで",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "mdadm + ext4",
+              rightTitle: "ZFS",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "mirror", label: "2 台でミラー",
+                  summary: "ZFS は作るとすぐマウントされる",
+                  left: [
+                    { t: "sudo mdadm --create /dev/md0 --level=1 --raid-devices=2 /dev/sdb /dev/sdc", d: "" },
+                    { t: "sudo mkfs.ext4 /dev/md0", d: "" },
+                    { t: "sudo mount /dev/md0 /data", d: "" }
+                  ],
+                  right: [
+                    { t: "sudo apt install zfsutils-linux", d: "add" },
+                    { t: "sudo zpool create data mirror /dev/sdb /dev/sdc", d: "add" },
+                    { t: "zpool status data      # /data に自動でマウント済み", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; mdadm チートシート",
+          leadHtml: "RAID の選び方と運用を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "RAID クイズ",
+              questions: [
+                {
+                  q: "Q1. 8 TB のディスク 4 台で RAID 6 を組んだ時の使える容量は？",
+                  options: ["32 TB", "24 TB", "16 TB", "8 TB"],
+                  ans: 2,
+                  exp: "(4 − 2) × 8 = 16 TB。2 台壊れても大丈夫です。"
+                },
+                {
+                  q: "Q2. RAID 1 があればバックアップは不要？",
+                  options: ["不要", "必要（消したファイルや壊れた中身も両方に反映される）", "RAID 5 なら不要", "SSD なら不要"],
+                  ans: 1,
+                  exp: "RAID はディスクの故障に備える物で、操作ミスやランサムウェアからは守れません。"
+                },
+                {
+                  q: "Q3. /proc/mdstat の <code>[2/1] [U_]</code> の意味は？",
+                  options: ["正常", "2 台中 1 台しか動いていない（degraded）", "同期が終わった", "予備がある"],
+                  ans: 1,
+                  exp: "早くディスクを交換して作り直します。"
+                },
+                {
+                  q: "Q4. 壊れたディスクを交換する手順として正しいのは？",
+                  options: ["そのまま抜いて新しいのを挿すだけ", "--fail → --remove → 物理交換 → --add で作り直し", "RAID を作り直す", "mkfs し直す"],
+                  ans: 1,
+                  exp: "--add すると自動で recovery が始まります。"
+                },
+                {
+                  q: "Q5. 起動時に md0 を同じ名前で組み立てるために必要なのは？",
+                  options: ["何もしなくて良い", "mdadm.conf に ARRAY 行を保存して initramfs を作り直す", "fstab だけ", "reboot を 2 回"],
+                  ans: 1,
+                  exp: "mdadm --detail --scan の結果を保存し、update-initramfs -u。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "mdadm チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["状態（一目で）", "", "cat /proc/mdstat"],
+                ["詳しい状態", "", "sudo mdadm --detail /dev/md0"],
+                ["RAID 1 を作る", "", "sudo mdadm --create /dev/md0 --level=1 --raid-devices=2 /dev/sdb /dev/sdc"],
+                ["設定を保存", "", "sudo mdadm --detail --scan | sudo tee -a /etc/mdadm/mdadm.conf"],
+                ["initramfs に反映", "", "sudo update-initramfs -u"],
+                ["故障扱いにする", "", "sudo mdadm /dev/md0 --fail /dev/sdc"],
+                ["外す", "", "sudo mdadm /dev/md0 --remove /dev/sdc"],
+                ["足す", "", "sudo mdadm /dev/md0 --add /dev/sdd"],
+                ["進み具合", "", "watch -n 5 cat /proc/mdstat"],
+                ["通知のテスト", "", "sudo mdadm --monitor --scan --test --oneshot"],
+                ["ディスクの健康", "", "sudo smartctl -H /dev/sdb"],
+                ["シリアル番号", "", "lsblk -o NAME,SIZE,SERIAL"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
