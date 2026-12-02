@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Laravel キューと Horizon 実践ガイド</title>
+  <meta name="description" content="Laravel のキューで重い処理を非同期に。ジョブと dispatch・ワーカー・リトライと失敗・チェーンとバッチ・Horizon・テストを触って学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = (() => {
+  const NOTE = "※ サンプル出力: ブラウザでは PHP を実行できないため、実際に実行した時の出力を表示しています。\n\n";
+  const g = (s) => `<span style="color:#34d399;">${s}</span>`;
+  const y = (s) => `<span style="color:#fbbf24;">${s}</span>`;
+  const r = (s) => `<span style="color:#f87171;">${s}</span>`;
+  const c = (s) => `<span class="tok-com">${s}</span>`;
+  return {
+    meta: {
+      title: "Laravel キューと Horizon 実践ガイド",
+      badge: "Laravel Queues",
+      storageKey: "tg_laravel_queues_v1",
+      defaultTheme: "dark",
+      accent: "#f87171",
+      accentWarm: "#a78bfa",
+      sidebarNote: "Laravel のキュー（ジョブの非同期実行）を、ジョブの作成と dispatch・ワーカー・リトライと失敗・バッチとチェーン・Redis と Horizon による監視・テストまで触って学びます。PHP のコードはサンプル出力です。",
+      logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+        <rect x="2" y="2" width="28" height="28" rx="8" fill="#3d1520"/>
+        <rect x="7" y="9" width="5" height="14" rx="1.5" fill="#f87171"/>
+        <rect x="14" y="9" width="5" height="14" rx="1.5" fill="#f87171" opacity="0.7"/>
+        <rect x="21" y="9" width="5" height="14" rx="1.5" fill="#a78bfa"/>
+      </svg>`
+    },
+    chapters: [
+      {
+        navTitle: "キューとは",
+        titleHtml: "キューとは — 重い処理を後ろに回す",
+        leadHtml: "メール送信・画像の変換・外部 API の呼び出しなど時間のかかる処理を、リクエストの中でやるとユーザーを待たせます。Laravel の<strong>キュー</strong>は、処理を<strong>ジョブ</strong>として積み、別プロセスの<strong>ワーカー</strong>が順に実行する仕組みです。",
+        blocks: [
+          {
+            type: "pillars",
+            heading: "キューの部品",
+            tag: { text: "構成", kind: "" },
+            items: [
+              { id: "job", title: "ジョブ", sub: "ShouldQueue", detailTitle: "後で実行する処理", badge: "handle()", descHtml: "<code>handle()</code> に処理を書きます。引数のモデルは ID だけがシリアライズされ、実行時に読み直されます。", lang: "php", code: `class ProcessPodcast implements ShouldQueue\n{\n    use Queueable;\n\n    public function __construct(public Podcast $podcast) {}\n\n    public function handle(AudioProcessor $processor): void\n    {\n        $processor->process($this->podcast);\n    }\n}` },
+              { id: "dispatch", title: "dispatch", sub: "積む", detailTitle: "ジョブをキューへ", badge: "delay / onQueue", descHtml: "遅延・キュー名・接続を指定できます。", lang: "php", code: `ProcessPodcast::dispatch($podcast)\n    ->onQueue('audio')\n    ->delay(now()->addMinutes(5));` },
+              { id: "worker", title: "ワーカー", sub: "queue:work", detailTitle: "取り出して実行", badge: "常駐プロセス", descHtml: "本番では Supervisor や systemd で常駐させます。", lang: "bash", code: `php artisan queue:work --queue=high,default --tries=3` },
+              { id: "driver", title: "ドライバー", sub: "QUEUE_CONNECTION", detailTitle: "どこに積むか", badge: "database / redis / sqs", descHtml: "新規プロジェクトの既定は <code>database</code>。大量なら Redis（+ Horizon）や SQS。", lang: "bash", code: `QUEUE_CONNECTION=redis` }
+            ]
+          },
+          {
+            type: "comparison-table",
+            heading: "ドライバーの比較",
+            tag: { text: "比較", kind: "diff" },
+            highlightCol: 0,
+            headers: ["ドライバー", "準備", "向いている"],
+            rows: [
+              ["<strong>sync</strong>", "不要（すぐ実行）", "テスト・ローカルでの確認"],
+              ["<strong>database</strong>", "jobs テーブル（新規プロジェクトに含まれる）", "小〜中規模・追加のサーバー無し"],
+              ["<strong>redis</strong>", "Redis サーバー", "大量のジョブ・Horizon で監視したい"],
+              ["<strong>sqs</strong>", "AWS SQS", "AWS 上でサーバーを管理したくない"]
+            ]
+          },
+          {
+            type: "install",
+            heading: "準備",
+            tabs: [
+              { id: "job", label: "ジョブ作成", cmd: "php artisan make:job ProcessPodcast" },
+              { id: "work", label: "ワーカー起動", cmd: "php artisan queue:work" },
+              { id: "horizon", label: "Horizon", cmd: "composer require laravel/horizon && php artisan horizon:install" }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "最初のジョブ",
+        titleHtml: "最初のジョブ — 作って、積んで、実行する",
+        leadHtml: "ユーザー登録時のウェルカムメールをジョブにします。ワーカーが処理する様子を見てみましょう（出力はサンプル）。",
+        blocks: [
+          {
+            type: "vsc-workbench",
+            workspaceName: "app",
+            runtimeLabel: "PHP · Laravel Queues",
+            initialExpanded: ["app", "app/Jobs", "app/Http", "app/Http/Controllers"],
+            initialFiles: { ".env": "QUEUE_CONNECTION=database\n" },
+            commands: [
+              {
+                cmd: "php artisan make:job SendWelcomeEmail", step: "STEP 1", stepLabel: "make:job", desc: "ジョブを作る",
+                openFile: "app/Jobs/SendWelcomeEmail.php",
+                output: ["", `   ${g("INFO")}  Job [app/Jobs/SendWelcomeEmail.php] created successfully.`],
+                mutate: (f) => f.set("app/Jobs/SendWelcomeEmail.php", `<?php\n\nnamespace App\\Jobs;\n\nuse App\\Mail\\Welcome;\nuse App\\Models\\User;\nuse Illuminate\\Contracts\\Queue\\ShouldQueue;\nuse Illuminate\\Foundation\\Queue\\Queueable;\nuse Illuminate\\Support\\Facades\\Mail;\n\nclass SendWelcomeEmail implements ShouldQueue\n{\n    use Queueable;\n\n    public int $tries = 3;\n    public array $backoff = [10, 60];\n\n    public function __construct(public User $user) {}\n\n    public function handle(): void\n    {\n        Mail::to($this->user)->send(new Welcome($this->user));\n    }\n}\n`)
+              },
+              {
+                cmd: "# dispatch in RegisterController", step: "STEP 2", stepLabel: "dispatch", desc: "（エディタ操作の再現）登録時に積む",
+                openFile: "app/Http/Controllers/RegisterController.php", output: [c("# RegisterController.php を作成しました")],
+                mutate: (f) => f.set("app/Http/Controllers/RegisterController.php", `<?php\n\nnamespace App\\Http\\Controllers;\n\nuse App\\Jobs\\SendWelcomeEmail;\nuse App\\Models\\User;\nuse Illuminate\\Http\\Request;\n\nclass RegisterController extends Controller\n{\n    public function store(Request $request)\n    {\n        $user = User::create($request->validate([/* … */]));\n\n        SendWelcomeEmail::dispatch($user);   // すぐ戻る\n\n        return redirect('/dashboard');\n    }\n}\n`)
+              },
+              { cmd: "php artisan queue:work", step: "STEP 3", stepLabel: "queue:work", desc: "ワーカーを起動（登録が来るとジョブを処理）", output: ["", `   ${g("INFO")}  Processing jobs from the [default] queue.`, "", `  2026-12-02 10:00:01 App\\Jobs\\SendWelcomeEmail ........... ${y("RUNNING")}`, `  2026-12-02 10:00:01 App\\Jobs\\SendWelcomeEmail ...... 412.08ms ${g("DONE")}`, `  2026-12-02 10:00:07 App\\Jobs\\SendWelcomeEmail ........... ${y("RUNNING")}`, `  2026-12-02 10:00:07 App\\Jobs\\SendWelcomeEmail ...... 398.51ms ${g("DONE")}`] },
+              { cmd: "php artisan queue:work  # SMTP down", step: "STEP 4", stepLabel: "失敗と再試行", desc: "メールサーバーが落ちていると…", output: [`  2026-12-02 10:05:00 App\\Jobs\\SendWelcomeEmail ........... ${y("RUNNING")}`, `  2026-12-02 10:05:30 App\\Jobs\\SendWelcomeEmail ...... 30s ${r("FAIL")}`, c("  …（10 秒後に 2 回目、さらに 60 秒後に 3 回目）"), `  2026-12-02 10:06:41 App\\Jobs\\SendWelcomeEmail ...... 30s ${r("FAIL")}`, "", c("  # 3 回失敗したので failed_jobs テーブルへ")] },
+              { cmd: "php artisan queue:failed", desc: "失敗したジョブの一覧", output: ["", "  2026-12-02 10:06:41 9b2f1c3e-… ......... database@default App\\Jobs\\SendWelcomeEmail", "", c("  # 直したら: php artisan queue:retry all")] }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "リトライと失敗",
+        titleHtml: "リトライ・タイムアウト・失敗の扱い",
+        leadHtml: "ジョブは失敗するものとして設計します。下でジョブの設定を選んで、どう動くかを確かめましょう。",
+        blocks: [
+          {
+            type: "flag-builder",
+            heading: "ジョブ設定ビルダー",
+            tag: { text: "ライブ", kind: "live" },
+            selects: [{ id: "tries", label: "$tries", options: [{ value: "1", label: "1（再試行しない）" }, { value: "3", label: "3" }, { value: "5", label: "5" }] }],
+            flags: [
+              { id: "backoff", flag: "$backoff = [10, 60, 300]", desc: "再試行までの待ち時間を段階的に（秒）", checked: true },
+              { id: "timeout", flag: "$timeout = 120", desc: "1 回の実行の上限（秒）", checked: false },
+              { id: "failed", flag: "failed()", desc: "最終的に失敗した時の処理（通知など）", checked: true },
+              { id: "unique", flag: "ShouldBeUnique", desc: "同じジョブを重複して積まない", checked: false },
+              { id: "overlap", flag: "WithoutOverlapping", desc: "同じユーザーのジョブを同時に実行しない（middleware）", checked: false }
+            ],
+            build: (st) => {
+              const impl = ["ShouldQueue"]; if (st.unique) impl.push("ShouldBeUnique");
+              const lines = [`class SyncOrders implements ${impl.join(", ")}`, "{", "    use Queueable;", "", `    public int $tries = ${st.tries};`];
+              if (st.backoff) lines.push("    public array $backoff = [10, 60, 300];");
+              if (st.timeout) lines.push("    public int $timeout = 120;");
+              if (st.overlap) lines.push("", "    public function middleware(): array", "    {", "        return [new WithoutOverlapping($this->user->id)];", "    }");
+              lines.push("", "    public function handle(): void { /* ... */ }");
+              if (st.failed) lines.push("", "    public function failed(?Throwable $e): void", "    {", "        // 管理者に通知など", "    }");
+              lines.push("}");
+              const plain = lines.join("\n");
+              const n = +st.tries;
+              const flow = n === 1 ? "1 回失敗したら failed_jobs へ" : `最大 ${n} 回実行${st.backoff ? `（待ち: ${[10, 60, 300].slice(0, n - 1).join("秒 → ")}秒）` : "（すぐ再試行）"} → それでも失敗なら failed_jobs へ`;
+              return { tokens: ["job"], plain, previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.74rem; white-space:pre-wrap;">${plain.replace(/</g, "&lt;")}</pre><br>${flow}${st.failed ? " + failed() を呼ぶ" : ""}${st.timeout ? "<br>ワーカーの --timeout はこれより長く、retry_after（config/queue.php）はさらに長く" : ""}` };
+            }
+          },
+          {
+            type: "checklist",
+            heading: "失敗に強いジョブ",
+            cards: [
+              { title: "設計", items: ["何度実行しても結果が同じ（冪等）にする", "外部 API の一時エラーは再試行、入力の誤りは <code>$this-&gt;fail()</code> で即失敗", "大きなデータはジョブに入れず ID を渡す", "DB の更新と dispatch は <code>afterCommit()</code> で順序を守る"] },
+              { title: "運用", items: ["<code>queue:failed</code> を監視・<code>queue:retry</code> で再実行", "デプロイ後は <code>queue:restart</code>（ワーカーは古いコードのまま動き続ける）", "Supervisor で落ちても自動で起動", "<code>--max-jobs</code> / <code>--max-time</code> でメモリ肥大を防ぐ"] }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "チェーンとバッチ",
+        titleHtml: "チェーンとバッチ",
+        leadHtml: "順番に実行したいジョブは<strong>チェーン</strong>、まとめて並行に実行して完了を待ちたいジョブは<strong>バッチ</strong>にします。右でそれぞれの動きを確かめましょう。",
+        blocks: [
+          {
+            type: "api-tester",
+            filename: "app/Http/Controllers/ImportController.php",
+            lang: "php",
+            initialPresetIndex: 0,
+            codeBlocks: [
+              { id: "chain", code: `// 順番に: 1 つ失敗したら残りは実行しない\nBus::chain([\n    new DownloadCsv($import),\n    new ValidateCsv($import),\n    new ImportRows($import),\n])->dispatch();` },
+              { id: "batch", code: `\n// 並行に: 全部終わったら then\n$batch = Bus::batch(\n    $files->map(fn ($f) => new ResizeImage($f))\n)->then(fn (Batch $b) => Notify::done($b->id))\n ->catch(fn (Batch $b, Throwable $e) => Log::error($e))\n ->dispatch();` },
+              { id: "progress", code: `\n// 進み具合（job_batches テーブル）\nBus::findBatch($id)->progress();   // 0〜100` }
+            ],
+            presets: [
+              { method: "POST", path: "/imports", label: "チェーン（取り込み）" },
+              { method: "POST", path: "/images/resize", label: "バッチ（画像 100 枚）" },
+              { method: "GET", path: "/batches/9a1f", label: "バッチの進み具合" }
+            ],
+            handleRequest: ({ path }) => {
+              const j = (routeId, routeLabel, status, data) => ({ routeId, routeLabel, status, contentType: "application/json", body: JSON.stringify(data, null, 2), isJson: true });
+              if (path === "/imports") return j("chain", "Bus::chain([...])", 202, { queued: ["DownloadCsv", "ValidateCsv", "ImportRows"], note: "ValidateCsv が失敗すると ImportRows は実行されない" });
+              if (path.includes("resize")) return j("batch", "Bus::batch([...])", 202, { batch_id: "9a1f…", total_jobs: 100, note: "ワーカーが複数なら並行に処理される" });
+              return j("progress", "Bus::findBatch()", 200, { id: "9a1f…", total_jobs: 100, pending_jobs: 37, failed_jobs: 1, progress: 63, finished: false });
+            }
+          }
+        ]
+      },
+      {
+        navTitle: "Horizon",
+        titleHtml: "Horizon — Redis キューのダッシュボード",
+        leadHtml: "<strong>Laravel Horizon</strong> は Redis キュー向けの公式ダッシュボード兼ワーカー管理。<code>config/horizon.php</code> にワーカーの数や担当キューをコードで書き、<code>php artisan horizon</code> 1 つで起動します。スループット・待ち時間・失敗を画面で確認できます。",
+        blocks: [
+          {
+            type: "code-compare",
+            heading: "queue:work と Horizon",
+            tag: { text: "比較", kind: "diff" },
+            leftTitle: "queue:work を Supervisor で並べる",
+            rightTitle: "config/horizon.php",
+            lang: "php",
+            tabs: [
+              { id: "h", label: "ワーカーの設定", summary: "コードで管理・負荷に応じて自動で増減", left: [{ t: "; supervisor の設定", d: "" }, { t: "[program:worker-high]", d: "del" }, { t: "command=php artisan queue:work redis --queue=high", d: "del" }, { t: "numprocs=4", d: "del" }, { t: "", d: "" }, { t: "[program:worker-default]", d: "del" }, { t: "command=php artisan queue:work redis --queue=default", d: "del" }, { t: "numprocs=2", d: "del" }], right: [{ t: "'environments' => [", d: "" }, { t: "    'production' => [", d: "" }, { t: "        'supervisor-1' => [", d: "add" }, { t: "            'connection' => 'redis',", d: "add" }, { t: "            'queue' => ['high', 'default'],", d: "add" }, { t: "            'balance' => 'auto',", d: "add" }, { t: "            'minProcesses' => 1,", d: "add" }, { t: "            'maxProcesses' => 10,", d: "add" }, { t: "            'tries' => 3,", d: "add" }, { t: "        ],", d: "add" }, { t: "    ],", d: "" }, { t: "],", d: "" }, { t: "", d: "" }, { t: "// supervisor は php artisan horizon を 1 つ常駐させるだけ", d: "" }] }
+            ]
+          },
+          {
+            type: "code-playground",
+            filename: "terminal",
+            lang: "bash",
+            runLabel: "▶ 実行結果（サンプル）",
+            autoRunInitial: true,
+            presets: [
+              { id: "start", label: "起動", code: `php artisan horizon` },
+              { id: "status", label: "状態", code: `php artisan horizon:status` },
+              { id: "deploy", label: "デプロイ時", code: `php artisan horizon:terminate\n# → supervisor が新しいコードで起動し直す` },
+              { id: "gate", label: "ダッシュボードの公開範囲", code: `// app/Providers/HorizonServiceProvider.php\nprotected function gate(): void\n{\n    Gate::define('viewHorizon', fn ($user) => in_array($user->email, [\n        'admin@example.com',\n    ]));\n}` }
+            ],
+            run: (code) => {
+              if (code.includes("viewHorizon")) return NOTE + "→ local 環境以外では、この Gate を通ったユーザーだけが /horizon を見られる\n  （設定しないと本番では誰も見られない）";
+              if (code.includes("terminate")) return NOTE + "   INFO  Sending TERM signal to processes.\n\n→ 実行中のジョブを終えてから止まる";
+              if (code.includes("horizon:status")) return NOTE + "   INFO  Horizon is running.";
+              if (code.includes("php artisan horizon")) return NOTE + "   INFO  Horizon started successfully.\n\n→ ブラウザで http://localhost/horizon を開くとダッシュボード";
+              return NOTE + "（このプリセット以外の入力にはサンプル出力がありません）";
+            }
+          }
+        ]
+      },
+      {
+        navTitle: "テスト",
+        titleHtml: "テスト — Queue::fake",
+        leadHtml: "テストではジョブを本当に実行せず、<strong>積まれたかどうか</strong>を確かめます。ジョブ自体のテストは <code>handle()</code> を直接呼びます。",
+        blocks: [
+          {
+            type: "code-compare",
+            heading: "テストの書き方",
+            tag: { text: "比較", kind: "diff" },
+            leftTitle: "積まれたかを確かめる",
+            rightTitle: "ジョブ自体を確かめる",
+            lang: "php",
+            tabs: [
+              { id: "t", label: "Pest", summary: "Queue::fake / Bus::fake", left: [{ t: "it('queues a welcome email on register', function () {", d: "" }, { t: "    Queue::fake();", d: "add" }, { t: "", d: "" }, { t: "    $this->post('/register', [/* … */])->assertRedirect('/dashboard');", d: "" }, { t: "", d: "" }, { t: "    Queue::assertPushed(SendWelcomeEmail::class, fn ($job) =>", d: "add" }, { t: "        $job->user->email === 'ada@example.com');", d: "add" }, { t: "});", d: "" }, { t: "", d: "" }, { t: "// チェーン: Bus::fake(); Bus::assertChained([...]);", d: "" }, { t: "// バッチ: Bus::assertBatched(fn ($b) => $b->jobs->count() === 100);", d: "" }], right: [{ t: "it('sends the mail', function () {", d: "" }, { t: "    Mail::fake();", d: "add" }, { t: "    $user = User::factory()->create();", d: "" }, { t: "", d: "" }, { t: "    (new SendWelcomeEmail($user))->handle();", d: "add" }, { t: "", d: "" }, { t: "    Mail::assertSent(Welcome::class);", d: "add" }, { t: "});", d: "" }] }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "クイズ & チートシート",
+        titleHtml: "理解度クイズ &amp; キューと Horizon チートシート",
+        leadHtml: "振り返りと、よく使うコマンドの一覧です。",
+        blocks: [
+          {
+            type: "quiz",
+            title: "Laravel キュー理解度クイズ",
+            questions: [
+              { q: "Q1. ジョブをキューに積むには？", options: ["SendWelcomeEmail::dispatch($user)", "new SendWelcomeEmail($user)", "Queue::run()", "php artisan queue:push"], ans: 0, exp: "dispatch で積み、ワーカーが handle() を実行します。" },
+              { q: "Q2. デプロイ後にワーカーへ新しいコードを読ませるには？", options: ["何もしなくてよい", "php artisan queue:restart（Horizon なら horizon:terminate）", "キャッシュを消す", "ジョブを全部消す"], ans: 1, exp: "ワーカーは常駐プロセスなので、再起動しないと古いコードのままです。" },
+              { q: "Q3. 1 つ失敗したら残りを実行しない、順番のある処理は？", options: ["Bus::batch", "Bus::chain", "Queue::bulk", "dispatchSync"], ans: 1, exp: "バッチは並行に実行し、then / catch で完了を受け取ります。" },
+              { q: "Q4. 最終的に失敗したジョブはどこに？", options: ["消える", "failed_jobs テーブル（queue:failed で確認）", "ログだけ", "jobs テーブルに残り続ける"], ans: 1, exp: "直したら <code>queue:retry</code> で再実行できます。" },
+              { q: "Q5. Horizon が対応しているキューのドライバーは？", options: ["database", "Redis", "SQS", "sync"], ans: 1, exp: "Horizon は Redis キュー専用です。" }
+            ]
+          },
+          {
+            type: "cheatsheet",
+            heading: "キューと Horizon チートシート",
+            leftHeader: "説明",
+            rightHeader: "コード / コマンド（クリックでコピー）",
+            rows: [
+              ["ジョブ作成", "", "php artisan make:job SendWelcomeEmail"],
+              ["積む", "", "SendWelcomeEmail::dispatch($user)"],
+              ["遅らせる", "", "SendWelcomeEmail::dispatch($user)->delay(now()->addMinutes(5))"],
+              ["キューを指定", "", "->onQueue('emails')"],
+              ["ワーカー", "", "php artisan queue:work --queue=high,default --tries=3"],
+              ["再起動", "デプロイ後", "php artisan queue:restart"],
+              ["失敗一覧", "", "php artisan queue:failed"],
+              ["再実行", "", "php artisan queue:retry all"],
+              ["チェーン", "", "Bus::chain([new A, new B])->dispatch()"],
+              ["バッチ", "", "Bus::batch($jobs)->then(fn ($b) => ...)->dispatch()"],
+              ["Horizon", "", "php artisan horizon"],
+              ["テスト", "", "Queue::fake(); Queue::assertPushed(SendWelcomeEmail::class);"]
+            ]
+          }
+        ]
+      }
+    ]
+  };
+})();
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
