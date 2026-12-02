@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>V 言語 入門 — Go に似たシンプルな文法で C に変換される言語を触って理解</title>
+  <meta name="description" content="シンプルさと速いビルドを掲げる V 言語を、C 経由のビルド、不変がデフォルトの変数と Option / Result、GC と autofree、spawn とチャネルと shared のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは V を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは V を実行できません。V 0.5.2 でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "V 言語 入門ガイド",
+        badge: "V 0.5",
+        storageKey: "tg_lang_vlang_v1",
+        defaultTheme: "dark",
+        accent: "#7dd3fc",
+        accentWarm: "#6366f1",
+        sidebarNote: "V の実行結果はすべて V 0.5.2 で実際にコンパイル・実行したサンプル出力です。V は 1.0 前で、仕様や機能は変わることがあります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gvlang)"/>
+          <path d="M8 9l8 15 8-15" stroke="#0b0d12" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="gvlang" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#7dd3fc"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "V とは・位置づけ",
+          titleHtml: "V とは — Go に似た文法、C を経由するコンパイル",
+          leadHtml: "V は Alexander Medvednikov が開発し、2019 年に公開された言語です。<strong>Go によく似たシンプルな文法</strong>に、<strong>不変がデフォルトの変数、Option / Result 型によるエラー処理、ジェネリクス</strong>などを加えています。コンパイラは V のコードを <strong>C に変換して C コンパイラでビルド</strong>するのが基本で、C のライブラリも直接呼べます。メモリは既定で GC（Boehm GC）が管理し、実験的な <code>-autofree</code> もあります。まだ <strong>1.0 前</strong>で、機能によって成熟度に差があります。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Go・Rust との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "V", "Go", "Rust"],
+              rows: [
+                ["<strong>変数</strong>", "既定で不変（<code>mut</code> で可変）", "可変", "既定で不変（<code>mut</code> で可変）"],
+                ["<strong>null</strong>", "無い。<code>?T</code>（Option）を使う", "nil あり", "<code>Option&lt;T&gt;</code>"],
+                ["<strong>エラー</strong>", "<code>!T</code>（Result）+ <code>or { }</code> / <code>!</code>", "多値返却 <code>(v, err)</code>", "<code>Result</code> + <code>?</code>"],
+                ["<strong>メモリ</strong>", "GC が既定（autofree は実験的）", "GC", "所有権"],
+                ["<strong>ビルド</strong>", "C に変換 → C コンパイラ", "独自のコンパイラ", "LLVM"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "V の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "simple", title: "シンプルな文法", sub: "Go に近い", detailTitle: "やり方は 1 つに", badge: "第 3 章", descHtml: "<code>fn</code>・<code>struct</code>・メソッド・<code>for</code> だけで書け、公式フォーマッタ <code>v fmt</code> でスタイルも統一。", lang: "v", code: `fn (u User) greet() string {\n\treturn 'Hello, \${u.name}!'\n}` },
+                { id: "safe", title: "不変・Option・Result", sub: "mut / ?T / !T", detailTitle: "null と未処理のエラーを無くす", badge: "第 3 章", descHtml: "変数は <code>mut</code> を付けないと変更できず、エラーは <code>or { }</code> で必ず処理します。", lang: "v", code: `age := parse_age(s) or { 0 }` },
+                { id: "c", title: "C 経由のコンパイル", sub: "C ライブラリを直接", detailTitle: "C のエコシステムを活かす", badge: "第 2 章", descHtml: "V のコードは C に変換されます。<code>#include</code> と <code>fn C.関数名()</code> の宣言で C の関数を呼べます。", lang: "bash", code: `v -o hello.c main.v   # 生成された C を見る` },
+                { id: "conc", title: "spawn とチャネル", sub: "shared / lock", detailTitle: "共有はロック付きの型で", badge: "第 5 章", descHtml: "<code>spawn</code> でスレッドを起こし、<code>chan</code> で受け渡し。共有変数は <code>shared</code> と <code>lock</code> で守ります。", lang: "v", code: `ch := chan string{cap: 3}\nspawn fetch('users', ch)\nprintln(<-ch)` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install vlang" },
+                { id: "src", label: "ソースから", cmd: "git clone --depth=1 https://github.com/vlang/v && cd v && make" },
+                { id: "ver", label: "確認", cmd: "v version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドの流れ",
+          titleHtml: "ビルドの流れ — v new・v run・C への変換",
+          leadHtml: "<code>v new</code> でプロジェクト（<code>v.mod</code> と <code>main.v</code>）を作り、<code>v run .</code> で実行します。V のコンパイラは V のソースを <strong>C のソースに変換</strong>し、C コンパイラ（既定では同梱の TCC、<code>-prod</code> では clang / gcc で最適化）で実行ファイルにします。<code>-o 名前.c</code> で生成された C を確認できます（出力は V 0.5.2 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello",
+              runtimeLabel: "V 0.5.2 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "v new hello",
+              welcomeButtonLabel: "▶ v new hello",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "v new hello", step: "STEP 1", stepLabel: "new",
+                  desc: "対話形式でプロジェクトを作る（Enter だけで既定値）",
+                  openFile: "v.mod",
+                  output: [`Input your project description: `, `Input your project version: (0.0.0) `, `Input your project license: (MIT) `, `Initialising ...`, `<span style="color:#34d399;">Created binary (application) project \`hello\`</span>`],
+                  mutate: (f) => {
+                    f.set("v.mod", `Module {\n\tname: 'hello'\n\tdescription: ''\n\tversion: '0.0.0'\n\tlicense: 'MIT'\n\tdependencies: []\n}`);
+                    f.set("main.v", `module main\n\nfn main() {\n\tprintln('Hello World!')\n}`);
+                  }
+                },
+                { cmd: "v run .", step: "STEP 2", stepLabel: "run", desc: "コンパイルして実行", openFile: "main.v", output: [`<span style="color:#fde047;">Hello World!</span>`] },
+                { cmd: "v -prod -o hello .", step: "STEP 3", stepLabel: "prod", desc: "最適化ビルド（C コンパイラの最適化を有効に）", output: [`<span class="tok-com"># 出力なし。hello ができた</span>`], mutate: (f) => f.set("hello", "(バイナリ: ネイティブ実行ファイル)") },
+                { cmd: "v -o hello.c .", step: "STEP 4", stepLabel: "to C", desc: "生成された C のソースを出力する", openFile: "hello.c", output: [`<span class="tok-com"># hello.c ができた（標準ライブラリ部分も含むので数千行。今回の例では 5,692 行）</span>`], mutate: (f) => f.set("hello.c", `\n#ifndef V_COMMIT_HASH\n\t#define V_COMMIT_HASH "45ae01d23168b6372f734eeb38a77360bbcf184a"\n#endif\n...（V が生成した C のソース）`) },
+                { cmd: "v test .", desc: "*_test.v のテストを実行（まだ無いので 0 件）", output: [`---- Testing... ----------------------------------------------------------------`, `--------------------------------------------------------------------------------`, `Summary for all V _test.v files: 0 total. Elapsed time: 0 ms. Comptime: 0 ms. Runtime: 0 ms.`] },
+                { cmd: "cat v.mod", desc: "モジュール定義を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "知っておくこと",
+              cards: [
+                { title: "道具", items: ["<code>v fmt -w .</code>: 公式フォーマッタ", "<code>v install 名前</code>: VPM からモジュールを入れる", "<code>v up</code>: V 自身を更新", "<code>v doc</code>: ドキュメント生成"] },
+                { title: "注意点", items: ["1.0 前で、言語・標準ライブラリに変更が入ることがある", "autofree などの機能は実験段階", "宣伝文句ではなく、自分の用途で動くか確かめて選ぶのが無難", "<code>-prod</code> では一部の警告がエラーになる"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型・Option・Result",
+          titleHtml: "型 — 不変の変数・Option・Result",
+          leadHtml: "V の変数は <code>:=</code> で宣言し、<strong>既定で不変</strong>です。変えるなら <code>mut</code>。値が無いかもしれない関数は <code>?T</code>（Option）を、失敗しうる関数は <code>!T</code>（Result）を返し、呼び出し側は <code>or { ... }</code> で処理するか、<code>!</code> で呼び出し元に伝播します。<code>filter</code> / <code>map</code> では <code>it</code> が各要素を表します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.v",
+              lang: "v",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "basics", label: "struct・Option・mut", code: `struct User {\n\tname string\n\tage  int\n}\n\nfn (u User) greet() string {        // メソッド（レシーバ付きの関数）\n\treturn 'Hello, \${u.name}!'\n}\n\nfn find(users []User, name string) ?User {   // ?T: 値が無いかもしれない（Option）\n\tfor u in users {\n\t\tif u.name == name {\n\t\t\treturn u\n\t\t}\n\t}\n\treturn none\n}\n\nfn main() {\n\tusers := [User{'alice', 30}, User{'bob', 25}]   // 変数は既定で不変\n\tfor u in users {\n\t\tprintln(u.greet())\n\t}\n\tadults := users.filter(it.age >= 30).map(it.name)\n\tprintln(adults)\n\tc := find(users, 'carol') or { User{'guest', 0} }   // or で既定値\n\tprintln(c.name)\n\tmut count := 0                   // 変更するなら mut が必要\n\tcount += users.len\n\tprintln(count)\n}` },
+                { id: "errs", label: "Result と or / !", code: `import strconv\n\nfn parse_age(s string) !int {        // !T: エラーを返しうる（Result）\n\tif s == '' {\n\t\treturn error('empty input')\n\t}\n\tn := strconv.atoi(s)!            // ! でエラーをそのまま呼び出し元へ伝播\n\tif n < 0 {\n\t\treturn error('negative: \${n}')\n\t}\n\treturn n\n}\n\nfn main() {\n\tfor s in ['42', '', '-1', 'abc'] {\n\t\tage := parse_age(s) or {\n\t\t\tprintln('\${s:-4} -> error: \${err}')\n\t\t\tcontinue\n\t\t}\n\t\tprintln('\${s:-4} -> \${age}')\n\t}\n}` },
+                { id: "immut", label: "不変の変数を変更", code: `fn main() {\n\tcount := 0\n\tcount += 1\n\tprintln(count)\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /^\s*count := 0/m.test(c) && /count \+= 1/.test(c), "immut.v:3:2: error: \`count\` is immutable, declare it with \`mut\` to make it mutable\n    1 | fn main() {\n    2 |     count := 0\n    3 |     count += 1\n      |     ~~~~~\n\n※ mut count := 0 にするとコンパイルが通る"],
+                ["parse_age", "42   -> 42\n     -> error: empty input\n-1   -> error: negative: -1\nabc  -> error: strconv.atoi: parsing \"abc\": invalid radix 10 character\n\n※ or ブロックの中では err でエラーを参照できる"],
+                ["fn find", "Hello, alice!\nHello, bob!\n['alice']\nguest\n2"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Go と V",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Go",
+              rightTitle: "V",
+              lang: "v",
+              tabs: [
+                {
+                  id: "err", label: "エラー処理", summary: "if err != nil → or { }",
+                  left: [
+                    { t: "n, err := strconv.Atoi(s)", d: "" },
+                    { t: "if err != nil {", d: "del" },
+                    { t: "    return 0, err", d: "del" },
+                    { t: "}", d: "del" }
+                  ],
+                  right: [
+                    { t: "n := strconv.atoi(s)!            // そのまま伝播", d: "add" },
+                    { t: "m := strconv.atoi(s) or { 0 }    // 既定値で処理", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリ管理",
+          titleHtml: "メモリ — GC が既定、autofree は実験的",
+          leadHtml: "V のメモリ管理は、現在は<strong>既定で GC（Boehm–Demers–Weiser GC）</strong>です。コンパイル時に解放のコードを差し込む <code>-autofree</code> は実験的な機能で、GC を外す <code>-gc none</code> を使うなら <code>free()</code> を自分で呼びます。構造体は値型で、<code>&amp;T</code> の参照で渡せます。どのモードを使うかはビルドのフラグで選びます。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "メモリ管理と最適化のフラグ",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "gc", label: "メモリ", options: [{ value: "", label: "既定（Boehm GC）" }, { value: "-gc boehm_incr", label: "-gc boehm_incr（インクリメンタル）" }, { value: "-autofree", label: "-autofree（実験的）" }, { value: "-gc none", label: "-gc none（手動）" }] }
+              ],
+              flags: [
+                { id: "prod", flag: "-prod", desc: "本番向けの最適化ビルド（一部の警告はエラーになる）", checked: false },
+                { id: "cc", flag: "-cc clang", desc: "使う C コンパイラを指定", checked: false }
+              ],
+              build: (st) => {
+                const t = ["v"];
+                if (st.gc) t.push(...st.gc.split(" "));
+                if (st.prod) t.push("-prod");
+                if (st.cc) t.push("-cc", "clang");
+                t.push("-o", "app", ".");
+                const note = {
+                  "": "GC がメモリを回収。普通はこれでよい",
+                  "-gc boehm_incr": "GC を少しずつ進めて停止時間を短くする",
+                  "-autofree": "コンパイラが free を差し込む（実験的。GC と併用されることもある）",
+                  "-gc none": "GC なし。確保したメモリは free() で自分で解放する"
+                }[st.gc];
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>メモリ:</strong> ${note}` };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "値と参照",
+              tag: { text: "メモリ", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>u := User{...}</code>", "構造体の値（不変）"],
+                ["<code>mut u := User{...}</code>", "変更できる構造体の値"],
+                ["<code>fn f(u &amp;User)</code>", "参照で受け取る（コピーしない）"],
+                ["<code>fn f(mut u User)</code>", "呼び出し側の値を変更できる引数（呼ぶときも <code>f(mut u)</code>）"],
+                ["<code>unsafe { ... }</code>", "ポインタ演算など安全でない操作を囲む"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "並行処理",
+          titleHtml: "並行処理 — spawn・chan・shared",
+          leadHtml: "<code>spawn f()</code> で関数を別スレッドで実行し、<code>chan</code> で値を受け渡します。複数スレッドで共有する変数は <code>shared</code> で宣言し、<strong><code>lock</code>（書き込み）/ <code>rlock</code>（読み込み）ブロックの中で触る</strong>ことでデータ競合を防ぎます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "conc.v",
+              lang: "v",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "conc", label: "chan と shared", code: `import time\n\nfn fetch(name string, ms int, ch chan string) {\n\ttime.sleep(ms * time.millisecond)\n\tch <- '\${name} (\${ms} ms)'\n}\n\nfn main() {\n\tch := chan string{cap: 3}\n\tspawn fetch('users', 300, ch)     // spawn: OS スレッドで並行実行\n\tspawn fetch('orders', 100, ch)\n\tspawn fetch('stock', 200, ch)\n\tfor _ in 0 .. 3 {\n\t\tprintln(<-ch)                   // 終わった順に受け取る\n\t}\n\n\tshared counter := []int{len: 1}   // shared: ロック付きで共有する変数\n\tmut threads := []thread{}\n\tfor _ in 0 .. 4 {\n\t\tthreads << spawn fn (shared counter []int) {\n\t\t\tfor _ in 0 .. 10000 {\n\t\t\t\tlock counter {\n\t\t\t\t\tcounter[0]++\n\t\t\t\t}\n\t\t\t}\n\t\t}(shared counter)\n\t}\n\tthreads.wait()\n\trlock counter {\n\t\tprintln('counter = \${counter[0]}')\n\t}\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["shared counter", "orders (100 ms)\nstock (200 ms)\nusers (300 ms)\ncounter = 40000\n\n※ lock の中の更新は 1 スレッドずつなので 40000 ちょうど。lock を外すと競合しうる（このガイドで試した V 0.5.2 では、lock の外での ++ もコンパイルは通った）"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "並行処理の道具",
+              cards: [
+                { title: "構文", items: ["<code>spawn f()</code>: OS スレッドで実行。<code>thread</code> 型の値が返る", "<code>[]thread</code> の <code>.wait()</code> で全部の終了を待つ", "<code>chan T{cap: n}</code>: バッファ付きチャネル", "<code>select</code> で複数のチャネルを待つ"] },
+                { title: "共有データ", items: ["<code>shared</code> で宣言した変数は <code>lock</code> / <code>rlock</code> の中で読み書きする", "<code>sync.Mutex</code> / <code>sync.WaitGroup</code> も標準ライブラリにある", "<code>go</code> キーワード（コルーチン）は実験的", "ロックの順序によるデッドロックは自分で避ける"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "V を選ぶ場面・選ばない場面",
+          leadHtml: "V は「Go のように簡単に書けて、ランタイムが小さく、C と連携しやすい」言語を目指しています。成熟度は機能ごとに差があるので、試作や個人ツールから試すのが現実的です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "V の評価"],
+              rows: [
+                ["小さな CLI・個人ツール", "<strong>向く</strong>: 文法が簡単でビルドも手軽"],
+                ["C ライブラリを使う処理", "<strong>可</strong>: C に変換されるので連携が素直"],
+                ["試作・学習", "<strong>可</strong>: Go に近く読みやすい"],
+                ["長期運用の本番サービス", "<strong>要検討</strong>: 1.0 前。Go / Rust の方が実績・情報が多い"],
+                ["メモリ管理を厳密に制御", "<strong>要検討</strong>: autofree は実験的。Zig / Rust / C が確実"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Rust と V",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Rust",
+              rightTitle: "V",
+              lang: "v",
+              tabs: [
+                {
+                  id: "opt", label: "値が無いかも", summary: "Option の書き方",
+                  left: [
+                    { t: "fn find(users: &[User], name: &str) -> Option<&User> {", d: "" },
+                    { t: "    users.iter().find(|u| u.name == name)", d: "" },
+                    { t: "}", d: "" },
+                    { t: "let c = find(&users, \"carol\").map(|u| u.name.clone()).unwrap_or(\"guest\".into());", d: "" }
+                  ],
+                  right: [
+                    { t: "fn find(users []User, name string) ?User { ... }", d: "" },
+                    { t: "c := find(users, 'carol') or { User{'guest', 0} }", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; V チートシート",
+          leadHtml: "mut・Option / Result・shared の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "V 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>count := 0</code> の後に <code>count += 1</code> は？", options: ["1 になる", "コンパイルエラー（mut が必要）", "実行時エラー", "警告だけ"], ans: 1, exp: "V の変数は既定で不変です。" },
+                { q: "Q2. <code>?User</code> を返す関数で「無い」を表すのは？", options: ["nil", "null", "none", "undefined"], ans: 2, exp: "<code>return none</code>。呼び出し側は <code>or { }</code> で処理します。" },
+                { q: "Q3. V のコンパイラの基本の流れは？", options: ["JVM バイトコードを出す", "C に変換して C コンパイラでビルド", "インタプリタで実行", "JavaScript に変換"], ans: 1, exp: "<code>-o x.c</code> で生成された C を見られます。" },
+                { q: "Q4. V の既定のメモリ管理は？", options: ["手動 free", "所有権", "GC（Boehm GC）", "参照カウント"], ans: 2, exp: "autofree は実験的、-gc none で手動管理にもできます。" },
+                { q: "Q5. shared な変数をスレッド間で安全に書き換える書き方は？", options: ["そのまま代入", "lock ブロックの中で書き換える", "main 関数の中で書き換える", "const にする"], ans: 1, exp: "読み込みだけなら rlock ブロックを使います。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "V チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "V の書き方（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "v new", "v new myapp"],
+                ["実行", "v run", "v run ."],
+                ["最適化ビルド", "-prod", "v -prod -o app ."],
+                ["生成された C を見る", "-o x.c", "v -o app.c ."],
+                ["整形", "v fmt", "v fmt -w ."],
+                ["変更できる変数", "mut", "mut n := 0"],
+                ["Option を返す", "?T", "fn find(id int) ?User"],
+                ["Result を返す", "!T", "fn load(path string) !string"],
+                ["エラー時の既定値", "or", "n := strconv.atoi(s) or { 0 }"],
+                ["エラーを伝播", "!", "n := strconv.atoi(s)!"],
+                ["スレッド", "spawn", "t := spawn work(); t.wait()"],
+                ["共有変数", "shared + lock", "shared c := []int{len: 1}; lock c { c[0]++ }"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
