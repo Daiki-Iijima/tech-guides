@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>デジタル音声の仕組み（サンプリング・量子化・FFT・WAV）</title>
+  <meta name="description" content="サンプリングとナイキスト・エイリアシング・量子化とビット深度・フーリエ変換・WAV の組み立てと再生・コーデックを、ブラウザで実際に計算して体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "デジタル音声の仕組み 実践ガイド",
+    badge: "Computer · Audio",
+    storageKey: "tg_hw_audio_v1",
+    defaultTheme: "dark",
+    accent: "#f472b6",
+    accentWarm: "#22d3ee",
+    sidebarNote: "サンプリング・エイリアシング・量子化・DFT・WAV の組み立てはページ内で実際に計算します。音が出るプリセットは ▶ を押したときだけ鳴ります（音量に注意）。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gau)"/>
+      <path d="M5 16h3l2-6 3 12 3-16 3 14 2-8 2 4h4" stroke="#0b0d12" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <defs><linearGradient id="gau" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f472b6"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "音を数にする",
+      titleHtml: "音を数にする — サンプリングと量子化",
+      leadHtml: "音は空気の圧力の連続的な揺れです。コンピュータで扱うには、① 一定の間隔で値を測り（<strong>サンプリング</strong>、1 秒に何回測るかが <strong>サンプリング周波数</strong>）、② 測った値を決まった段階の整数に丸めます（<strong>量子化</strong>、段階の細かさが <strong>ビット深度</strong>）。こうして得た整数の並びが <strong>PCM</strong> で、WAV ファイルの中身はほぼこれそのものです。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "よく見る音声の形式",
+          tag: { text: "整理", kind: "" },
+          headers: ["用途", "サンプリング周波数", "ビット深度", "チャンネル"],
+          rows: [
+            ["<strong>音楽 CD</strong>", "44.1 kHz", "16 bit", "2（ステレオ）"],
+            ["<strong>動画・放送の標準</strong>", "48 kHz", "16〜24 bit", "2 以上"],
+            ["<strong>ハイレゾ音源</strong>", "96 kHz / 192 kHz", "24 bit", "2"],
+            ["<strong>電話（従来）</strong>", "8 kHz", "8 bit（μ-law / A-law で圧伸）", "1"],
+            ["<strong>音声認識の入力によくある形</strong>", "16 kHz", "16 bit", "1"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "非圧縮の音声は 1 秒で何バイト？",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "bitrate.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "rate",
+              label: "データ量の計算",
+              code: `// ビットレート = サンプリング周波数 × ビット深度 × チャンネル数
+const formats = [
+  ["音楽 CD", 44100, 16, 2],
+  ["動画 48kHz/24bit", 48000, 24, 2],
+  ["ハイレゾ 192kHz/24bit", 192000, 24, 2],
+  ["音声認識用 16kHz モノラル", 16000, 16, 1],
+];
+for (const [name, rate, bits, ch] of formats) {
+  const bps = rate * bits * ch;
+  const mbPerMin = bps * 60 / 8 / 1e6;
+  console.log(\`\${name}: \${(bps / 1000).toFixed(1)} kbps（1 分で \${mbPerMin.toFixed(1)} MB）\`);
+}
+console.log("\\nCD は 1411.2 kbps。一般的な MP3 / AAC の 128〜256 kbps は、その 1/5〜1/10 に圧縮している");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ナイキストとエイリアシング",
+      titleHtml: "サンプリング定理 — 半分の周波数までしか記録できない",
+      leadHtml: "サンプリング周波数 fs で記録できるのは、<strong>fs / 2（ナイキスト周波数）未満の音</strong>までです（標本化定理）。それより高い音を測ると、測った点がたまたま低い音の波と一致してしまい、<strong>元には無い低い音に化けます</strong>（<strong>エイリアシング</strong>）。だから録音機器は、サンプリングの前に高すぎる音を切るフィルタを入れます。人が聞こえるのは概ね 20 kHz までなので、CD の 44.1 kHz（ナイキスト 22.05 kHz）はそれを少し上回るように選ばれています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "エイリアシングを計算で確かめる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "aliasing.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "alias",
+              label: "7 kHz を 10 kHz で測ると",
+              code: `const FS = 10000;          // サンプリング周波数 10 kHz → ナイキスト 5 kHz
+const SIGNAL = 7000;       // 7 kHz の音（ナイキストを超えている）
+const N = 1000;            // 0.1 秒分
+
+const samples = Array.from({ length: N }, (_, n) => Math.sin(2 * Math.PI * SIGNAL * n / FS));
+
+// 測った点だけを見て、何 Hz の波に見えるかを DFT で調べる（0〜FS/2 の範囲で一番強い周波数）
+function dominantFrequency(x, fs) {
+  let best = 0, bestPower = 0;
+  for (let f = 100; f < fs / 2; f += 100) {
+    let re = 0, im = 0;
+    for (let n = 0; n < x.length; n++) { re += x[n] * Math.cos(2 * Math.PI * f * n / fs); im -= x[n] * Math.sin(2 * Math.PI * f * n / fs); }
+    const p = re * re + im * im;
+    if (p > bestPower) { bestPower = p; best = f; }
+  }
+  return best;
+}
+console.log(\`\${SIGNAL} Hz を \${FS} Hz で測ると → \${dominantFrequency(samples, FS)} Hz に見える\`);
+console.log(\`予測: |\${SIGNAL} − \${FS}| = \${Math.abs(SIGNAL - FS)} Hz（折り返し）\`);
+
+// 先頭の数点: 7 kHz と 3 kHz の波は、この測り方では同じ点を通る（符号は逆）
+const s3 = (n) => Math.sin(2 * Math.PI * 3000 * n / FS);
+console.log("\\nn   7kHz の測定値   3kHz の測定値");
+for (let n = 0; n < 5; n++) console.log(\`\${n}   \${samples[n].toFixed(3).padStart(7)}        \${s3(n).toFixed(3).padStart(7)}\`);
+console.log("\\nSIGNAL を 4000（ナイキスト未満）にすると、正しく 4000 Hz に見える");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "量子化とビット深度",
+      titleHtml: "量子化 — 何段階で記録するか",
+      leadHtml: "測った値は、ビット深度で決まる段階の整数に丸めます。16 bit なら −32768〜32767 の 65536 段階です。丸めの誤差は <strong>量子化ノイズ</strong>になり、1 bit 増えるごとにノイズは半分（約 6 dB 小さく）になります。正弦波なら、信号とノイズの比（SN 比）は理論上およそ <strong>6.02 × ビット数 + 1.76 dB</strong>。16 bit で約 98 dB、24 bit で約 146 dB です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ビット深度と SN 比を測る",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "quantize.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "snr",
+              label: "4〜16 bit で丸める",
+              code: `// 振幅いっぱいの正弦波を各ビット深度で量子化し、元の波との差（ノイズ）を測る
+const N = 48000;
+const x = Array.from({ length: N }, (_, n) => Math.sin(2 * Math.PI * 997 * n / 48000));   // 997 Hz
+
+function snrDb(bits) {
+  const levels = 2 ** (bits - 1) - 1;               // 16 bit なら 32767
+  let signal = 0, noise = 0;
+  for (const v of x) {
+    const q = Math.round(v * levels) / levels;      // 量子化して元のスケールに戻す
+    signal += v * v;
+    noise += (v - q) ** 2;
+  }
+  return 10 * Math.log10(signal / noise);
+}
+for (const bits of [4, 8, 12, 16]) {
+  console.log(\`\${String(bits).padStart(2)} bit: 実測 \${snrDb(bits).toFixed(1).padStart(5)} dB   理論 6.02×\${bits}+1.76 = \${(6.02 * bits + 1.76).toFixed(1)} dB\`);
+}
+
+// 8 bit で丸めた先頭の数点
+const show = (bits) => x.slice(0, 6).map((v) => Math.round(v * (2 ** (bits - 1) - 1))).join(", ");
+console.log("\\n先頭 6 点を 16 bit で:", show(16));
+console.log("先頭 6 点を  4 bit で:", show(4), "← 段階が粗く、丸めの誤差が大きい");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "周波数で見る",
+      titleHtml: "周波数で見る — フーリエ変換",
+      leadHtml: "どんな音も、さまざまな高さ（周波数）の正弦波の重ね合わせとして表せます。時間の波形から「どの周波数がどれだけ含まれるか」を求めるのが <strong>フーリエ変換</strong>で、コンピュータでは離散フーリエ変換（DFT）を高速に計算する <strong>FFT</strong> を使います。イコライザ、音声認識の前処理、MP3 などの圧縮、スペクトログラム表示はどれもこの考え方の上にあります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "和音を周波数に分解する（DFT）",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "dft.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "chord",
+              label: "ド・ミ・ソ",
+              code: `// ド (261.6 Hz)・ミ (329.6 Hz)・ソ (392.0 Hz) を重ねた音を 8 kHz で 0.5 秒
+const FS = 8000, N = 4000;
+const notes = [[261.6, 1.0], [329.6, 0.6], [392.0, 0.3]];   // [周波数, 強さ]
+const x = Array.from({ length: N }, (_, n) => notes.reduce((s, [f, a]) => s + a * Math.sin(2 * Math.PI * f * n / FS), 0));
+
+// DFT: 周波数 k × (FS/N) ごとの強さ。N=4000 なら 2 Hz 刻み
+const binHz = FS / N;
+const spectrum = [];
+for (let k = Math.floor(200 / binHz); k <= Math.floor(450 / binHz); k++) {
+  let re = 0, im = 0;
+  for (let n = 0; n < N; n++) { const w = 2 * Math.PI * k * n / N; re += x[n] * Math.cos(w); im -= x[n] * Math.sin(w); }
+  spectrum.push([k * binHz, (2 * Math.sqrt(re * re + im * im)) / N]);
+}
+// 山（周りより強い所）だけを表示
+const peaks = spectrum.filter(([, m], i) => m > 0.1 && m >= (spectrum[i - 1]?.[1] ?? 0) && m >= (spectrum[i + 1]?.[1] ?? 0));
+for (const [f, m] of peaks) console.log(\`\${f.toFixed(0).padStart(4)} Hz  強さ \${m.toFixed(2)}  \${"█".repeat(Math.round(m * 30))}\`);
+console.log("\\n波形を見ただけでは分からない成分が、周波数ごとに分かれて見える（周波数の分解能 = FS / N = " + binHz + " Hz）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "WAV ファイルを作る",
+      titleHtml: "WAV ファイルを作って鳴らす",
+      leadHtml: "WAV は、<code>RIFF</code> という入れ物の中に、形式を書いた <code>fmt</code> チャンクと PCM データの <code>data</code> チャンクを並べた単純な形式です（よくある PCM の WAV ならヘッダは 44 バイト）。下のコードは JavaScript でバイト列を組み立てて WAV を作り、ヘッダを 16 進数で表示します。2 つ目のプリセットは、作った WAV をこのブラウザで再生します（▶ を押したときだけ鳴ります。<strong>音量に注意</strong>）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "WAV のバイト列を組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "wav.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "header",
+              label: "ヘッダを見る",
+              code: `// 440 Hz（ラ）を 0.5 秒、16 bit・モノラル・8000 Hz の WAV にする
+function makeWav(freq, seconds, rate) {
+  const n = Math.floor(rate * seconds), bytesPerSample = 2;
+  const buf = new ArrayBuffer(44 + n * bytesPerSample);
+  const v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); v.setUint32(4, 36 + n * bytesPerSample, true); str(8, "WAVE");
+  str(12, "fmt "); v.setUint32(16, 16, true);          // fmt チャンクの大きさ
+  v.setUint16(20, 1, true);                             // 1 = PCM
+  v.setUint16(22, 1, true);                             // チャンネル数
+  v.setUint32(24, rate, true);                          // サンプリング周波数
+  v.setUint32(28, rate * bytesPerSample, true);         // 1 秒あたりのバイト数
+  v.setUint16(32, bytesPerSample, true);                // 1 サンプルのバイト数（全チャンネル分）
+  v.setUint16(34, 16, true);                            // ビット深度
+  str(36, "data"); v.setUint32(40, n * bytesPerSample, true);
+  for (let i = 0; i < n; i++) {
+    const fade = Math.min(1, i / 200, (n - i) / 200);  // 端をなめらかにしてプツッという音を防ぐ
+    v.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * freq * i / rate) * 0.3 * fade * 32767), true);
+  }
+  return new Uint8Array(buf);
+}
+const wav = makeWav(440, 0.5, 8000);
+const hex = (a) => [...a].map((b) => b.toString(16).padStart(2, "0")).join(" ");
+console.log("先頭 44 バイト（ヘッダ）:");
+for (let o = 0; o < 44; o += 12) console.log("  " + hex(wav.slice(o, Math.min(o + 12, 44))));
+console.log(\`\\n"RIFF" "WAVE" "fmt " "data" の文字が見える。全体 \${wav.length} バイト = ヘッダ 44 + 8000 × 0.5 × 2\`);
+console.log("数値はリトルエンディアン: 40 1f 00 00 = 0x1f40 = 8000 Hz");`
+            },
+            {
+              id: "play",
+              label: "作った WAV を鳴らす",
+              code: `// ド・ミ・ソ・ド を順に鳴らす WAV を作って再生する（▶ を押したときだけ鳴る）
+const RATE = 22050;
+const melody = [261.63, 329.63, 392.0, 523.25];
+const each = 0.3, n = Math.floor(RATE * each * melody.length);
+const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
+v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+str(36, "data"); v.setUint32(40, n * 2, true);
+const per = Math.floor(RATE * each);
+for (let i = 0; i < n; i++) {
+  const f = melody[Math.floor(i / per)], j = i % per;
+  const env = Math.min(1, j / 300, (per - j) / 300);
+  v.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * f * i / RATE) * 0.25 * env * 32767), true);
+}
+const url = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+const audio = new Audio(url);
+try {
+  await audio.play();
+  console.log(\`再生中: \${(buf.byteLength / 1024).toFixed(1)} KiB の WAV（\${RATE} Hz・16 bit・モノラル・\${(each * melody.length).toFixed(1)} 秒）\`);
+} catch (e) {
+  console.log("再生できなかった（自動再生の制限など）: " + e.name + "。もう一度 ▶ を押してください");
+}`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "圧縮とコーデック",
+      titleHtml: "音声の圧縮 — 可逆と非可逆",
+      leadHtml: "非圧縮の PCM は大きいので、配信や保存では圧縮します。<strong>可逆圧縮</strong>（FLAC・ALAC）は元の PCM を 1 ビットも違わず復元でき、大きさはおおむね元の半分程度です。<strong>非可逆圧縮</strong>（MP3・AAC・Opus）は、大きな音のすぐ近くの小さな音は聞こえにくい（マスキング）など <strong>人の聴覚の性質</strong>を使って、聞こえにくい成分を大胆に削ります。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "主なコーデック",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["コーデック", "種類", "特徴", "よく使われる所"],
+          rows: [
+            ["<strong>PCM（WAV / AIFF）</strong>", "非圧縮", "そのままの値。編集向き", "録音・編集の作業ファイル"],
+            ["<strong>FLAC / ALAC</strong>", "可逆", "完全に元に戻せる", "音楽のアーカイブ・ロスレス配信"],
+            ["<strong>MP3</strong>", "非可逆", "最も広く再生できる", "古くからの音楽ファイル"],
+            ["<strong>AAC</strong>", "非可逆", "同じビットレートなら MP3 より高音質とされる", "動画（MP4）・Apple Music・YouTube"],
+            ["<strong>Opus</strong>", "非可逆", "低遅延で、音声から音楽まで幅広いビットレート", "WebRTC・Discord・WebM"]
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "実務で知っておくこと",
+          cards: [
+            { title: "変換の注意", items: [
+              "非可逆から非可逆への再変換は劣化が重なる。元の PCM / FLAC から変換する",
+              "サンプリング周波数の変換（例: 48 kHz → 44.1 kHz）は、エイリアシングを防ぐフィルタ付きのリサンプラーで行う",
+              "ビット深度を下げるときは、ディザ（わずかなノイズ）を加えると量子化の歪みが目立ちにくい"
+            ] },
+            { title: "道具", items: [
+              "<code>ffmpeg -i in.wav -c:a aac -b:a 192k out.m4a</code> でほとんどの変換ができる",
+              "<code>ffprobe in.mp3</code> で形式・サンプリング周波数・ビットレートを確認",
+              "ブラウザでは Web Audio API（AudioContext）で波形の生成・解析（AnalyserNode で FFT）ができる"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "サンプリング・量子化・周波数・WAV・圧縮の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "デジタル音声 理解度クイズ",
+          questions: [
+            { q: "Q1. サンプリング周波数 48 kHz で正しく記録できる音の上限は？", options: ["12 kHz", "24 kHz 未満", "48 kHz", "96 kHz"], ans: 1, exp: "標本化定理により、サンプリング周波数の半分（ナイキスト周波数）未満までです。" },
+            { q: "Q2. 10 kHz でサンプリングしたとき、7 kHz の音は何 Hz に化ける？", options: ["7 kHz のまま", "3 kHz", "5 kHz", "17 kHz"], ans: 1, exp: "ナイキスト周波数 5 kHz を超えた分が折り返し、|7 − 10| = 3 kHz に見えます（エイリアシング）。" },
+            { q: "Q3. ビット深度を 1 bit 増やすと、量子化ノイズはおよそどうなる？", options: ["変わらない", "約 6 dB 小さくなる", "2 倍になる", "約 1 dB 小さくなる"], ans: 1, exp: "段階が 2 倍細かくなり、誤差が半分（約 6.02 dB）になります。" },
+            { q: "Q4. 音楽 CD（44.1 kHz・16 bit・ステレオ）のビットレートは？", options: ["128 kbps", "320 kbps", "1411.2 kbps", "44.1 kbps"], ans: 2, exp: "44100 × 16 × 2 = 1,411,200 bit/s です。" },
+            { q: "Q5. 完全に元の PCM に戻せる圧縮形式は？", options: ["MP3", "AAC", "FLAC", "Opus"], ans: 2, exp: "FLAC（や ALAC）は可逆圧縮です。MP3・AAC・Opus は聞こえにくい成分を捨てる非可逆圧縮です。" },
+            { q: "Q6. 時間の波形から周波数ごとの成分を求める計算は？", options: ["量子化", "フーリエ変換（FFT）", "リサンプリング", "ディザ"], ans: 1, exp: "FFT は離散フーリエ変換を高速に計算するアルゴリズムで、スペクトル表示や圧縮・音声認識の前処理に使われます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["1 秒に測る回数", "Hz", "サンプリング周波数"],
+            ["記録できる上限", "fs / 2", "ナイキスト周波数"],
+            ["高すぎる音が低く化ける", "", "エイリアシング"],
+            ["値の段階の細かさ", "bit", "ビット深度"],
+            ["丸めで生じる雑音", "", "量子化ノイズ"],
+            ["周波数への分解", "", "FFT"],
+            ["形式を確認", "ffmpeg", "ffprobe input.mp3"],
+            ["AAC に変換", "ffmpeg", "ffmpeg -i in.wav -c:a aac -b:a 192k out.m4a"],
+            ["FLAC に変換", "ffmpeg", "ffmpeg -i in.wav out.flac"],
+            ["48kHz にリサンプル", "ffmpeg", "ffmpeg -i in.wav -ar 48000 out.wav"],
+            ["ブラウザで音を作る", "Web Audio API", "new AudioContext()"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
