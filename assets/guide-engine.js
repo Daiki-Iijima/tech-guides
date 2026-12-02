@@ -173,6 +173,42 @@
   };
   const nfIcon = (k) => `<span class="nf-icon" aria-hidden="true">${NF_SVG[k] || NF_SVG.file}</span>`;
 
+  // UI icons (Lucide, ISC): block kinds, chapter kinds, callouts. Inline so they follow the theme colour.
+  const UI_ICONS = {
+    table: '<path d="M3 9h18"/><path d="M9 3v18"/><rect x="3" y="3" width="18" height="18" rx="2"/>',
+    bench: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+    grid: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+    install: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
+    term: '<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>',
+    code: '<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
+    compare: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/>',
+    api: '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+    flags: '<path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>',
+    quiz: '<circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 016 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/>',
+    check: '<path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/>',
+    sheet: '<path d="M12 5v16"/><path d="M16 13h2"/><path d="M16 9h2"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/><path d="M6 13h2"/><path d="M6 9h2"/>',
+    diagram: '<rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/>',
+    hint: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+    warn: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    ok: '<circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/>',
+    book: '<path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/>'
+  };
+  const uiIcon = (k, cls = "ui-ico") => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_ICONS[k]}</svg>`;
+  // block type -> [icon, label]; a chapter takes the kind of its most hands-on block (CHAPTER_KIND order)
+  const BLOCK_KIND = {
+    "comparison-table": ["table", "比較表"], benchmark: ["bench", "ベンチマーク"], pillars: ["grid", "概要"], install: ["install", "インストール"],
+    "vsc-workbench": ["term", "ターミナル"], "code-playground": ["code", "プレイグラウンド"], "code-compare": ["compare", "コード比較"],
+    "api-tester": ["api", "API テスター"], "flag-builder": ["flags", "オプション組み立て"], quiz: ["quiz", "クイズ"],
+    checklist: ["check", "チェックリスト"], cheatsheet: ["sheet", "早見表"], diagram: ["diagram", "図解"]
+  };
+  const CHAPTER_KIND = ["quiz", "vsc-workbench", "api-tester", "code-playground", "flag-builder", "benchmark", "code-compare", "cheatsheet", "diagram", "pillars", "comparison-table", "install", "checklist"];
+  const chapterKind = (ch) => BLOCK_KIND[CHAPTER_KIND.find(t => (ch.blocks || []).some(b => b.type === t))] || ["book", "解説"];
+  const WARN_TITLE = /注意|落とし穴|ハマ|危険|気をつけ|罠|やってはいけない|避け|アンチパターン|NG/;
+  const HINT_TITLE = /コツ|ヒント|ポイント|ベストプラクティス|おすすめ|Tips/i;
+  // Classification from scripts/guide-meta.mjs, embedded per guide by the build (absent when a file is opened directly)
+  const guideMeta = (() => { try { return JSON.parse(document.getElementById("guide-meta")?.textContent || "null"); } catch { return null; } })();
+  const iconTile = (icon, color, cls = "icon-tile") => `<span class="${cls}" style="--k:${color}" aria-hidden="true"><img src="../assets/icons/${esc(icon)}.svg" alt="" /></span>`;
+
   function getFileMeta(path) {
     const name = path.split("/").pop();
     if (name.endsWith(".ts") || name.endsWith(".tsx")) return { iconKey: "ts", lang: "ts", langLabel: "TypeScript" };
@@ -355,8 +391,9 @@
   function makeHeading(block) {
     if (!block.heading) return null;
     const h2 = document.createElement("h2");
-    if (block.tag) h2.innerHTML = `<span class="section-tag ${block.tag.kind || ""}">${esc(block.tag.text)}</span> ${block.heading}`;
-    else h2.innerHTML = block.heading;
+    const icon = BLOCK_KIND[block.type] ? uiIcon(BLOCK_KIND[block.type][0], "ui-ico block-ico") : "";
+    if (block.tag) h2.innerHTML = `${icon}<span class="section-tag ${block.tag.kind || ""}">${esc(block.tag.text)}</span> ${block.heading}`;
+    else h2.innerHTML = icon + block.heading;
     return h2;
   }
 
@@ -372,6 +409,13 @@
     const frag = document.createDocumentFragment();
     const h2 = makeHeading(block);
     if (h2) frag.appendChild(h2);
+    else if (BLOCK_KIND[block.type] && !["quiz", "diagram"].includes(block.type)) {
+      // Headless demo: a small label so the reader sees what kind of block follows
+      const label = document.createElement("div");
+      label.className = "block-kind";
+      label.innerHTML = `${uiIcon(BLOCK_KIND[block.type][0])}${BLOCK_KIND[block.type][1]}`;
+      frag.appendChild(label);
+    }
     if (block.guideSteps?.length) {
       const gs = document.createElement("div");
       gs.className = "guide-steps";
@@ -1117,7 +1161,7 @@
       card.className = "card";
       const answered = new Map();
       card.innerHTML = `
-        <div class="card-header"><span class="card-title">${esc(block.title || "クイズ")}</span><span data-score style="font-weight:700; font-family:var(--mono); font-size:0.84rem; color:var(--accent);">0 / ${block.questions.length}</span></div>
+        <div class="card-header"><span class="card-title">${uiIcon("quiz")}${esc(block.title || "クイズ")}</span><span data-score style="font-weight:700; font-family:var(--mono); font-size:0.84rem; color:var(--accent);">0 / ${block.questions.length}</span></div>
         <div data-qs></div>
         <div data-done style="display:none; padding:14px; border-radius:10px; background:rgba(52,211,153,0.12); border:1px solid var(--accent-green); text-align:center; margin-top:12px;"></div>
       `;
@@ -1164,12 +1208,15 @@
       const grid = document.createElement("div");
       grid.className = "grid-2";
       grid.style.marginBottom = "18px";
-      grid.innerHTML = block.cards.map(c => `
-        <div class="card" style="margin-bottom:0;">
-          <h3>${esc(c.title)}</h3>
+      grid.innerHTML = block.cards.map(c => {
+        const kind = WARN_TITLE.test(c.title) ? "warn" : HINT_TITLE.test(c.title) ? "hint" : "ok";
+        return `
+        <div class="card check-card check-${kind}" style="margin-bottom:0;">
+          <h3>${uiIcon(kind)}${esc(c.title)}</h3>
           <ul class="point-list">${c.items.map(it => `<li><span>${it}</span></li>`).join("")}</ul>
         </div>
-      `).join("");
+      `;
+      }).join("");
       frag.appendChild(grid);
     }
 
@@ -1200,21 +1247,41 @@
     return frag;
   }
 
+  // Header: the guide's logo, its kind / language / topic tags and a few related guides
+  if (guideMeta) {
+    const m = guideMeta;
+    document.getElementById("brandLogo").innerHTML = iconTile(m.icon, m.kind.color, "icon-tile brand-tile");
+    const strip = document.createElement("nav");
+    strip.className = "guide-tags";
+    strip.setAttribute("aria-label", "このガイドの分類と関連ガイド");
+    strip.innerHTML = `<div class="guide-tags-row">`
+      + `<a class="gtag gtag-kind" href="../index.html#kind=${encodeURIComponent(m.kind.key)}" title="${esc(m.kind.label)}の一覧へ">${iconTile(m.kind.icon, m.kind.color)}${esc(m.kind.label)}</a>`
+      + m.langs.map(l => `<a class="gtag gtag-lang" href="${esc(l.href)}" title="${esc(l.label)} の${l.href.startsWith("../") ? "一覧" : "解説"}へ">${iconTile(l.icon, "#334155")}${esc(l.label)}</a>`).join("")
+      + m.topics.map(t => `<a class="gtag gtag-topic" href="../index.html#topic=${encodeURIComponent(t)}" title="${esc(t)} の一覧へ">#${esc(t)}</a>`).join("")
+      + `</div>`
+      + (m.related.length ? `<div class="guide-tags-row guide-related"><span class="gtag-label">関連</span>${m.related.map(r => `<a class="gtag gtag-rel" href="${esc(r.href)}">${iconTile(r.icon, r.color)}${esc(r.title)}</a>`).join("")}</div>` : "");
+    mainRoot.appendChild(strip);
+  }
+
   // Mount all chapters
   cfg.chapters.forEach((ch, idx) => {
+    const [kindIcon, kindLabel] = chapterKind(ch);
     const navBtn = document.createElement("button");
     navBtn.className = "nav-item";
-    navBtn.innerHTML = `<span class="nav-num">${idx + 1}</span><span>${esc(ch.navTitle)}</span>`;
+    navBtn.innerHTML = `<span class="nav-num">${idx + 1}</span>${uiIcon(kindIcon, "ui-ico nav-ico")}<span>${esc(ch.navTitle)}</span>`;
+    navBtn.title = kindLabel;
     navBtn.addEventListener("click", () => goToChapter(idx));
     sidebarNav.appendChild(navBtn);
 
     const sec = document.createElement("section");
     sec.className = "chapter";
+    // Long leads get a calmer measure and a rule on the left (text itself untouched)
+    const longLead = String(ch.leadHtml || "").replace(/<[^>]+>/g, "").length > 140;
     sec.innerHTML = `
       <div class="chapter-header">
-        <div class="chapter-eyebrow">Chapter ${String(idx + 1).padStart(2, "0")} / ${String(totalChapters).padStart(2, "0")}</div>
+        <div class="chapter-eyebrow">Chapter ${String(idx + 1).padStart(2, "0")} / ${String(totalChapters).padStart(2, "0")}<span class="chapter-kind">${uiIcon(kindIcon)}${kindLabel}</span></div>
         <h1>${ch.titleHtml}</h1>
-        <p class="lead">${ch.leadHtml}</p>
+        <p class="lead${longLead ? " lead-long" : ""}">${ch.leadHtml}</p>
       </div>
     `;
     (ch.blocks || []).forEach(block => sec.appendChild(renderBlock(block, idx)));

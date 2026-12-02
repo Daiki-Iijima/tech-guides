@@ -160,7 +160,7 @@ const page = `<!DOCTYPE html>
     h1 { margin: 6px 0 8px; font-size: clamp(1.8rem, 4vw, 2.6rem); letter-spacing: -0.03em; line-height: 1.2;
       background: linear-gradient(90deg, var(--text), color-mix(in srgb, var(--accent) 70%, var(--text))); -webkit-background-clip: text; background-clip: text; color: transparent; }
     .lead { color: var(--text-muted); margin: 0; max-width: 720px; }
-    .toolbar { position: sticky; top: 0; z-index: 10; padding: 12px 0; backdrop-filter: blur(12px);
+    .toolbar { padding: 12px 0; backdrop-filter: blur(12px);
       background: color-mix(in srgb, var(--bg) 88%, transparent); border-bottom: 1px solid var(--border); }
     .toolbar .wrap { display: flex; flex-direction: column; gap: 8px; }
     .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -232,7 +232,6 @@ const page = `<!DOCTYPE html>
     .chip-n { font-family: var(--mono); font-size: 0.72rem; opacity: 0.7; }
     @media (max-width: 640px) {
       .wrap { padding: 0 14px; }
-      .toolbar { position: static; }
       .chips.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: 100%; padding-bottom: 2px; }
       .chip { flex-shrink: 0; }
       .search kbd { display: none; }
@@ -414,7 +413,7 @@ function guideMeta(g) {
   const related = guides.filter((o) => o !== g && !langSlugs.has(o.slug)).map((o) => {
     const sharedLang = o.langs.filter((k) => g.langs.includes(k)).length;
     const sharedTopic = o.topics.filter((t) => g.topics.includes(t)).length;
-    return [o, sharedLang * 3 + sharedTopic * 2 + (o.kind === g.kind ? 1 : 0), sharedLang + sharedTopic];
+    return [o, sharedLang * 3 + sharedTopic * 2 + (o.role === g.role ? 2 : 0) + (o.kind === g.kind ? 1 : 0), sharedLang + sharedTopic];
   }).filter(([, , shared]) => shared).sort((a, b) => b[1] - a[1]).slice(0, 4)
     .map(([o]) => ({ title: shortTitle(o), href: `${o.slug}.html`, icon: o.icon, color: KINDS[o.kind][2] }));
   return { icon: g.icon, kind: { key: g.kind, label: KINDS[g.kind][0], icon: KINDS[g.kind][1], color: KINDS[g.kind][2] }, langs: g.langs.map(lang), topics: g.topics, related };
