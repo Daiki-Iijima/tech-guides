@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ネットワークの仕組み（TCP/IP・DNS・ポート）</title>
+  <meta name="description" content="階層とカプセル化・サブネットとルーティング・ポートとソケット・TCP の再送と輻輳制御・DNS を、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "ネットワークの仕組み 実践ガイド",
+    badge: "Computer · Network",
+    storageKey: "tg_hw_network_v1",
+    defaultTheme: "dark",
+    accent: "#2dd4bf",
+    accentWarm: "#38bdf8",
+    sidebarNote: "パケットの組み立て・サブネット計算・TCP の再送と輻輳制御・DNS の名前解決はページ内のシミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gn)"/>
+      <circle cx="16" cy="9" r="3" fill="#0b0d12"/><circle cx="9" cy="22" r="3" fill="#0b0d12"/><circle cx="23" cy="22" r="3" fill="#0b0d12"/>
+      <path d="M16 12v4M16 16l-6 4M16 16l6 4" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <defs><linearGradient id="gn" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#2dd4bf"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "階層とカプセル化",
+      titleHtml: "TCP/IP の階層 — 手紙を封筒に入れ、さらに箱に入れる",
+      leadHtml: "ネットワークは役割ごとの <strong>階層（レイヤ）</strong>に分かれています。アプリのデータ（例: HTTP リクエスト）は、送るときに <strong>TCP ヘッダ</strong>（どのアプリ宛てか＝ポート番号、順番、再送）→ <strong>IP ヘッダ</strong>（どのコンピュータ宛てか＝IP アドレス）→ <strong>Ethernet ヘッダ</strong>（隣の機器宛て＝MAC アドレス）の順に包まれていきます。これを <strong>カプセル化</strong>と呼び、受け取る側は逆に外していきます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "TCP/IP の 4 階層（カッコ内は OSI 参照モデルの層）",
+          tag: { text: "整理", kind: "" },
+          headers: ["階層", "役割", "宛先の表し方", "代表例"],
+          rows: [
+            ["<strong>アプリケーション層</strong> (L5-7)", "アプリ同士の約束事", "URL・ドメイン名", "HTTP, DNS, SSH, SMTP"],
+            ["<strong>トランスポート層</strong> (L4)", "アプリ間の通信・信頼性", "ポート番号", "TCP, UDP, QUIC (UDP 上)"],
+            ["<strong>インターネット層</strong> (L3)", "ネットワークをまたいだ配送（ルーティング）", "IP アドレス", "IPv4, IPv6, ICMP"],
+            ["<strong>リンク層</strong> (L1-2)", "同じネットワーク内の隣の機器まで", "MAC アドレス", "Ethernet, Wi-Fi"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "パケットを組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "encapsulate.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "wrap",
+              label: "カプセル化",
+              code: `// HTTP リクエストを TCP → IPv4 → Ethernet の順に包む（ヘッダはオプション無しの最小サイズ）
+const payload = "GET / HTTP/1.1\\r\\nHost: example.com\\r\\n\\r\\n";
+const app = new TextEncoder().encode(payload).length;
+
+const layers = [
+  { name: "HTTP（データ）", header: 0, note: "" },
+  { name: "TCP ヘッダ", header: 20, note: "送信元ポート 51234 → 宛先ポート 80、シーケンス番号など" },
+  { name: "IPv4 ヘッダ", header: 20, note: "192.168.1.10 → 203.0.113.10、TTL など" },
+  { name: "Ethernet", header: 14 + 4, note: "MAC アドレス 2 つ＋種別 14 B、末尾にチェック用 FCS 4 B" },
+];
+let size = app;
+console.log(\`HTTP データ: \${app} バイト\`);
+for (const l of layers.slice(1)) {
+  size += l.header;
+  console.log(\`+ \${l.name.padEnd(11)} \${String(l.header).padStart(2)} B → 合計 \${String(size).padStart(3)} B   \${l.note}\`);
+}
+console.log(\`\\n実データの割合: \${(app / size * 100).toFixed(1)}%（小さいパケットほどヘッダの比率が上がる）\`);
+
+// Ethernet の MTU（IP パケットの最大長）は通常 1500 バイト
+const MTU = 1500;
+console.log(\`1 パケットに載せられる TCP データの最大 (MSS) = \${MTU} - 20 - 20 = \${MTU - 40} バイト\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "IP アドレスとルーティング",
+      titleHtml: "IP アドレス・サブネット・ルーティング",
+      leadHtml: "IPv4 アドレスは 32 ビットの数で、<code>192.168.1.10/24</code> のように <strong>先頭何ビットがネットワーク部か（プレフィックス長）</strong>を添えて書きます（CIDR 表記）。宛先が同じネットワーク内なら直接、外なら <strong>デフォルトゲートウェイ</strong>（ルーター）へ送ります。ルーターは <strong>ルーティングテーブル</strong>から <strong>一番長く一致する経路（最長一致）</strong>を選んで次へ渡します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "サブネット計算機 &amp; 最長一致ルーティング",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "subnet.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cidr",
+              label: "CIDR 計算",
+              code: `// アドレスとプレフィックス長を変えて ▶ 実行
+const CIDR = "192.168.1.10/24";
+
+const toInt = (ip) => ip.split(".").reduce((n, o) => (n << 8 | Number(o)) >>> 0, 0);
+const toIp = (n) => [24, 16, 8, 0].map((s) => (n >>> s) & 255).join(".");
+const bits = (n) => n.toString(2).padStart(32, "0").replace(/(.{8})(?!$)/g, "$1.");
+
+const [ip, lenStr] = CIDR.split("/");
+const len = Number(lenStr);
+const addr = toInt(ip);
+const mask = len === 0 ? 0 : (0xffffffff << (32 - len)) >>> 0;
+const network = (addr & mask) >>> 0;
+const broadcast = (network | ~mask) >>> 0;
+
+console.log("アドレス     ", ip.padEnd(16), bits(addr));
+console.log("サブネットマスク", toIp(mask).padEnd(14), bits(mask));
+console.log("ネットワーク  ", toIp(network).padEnd(16), bits(network));
+console.log("ブロードキャスト", toIp(broadcast));
+console.log("使えるホスト数", len >= 31 ? 2 ** (32 - len) : 2 ** (32 - len) - 2, "（ネットワークとブロードキャストの 2 つを除く）");
+
+const privateRanges = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+const inRange = (a, cidr) => { const [n, l] = cidr.split("/"); const m = (0xffffffff << (32 - l)) >>> 0; return ((a & m) >>> 0) === toInt(n); };
+const priv = privateRanges.find((r) => inRange(addr, r));
+console.log(priv ? \`プライベートアドレス（\${priv}）: インターネットへは NAT で変換して出る\` : "グローバルアドレス");`
+            },
+            {
+              id: "route",
+              label: "最長一致",
+              code: `// ルーティングテーブル（宛先ネットワーク → 次の送り先）
+const table = [
+  ["0.0.0.0/0",      "ルーター 192.168.1.1（デフォルトゲートウェイ）"],
+  ["192.168.1.0/24", "直接（同じ LAN）"],
+  ["10.0.0.0/8",     "VPN トンネル"],
+  ["10.20.0.0/16",   "社内ルーター 192.168.1.254"],
+];
+const toInt = (ip) => ip.split(".").reduce((n, o) => (n << 8 | Number(o)) >>> 0, 0);
+
+function route(dst) {
+  let best = null;
+  for (const [cidr, via] of table) {
+    const [net, l] = cidr.split("/");
+    const len = Number(l);
+    const mask = len === 0 ? 0 : (0xffffffff << (32 - len)) >>> 0;
+    if (((toInt(dst) & mask) >>> 0) === toInt(net) && (!best || len > best.len)) best = { cidr, via, len };
+  }
+  return \`\${dst.padEnd(15)} → \${best.cidr.padEnd(15)} \${best.via}\`;
+}
+for (const dst of ["192.168.1.42", "10.20.3.4", "10.99.0.1", "8.8.8.8"]) console.log(route(dst));
+console.log("\\n10.20.3.4 は /8 にも /16 にも一致するが、より長い /16 が選ばれる");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "IPv4 と IPv6",
+          cards: [
+            { title: "IPv4", items: [
+              "32 ビット（約 43 億個）。アドレスが足りないため、家庭や社内はプライベートアドレス＋<strong>NAT</strong>で 1 つのグローバルアドレスを共有する",
+              "プライベート範囲: <code>10.0.0.0/8</code>・<code>172.16.0.0/12</code>・<code>192.168.0.0/16</code>",
+              "<code>127.0.0.1</code> は自分自身（ループバック）"
+            ] },
+            { title: "IPv6", items: [
+              "128 ビット。<code>2606:4700:10::6814:179a</code> のように 16 進 8 組で書き、連続する 0 は <code>::</code> で省略",
+              "アドレスが豊富なので NAT 無しで端末ごとにグローバルアドレスを持てる",
+              "<code>::1</code> がループバック。DNS では AAAA レコードで引く"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ポートとソケット",
+      titleHtml: "ポート番号とソケット — 1 台の中のどのアプリ宛てか",
+      leadHtml: "IP アドレスで届くのは「コンピュータ」までです。その中のどのプログラム宛てかは、<strong>0〜65535 のポート番号</strong>で区別します。サーバーは決まった番号で待ち受け（<code>listen</code>）、クライアント側は OS が空き番号（<strong>エフェメラルポート</strong>）を割り当てます。1 本の通信は <strong>（プロトコル, 送信元 IP, 送信元ポート, 宛先 IP, 宛先ポート）の 5 つ組</strong>で一意に決まるので、同じサーバーの 443 番に何万本も同時につなげます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "よく見るポート番号",
+          tag: { text: "整理", kind: "" },
+          headers: ["番号", "プロトコル", "用途"],
+          rows: [
+            ["<strong>22</strong>", "TCP", "SSH"],
+            ["<strong>25 / 587</strong>", "TCP", "SMTP（メール送信）/ メール投稿"],
+            ["<strong>53</strong>", "UDP（と TCP）", "DNS"],
+            ["<strong>80 / 443</strong>", "TCP（443 は UDP も: HTTP/3）", "HTTP / HTTPS"],
+            ["<strong>3306 / 5432</strong>", "TCP", "MySQL / PostgreSQL"],
+            ["<strong>6379</strong>", "TCP", "Redis"],
+            ["<strong>0〜1023</strong>", "—", "ウェルノウンポート。Unix 系では待ち受けに特権が要る"],
+            ["<strong>49152〜65535</strong>", "—", "IANA が定める動的ポート。Linux の既定のエフェメラル範囲は 32768〜60999"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "listen と connect のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "sockets.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "listen",
+              label: "待ち受けと接続",
+              code: `// OS が持つ「待ち受け表」と「接続表」を真似る。listen / connect を書き換えて試そう
+const listening = new Map();   // "IP:ポート" → プロセス名（0.0.0.0 は全アドレス）
+const conns = [];
+let nextEphemeral = 51234;     // 実際は範囲内から OS が選ぶ
+
+function listen(ip, port, proc) {
+  if (listening.has(\`\${ip}:\${port}\`) || listening.has(\`0.0.0.0:\${port}\`)) return console.log(\`listen \${ip}:\${port} → EADDRINUSE（使用中）\`);
+  listening.set(\`\${ip}:\${port}\`, proc);
+  console.log(\`listen \${ip}:\${port} (\${proc})\`);
+}
+function connect(fromIp, toIp, port) {
+  const proc = listening.get(\`\${toIp}:\${port}\`) || listening.get(\`0.0.0.0:\${port}\`);
+  if (!proc) return console.log(\`connect \${toIp}:\${port} → ECONNREFUSED（待ち受けが無い）\`);
+  const tuple = \`TCP \${fromIp}:\${nextEphemeral++} → \${toIp}:\${port}\`;
+  conns.push(tuple);
+  console.log(\`connect \${toIp}:\${port} → OK [\${tuple}] を \${proc} が受ける\`);
+}
+
+listen("0.0.0.0", 8080, "web");          // 全アドレスで待ち受け
+listen("127.0.0.1", 6379, "redis");      // 自分自身からだけ
+listen("0.0.0.0", 8080, "web2");         // 同じポートは二重に listen できない
+
+connect("127.0.0.1", "127.0.0.1", 8080);
+connect("192.168.1.20", "192.168.1.10", 8080);  // LAN の別 PC から
+connect("192.168.1.20", "192.168.1.10", 6379);  // redis は 127.0.0.1 限定
+connect("127.0.0.1", "127.0.0.1", 6379);
+connect("127.0.0.1", "127.0.0.1", 5432);        // 誰も待っていない
+console.log("\\n確立した接続（5 つ組）:\\n  " + conns.join("\\n  "));`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "TCP の信頼性",
+      titleHtml: "TCP — 順番どおり、欠けなく届ける仕組み",
+      leadHtml: "IP は「届くかもしれないし、順番も入れ替わるかもしれない」配送です。<strong>TCP</strong> はその上で、<strong>3 ウェイハンドシェイク</strong>で接続を開き、各バイトに <strong>シーケンス番号</strong>を振り、受け取った側は <strong>ACK</strong> を返し、ACK が来なければ <strong>再送</strong>します。さらに受信側の余裕に合わせる <strong>フロー制御</strong>（ウィンドウ）と、ネットワークの混雑に合わせる <strong>輻輳制御</strong>で送る量を調整します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "TCP のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "tcp-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "handshake",
+              label: "ハンドシェイクと再送",
+              code: `// 3 ウェイハンドシェイク → データ送信（1 個ロスト）→ 再送 → 切断
+const LOSE = new Set([2]);      // 何番目のデータセグメントを落とすか（空にするとロス無し）
+const log = (dir, msg) => console.log(dir === ">" ? \`Client ──\${msg.padEnd(28, "─")}▶ Server\` : \`Client ◀\${msg.padStart(28, "─")}── Server\`);
+
+let cseq = 1000, sseq = 5000;
+log(">", \` SYN seq=\${cseq} \`);
+log("<", \` SYN+ACK seq=\${sseq} ack=\${cseq + 1} \`);
+log(">", \` ACK ack=\${sseq + 1} \`);
+console.log("            ── 接続確立（ESTABLISHED） ──");
+
+const chunks = ["Hel", "lo,", " TC", "P!"];
+let seq = cseq + 1, received = "";
+for (let i = 0; i < chunks.length; i++) {
+  const data = chunks[i];
+  if (LOSE.has(i)) {
+    console.log(\`Client ── DATA seq=\${seq} "\${data}" ───✕ (途中で消えた)\`);
+    console.log("            …ACK が来ないまま再送タイマーが切れる…");
+    LOSE.delete(i);
+    i--;                            // 同じセグメントをもう一度
+    continue;
+  }
+  log(">", \` DATA seq=\${seq} "\${data}" \`);
+  received += data;
+  seq += data.length;
+  log("<", \` ACK ack=\${seq} \`);    // 次に欲しいバイトの番号を返す
+}
+log(">", " FIN ");
+log("<", " ACK + FIN ");
+log(">", " ACK ");
+console.log(\`\\nサーバーが受け取った文字列: "\${received}"\`);`
+            },
+            {
+              id: "cwnd",
+              label: "輻輳制御",
+              code: `// 輻輳ウィンドウ cwnd（一度に送ってよい量）の変化。TCP Reno 型を単純化
+// スロースタート: RTT ごとに 2 倍 → 閾値を超えたら 1 ずつ増やす → ロスで半分に
+let cwnd = 1, ssthresh = 16;
+const LOSS_AT = new Set([9, 17]);          // この RTT でパケットロスが起きる
+
+for (let rtt = 1; rtt <= 22; rtt++) {
+  const phase = cwnd < ssthresh ? "スロースタート" : "輻輳回避";
+  console.log(\`RTT \${String(rtt).padStart(2)} cwnd=\${String(cwnd).padStart(2)} \${"■".repeat(cwnd)} \${phase}\`);
+  if (LOSS_AT.has(rtt)) {
+    ssthresh = Math.max(2, Math.floor(cwnd / 2));
+    cwnd = ssthresh;                       // 高速リカバリ: 半分から再開
+    console.log(\`        ✕ ロス検出 → ssthresh=\${ssthresh}、cwnd を半分に\`);
+  } else {
+    cwnd = cwnd < ssthresh ? cwnd * 2 : cwnd + 1;
+  }
+}
+console.log("\\nLinux の既定は CUBIC。Google の BBR のように遅延の変化を見る方式もある");`
+            },
+            {
+              id: "bdp",
+              label: "ウィンドウと速度",
+              code: `// ウィンドウ制御では、1 RTT に送れるのはウィンドウ分だけ → 速度の上限 = ウィンドウ ÷ RTT
+const windows = [64 * 1024, 1024 * 1024, 4 * 1024 * 1024];   // バイト
+const rtts = [1, 20, 150];                                     // ms（LAN / 国内 / 海外の目安）
+for (const w of windows) {
+  const row = rtts.map((rtt) => {
+    const mbps = (w * 8) / (rtt / 1000) / 1e6;
+    return \`RTT \${String(rtt).padStart(3)}ms: \${mbps.toFixed(0).padStart(6)} Mbit/s\`;
+  });
+  console.log(\`窓 \${String(w / 1024).padStart(5)} KiB | \${row.join(" | ")}\`);
+}
+console.log("\\n遠い相手ほど大きなウィンドウが要る（帯域遅延積）。OS はウィンドウスケーリングで 64 KiB を超えられる");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "TCP と UDP",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "TCP", "UDP"],
+          rows: [
+            ["<strong>接続</strong>", "ハンドシェイクで確立", "無し（いきなり送る）"],
+            ["<strong>信頼性</strong>", "順序保証・再送・重複排除", "無し（届かない・入れ替わることがある）"],
+            ["<strong>データの区切り</strong>", "バイトストリーム（区切りは無い）", "データグラム（送った単位で届く）"],
+            ["<strong>ヘッダ</strong>", "20 バイト〜", "8 バイト"],
+            ["<strong>使われ方</strong>", "HTTP/1.1・HTTP/2・SSH・DB 接続", "DNS・音声/映像通話・ゲーム・QUIC（HTTP/3）"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "DNS",
+      titleHtml: "DNS — 名前から IP アドレスを引く分散データベース",
+      leadHtml: "<code>example.com</code> のような名前を IP アドレスに変えるのが <strong>DNS</strong> です。PC は <strong>フルサービスリゾルバ</strong>（プロバイダや 1.1.1.1・8.8.8.8 など）に尋ね、リゾルバは <strong>ルート → TLD（.com）→ 権威サーバー</strong>の順に辿って答えを探します。答えには <strong>TTL</strong>（キャッシュしてよい秒数）が付いており、その間はキャッシュから即答します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "名前解決のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "resolver.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "resolve",
+              label: "再帰問い合わせとキャッシュ",
+              code: `// 世界の DNS サーバーを小さく真似る（アドレスは説明用の例）
+const servers = {
+  root: { "com.": "TLD サーバー a.gtld-servers.net へ", "org.": "TLD サーバー (org) へ" },
+  "com.": { "example.com.": "権威サーバー ns1.example.com へ" },
+  "example.com.": {
+    "example.com. A": { value: "203.0.113.10", ttl: 300 },
+    "www.example.com. CNAME": { value: "example.com.", ttl: 3600 },
+  },
+};
+const cache = new Map();   // "名前 型" → { value, expires }
+const delegations = new Set();   // 権威サーバーの場所を知っているゾーン
+let now = 0;
+
+function resolve(name, type) {
+  const key = \`\${name} \${type}\`;
+  const hit = cache.get(key);
+  if (hit && hit.expires > now) { console.log(\`  [キャッシュ] \${key} → \${hit.value}（残り TTL \${hit.expires - now}s）\`); return hit.value; }
+  const cnameHit = cache.get(\`\${name} CNAME\`);
+  if (cnameHit && cnameHit.expires > now) { console.log(\`  [キャッシュ] \${name} は \${cnameHit.value} の別名\`); return resolve(cnameHit.value, type); }
+  const tld = name.split(".").slice(-2).join(".");
+  const zone = name.split(".").slice(-3).join(".");
+  if (delegations.has(zone)) {
+    console.log(\`  [キャッシュ] \${zone} の権威サーバーは既知 → ルートと .com は飛ばす\`);
+  } else {
+    console.log(\`  ルートに問い合わせ: \${servers.root[tld]}\`);
+    console.log(\`  .com に問い合わせ : \${servers[tld][zone]}\`);
+    delegations.add(zone);      // 委任情報（NS レコード）も TTL の間キャッシュされる
+  }
+  const cname = servers[zone][\`\${name} CNAME\`];
+  if (cname) {
+    console.log(\`  権威サーバー: \${name} は \${cname.value} の別名 (CNAME)\`);
+    cache.set(\`\${name} CNAME\`, { value: cname.value, expires: now + cname.ttl });
+    return resolve(cname.value, type);
+  }
+  const rec = servers[zone][key];
+  console.log(\`  権威サーバー: \${key} = \${rec.value}（TTL \${rec.ttl}s）\`);
+  cache.set(key, { value: rec.value, expires: now + rec.ttl });
+  return rec.value;
+}
+
+console.log("t=0s www.example.com を引く"); resolve("www.example.com.", "A");
+now = 60;  console.log("t=60s もう一度"); resolve("www.example.com.", "A");
+now = 400; console.log("t=400s（A レコードの TTL 300s 切れ）"); resolve("www.example.com.", "A");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "主なレコードの種類",
+          tag: { text: "整理", kind: "" },
+          headers: ["型", "中身", "例"],
+          rows: [
+            ["<strong>A</strong>", "IPv4 アドレス", "<code>example.com. 300 IN A 203.0.113.10</code>"],
+            ["<strong>AAAA</strong>", "IPv6 アドレス", "<code>example.com. 300 IN AAAA 2001:db8::10</code>"],
+            ["<strong>CNAME</strong>", "別名（正式名を指す）", "<code>www.example.com. IN CNAME example.com.</code>"],
+            ["<strong>MX</strong>", "メールの受け取り先（優先度付き）", "<code>example.com. IN MX 10 mail.example.com.</code>"],
+            ["<strong>TXT</strong>", "任意の文字列（SPF・ドメイン所有確認など）", "<code>example.com. IN TXT \"v=spf1 -all\"</code>"],
+            ["<strong>NS</strong>", "そのゾーンの権威サーバー", "<code>example.com. IN NS ns1.example.com.</code>"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "コマンドで観察する",
+      titleHtml: "コマンドでネットワークを観察する",
+      leadHtml: "名前解決・到達確認・待ち受けポートは標準的なコマンドで調べられます。下は <strong>サンプル出力</strong>です。<code>dig</code> と <code>ping</code> は macOS で実際に取った出力（DNS の答えや時間は場所・時刻で変わります）、<code>ss</code> と <code>ip</code> は Linux での典型的な例です。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "net-lab",
+          runtimeLabel: "サンプル出力",
+          initialExpanded: [],
+          welcomeCommand: "dig example.com A +noall +answer",
+          welcomeButtonLabel: "▶ example.com を引く",
+          initialFiles: { "README.md": "# net-lab\n\nサンプル出力です。dig / ping は macOS での実出力、ss / ip は Linux の例。\nDNS の答え（IP アドレスや TTL）は時期や場所で変わります。" },
+          commands: [
+            {
+              cmd: "dig example.com A +noall +answer", step: "STEP 1", stepLabel: "dig A", desc: "A レコード（IPv4）を引く。2 列目が残り TTL",
+              output: ["", "; &lt;&lt;&gt;&gt; DiG 9.10.6 &lt;&lt;&gt;&gt; example.com A +noall +answer", ";; global options: +cmd", "example.com.\t\t275\tIN\tA\t104.20.23.154", "example.com.\t\t275\tIN\tA\t172.66.147.243"]
+            },
+            {
+              cmd: "dig +short example.com AAAA", step: "STEP 2", stepLabel: "AAAA", desc: "IPv6 アドレスを短く表示",
+              output: ["2606:4700:10::6814:179a", "2606:4700:10::ac42:93f3"]
+            },
+            {
+              cmd: "dig +short example.com MX", step: "STEP 3", stepLabel: "MX", desc: "メールの受け取り先。「0 .」は「メールを受け取らない」宣言 (Null MX)",
+              output: ["0 ."]
+            },
+            {
+              cmd: "ping -c 3 1.1.1.1", step: "STEP 4", stepLabel: "ping", desc: "ICMP で到達と往復時間 (RTT) を測る（統計部分）",
+              output: ["--- 1.1.1.1 ping statistics ---", "3 packets transmitted, 3 packets received, 0.0% packet loss", "round-trip min/avg/max/stddev = 12.616/13.138/14.016/0.624 ms"]
+            },
+            {
+              cmd: "ss -tln", desc: "Linux: TCP で待ち受け中のソケット（出力は例）",
+              output: [
+                "State   Recv-Q  Send-Q   Local Address:Port    Peer Address:Port  Process",
+                "LISTEN  0       4096         127.0.0.53%lo:53           0.0.0.0:*",
+                "LISTEN  0       128            0.0.0.0:22           0.0.0.0:*",
+                "LISTEN  0       511          127.0.0.1:6379         0.0.0.0:*",
+                "LISTEN  0       128               [::]:22              [::]:*",
+                `<span class="tok-com"># 0.0.0.0 は全アドレス、127.0.0.1 は自分からだけ。-p を付けると（権限があれば）プロセス名も出る</span>`
+              ]
+            },
+            {
+              cmd: "ip route", desc: "Linux: ルーティングテーブル（出力は例）",
+              output: [
+                "default via 192.168.1.1 dev eth0 proto dhcp metric 100",
+                "192.168.1.0/24 dev eth0 proto kernel scope link src 192.168.1.10 metric 100",
+                `<span class="tok-com"># default = 0.0.0.0/0。同じ LAN (192.168.1.0/24) 以外はルーター 192.168.1.1 へ</span>`
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "TCP/IP・ポート・DNS の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "ネットワーク理解度クイズ",
+          questions: [
+            { q: "Q1. 192.168.1.10/24 のネットワークアドレスは？", options: ["192.168.0.0", "192.168.1.0", "192.168.1.255", "192.168.1.1"], ans: 1, exp: "/24 は先頭 24 ビット（3 オクテット）がネットワーク部なので 192.168.1.0。ブロードキャストは 192.168.1.255 です。" },
+            { q: "Q2. 1 台のサーバーの 443 番ポートに多数のクライアントが同時につなげるのはなぜ？", options: ["ポートが自動で増えるから", "接続は送信元 IP・送信元ポートを含む 5 つ組で区別されるから", "UDP を使っているから", "1 本ずつ順番に処理しているから"], ans: 1, exp: "宛先が同じでも、送信元のアドレスとエフェメラルポートが違えば別の接続です。" },
+            { q: "Q3. TCP でセグメントが失われたとき起きることは？", options: ["データが欠けたままアプリに渡る", "ACK が来ないので送信側が再送する", "接続が必ず切れる", "IP が自動で再送する"], ans: 1, exp: "TCP は ACK で受信を確認し、タイムアウトや重複 ACK でロスを検知して再送します。" },
+            { q: "Q4. RTT 100 ms・ウィンドウ 64 KiB の TCP 接続の速度の上限はおよそ？", options: ["約 5 Mbit/s", "約 50 Mbit/s", "約 500 Mbit/s", "回線速度まで出る"], ans: 0, exp: "65536 × 8 ÷ 0.1 ≒ 5.2 Mbit/s。1 RTT にウィンドウ分しか送れないためで、ウィンドウスケーリングで広げます。" },
+            { q: "Q5. DNS の TTL の意味は？", options: ["パケットが通れるルーターの数", "その答えをキャッシュしてよい秒数", "サーバーの応答時間", "ドメインの有効期限"], ans: 1, exp: "DNS レコードの TTL はキャッシュの有効期間です。（IP ヘッダの TTL は通過できるルーター数で、別物です）" },
+            { q: "Q6. 127.0.0.1 で listen しているサーバーに、LAN の別の PC からつなぐと？", options: ["つながる", "接続を拒否される（そのアドレスで待ち受けていない）", "自動で 0.0.0.0 に切り替わる", "DNS エラーになる"], ans: 1, exp: "127.0.0.1 はループバックで、同じマシンからしか届きません。外から受けるなら 0.0.0.0 や LAN 側のアドレスで listen します。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド & 用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド / 用語（クリックでコピー）",
+          rows: [
+            ["名前を引く", "A レコード", "dig example.com A +noall +answer"],
+            ["IP だけ表示", "短縮表示", "dig +short example.com"],
+            ["DNS の辿り方を見る", "ルートから順に", "dig +trace example.com"],
+            ["到達確認", "ICMP", "ping -c 3 1.1.1.1"],
+            ["経路を見る", "途中のルーター", "traceroute example.com"],
+            ["待ち受けポート", "Linux", "ss -tlnp"],
+            ["待ち受けポート", "macOS", "lsof -nP -iTCP -sTCP:LISTEN"],
+            ["ポートが開いているか", "netcat", "nc -zv localhost 5432"],
+            ["IP アドレス", "Linux", "ip addr"],
+            ["ルーティングテーブル", "Linux", "ip route"],
+            ["パケットを覗く", "要 root", "sudo tcpdump -i any port 53"],
+            ["1 パケットの最大長", "Ethernet は通常 1500", "MTU"],
+            ["TCP データの最大長", "MTU − 40（IPv4）", "MSS"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
