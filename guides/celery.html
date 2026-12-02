@@ -6,6 +6,7 @@
   <title>Celery 実践ガイド</title>
   <meta name="description" content="Web アプリから重い処理を切り離す Python の分散タスクキュー。タスク・ワーカー・結果・Canvas・リトライ・定期実行を触って学ぶ" />
   <meta name="guide-category" content="web-framework" />
+  <meta name="guide-rewrite" content="2" />
   <link rel="stylesheet" href="../assets/guide.css" />
 </head>
 </head>
@@ -81,8 +82,21 @@
       {
         navTitle: "Celery とは",
         titleHtml: "Celery とは — 重い処理を Web リクエストから切り離す",
-        leadHtml: "Celery は Python の<strong>分散タスクキュー</strong>。Web アプリはメール送信や画像変換のような重い処理を<strong>タスクとしてキュー（ブローカー）に積むだけ</strong>ですぐ応答し、別プロセスの<strong>ワーカー</strong>がそれを取り出して実行します。Django や Flask と組み合わせる定番です。",
+        leadHtml: "Celery は Python の<strong>分散タスクキュー</strong>です。重い処理を<strong>キューに積むだけ</strong>ですぐ応答し、別プロセスの<strong>ワーカー</strong>が実行します。",
         blocks: [
+            { type: "callout", variant: "tldr", title: "一言で", html: "Web アプリはメール送信や画像変換のような重い処理をタスクとしてキュー（ブローカー）に積みます。Django や Flask と組み合わせる定番です。" },
+            { type: "diagram", steps: [{"label":"Web アプリ","sub":"タスクを積んですぐ応答"},{"label":"ブローカー","sub":"キュー"},{"label":"ワーカー","sub":"取り出して実行"}], arrows: ["delay()","取り出す"], caption: "Celery の登場人物と流れ" },
+          {
+            type: "pillars",
+            heading: "Celery の登場人物",
+            tag: { text: "構成", kind: "" },
+            items: [
+              { id: "task", title: "タスク", sub: "@app.task", detailTitle: "ただの Python 関数", badge: "引数は JSON にできる値", descHtml: "デコレータを付けた関数がタスクになります。", lang: "py", code: `@app.task\ndef send_welcome_email(user_id):\n    user = User.objects.get(pk=user_id)\n    ...` },
+              { id: "broker", title: "ブローカー", sub: "Redis / RabbitMQ", detailTitle: "タスクを積むキュー", badge: "broker=", descHtml: "呼び出し側がメッセージを積み、ワーカーが取り出します。", lang: "py", code: `app = Celery("tasks", broker="redis://localhost:6379/0")` },
+              { id: "worker", title: "ワーカー", sub: "celery worker", detailTitle: "タスクを実行するプロセス", badge: "並列数を指定", descHtml: "何台でも起動でき、キューごとに担当を分けられます。", lang: "bash", code: `celery -A tasks worker --loglevel=INFO --concurrency=4` },
+              { id: "backend", title: "結果バックエンド", sub: "backend=", detailTitle: "戻り値を保存（任意）", badge: "AsyncResult", descHtml: "<code>result.get()</code> で戻り値を受け取りたい時に設定します。", lang: "py", code: `result = add.delay(4, 4)\nresult.get(timeout=10)  # 8` }
+            ]
+          },
           {
             type: "comparison-table",
             heading: "非同期処理の選択肢",
@@ -97,18 +111,7 @@
               ["<strong>必要な物</strong>", "無し", "無し", "ブローカー（Redis / RabbitMQ など）"]
             ]
           },
-          {
-            type: "pillars",
-            heading: "Celery の登場人物",
-            tag: { text: "構成", kind: "" },
-            items: [
-              { id: "task", title: "タスク", sub: "@app.task", detailTitle: "ただの Python 関数", badge: "引数は JSON にできる値", descHtml: "デコレータを付けた関数がタスクになります。", lang: "py", code: `@app.task\ndef send_welcome_email(user_id):\n    user = User.objects.get(pk=user_id)\n    ...` },
-              { id: "broker", title: "ブローカー", sub: "Redis / RabbitMQ", detailTitle: "タスクを積むキュー", badge: "broker=", descHtml: "呼び出し側がメッセージを積み、ワーカーが取り出します。", lang: "py", code: `app = Celery("tasks", broker="redis://localhost:6379/0")` },
-              { id: "worker", title: "ワーカー", sub: "celery worker", detailTitle: "タスクを実行するプロセス", badge: "並列数を指定", descHtml: "何台でも起動でき、キューごとに担当を分けられます。", lang: "bash", code: `celery -A tasks worker --loglevel=INFO --concurrency=4` },
-              { id: "backend", title: "結果バックエンド", sub: "backend=", detailTitle: "戻り値を保存（任意）", badge: "AsyncResult", descHtml: "<code>result.get()</code> で戻り値を受け取りたい時に設定します。", lang: "py", code: `result = add.delay(4, 4)\nresult.get(timeout=10)  # 8` }
-            ]
-          },
-          {
+            {
             type: "install",
             heading: "インストール",
             tabs: [
@@ -126,6 +129,7 @@
         blocks: [
           {
             type: "vsc-workbench",
+              guideSteps: ["ターミナルのコマンドを順に実行する","ワーカー側のログにタスクの受け取りと結果が出るか見る"],
             workspaceName: "celery-demo",
             runtimeLabel: "Python 3 · Celery 5",
             initialFiles: { "tasks.py": TASKS },
@@ -165,10 +169,13 @@
       {
         navTitle: "呼び出しと結果",
         titleHtml: "呼び出し方と結果の受け取り",
-        leadHtml: "<code>delay()</code> は手軽な書き方、<code>apply_async()</code> は遅延実行やキュー指定などのオプション付き。戻り値は <code>AsyncResult</code> で、あとから状態や結果を問い合わせられます。",
+        leadHtml: "<code>delay()</code> は手軽な書き方、<code>apply_async()</code> はオプション付きです。戻り値の <code>AsyncResult</code> で、あとから状態や結果を問い合わせられます。",
         blocks: [
+            { type: "callout", variant: "tip", title: "apply_async のオプション", html: "遅延実行やキュー指定などです。" },
           {
             type: "code-playground",
+              readOnly: true,
+              guideSteps: ["プリセットを切り替える","出力で AsyncResult の状態と結果を見る"],
             filename: "client.py",
             lang: "py",
             runLabel: "▶ サンプル出力を表示",
@@ -192,10 +199,13 @@
       {
         navTitle: "Canvas",
         titleHtml: "Canvas — タスクを組み合わせる",
-        leadHtml: "<code>add.s(2, 2)</code> のような<strong>シグネチャ</strong>（呼び出し方の予約）を、<code>chain</code>（順番に）・<code>group</code>（並列に）・<code>chord</code>（並列のあと集計）で組み合わせられます。",
+        leadHtml: "<code>add.s(2, 2)</code> のような<strong>シグネチャ</strong>（呼び出し方の予約）を組み合わせられます。",
         blocks: [
+            { type: "callout", variant: "tip", title: "3 つの組み合わせ方", html: "<code>chain</code>（順番に）・<code>group</code>（並列に）・<code>chord</code>（並列のあと集計）です。" },
           {
             type: "code-playground",
+              readOnly: true,
+              guideSteps: ["プリセットで chain・group・chord を切り替える","出力でタスクが実行される順番を見る"],
             filename: "canvas.py",
             lang: "py",
             runLabel: "▶ サンプル出力を表示",
@@ -219,7 +229,7 @@
       {
         navTitle: "リトライ・定期実行・Django",
         titleHtml: "リトライ・定期実行・Django との組み合わせ",
-        leadHtml: "外部 API の失敗に備えたリトライ、cron のような定期実行（<strong>celery beat</strong>）、そして Django プロジェクトへの組み込み方です。",
+        leadHtml: "外部 API の失敗に備えたリトライ、cron のような定期実行（<strong>celery beat</strong>）、Django への組み込み方です。",
         blocks: [
           {
             type: "code-compare",
