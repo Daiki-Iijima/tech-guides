@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web Components 実践ガイド</title>
+  <meta name="description" content="ブラウザ標準の部品化の仕組み Web Components を、カスタム要素のライフサイクルの模型・Shadow DOM とスロット・フォームとの連携・React や Vue からの使い方まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- カスタム要素のライフサイクル（コールバックが呼ばれる順番）を再現する模型 ----
+    function runLifecycle(code) {
+      const logs = [];
+      const registry = {};
+      const pendingUpgrade = [];
+      const dom = { connected: new Set() };
+      function makeEl(tag) {
+        const el = { tag, attrs: {}, connected: false, upgraded: false };
+        el.setAttribute = (k, v) => {
+          const old = k in el.attrs ? el.attrs[k] : null;
+          el.attrs[k] = String(v);
+          const def = registry[tag];
+          if (el.upgraded && def.observedAttributes.includes(k)) cb(el, "attributeChangedCallback", `("${k}", ${old === null ? "null" : `"${old}"`}, "${v}")`);
+          else if (el.upgraded) logs.push(`  （${k} は observedAttributes に無いので通知なし）`);
+        };
+        return el;
+      }
+      const cb = (el, name, args = "()") => { if (registry[el.tag] && registry[el.tag].callbacks.includes(name.replace(/\(.*/, ""))) logs.push(`  <${el.tag}> ${name}${args}`); };
+      function upgrade(el) {
+        el.upgraded = true;
+        logs.push(`  <${el.tag}> constructor()`);
+        for (const k of Object.keys(el.attrs)) if (registry[el.tag].observedAttributes.includes(k)) cb(el, "attributeChangedCallback", `("${k}", null, "${el.attrs[k]}")`);
+        if (el.connected) cb(el, "connectedCallback");
+      }
+      const api = {
+        define(tag, { observedAttributes = [], callbacks = ["connectedCallback", "disconnectedCallback", "attributeChangedCallback", "adoptedCallback"] } = {}) {
+          if (!/^[a-z][a-z0-9]*-[a-z0-9-]*$/.test(tag)) throw new Error(`"${tag}" は有効なカスタム要素名ではない（小文字で始まり、ハイフンを含む必要がある）`);
+          if (registry[tag]) throw new Error(`"${tag}" は既に定義済み`);
+          registry[tag] = { observedAttributes, callbacks };
+          logs.push(`customElements.define("${tag}")`);
+          for (const el of pendingUpgrade.filter((e) => e.tag === tag)) upgrade(el);
+        },
+        create(tag) { const el = makeEl(tag); logs.push(`document.createElement("${tag}")`); if (registry[tag]) upgrade(el); else { pendingUpgrade.push(el); logs.push("  （未定義なので、まだただの HTMLElement。定義されたらアップグレード）"); } return el; },
+        append(el) { logs.push(`document.body.append(<${el.tag}>)`); el.connected = true; dom.connected.add(el); if (el.upgraded) cb(el, "connectedCallback"); },
+        remove(el) { logs.push(`<${el.tag}>.remove()`); el.connected = false; if (el.upgraded) cb(el, "disconnectedCallback"); },
+        move(el) { logs.push(`別の親へ移動（append し直し）`); if (el.upgraded) { cb(el, "disconnectedCallback"); cb(el, "connectedCallback"); } },
+        set(el, k, v) { logs.push(`<${el.tag}>.setAttribute("${k}", "${v}")`); el.setAttribute(k, v); }
+      };
+      try { new Function(...Object.keys(api), code)(...Object.values(api)); }
+      catch (e) { logs.push("エラー: " + e.message); }
+      return logs.join("\n") + "\n\n（カスタム要素のライフサイクルの呼ばれる順番を再現したページ内の模型）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Web Components 実践ガイド",
+        badge: "Web 標準",
+        storageKey: "tg_web-components_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#2a4d9c",
+        sidebarNote: "ブラウザ標準の部品化の仕組み Web Components を、カスタム要素のライフサイクル・Shadow DOM とスロット・スタイルの分離・フォームとの連携・フレームワークとの組み合わせまで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 3 28 10v12L16 29 4 22V10z" fill="#2a4d9c"/>
+          <path d="M11 13l-3 3 3 3M21 13l3 3-3 3M17.5 11l-3 10" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・3 つの技術",
+          titleHtml: "Web Components とは — ブラウザ標準の部品",
+          leadHtml: "Web Components は、<strong>フレームワークを使わずに、再利用できる独自の HTML 要素</strong>を作るためのブラウザ標準の仕組みです。<strong>カスタム要素</strong>（<code>&lt;my-button&gt;</code> を定義）・<strong>Shadow DOM</strong>（中身とスタイルを外から隔離）・<strong>HTML テンプレート</strong>（<code>&lt;template&gt;</code> と <code>&lt;slot&gt;</code>）の 3 つから成り、作った部品は React・Vue・素の HTML のどこでも使えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "部品化の方法の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Web Components", "React / Vue のコンポーネント"],
+              rows: [
+                ["<strong>動く場所</strong>", "どのフレームワークでも・素の HTML でも", "そのフレームワークの中"],
+                ["<strong>スタイルの隔離</strong>", "Shadow DOM で完全に分離", "CSS Modules・scoped など（規約ベース）"],
+                ["<strong>状態と再描画</strong>", "自分で書く（Lit などで楽に）", "仕組みがある"],
+                ["<strong>SSR</strong>", "Declarative Shadow DOM で可能", "フレームワークが提供"],
+                ["<strong>向いている</strong>", "デザインシステム・埋め込みウィジェット・長く使う部品", "アプリ全体"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "3 つの技術 + 1",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "ce", title: "カスタム要素", sub: "customElements.define", detailTitle: "独自のタグを定義", badge: "名前にハイフン必須", descHtml: "HTMLElement を継承したクラスを、ハイフンを含む名前で登録します。", lang: "js", code: `class HelloCard extends HTMLElement {\n  connectedCallback() {\n    this.textContent = \`こんにちは、\${this.getAttribute('name')} さん\`;\n  }\n}\ncustomElements.define('hello-card', HelloCard);` },
+                { id: "shadow", title: "Shadow DOM", sub: "attachShadow", detailTitle: "中身とスタイルの隔離", badge: "外の CSS が効かない", descHtml: "要素の中に独立した DOM ツリーを作ります。中のスタイルは外に漏れず、外のスタイルも基本的に入りません。", lang: "js", code: `const root = this.attachShadow({ mode: 'open' });\nroot.innerHTML = \`<style>p { color: tomato; }</style><p>中だけ赤い</p>\`;` },
+                { id: "template", title: "template / slot", sub: "中身の差し込み", detailTitle: "使う側の HTML を表示", badge: "名前付きスロット", descHtml: "<code>&lt;slot&gt;</code> の位置に、使う側が書いた子要素が表示されます。", lang: "html", code: `<!-- Shadow DOM の中 -->\n<header><slot name=\"title\"></slot></header>\n<slot></slot>\n\n<!-- 使う側 -->\n<my-card><h2 slot=\"title\">見出し</h2>本文</my-card>` },
+                { id: "parts", title: "スタイルの窓口", sub: "CSS 変数 / ::part", detailTitle: "外から調整できる所", badge: "テーマ対応", descHtml: "CSS カスタムプロパティは Shadow DOM を通り抜けます。<code>part</code> 属性を付けた要素は <code>::part()</code> で外から装飾できます。", lang: "css", code: `my-card { --card-bg: #fff; }\nmy-card::part(title) { font-weight: 700; }` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "始め方",
+              tabs: [
+                { id: "none", label: "インストール不要", cmd: "<script type=\"module\" src=\"./hello-card.js\"><\/script>" },
+                { id: "lit", label: "Lit で楽に書く", cmd: "npm install lit" },
+                { id: "use", label: "使う", cmd: "<hello-card name=\"Ada\"></hello-card>" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ライフサイクル",
+          titleHtml: "カスタム要素のライフサイクル",
+          leadHtml: "カスタム要素には、<strong>constructor</strong>（作られた時）・<strong>connectedCallback</strong>（文書に追加された時）・<strong>disconnectedCallback</strong>（外された時）・<strong>attributeChangedCallback</strong>（監視している属性が変わった時）などのコールバックがあります。どの順で呼ばれるか、模型で確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "lifecycle.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "basic",
+                  label: "基本の順番",
+                  code: `define("user-badge", { observedAttributes: ["name"] });
+
+    const el = create("user-badge");
+    set(el, "name", "Ada");          // 監視している属性
+    set(el, "color", "red");         // 監視していない属性
+    append(el);
+    move(el);
+    remove(el);`
+                },
+                {
+                  id: "upgrade",
+                  label: "定義前に使う（アップグレード）",
+                  code: `// HTML にタグが先に書かれていて、JS が後から読み込まれるケース
+    const el = create("lazy-chart");
+    set(el, "type", "bar");
+    append(el);
+
+    define("lazy-chart", { observedAttributes: ["type"] });   // ここで初めてクラスが動く`
+                },
+                {
+                  id: "name",
+                  label: "名前の規則",
+                  code: `define("my-button");
+    define("MyButton");   // 大文字・ハイフン無しは不可`
+                }
+              ],
+              run: (code) => runLifecycle(code)
+            },
+            {
+              type: "code-compare",
+              heading: "ライフサイクルの使い方",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "js",
+              tabs: [
+                {
+                  id: "class", label: "属性に反応する要素", summary: "observedAttributes",
+                  left: [
+                    { t: "class UserBadge extends HTMLElement {", d: "" },
+                    { t: "  static observedAttributes = ['name'];", d: "add" },
+                    { t: "", d: "" },
+                    { t: "  constructor() {", d: "" },
+                    { t: "    super();", d: "" },
+                    { t: "    this.attachShadow({ mode: 'open' });", d: "" },
+                    { t: "  }", d: "" },
+                    { t: "  connectedCallback() { this.render(); }", d: "add" },
+                    { t: "  attributeChangedCallback() { this.render(); }", d: "add" },
+                    { t: "  render() {", d: "" },
+                    { t: "    this.shadowRoot.textContent = `👤 ${this.getAttribute('name') ?? '名無し'}`;", d: "" },
+                    { t: "  }", d: "" },
+                    { t: "}", d: "" },
+                    { t: "customElements.define('user-badge', UserBadge);", d: "" }
+                  ],
+                  right: [
+                    { t: "constructor では属性や子要素をまだ当てにしない", d: "" },
+                    { t: "（HTML から作られた時は、この時点で属性が無いこともある）", d: "" },
+                    { t: "描画や購読の開始は connectedCallback で", d: "" },
+                    { t: "observedAttributes に書いた属性だけ通知される", d: "" }
+                  ]
+                },
+                {
+                  id: "cleanup", label: "後片付け", summary: "disconnectedCallback",
+                  left: [
+                    { t: "connectedCallback() {", d: "" },
+                    { t: "  this.controller = new AbortController();", d: "add" },
+                    { t: "  window.addEventListener('resize', this.onResize, { signal: this.controller.signal });", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "disconnectedCallback() {", d: "" },
+                    { t: "  this.controller.abort();   // まとめて解除", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "要素を移動すると disconnected → connected の順に呼ばれる", d: "" },
+                    { t: "（新しい moveBefore() で移動した時は、connectedMoveCallback を定義していればそれが代わりに呼ばれる）", d: "" },
+                    { t: "connected が複数回呼ばれても大丈夫なように書く", d: "" }
+                  ]
+                },
+                {
+                  id: "props", label: "プロパティ", summary: "属性とプロパティ",
+                  left: [
+                    { t: "get name() { return this.getAttribute('name'); }", d: "add" },
+                    { t: "set name(v) { this.setAttribute('name', v); }   // 属性に反映", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// 配列やオブジェクトはプロパティで受け取る", d: "" },
+                    { t: "set items(list) { this._items = list; this.render(); }", d: "add" }
+                  ],
+                  right: [
+                    { t: "属性は文字列だけ。複雑な値はプロパティで", d: "" },
+                    { t: "React 19 以降はカスタム要素にプロパティを渡せる", d: "" },
+                    { t: "Vue は .prop 修飾子や自動判定でプロパティとして渡す", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Shadow DOM とスロット",
+          titleHtml: "Shadow DOM・スロット・スタイル",
+          leadHtml: "Shadow DOM の中のスタイルは<strong>外に漏れず</strong>、外のページの CSS も<strong>中には効きません</strong>（継承されるプロパティと CSS 変数を除く）。<code>:host</code> で要素自身を、<code>::slotted()</code> で差し込まれた子を装飾します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "カードコンポーネント",
+              tag: { text: "例", kind: "" },
+              leftTitle: "定義（Shadow DOM の中）",
+              rightTitle: "使う側",
+              lang: "html",
+              tabs: [
+                {
+                  id: "card", label: "スロットとスタイル", summary: ":host / ::slotted / ::part",
+                  left: [
+                    { t: "<template id=\"card-tpl\">", d: "" },
+                    { t: "  <style>", d: "" },
+                    { t: "    :host { display: block; background: var(--card-bg, #fff); border-radius: 8px; }", d: "add" },
+                    { t: "    :host([elevated]) { box-shadow: 0 4px 12px #0003; }", d: "add" },
+                    { t: "    ::slotted(img) { width: 100%; }", d: "add" },
+                    { t: "  </style>", d: "" },
+                    { t: "  <header part=\"title\"><slot name=\"title\">無題</slot></header>", d: "add" },
+                    { t: "  <slot></slot>", d: "add" },
+                    { t: "</template>", d: "" }
+                  ],
+                  right: [
+                    { t: "<my-card elevated>", d: "" },
+                    { t: "  <h2 slot=\"title\">お知らせ</h2>", d: "add" },
+                    { t: "  <img src=\"news.png\" alt=\"\">", d: "" },
+                    { t: "  <p>本文はデフォルトのスロットへ</p>", d: "" },
+                    { t: "</my-card>", d: "" },
+                    { t: "", d: "" },
+                    { t: "<style>", d: "" },
+                    { t: "  my-card { --card-bg: #f5f3ff; }       /* CSS 変数は中に届く */", d: "add" },
+                    { t: "  my-card::part(title) { color: navy; } /* part は外から装飾できる */", d: "add" },
+                    { t: "</style>", d: "" }
+                  ]
+                },
+                {
+                  id: "dsd", label: "Declarative Shadow DOM", summary: "JS 無しで / SSR",
+                  left: [
+                    { t: "<my-card>", d: "" },
+                    { t: "  <template shadowrootmode=\"open\">", d: "add" },
+                    { t: "    <style>:host { display: block; }</style>", d: "" },
+                    { t: "    <slot></slot>", d: "" },
+                    { t: "  </template>", d: "add" },
+                    { t: "  本文", d: "" },
+                    { t: "</my-card>", d: "" }
+                  ],
+                  right: [
+                    { t: "HTML だけで Shadow DOM を作れる", d: "" },
+                    { t: "サーバーで描画した HTML をそのまま表示（JS の読み込み前でも崩れない）", d: "" },
+                    { t: "JS が読み込まれたら既存の shadowRoot を使って動きを付ける", d: "" }
+                  ]
+                },
+                {
+                  id: "events", label: "イベント", summary: "composed",
+                  left: [
+                    { t: "this.dispatchEvent(new CustomEvent('rate', {", d: "add" },
+                    { t: "  detail: { value: 4 },", d: "add" },
+                    { t: "  bubbles: true,", d: "add" },
+                    { t: "  composed: true,   // Shadow DOM の境界を越えて外へ", d: "add" },
+                    { t: "}));", d: "add" }
+                  ],
+                  right: [
+                    { t: "<star-rating></star-rating>", d: "" },
+                    { t: "<script>", d: "" },
+                    { t: "  document.querySelector('star-rating')", d: "" },
+                    { t: "    .addEventListener('rate', (e) => console.log(e.detail.value));", d: "add" },
+                    { t: "<\/script>", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "Shadow DOM の境界",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["もの", "境界を越えるか"],
+              rows: [
+                ["外のページの CSS セレクター", "越えない（中の要素には当たらない）"],
+                ["継承されるプロパティ（color・font など）", "越える（:host から継承）"],
+                ["CSS カスタムプロパティ（--x）", "越える（テーマの窓口に使う）"],
+                ["<code>::part()</code>", "part 属性を付けた要素だけ外から装飾可"],
+                ["<code>document.querySelector</code>", "中の要素は見つからない（shadowRoot から探す）"],
+                ["イベント", "<code>composed: true</code> なら外へ（target は要素自身に付け替え）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "フォームとアクセシビリティ",
+          titleHtml: "フォームとの連携とアクセシビリティ",
+          leadHtml: "独自の入力部品を作っても、そのままでは <code>&lt;form&gt;</code> の送信値に含まれません。<code>static formAssociated = true</code> と <code>attachInternals()</code> を使うと、<strong>普通の input と同じようにフォームに参加</strong>でき、検証やラベルとの関連付けもできます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "フォームに参加する部品",
+              tag: { text: "例", kind: "" },
+              leftTitle: "定義",
+              rightTitle: "使う側",
+              lang: "js",
+              tabs: [
+                {
+                  id: "form", label: "formAssociated", summary: "ElementInternals",
+                  left: [
+                    { t: "class StarRating extends HTMLElement {", d: "" },
+                    { t: "  static formAssociated = true;", d: "add" },
+                    { t: "  #internals = this.attachInternals();", d: "add" },
+                    { t: "", d: "" },
+                    { t: "  set value(v) {", d: "" },
+                    { t: "    this._value = v;", d: "" },
+                    { t: "    this.#internals.setFormValue(String(v));   // 送信される値", d: "add" },
+                    { t: "    if (v > 0) this.#internals.setValidity({});", d: "add" },
+                    { t: "    else this.#internals.setValidity({ valueMissing: true }, '評価を選んでください');", d: "add" },
+                    { t: "  }", d: "" },
+                    { t: "  connectedCallback() {", d: "" },
+                    { t: "    this.#internals.role = 'slider';   // 支援技術への役割", d: "add" },
+                    { t: "    this.tabIndex = 0;", d: "" },
+                    { t: "  }", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "<form>", d: "" },
+                    { t: "  <label for=\"r\">評価</label>", d: "" },
+                    { t: "  <star-rating id=\"r\" name=\"rating\"></star-rating>", d: "add" },
+                    { t: "  <button>送信</button>", d: "" },
+                    { t: "</form>", d: "" },
+                    { t: "", d: "" },
+                    { t: "// FormData に rating が入る", d: "" },
+                    { t: "// 未入力なら送信時にブラウザの検証メッセージ", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "作る時の注意",
+              cards: [
+                {
+                  title: "アクセシビリティ",
+                  items: [
+                    "可能なら中で本物の <code>&lt;button&gt;</code> や <code>&lt;input&gt;</code> を使う（キーボード操作と役割が付いてくる）",
+                    "独自に作るなら role・tabindex・キーボード操作を自分で実装",
+                    "Shadow DOM の内と外で id による関連付け（aria-labelledby など）はできない点に注意",
+                    "<code>delegatesFocus: true</code> で、要素へのフォーカスを中の入力欄に渡せる"
+                  ]
+                },
+                {
+                  title: "設計",
+                  items: [
+                    "名前の衝突を避けるため、接頭辞を付ける（<code>acme-button</code> など）",
+                    "同じ名前を 2 回 define するとエラー → <code>customElements.get()</code> で確認",
+                    "状態と再描画を素で書くのが大変なら Lit などの小さなライブラリを使う",
+                    "スタイルを使う側に開く窓口（CSS 変数・part）を意識して設計する"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "フレームワークと使う",
+          titleHtml: "React・Vue などから使う",
+          leadHtml: "Web Components は HTML 要素なので、どのフレームワークからも使えます。ただし<strong>属性とプロパティの渡し方</strong>と<strong>カスタムイベントの受け取り方</strong>はフレームワークごとに違います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "フレームワークからの利用",
+              tag: { text: "例", kind: "" },
+              leftTitle: "フレームワーク",
+              rightTitle: "ポイント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "react", label: "React 19", summary: "プロパティとイベント",
+                  left: [
+                    { t: "<star-rating", d: "" },
+                    { t: "  max={5}", d: "" },
+                    { t: "  items={[1, 2, 3]}          // プロパティとして渡る（React 19 から）", d: "add" },
+                    { t: "  onrate={(e) => setRating(e.detail.value)}   // カスタムイベント", d: "add" },
+                    { t: "/>", d: "" }
+                  ],
+                  right: [
+                    { t: "React 19 でカスタム要素への対応が改善", d: "" },
+                    { t: "要素にそのプロパティがあればプロパティとして設定", d: "" },
+                    { t: "on + イベント名でカスタムイベントを受け取れる", d: "" },
+                    { t: "TypeScript では JSX の型宣言を追加する", d: "" }
+                  ]
+                },
+                {
+                  id: "vue", label: "Vue", summary: "isCustomElement",
+                  left: [
+                    { t: "// vite.config.ts（Vue のコンパイラに「これはカスタム要素」と伝える）", d: "" },
+                    { t: "vue({ template: { compilerOptions: {", d: "" },
+                    { t: "  isCustomElement: (tag) => tag.includes('-') && !tag.startsWith('v-'),", d: "add" },
+                    { t: "} } })", d: "" },
+                    { t: "", d: "" },
+                    { t: "<star-rating :items.prop=\"list\" @rate=\"onRate\" />", d: "add" }
+                  ],
+                  right: [
+                    { t: ".prop 修飾子でプロパティとして渡す", d: "" },
+                    { t: "@イベント名 でカスタムイベントを受け取る", d: "" },
+                    { t: "Vue のコンポーネントを Web Components に変換する defineCustomElement もある", d: "" }
+                  ]
+                },
+                {
+                  id: "html", label: "素の HTML", summary: "どこでも",
+                  left: [
+                    { t: "<script type=\"module\" src=\"https://cdn.example.com/star-rating.js\"><\/script>", d: "add" },
+                    { t: "<star-rating max=\"5\"></star-rating>", d: "add" }
+                  ],
+                  right: [
+                    { t: "CMS やブログ、他社のサイトへの埋め込みウィジェットに向く", d: "" },
+                    { t: "読み込み前のちらつきは :not(:defined) で隠せる", d: "" },
+                    { t: "star-rating:not(:defined) { visibility: hidden; }", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Web Components 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Web Components 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. カスタム要素の名前として正しいものは？",
+                  options: ["MyButton", "button", "my-button", "my_button"],
+                  ans: 2,
+                  exp: "小文字で始まり、ハイフンを含む必要があります（標準の要素と衝突しないため）。"
+                },
+                {
+                  q: "Q2. 属性が変わった時に attributeChangedCallback が呼ばれる条件は？",
+                  options: ["すべての属性で呼ばれる", "observedAttributes に書いた属性だけ", "data- 属性だけ", "呼ばれない"],
+                  ans: 1,
+                  exp: "static observedAttributes に列挙した属性の変化だけが通知されます。"
+                },
+                {
+                  q: "Q3. 外のページから Shadow DOM の中の色を変えられる仕組みは？",
+                  options: ["普通のセレクター", "CSS カスタムプロパティや ::part()", "!important", "変えられない"],
+                  ans: 1,
+                  exp: "CSS 変数は境界を越えて継承され、part 属性の要素は ::part で装飾できます。"
+                },
+                {
+                  q: "Q4. Shadow DOM の中から外へイベントを届けるには？",
+                  options: ["bubbles: true だけ", "bubbles: true と composed: true", "postMessage", "届かない"],
+                  ans: 1,
+                  exp: "composed: true が無いと、イベントは Shadow DOM の境界で止まります。"
+                },
+                {
+                  q: "Q5. 独自の入力部品をフォームの送信値に含めるには？",
+                  options: ["hidden の input を外に置くしかない", "static formAssociated = true と attachInternals().setFormValue()", "name 属性を付けるだけ", "form 属性を付けるだけ"],
+                  ans: 1,
+                  exp: "Form-associated custom elements の仕組みで、普通の input のようにフォームに参加できます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Web Components 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["要素を定義", "-", "customElements.define('my-card', class extends HTMLElement {})"],
+                ["定義済みか", "-", "customElements.get('my-card')"],
+                ["定義を待つ", "-", "await customElements.whenDefined('my-card')"],
+                ["追加された時", "-", "connectedCallback() {}"],
+                ["外された時", "-", "disconnectedCallback() {}"],
+                ["属性の監視", "-", "static observedAttributes = ['name']"],
+                ["Shadow DOM", "-", "this.attachShadow({ mode: 'open' })"],
+                ["差し込み位置", "HTML", "<slot name=\"title\"></slot>"],
+                ["要素自身のスタイル", "CSS", ":host { display: block; }"],
+                ["差し込まれた子", "CSS", "::slotted(img) { width: 100%; }"],
+                ["外から装飾", "CSS", "my-card::part(title) { color: navy; }"],
+                ["外へイベント", "-", "new CustomEvent('rate', { bubbles: true, composed: true })"],
+                ["フォームに参加", "-", "static formAssociated = true; this.attachInternals()"],
+                ["HTML だけで Shadow DOM", "HTML", "<template shadowrootmode=\"open\">"],
+                ["未定義の間は隠す", "CSS", "my-card:not(:defined) { visibility: hidden; }"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
