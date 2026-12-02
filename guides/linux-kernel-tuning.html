@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>カーネルの調整 — sysctl・モジュール・ulimit</title>
+  <meta name="description" content="/proc/sys と sysctl、よく触るパラメータ（ビルダー付き）、カーネルモジュールの読み込みと blacklist、Too many open files と ulimit・LimitNOFILE" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "カーネルの調整 — sysctl・モジュール・ulimit",
+        badge: "Linux · Kernel",
+        storageKey: "tg_linux_kernel_tuning_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "ターミナルの出力は Ubuntu 24.04 での実行例（サンプル出力）です。値の既定値はカーネルの版や環境で変わります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgkt)"/>
+          <path d="M9 10h14M9 16h14M9 22h14" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="13" cy="10" r="2.6" fill="#0b0d12"/><circle cx="20" cy="16" r="2.6" fill="#0b0d12"/><circle cx="15" cy="22" r="2.6" fill="#0b0d12"/>
+          <defs><linearGradient id="lxgkt" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "設定はどこにある",
+          titleHtml: "カーネルの設定は「ファイル」として見えている",
+          leadHtml: "動いているカーネルの設定の多くは <code>/proc/sys/</code> の下のファイルとして見え、読み書きできます。<code>sysctl</code> はその窓口で、<code>vm.swappiness</code> は <code>/proc/sys/vm/swappiness</code> のことです。再起動で元に戻るので、残したい物は <code>/etc/sysctl.d/</code> に書きます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "カーネルを調整する 4 つの入口",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "sysctl", title: "sysctl", sub: "/proc/sys", detailTitle: "動作中のカーネルのパラメータ", badge: "再起動で戻る", descHtml: "メモリ・ネットワーク・ファイル数などの上限や振る舞い。<code>sysctl -w</code> で今すぐ、<code>/etc/sysctl.d/*.conf</code> で起動時に。", lang: "bash", code: `sysctl vm.swappiness\ncat /proc/sys/vm/swappiness   # 同じ値` },
+                { id: "module", title: "モジュール", sub: "modprobe", detailTitle: "後から読み込むドライバや機能", badge: "lsmod", descHtml: "ドライバやファイルシステムの多くは、必要になった時に読み込まれる <strong>カーネルモジュール</strong> です。", lang: "bash", code: `lsmod | head\nsudo modprobe br_netfilter` },
+                { id: "cmdline", title: "起動パラメータ", sub: "/proc/cmdline", detailTitle: "起動時にしか決められない物", badge: "GRUB", descHtml: "<code>/etc/default/grub</code> の <code>GRUB_CMDLINE_LINUX</code> に書いて <code>update-grub</code>。起動の流れの解説を参照。", lang: "bash", code: `cat /proc/cmdline` },
+                { id: "ulimit", title: "ulimit / Limit*", sub: "プロセスごとの上限", detailTitle: "開けるファイル数など", badge: "Too many open files", descHtml: "カーネル全体ではなく、<strong>プロセスごと</strong> の上限。シェルなら <code>ulimit</code>、systemd のサービスならユニットの <code>LimitNOFILE=</code>。", lang: "bash", code: `ulimit -n\ncat /proc/$(pgrep -o nginx)/limits | grep 'open files'` }
+              ]
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "sysctl.d",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04",
+              initialFiles: { "10-network-security.conf": "# Turn on Source Address Verification in all interfaces to\n# prevent some spoofing attacks.\nnet.ipv4.conf.default.rp_filter=2\nnet.ipv4.conf.all.rp_filter=2\n" },
+              commands: [
+                { cmd: "sysctl vm.swappiness net.ipv4.ip_forward", step: "STEP 1", stepLabel: "読む", desc: "今の値", output: lines("vm.swappiness = 60\nnet.ipv4.ip_forward = 0") },
+                { cmd: "sudo sysctl -w net.ipv4.ip_forward=1", step: "STEP 2", stepLabel: "今すぐ", desc: "今すぐ変える（再起動で戻る）", output: lines("net.ipv4.ip_forward = 1") },
+                {
+                  cmd: "echo 'net.ipv4.ip_forward = 1' | sudo tee /etc/sysctl.d/99-forward.conf", step: "STEP 3", stepLabel: "残す", desc: "起動時にも設定されるようにファイルへ（数字の小さい順に読まれ、後の物が勝つ）",
+                  openFile: "99-forward.conf", output: lines("net.ipv4.ip_forward = 1"), mutate: (files) => files.set("99-forward.conf", "net.ipv4.ip_forward = 1\n")
+                },
+                { cmd: "sudo sysctl --system", step: "STEP 4", stepLabel: "--system", desc: "すべての設定ファイルを読み直して適用", output: lines("* Applying /usr/lib/sysctl.d/10-apparmor.conf ...\n* Applying /etc/sysctl.d/10-network-security.conf ...\n…\n* Applying /etc/sysctl.d/99-forward.conf ...\n* Applying /etc/sysctl.conf ...\nnet.ipv4.conf.default.rp_filter = 2\nnet.ipv4.conf.all.rp_filter = 2\n…\nnet.ipv4.ip_forward = 1") },
+                { cmd: "sysctl -a 2>/dev/null | grep -c .", desc: "パラメータの数", output: lines("1102") },
+                { cmd: "sysctl -a 2>/dev/null | grep somaxconn", desc: "名前の一部で探す", output: lines("net.core.somaxconn = 4096") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "よく触るパラメータ",
+          titleHtml: "よく触る sysctl を組み立てる",
+          leadHtml: "目的を選ぶと、<code>/etc/sysctl.d/</code> に置く設定と意味を表示します。<strong>何となく増やすのではなく、困っている症状があって、その原因に当たる物だけ</strong> 変えるのが鉄則です。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "sysctl ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              flags: [
+                { id: "fwd", flag: "net.ipv4.ip_forward = 1", desc: "ルーター・VPN・コンテナのホストとしてパケットを転送する", checked: false },
+                { id: "swap", flag: "vm.swappiness = 10", desc: "スワップを使い始めるのを遅らせる（既定 60）", checked: false },
+                { id: "conn", flag: "net.core.somaxconn = 8192", desc: "待ち受けキューの上限（大量の同時接続を受けるサーバー）", checked: false },
+                { id: "ports", flag: "net.ipv4.ip_local_port_range = 10240 65535", desc: "外へつなぐ時の送信元ポートの範囲（プロキシなど大量に外へつなぐ物）", checked: false },
+                { id: "watch", flag: "fs.inotify.max_user_watches = 524288", desc: "ファイル監視の上限（VS Code・webpack の「監視できません」対策）", checked: false },
+                { id: "map", flag: "vm.max_map_count = 262144", desc: "メモリマップの数（Elasticsearch・OpenSearch が要求）", checked: false }
+              ],
+              build: (st) => {
+                const pick = [["fwd", "net.ipv4.ip_forward = 1", "既定 0。0 のままだと Docker や VPN の転送ができない（Docker は自分で 1 にする）"], ["swap", "vm.swappiness = 10", "0〜200。小さいほどキャッシュを先に手放し、プロセスのメモリをスワップに出すのを遅らせる"], ["conn", "net.core.somaxconn = 8192", "listen() のキュー長の上限。アプリ側の backlog 設定も合わせて上げないと効かない"], ["ports", "net.ipv4.ip_local_port_range = 10240 65535", "既定 32768〜60999。同じ宛先に大量につなぐと足りなくなることがある"], ["watch", "fs.inotify.max_user_watches = 524288", "ユーザーごとの監視数。大きなリポジトリで VS Code が監視の上限の警告を出す時に"], ["map", "vm.max_map_count = 262144", "Elasticsearch は起動時にこの値以上を要求する"]].filter(([k]) => st[k]);
+                const text = pick.length ? "# /etc/sysctl.d/99-local.conf\n" + pick.map(p => p[1]).join("\n") : "# 何も変えない（困っていないなら既定のままが一番）";
+                return {
+                  tokens: ["sudo", "sysctl", "--system"],
+                  plain: text,
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.8rem; white-space:pre-wrap;">${escH(text)}</pre>${pick.length ? `<div style="font-size:0.8rem; margin-top:6px;">${pick.map(p => "・<code>" + escH(p[1].split(" =")[0]) + "</code>: " + escH(p[2])).join("<br>")}<br><span style="color:var(--text-muted);">書いたら <code>sudo sysctl --system</code> で適用。</span></div>` : ""}`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "カーネルモジュール",
+          titleHtml: "カーネルモジュール — 必要な時に読み込む部品",
+          leadHtml: "モジュールは <code>/lib/modules/$(uname -r)/</code> にあり、デバイスを見つけた時などに自動で読み込まれます。手で読み込むのは <code>modprobe</code>（依存も解決）、読み込ませたくない物は <strong>blacklist</strong> に書きます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "lsmod", label: "lsmod", code: "lsmod | grep -E '^(Module|ext4|overlay|br_netfilter)'" },
+                { id: "modinfo", label: "modinfo", code: "modinfo overlay | grep -E '^(filename|description|license|depends)'" },
+                { id: "load", label: "読み込む", code: "sudo modprobe br_netfilter\nlsmod | grep br_netfilter\n# 起動時にも読み込む\necho br_netfilter | sudo tee /etc/modules-load.d/k8s.conf" },
+                { id: "black", label: "読み込ませない", code: "echo 'blacklist pcspkr' | sudo tee /etc/modprobe.d/blacklist-beep.conf\nsudo update-initramfs -u" }
+              ],
+              run: sampleRun([
+                ["lsmod", "Module                  Size  Used by\noverlay               212992  2\nbr_netfilter           32768  0\next4                 1105920  2\n\n→ Used by は「使っているモジュールや物の数」。0 でなければ外せない。"],
+                ["modinfo", "filename:       /lib/modules/6.8.0-49-generic/kernel/fs/overlayfs/overlay.ko.zst\ndescription:    Overlay filesystem\nlicense:        GPL\ndepends:"],
+                ["br_netfilter", "br_netfilter           32768  0\nbridge                425984  1 br_netfilter\nbr_netfilter\n\n→ modprobe は依存する bridge も一緒に読み込んだ（Kubernetes のノード準備でよく使う）。"],
+                ["blacklist", "blacklist pcspkr\nupdate-initramfs: Generating /boot/initrd.img-6.8.0-49-generic\n\n→ initramfs の中で読み込まれるモジュールにも効かせるため、作り直す。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "comparison-table",
+              heading: "モジュールの設定ファイル",
+              tag: { text: "場所", kind: "" },
+              headers: ["場所", "書くこと"],
+              rows: [
+                ["<code>/etc/modules-load.d/*.conf</code>", "起動時に読み込むモジュール名（1 行 1 つ）"],
+                ["<code>/etc/modprobe.d/*.conf</code>", "<code>blacklist 名前</code>・<code>options 名前 パラメータ=値</code>"],
+                ["<code>/sys/module/名前/parameters/</code>", "読み込み中のモジュールのパラメータ（読める）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ulimit と開けるファイル数",
+          titleHtml: "「Too many open files」— プロセスごとの上限",
+          leadHtml: "ソケットもファイルとして数えるので、接続の多いサーバーは <strong>開けるファイル数（open files）</strong> の上限に当たることがあります。上限は <strong>ソフト</strong>（今の値。本人が上げ下げできる）と <strong>ハード</strong>（ソフトを上げられる天井）の 2 つです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "shell", label: "シェルの上限", code: "ulimit -n      # ソフト\nulimit -Hn     # ハード" },
+                { id: "proc", label: "動いているプロセス", code: "cat /proc/$(pgrep -o node)/limits | grep -E 'Limit|open files'\nls /proc/$(pgrep -o node)/fd | wc -l" },
+                { id: "error", label: "エラーの例", code: "journalctl -u myapp --no-pager | grep -m1 EMFILE" }
+              ],
+              run: sampleRun([
+                ["ulimit -n", "1024\n524288\n\n→ ソフトは ulimit -n 4096 のように本人がハードまで上げられる。"],
+                ["limits", "Limit                     Soft Limit           Hard Limit           Units\nMax open files            1024                 524288               files\n1019\n\n→ ソフト上限 1024 に対して 1019 個開いている。もうすぐ EMFILE になる。"],
+                ["EMFILE", "Dec 02 12:20:11 devbox node[2345]: Error: EMFILE: too many open files, open '/srv/app/static/logo.png'"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "code-compare",
+              heading: "上限を上げる場所",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "ログインしたユーザーのシェル",
+              rightTitle: "systemd のサービス",
+              lang: "ini",
+              tabs: [
+                {
+                  id: "where", label: "設定",
+                  summary: "サービスには limits.conf は効かない",
+                  left: [
+                    { t: "# /etc/security/limits.d/90-nofile.conf", d: "" },
+                    { t: "dev  soft  nofile  65536", d: "add" },
+                    { t: "dev  hard  nofile  65536", d: "add" },
+                    { t: "# ログインし直すと反映（PAM が設定する）", d: "" }
+                  ],
+                  right: [
+                    { t: "# sudo systemctl edit myapp", d: "" },
+                    { t: "[Service]", d: "add" },
+                    { t: "LimitNOFILE=65536", d: "add" },
+                    { t: "# sudo systemctl restart myapp", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "変える前に",
+          titleHtml: "パラメータを変える前のチェック",
+          leadHtml: "ネットで見かけた「おすすめ設定」を丸ごと貼るのは危険です。症状 → 原因 → 対応するパラメータ、の順に考えます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "症状と見るべき物",
+              tag: { text: "対応表", kind: "" },
+              headers: ["症状", "確かめること", "関係するもの"],
+              rows: [
+                ["<code>EMFILE: too many open files</code>", "<code>/proc/PID/limits</code> と <code>/proc/PID/fd</code> の数", "<code>LimitNOFILE</code> / <code>ulimit -n</code>"],
+                ["VS Code が「ファイルの変更を監視できません」", "<code>cat /proc/sys/fs/inotify/max_user_watches</code>", "<code>fs.inotify.max_user_watches</code>"],
+                ["コンテナから外に出られない", "<code>sysctl net.ipv4.ip_forward</code>", "<code>net.ipv4.ip_forward</code>"],
+                ["Elasticsearch が起動しない（max virtual memory areas）", "<code>sysctl vm.max_map_count</code>", "<code>vm.max_map_count</code>"],
+                ["大量アクセスで接続が拒否される", "<code>ss -ltn</code> の Recv-Q / Send-Q、<code>nstat | grep ListenOverflows</code>", "<code>net.core.somaxconn</code> とアプリの backlog"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "安全に変える",
+              cards: [
+                {
+                  title: "手順",
+                  items: [
+                    "今の値を記録する（<code>sysctl -a &gt; before.txt</code>）",
+                    "まず <code>sysctl -w</code> で試し、効果を確認してからファイルに書く",
+                    "ファイルには「なぜ変えたか」をコメントで残す",
+                    "コンテナの中からは多くの sysctl を変えられない（ホスト側か <code>--sysctl</code> で）"
+                  ]
+                },
+                {
+                  title: "やりがちな失敗",
+                  items: [
+                    "<code>/etc/sysctl.conf</code> と <code>/etc/sysctl.d/</code> の両方に書いて、どちらが効いているか分からない",
+                    "<code>sysctl -w</code> だけで満足し、再起動で戻る",
+                    "limits.conf を変えたのにサービスに効かない（systemd 側の設定が必要）",
+                    "<code>vm.overcommit_memory</code> などを理由が分からないまま変える"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; カーネル調整チートシート",
+          leadHtml: "sysctl・モジュール・ulimit を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "カーネル調整クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>sudo sysctl -w vm.swappiness=10</code> の効果は？",
+                  options: ["永久に残る", "今すぐ変わるが再起動で戻る", "次の再起動から", "効果なし"],
+                  ans: 1,
+                  exp: "残すには /etc/sysctl.d/*.conf に書きます。"
+                },
+                {
+                  q: "Q2. <code>vm.swappiness</code> の実体のファイルは？",
+                  options: ["/etc/swappiness", "/proc/sys/vm/swappiness", "/sys/vm/swappiness", "/boot/vm"],
+                  ans: 1,
+                  exp: "ドットをスラッシュに変えると /proc/sys の下のパスになります。"
+                },
+                {
+                  q: "Q3. systemd のサービスで「Too many open files」。どこを直す？",
+                  options: ["/etc/security/limits.conf", "ユニットの LimitNOFILE=", "fs.file-max だけ", "ulimit -n をシェルで実行"],
+                  ans: 1,
+                  exp: "limits.conf は PAM 経由のログインに効く物で、systemd のサービスには効きません。"
+                },
+                {
+                  q: "Q4. 依存するモジュールも一緒に読み込むのは？",
+                  options: ["insmod", "modprobe", "lsmod", "modinfo"],
+                  ans: 1,
+                  exp: "insmod は 1 つのファイルだけを読み込み、依存は解決しません。"
+                },
+                {
+                  q: "Q5. 「おすすめ sysctl」を見つけた時の正しい態度は？",
+                  options: ["全部貼る", "症状と原因を確かめ、必要な物だけ理由を残して変える", "何も考えず再起動", "全部 0 にする"],
+                  ans: 1,
+                  exp: "パラメータには副作用があります。変える理由が説明できる物だけにします。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "カーネル調整チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["値を読む", "", "sysctl vm.swappiness"],
+                ["探す", "", "sysctl -a 2>/dev/null | grep inotify"],
+                ["今すぐ変える", "", "sudo sysctl -w vm.swappiness=10"],
+                ["残す", "", "echo 'vm.swappiness = 10' | sudo tee /etc/sysctl.d/99-local.conf"],
+                ["全部読み直す", "", "sudo sysctl --system"],
+                ["モジュール一覧", "", "lsmod"],
+                ["モジュールの情報", "", "modinfo overlay"],
+                ["読み込む", "", "sudo modprobe br_netfilter"],
+                ["外す", "", "sudo modprobe -r pcspkr"],
+                ["起動時に読み込む", "", "echo br_netfilter | sudo tee /etc/modules-load.d/k8s.conf"],
+                ["開けるファイル数", "", "ulimit -n"],
+                ["プロセスの上限", "", "cat /proc/PID/limits"],
+                ["開いている数", "", "ls /proc/PID/fd | wc -l"],
+                ["サービスの上限", "", "systemctl show myapp -p LimitNOFILE"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
