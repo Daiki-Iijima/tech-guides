@@ -663,23 +663,30 @@
         await sleep(50);
         if (id !== animId) return;
 
-        if (cmd === "clear") { termOut.innerHTML = ""; return; }
-        if (cmd === "ls") {
-          appendTerm(files.size ? [...files.keys()].join("  ") : `<span class="tok-com">(empty)</span>`);
-          return;
-        }
-        if (cmd.startsWith("cat ")) {
-          const target = cmd.slice(4).trim();
-          if (files.has(target)) {
-            appendTerm(highlightCode(files.get(target), getFileMeta(target).lang));
-            openFile(target);
-          } else {
-            appendTerm(`<span style="color:#f87171;">cat: ${esc(target)}: No such file</span>`);
-          }
-          return;
+        const matched = block.commands.find(c => c.cmd === cmd);
+        const markStep = () => {
+          if (!matched?.step) return;
+          doneSteps.add(matched.cmd);
+          renderStepsAndDropdown();
+          if (doneSteps.size === stepCmds.length) markDone(chIdx);
+        };
+        // A guide's own command with output/mutate wins over the built-in clear / ls / cat.
+        if (!(matched && (matched.output || matched.mutate))) {
+          let builtin = true;
+          if (cmd === "clear") termOut.innerHTML = "";
+          else if (cmd === "ls") appendTerm(files.size ? [...files.keys()].join("  ") : `<span class="tok-com">(empty)</span>`);
+          else if (cmd.startsWith("cat ")) {
+            const target = cmd.slice(4).trim();
+            if (files.has(target)) {
+              appendTerm(highlightCode(files.get(target), getFileMeta(target).lang));
+              openFile(target);
+            } else {
+              appendTerm(`<span style="color:#f87171;">cat: ${esc(target)}: No such file</span>`);
+            }
+          } else builtin = false;
+          if (builtin) { markStep(); return; }
         }
 
-        const matched = block.commands.find(c => c.cmd === cmd);
         if (!matched) {
           appendTerm(`<span style="color:#f87171;">command not found: ${esc(cmd)}</span>（右下の「コマンド候補」を参照）`);
           return;
@@ -707,11 +714,7 @@
         if (matched.openFile && files.has(matched.openFile)) openFile(matched.openFile);
         else { renderTree(); renderEditor(); }
 
-        if (matched.step) {
-          doneSteps.add(matched.cmd);
-          renderStepsAndDropdown();
-          if (doneSteps.size === stepCmds.length) markDone(chIdx);
-        }
+        markStep();
       }
 
       async function typeAndExec(cmd) {
