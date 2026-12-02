@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>環境変数と PATH</title>
+  <meta name="description" content="export と子プロセス、PATH の探索（ブラウザ内で計算）、.bashrc と .profile の読まれ方、sudo・systemd・cron・Docker での環境の違い、LANG とロケール" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- PATH の探索を本当に計算する（仮想のディレクトリ構成で） ----
+    const BIN_DIRS = {
+      "/home/dev/.local/bin": ["aws", "poetry"],
+      "/home/dev/.nvm/versions/node/v22.11.0/bin": ["node", "npm", "npx"],
+      "/usr/local/sbin": [],
+      "/usr/local/bin": ["node", "docker-compose"],
+      "/usr/sbin": ["nginx", "useradd"],
+      "/usr/bin": ["bash", "curl", "git", "ls", "node", "python3", "sudo", "vim"],
+      "/sbin": ["nginx", "useradd"],
+      "/bin": ["bash", "curl", "git", "ls", "node", "python3", "sudo", "vim"],
+      "/snap/bin": ["code"]
+    };
+    const VERSIONS = { "/home/dev/.nvm/versions/node/v22.11.0/bin/node": "v22.11.0（nvm で入れた）", "/usr/local/bin/node": "v20.18.0（手で入れた）", "/usr/bin/node": "v18.19.1（apt の nodejs）", "/bin/node": "v18.19.1（/bin は /usr/bin へのリンク）" };
+    const DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin";
+    const pathRun = (code) => {
+      let PATH = DEFAULT_PATH;
+      const vars = { HOME: "/home/dev" };
+      const out = [];
+      for (const raw of code.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const m = line.match(/^(?:export\s+)?PATH=(.*)$/);
+        if (m) {
+          PATH = m[1].replace(/^["']|["']$/g, "").replace(/\$\{?(PATH|HOME)\}?/g, (_, k) => (k === "PATH" ? PATH : vars[k]));
+          out.push(`$ ${line}`, `  PATH = ${PATH}`, "");
+          continue;
+        }
+        const cmd = line.replace(/^(which -a|which|type -a|type|command -v)\s+/, "");
+        out.push(`$ ${line}`);
+        if (cmd.includes("/")) { out.push(`  "/" を含むので PATH は使わず、そのパスを直接実行: ${cmd}${cmd.startsWith("./") ? "（今いる場所のファイル）" : ""}`, ""); continue; }
+        if (["cd", "echo", "export", "type", "alias"].includes(cmd)) { out.push(`  ${cmd} is a shell builtin（シェル組み込み。PATH は探さない）`, ""); continue; }
+        const dirs = PATH.split(":");
+        const hits = [];
+        dirs.forEach((d, i) => {
+          const dir = d === "" || d === "." ? "（今いる場所）" : d;
+          const has = (BIN_DIRS[d] || []).includes(cmd);
+          out.push(`  ${String(i + 1).padStart(2)}. ${dir}${has ? `  ← ${cmd} がある${hits.length ? "（先に見つかった方が使われるので無視）" : ""}` : ""}`);
+          if (has) hits.push(`${d}/${cmd}`);
+        });
+        if (!hits.length) out.push(`  → bash: ${cmd}: command not found`);
+        else {
+          out.push(`  → 実行されるのは ${hits[0]}${VERSIONS[hits[0]] ? "  " + VERSIONS[hits[0]] : ""}`);
+          if (line.startsWith("which -a") || line.startsWith("type -a")) out.push("  which -a の出力:", ...hits.map(h => "    " + h));
+        }
+        out.push("");
+      }
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "環境変数と PATH",
+        badge: "Linux · Env",
+        storageKey: "tg_linux_env_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "PATH の探索はブラウザ内で本当に計算しています（ディレクトリの中身は例）。ターミナルの出力は Ubuntu 24.04 で実行した結果を元にしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxge)"/>
+          <path d="M8 10h7M8 16h11M8 22h6" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M20 9l4 3-4 3" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxge" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "環境変数とは",
+          titleHtml: "環境変数 — プロセスが親から受け取る設定",
+          leadHtml: "環境変数は、プロセスが起動する時に <strong>親プロセスからコピーして受け取る「名前=値」の一覧</strong> です。子に渡るのは <code>export</code> した物だけで、子が変えても親には戻りません。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "devbox",
+              runtimeLabel: "サンプル出力 · bash 5.2",
+              initialFiles: {},
+              welcomeCommand: "printenv HOME USER SHELL LANG",
+              welcomeButtonLabel: "▶ printenv",
+              commands: [
+                { cmd: "printenv HOME USER SHELL LANG", step: "STEP 1", stepLabel: "printenv", desc: "代表的な環境変数", output: lines("/home/dev\ndev\n/bin/bash\nC.UTF-8") },
+                { cmd: "X=1; bash -c 'echo child:[$X]'", step: "STEP 2", stepLabel: "シェル変数", desc: "export していないシェル変数は子に渡らない", output: lines("child:[]") },
+                { cmd: "export X; bash -c 'echo child:[$X]'", step: "STEP 3", stepLabel: "export", desc: "export すると環境変数になり、子にコピーされる", output: lines("child:[1]") },
+                { cmd: "GREETING=hi bash -c 'echo [$GREETING]'", step: "STEP 4", stepLabel: "1 回だけ", desc: "コマンドの前に書くと、そのコマンドにだけ渡す", output: lines("[hi]") },
+                { cmd: "env -i bash -c env", desc: "環境を空にして起動（cron などの最小環境の再現に）", output: lines("PWD=/\nSHLVL=0\n_=/usr/bin/env") },
+                { cmd: "cat /proc/$$/environ | tr '\\0' '\\n' | head -n 3", desc: "プロセスが受け取った環境変数そのもの", output: lines("SHELL=/bin/bash\nCOLORTERM=truecolor\nTERM_PROGRAM_VERSION=1.95.3") },
+                { cmd: "unset X; echo [$X]", desc: "消す", output: lines("[]") }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく出てくる環境変数",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["変数", "意味"],
+              rows: [
+                ["<code>PATH</code>", "コマンドを探すディレクトリの一覧（: 区切り）"],
+                ["<code>HOME</code> / <code>USER</code>", "ホームディレクトリ / ユーザー名"],
+                ["<code>SHELL</code>", "ログインシェル"],
+                ["<code>LANG</code> / <code>LC_ALL</code>", "言語と文字コード（メッセージ・並び順・日付の形式）"],
+                ["<code>EDITOR</code> / <code>VISUAL</code>", "git commit や crontab -e で開くエディタ"],
+                ["<code>TERM</code>", "端末の種類（色や画面制御）"],
+                ["<code>http_proxy</code> / <code>https_proxy</code>", "プロキシ（curl・apt などが見る）"],
+                ["<code>TZ</code>", "タイムゾーン（<code>TZ=Asia/Tokyo date</code>）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "PATH の仕組み",
+          titleHtml: "PATH — コマンドはどこから探されるか",
+          leadHtml: "<code>node</code> と打つと、シェルは <code>PATH</code> のディレクトリを <strong>左から順に</strong> 探し、最初に見つかった物を実行します。同じ名前が複数あると「思っていたのと違う版」が動く原因になります。PATH を書き換えて実行してみてください（ブラウザ内で探索を計算）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "path.sh",
+              lang: "bash",
+              runLabel: "▶ 探索する",
+              autoRunInitial: true,
+              presets: [
+                { id: "default", label: "既定の PATH", code: "# 既定の PATH で node を探す\nwhich node" },
+                { id: "nvm", label: "前に足す", code: "# nvm の node を先に見つけてほしい → 前に足す\nexport PATH=\"$HOME/.nvm/versions/node/v22.11.0/bin:$PATH\"\nwhich -a node" },
+                { id: "after", label: "後ろに足す", code: "# 後ろに足しても、先にある /usr/local/bin の node が勝つ\nexport PATH=\"$PATH:$HOME/.nvm/versions/node/v22.11.0/bin\"\nwhich node" },
+                { id: "local", label: "~/.local/bin", code: "# pip install --user や pipx のコマンド\nwhich aws\nexport PATH=\"$HOME/.local/bin:$PATH\"\nwhich aws" },
+                { id: "dot", label: "./ が要る理由", code: "# 今いる場所は PATH に入っていない\ndeploy.sh\n./deploy.sh" },
+                { id: "builtin", label: "組み込み", code: "type cd\ntype -a ls" }
+              ],
+              run: pathRun
+            },
+            {
+              type: "code-compare",
+              heading: "PATH の足し方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "やってはいけない",
+              rightTitle: "正しい",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "overwrite", label: "上書き",
+                  summary: "$PATH を残さないと ls すら見つからなくなる",
+                  left: [
+                    { t: "export PATH=\"$HOME/bin\"", d: "del" },
+                    { t: "ls   # bash: ls: command not found", d: "" }
+                  ],
+                  right: [
+                    { t: "export PATH=\"$HOME/bin:$PATH\"", d: "add" }
+                  ]
+                },
+                {
+                  id: "dot", label: ". を入れる",
+                  summary: "今いる場所を PATH に入れると、置かれた偽の ls を実行してしまう危険",
+                  left: [
+                    { t: "export PATH=\".:$PATH\"", d: "del" }
+                  ],
+                  right: [
+                    { t: "./script.sh   # 今いる場所の物は ./ を付けて明示", d: "add" }
+                  ]
+                },
+                {
+                  id: "hash", label: "古い場所を覚えている",
+                  summary: "bash は一度見つけた場所を覚える（hash）",
+                  left: [
+                    { t: "# node を入れ直したのに古い場所を実行しようとする", d: "" },
+                    { t: "node -v   # bash: /usr/local/bin/node: No such file or directory", d: "del" }
+                  ],
+                  right: [
+                    { t: "hash -r   # 覚えた場所を忘れさせる", d: "add" },
+                    { t: "node -v", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "設定ファイルの読まれ方",
+          titleHtml: "どのファイルに書けば効くのか",
+          leadHtml: "bash は起動のされ方で読むファイルが変わります。<strong>ログインシェル</strong>（SSH でログインした時など）は <code>~/.profile</code> 系、<strong>対話シェル</strong>（VS Code の統合ターミナルを開いた時など。Linux では既定でログインシェルではない）は <code>~/.bashrc</code> を読みます。Ubuntu の <code>~/.profile</code> は中で <code>~/.bashrc</code> を読み込むので、<strong>迷ったら ~/.bashrc</strong> に書けばたいてい効きます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "起動のされ方と読むファイル（bash）",
+              tag: { text: "読み込み順", kind: "" },
+              headers: ["起動のされ方", "例", "読むファイル"],
+              rows: [
+                ["<strong>ログイン + 対話</strong>", "SSH でログイン、<code>bash -l</code>、<code>su -</code>", "<code>/etc/profile</code>（→ <code>/etc/profile.d/*.sh</code>）→ <code>~/.bash_profile</code> か <code>~/.bash_login</code> か <code>~/.profile</code> の最初に見つかった 1 つ"],
+                ["<strong>非ログイン + 対話</strong>", "VS Code の統合ターミナル（Linux）、端末アプリで新しいタブ", "<code>/etc/bash.bashrc</code> → <code>~/.bashrc</code>"],
+                ["<strong>非対話</strong>", "<code>bash script.sh</code>、cron", "<code>BASH_ENV</code> で指定したファイルだけ（普通は何も読まない）"],
+                ["<strong>PAM（ログイン時）</strong>", "どのシェルでも", "<code>/etc/environment</code>（<code>KEY=value</code> だけ書ける。変数展開なし）"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "どこに書く？",
+              cards: [
+                {
+                  title: "自分だけ",
+                  items: [
+                    "PATH・alias・プロンプト → <code>~/.bashrc</code>",
+                    "書いたら今のシェルに反映: <code>source ~/.bashrc</code>",
+                    "zsh なら <code>~/.zshrc</code>（macOS の既定）",
+                    "<code>~/.bash_profile</code> を作ると Ubuntu の <code>~/.profile</code> が読まれなくなるので注意"
+                  ]
+                },
+                {
+                  title: "全員・サービス",
+                  items: [
+                    "全ユーザーのシェル → <code>/etc/profile.d/myapp.sh</code>",
+                    "systemd のサービス → ユニットの <code>Environment=</code> / <code>EnvironmentFile=</code>（~/.bashrc は読まれない）",
+                    "cron → crontab の先頭に <code>PATH=…</code>",
+                    "Docker → <code>-e</code> / <code>--env-file</code> / compose の <code>environment:</code>"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "sudo・サービスと環境",
+          titleHtml: "「手で打つと動くのに」— 環境が変わる場面",
+          leadHtml: "環境変数はプロセスごとにコピーされるので、<strong>sudo・systemd・cron・Docker</strong> を経由すると、手元のシェルとは違う環境でプログラムが動きます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "sudo", label: "sudo", code: "export API_KEY=abc123\nsudo printenv API_KEY\nsudo --preserve-env=API_KEY printenv API_KEY" },
+                { id: "sudopath", label: "sudo の PATH", code: "which node\nsudo node -v" },
+                { id: "systemd", label: "systemd", code: "systemctl show myapp -p Environment\nsudo cat /proc/$(systemctl show -p MainPID --value myapp)/environ | tr '\\0' '\\n' | grep -E '^(PATH|HOME|PORT)='" },
+                { id: "lang", label: "LANG で変わる", code: "LANG=C ls /nope\nLANG=ja_JP.UTF-8 ls /nope" }
+              ],
+              run: sampleRun([
+                ["preserve-env", "\nabc123\n\n→ 1 行目（sudo printenv）は空。sudo は既定で環境をリセットする（env_reset）。\n  渡したい変数だけ --preserve-env=名前 で指定する。"],
+                ["sudo node", "/home/dev/.nvm/versions/node/v22.11.0/bin/node\nsudo: node: command not found\n\n→ sudo は /etc/sudoers の secure_path を PATH に使うので、~/.nvm の node は見えない。\n  sudo \"$(which node)\" -v のようにフルパスで渡す。"],
+                ["systemctl show", "Environment=PORT=3000 NODE_ENV=production\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nHOME=/home/app\nPORT=3000\n\n→ サービスの環境は systemd が作る。~/.bashrc の PATH は入らない。"],
+                ["LANG=C", "ls: cannot access '/nope': No such file or directory\nls: '/nope' にアクセスできません: そのようなファイルやディレクトリはありません\n\n→ メッセージの言語が変わる（日本語のロケールと翻訳パッケージが入っている場合）。\n  エラーを検索する・スクリプトで処理する時は LANG=C で英語にすると良い。"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "flag-builder",
+              heading: "環境変数の渡し方ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "where", label: "どこで動かす", options: [{ value: "shell", label: "今のシェル" }, { value: "sudo", label: "sudo" }, { value: "systemd", label: "systemd サービス" }, { value: "docker", label: "Docker" }, { value: "cron", label: "cron" }] }
+              ],
+              flags: [
+                { id: "file", flag: ".env ファイルから", desc: "複数の変数をファイルにまとめて渡す", checked: false }
+              ],
+              build: (st) => {
+                const m = {
+                  shell: st.file ? ["set -a; source .env; set +a; ./app", "set -a で、読み込んだ変数を自動で export する"] : ["API_KEY=abc123 ./app", "そのコマンドだけに渡す（export すれば以降のコマンド全部に）"],
+                  sudo: st.file ? ["sudo --preserve-env=API_KEY,PORT ./app", "sudo はファイルを読まないので、先にシェルで読み込んでから名前を指定して通す"] : ["sudo API_KEY=abc123 ./app", "sudo の後ろに書くと、その環境で実行される（sudoers の設定次第で拒否されることも）"],
+                  systemd: st.file ? ["EnvironmentFile=/etc/myapp.env", "[Service] に書く。ファイルは KEY=value の行だけ（root 以外読めない権限に）"] : ["Environment=API_KEY=abc123", "[Service] に書く。変えたら daemon-reload と restart"],
+                  docker: st.file ? ["docker run --env-file .env myapp", "compose なら env_file: .env"] : ["docker run -e API_KEY=abc123 myapp", "compose なら environment: で"],
+                  cron: st.file ? ["0 * * * * . /home/dev/app/.env && /home/dev/app/run.sh", "cron 自身は .env を読まないので、コマンドの中で読み込む"] : ["API_KEY=abc123\n0 * * * * /home/dev/app/run.sh", "crontab の中に KEY=value の行を書くと、以降の行に効く"]
+                }[st.where];
+                return { tokens: m[0].split(" "), plain: m[0], previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.8rem; white-space:pre-wrap;">${escH(m[0])}</pre><div style="font-size:0.8rem; color:var(--text-muted); margin-top:6px;">${escH(m[1])}</div>` };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ロケール",
+          titleHtml: "LANG とロケール — 言語・並び順・文字コード",
+          leadHtml: "<code>LANG</code> や <code>LC_*</code> は、メッセージの言語だけでなく <strong>sort の並び順・日付や数値の形式・文字コード</strong> まで変えます。優先順位は <strong><code>LC_ALL</code> &gt; <code>LC_*</code>（個別）&gt; <code>LANG</code></strong> です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "locale.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "sort", label: "sort の順番", code: "printf 'a\\nB\\nc\\n' | LC_ALL=C sort\nprintf 'a\\nB\\nc\\n' | LC_ALL=en_US.UTF-8 sort" },
+                { id: "date", label: "date", code: "LC_ALL=C date\nLC_ALL=ja_JP.UTF-8 date" },
+                { id: "list", label: "入っているロケール", code: "locale -a\nlocale | head -n 3" }
+              ],
+              run: sampleRun([
+                ["sort", "B\na\nc\n\na\nB\nc\n\n→ C（バイト順）は大文字が先。en_US.UTF-8 は辞書順で大文字小文字をまとめて並べる。\n  スクリプトの結果を毎回同じにしたいなら LC_ALL=C を付ける。"],
+                ["date", "Wed Dec  2 12:10:00 JST 2026\n2026年 12月  2日 水曜日 12:10:00 JST"],
+                ["locale -a", "C\nC.utf8\nen_US.utf8\nja_JP.utf8\nPOSIX\nLANG=en_US.UTF-8\nLANGUAGE=\nLC_CTYPE=\"en_US.UTF-8\"\n\n→ 無いロケールを指定すると「setlocale: LC_ALL: cannot change locale」と警告が出る。\n  sudo locale-gen ja_JP.UTF-8 で作れる（Ubuntu）。"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; 環境変数チートシート",
+          leadHtml: "環境変数と PATH を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "環境変数クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>X=1</code> の後に <code>bash -c 'echo $X'</code> が空になる理由は？",
+                  options: ["bash のバグ", "export していないシェル変数は子プロセスに渡らない", "X は予約語", "シングルクォートのせい"],
+                  ans: 1,
+                  exp: "<code>export X</code> すると環境変数になり、子にコピーされます。"
+                },
+                {
+                  q: "Q2. 自分で入れた node を優先させる PATH の書き方は？",
+                  options: ["<code>PATH=$PATH:~/node/bin</code>", "<code>PATH=~/node/bin:$PATH</code>", "<code>PATH=~/node/bin</code>", "<code>PATH=.</code>"],
+                  ans: 1,
+                  exp: "PATH は左から探すので、前に足します。$PATH を残さないと他のコマンドが消えます。"
+                },
+                {
+                  q: "Q3. VS Code の統合ターミナル（Linux）で効かせたい alias はどこに書く？",
+                  options: ["<code>/etc/environment</code>", "<code>~/.bashrc</code>", "<code>~/.bash_logout</code>", "<code>/etc/hosts</code>"],
+                  ans: 1,
+                  exp: "対話シェル（非ログイン）は ~/.bashrc を読みます。"
+                },
+                {
+                  q: "Q4. <code>sudo node</code> が command not found になる。理由は？",
+                  options: ["root に node が無いから", "sudo が secure_path の PATH を使うので ~/.nvm が入っていない", "sudo のバグ", "node が壊れている"],
+                  ans: 1,
+                  exp: "<code>sudo \"$(which node)\"</code> のようにフルパスで渡します。"
+                },
+                {
+                  q: "Q5. sort の結果を環境によらず同じにするには？",
+                  options: ["<code>LC_ALL=C sort</code>", "<code>sort -r</code>", "<code>LANG=ja_JP.UTF-8 sort</code>", "何をしても変わらない"],
+                  ans: 0,
+                  exp: "ロケールで並び順が変わるので、C（バイト順）に固定します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "環境変数チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["全部表示", "", "env | sort"],
+                ["1 つ表示", "", "printenv PATH"],
+                ["子にも渡す", "", "export EDITOR=vim"],
+                ["そのコマンドだけ", "", "LANG=C ls /nope"],
+                ["消す", "", "unset API_KEY"],
+                ["PATH の前に足す", "", "export PATH=\"$HOME/.local/bin:$PATH\""],
+                ["PATH を 1 行ずつ", "", "echo \"$PATH\" | tr ':' '\\n'"],
+                ["コマンドの場所", "全部", "type -a node"],
+                ["場所の記憶を消す", "", "hash -r"],
+                ["設定を読み直す", "", "source ~/.bashrc"],
+                [".env を読み込む", "", "set -a; source .env; set +a"],
+                ["空の環境で実行", "", "env -i bash -c 'env'"],
+                ["sudo に渡す", "", "sudo --preserve-env=API_KEY cmd"],
+                ["プロセスの環境", "", "tr '\\0' '\\n' < /proc/PID/environ"],
+                ["英語のメッセージ", "", "LC_ALL=C cmd"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
