@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>非同期 I/O とイベントループ（epoll・タスクとマイクロタスク・async/await）</title>
+  <meta name="description" content="ブロッキング I/O と C10K・epoll と kqueue・JavaScript のタスクとマイクロタスク・Node.js のフェーズ・async/await の正体を、ブラウザのイベントループで実際に動かして体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "非同期 I/O とイベントループ 実践ガイド",
+    badge: "Computer · Async I/O",
+    storageKey: "tg_hw_event_loop_v1",
+    defaultTheme: "dark",
+    accent: "#facc15",
+    accentWarm: "#34d399",
+    sidebarNote: "マイクロタスクの順番・ブロッキングの影響・コルーチンの例は、このブラウザのイベントループで本当に実行しています。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ge)"/>
+      <path d="M22 11a8 8 0 1 0 1.5 7" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M23 6v5h-5" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <defs><linearGradient id="ge" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "待ち時間の問題",
+      titleHtml: "I/O 待ちの問題 — CPU はほとんど待っている",
+      leadHtml: "Web サーバーの処理時間の大半は、DB やほかの API、ディスクからの <strong>返事を待つ時間</strong>です。普通の <code>read()</code> は返事が来るまでスレッドを止める（<strong>ブロッキング I/O</strong>）ので、同時に 1 万接続を捌くには 1 万スレッドが要ります（いわゆる <strong>C10K 問題</strong>）。そこで「待っている間は別の仕事をする」ために、<strong>ノンブロッキング I/O＋イベントループ</strong>や、軽量なスレッド（goroutine など）が生まれました。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "同時接続を捌く方式",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["方式", "例", "仕組み", "注意点"],
+          rows: [
+            ["<strong>1 接続 1 スレッド</strong>", "古典的な Apache (prefork / worker)、Java のサーブレット", "ブロッキング I/O をスレッドの数で並列化", "スレッドの数だけメモリと切り替えコスト"],
+            ["<strong>イベントループ</strong>", "Node.js, nginx, Redis", "1 スレッドがノンブロッキング I/O の「準備できた」通知を順に処理", "重い計算をするとループ全体が止まる"],
+            ["<strong>async / await ランタイム</strong>", "Python asyncio, Rust Tokio, C#", "イベントループの上で、待ちを書きやすくしたコルーチン", "ブロッキングする関数を混ぜると台無し"],
+            ["<strong>軽量スレッド (M:N)</strong>", "Go の goroutine, Java 21 の仮想スレッド, Erlang", "ランタイムが少数の OS スレッドに多数の軽量スレッドを載せ、I/O 待ちで切り替える", "普通の同期的な書き方のまま大量の並行性"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "待ち時間を重ねる効果",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "overlap.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "overlap",
+              label: "順番に待つ vs 同時に待つ",
+              code: `// 3 つの API をそれぞれ 100ms 待つ（setTimeout で I/O 待ちを再現）。実際にこのブラウザで時間を測る
+const fakeApi = (name, ms) => new Promise((resolve) => setTimeout(() => resolve(name), ms));
+
+let t0 = performance.now();
+await fakeApi("users", 100);
+await fakeApi("orders", 100);
+await fakeApi("stock", 100);
+console.log(\`順番に await: \${(performance.now() - t0).toFixed(0)} ms\`);
+
+t0 = performance.now();
+const results = await Promise.all([fakeApi("users", 100), fakeApi("orders", 100), fakeApi("stock", 100)]);
+console.log(\`Promise.all で同時に: \${(performance.now() - t0).toFixed(0)} ms → \${results.join(", ")}\`);
+console.log("\\nスレッドは 1 本のまま。待っている間に次の要求を出せるのがノンブロッキング I/O の強み");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "epoll と kqueue",
+      titleHtml: "I/O 多重化 — 「どれが準備できた？」を OS に聞く",
+      leadHtml: "ノンブロッキング I/O では、データがまだ無ければ <code>read()</code> はすぐ「まだ（EAGAIN）」と返ります。かといって全部のソケットを順に聞いて回るのは無駄なので、<strong>監視したいソケットを OS に登録し、どれかが読める・書けるようになるまで 1 回だけ待つ</strong>システムコールを使います。Linux の <strong>epoll</strong>、macOS / BSD の <strong>kqueue</strong>、Windows の <strong>IOCP</strong> がそれで、Node.js（libuv）・nginx・Tokio などはこの上に作られています。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "OS ごとの I/O 多重化の仕組み",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["API", "OS", "特徴"],
+          rows: [
+            ["<code>select</code>", "POSIX（ほぼ全部）", "監視できる fd の数に上限（FD_SETSIZE、多くは 1024）。毎回全部を渡して全部を調べる"],
+            ["<code>poll</code>", "POSIX", "数の上限は無いが、毎回全 fd を渡して調べるので接続数に比例して遅い"],
+            ["<code>epoll</code>", "Linux", "登録は 1 回、待つと「準備できた fd だけ」が返る。数万接続でも速い"],
+            ["<code>kqueue</code>", "macOS, FreeBSD など", "epoll と同様。ファイルの変更やシグナルなども同じ仕組みで待てる"],
+            ["<code>IOCP</code>", "Windows", "「完了」を通知する方式（読み終わった結果が届く）"],
+            ["<code>io_uring</code>", "Linux 5.1+", "要求と完了を共有メモリのリングでやり取りし、システムコールの回数自体を減らす"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "epoll 風イベントループのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "epoll-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "loop",
+              label: "1 スレッドで 4 接続",
+              code: `// 4 つのクライアントのデータが、ばらばらの時刻に届く（ミリ秒）
+const arrivals = [
+  { fd: 5, at: 30, data: "GET /a" },
+  { fd: 6, at: 10, data: "GET /b" },
+  { fd: 7, at: 30, data: "GET /c" },
+  { fd: 8, at: 55, data: "GET /d" },
+];
+const HANDLE_MS = 2;   // 1 件の処理にかかる CPU 時間（短い）
+
+function epollWait(now) {                 // 「準備できた fd」だけを返す。無ければ次に届く時刻まで眠る
+  const ready = arrivals.filter((a) => a.at <= now && !a.done);
+  if (ready.length) return { now, ready };
+  const next = Math.min(...arrivals.filter((a) => !a.done).map((a) => a.at));
+  return { now: next, ready: arrivals.filter((a) => a.at === next) };
+}
+
+let now = 0;
+while (arrivals.some((a) => !a.done)) {
+  const r = epollWait(now);
+  now = r.now;
+  console.log(\`t=\${String(now).padStart(2)}ms epoll_wait → 準備できた fd: [\${r.ready.map((a) => a.fd).join(", ")}]\`);
+  for (const a of r.ready) {
+    now += HANDLE_MS;
+    a.done = true;
+    console.log(\`         fd \${a.fd}: read "\${a.data}" → 応答を write（t=\${now}ms）\`);
+  }
+}
+console.log("\\nスレッドは 1 本。待っている間は眠り、届いたものから順に処理する");
+console.log("1 件の処理（HANDLE_MS）を 50 にすると、後ろの接続がどれだけ待たされるか試そう");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "JavaScript のイベントループ",
+      titleHtml: "JavaScript のイベントループ — タスクとマイクロタスク",
+      leadHtml: "ブラウザや Node.js の JavaScript は <strong>1 本のスレッド</strong>で動き、実行待ちの仕事を <strong>キュー</strong>に積んで 1 つずつ処理します。<code>setTimeout</code> やクリック・ネットワークの完了は <strong>タスク（マクロタスク）</strong>、<code>Promise.then</code> や <code>await</code> の続きは <strong>マイクロタスク</strong>です。いまの処理が終わるたびに <strong>マイクロタスクを空になるまで全部</strong>実行し、それから次のタスクに進みます。下のコードはこのブラウザのイベントループで実際に動きます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "実行順を当ててから ▶ 実行",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "order.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "micro",
+              label: "タスクとマイクロタスク",
+              code: `console.log("1: 同期コード");
+setTimeout(() => console.log("6: setTimeout 0（タスク）"), 0);
+Promise.resolve()
+  .then(() => console.log("3: Promise.then（マイクロタスク）"))
+  .then(() => console.log("5: 2 つ目の then（さらにマイクロタスク）"));
+queueMicrotask(() => console.log("4: queueMicrotask"));
+console.log("2: 同期コードの終わり");
+
+// このページの実行環境は、ここで少し待ってから出力を集める
+await new Promise((r) => setTimeout(r, 30));`
+            },
+            {
+              id: "await",
+              label: "await の続き",
+              code: `async function job(name) {
+  console.log(\`\${name}: 開始（ここまでは同期で走る）\`);
+  await null;                                  // ここで一旦戻り、続きはマイクロタスクになる
+  console.log(\`\${name}: await の後\`);
+}
+job("A");
+job("B");
+console.log("同期コードの終わり");
+await new Promise((r) => setTimeout(r, 30));`
+            },
+            {
+              id: "starve",
+              label: "マイクロタスクの無限ループ",
+              code: `// マイクロタスクが次々とマイクロタスクを積むと、タスク（描画・タイマー・クリック）が永遠に来ない
+let count = 0;
+setTimeout(() => console.log(\`setTimeout がやっと実行された（その前にマイクロタスク \${count} 個）\`), 0);
+function again() {
+  if (++count < 100000) queueMicrotask(again);   // 上限を外すとタブが固まる
+}
+queueMicrotask(again);
+await new Promise((r) => setTimeout(r, 50));`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Node.js のフェーズ",
+      titleHtml: "Node.js のイベントループのフェーズ",
+      leadHtml: "Node.js のイベントループ（libuv）は、1 周の中に <strong>timers（setTimeout）→ pending callbacks → poll（I/O の完了を待つ・処理する）→ check（setImmediate）→ close callbacks</strong> のフェーズを持ちます。各コールバックの後には <code>process.nextTick</code> のキュー、続いて Promise のマイクロタスクが空になるまで実行されます。ファイル操作や DNS の一部は、libuv の <strong>スレッドプール</strong>（既定 4 スレッド、<code>UV_THREADPOOL_SIZE</code> で変更）で実行されます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "フェーズの順番（Node.js の実出力）",
+          tag: { text: "サンプル出力", kind: "" },
+          filename: "phases.js",
+          lang: "js",
+          runLabel: "▶ サンプル出力を表示",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "phases",
+              label: "nextTick / Promise / setImmediate",
+              code: `const fs = require("node:fs");
+console.log("A: 同期コード");
+process.nextTick(() => console.log("C: process.nextTick"));
+Promise.resolve().then(() => console.log("D: Promise.then"));
+fs.readFile(__filename, () => {
+  console.log("E: readFile のコールバック（poll フェーズ）");
+  setTimeout(() => console.log("G: setTimeout 0（次の周回の timers フェーズ）"), 0);
+  setImmediate(() => console.log("F: setImmediate（同じ周回の check フェーズ）"));
+});
+console.log("B: 同期コードの終わり");`
+            }
+          ],
+          run: () => "（process や setImmediate はブラウザに無いため、Node.js v26 で node phases.js を 20 回実行した出力を表示。20 回とも同じ順番）\n\nA: 同期コード\nB: 同期コードの終わり\nC: process.nextTick\nD: Promise.then\nE: readFile のコールバック（poll フェーズ）\nF: setImmediate（同じ周回の check フェーズ）\nG: setTimeout 0（次の周回の timers フェーズ）\n\n→ I/O のコールバックの中では、setImmediate が setTimeout 0 より必ず先。\n  （一番外側で両方を呼んだ場合の順番は、プロセスの状況によって変わり保証されない）"
+        },
+        {
+          type: "checklist",
+          heading: "Node.js で覚えておくこと",
+          cards: [
+            { title: "キューの優先順", items: [
+              "<code>process.nextTick</code> → Promise のマイクロタスク → 次のフェーズ、の順",
+              "nextTick を再帰的に積み続けると I/O が止まる（マイクロタスクと同じ飢餓）",
+              "I/O のコールバック内なら <code>setImmediate</code> は <code>setTimeout(fn, 0)</code> より先"
+            ] },
+            { title: "スレッドプールを使うもの", items: [
+              "<code>fs</code> のほとんど（ファイル I/O は epoll で待てないため）",
+              "<code>dns.lookup</code>（getaddrinfo）、<code>crypto.pbkdf2</code> などの重い暗号処理、<code>zlib</code> の非同期 API",
+              "ネットワークのソケットはスレッドプールを使わず、epoll / kqueue / IOCP で待つ"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "async / await の正体",
+      titleHtml: "async / await の正体 — 止めて、あとで続きから再開する関数",
+      leadHtml: "<code>await</code> は「スレッドを止める」のではなく、「<strong>関数の実行をここで中断して呼び出し元に戻り、Promise が解決したら続きから再開する</strong>」という意味です。このように途中で中断・再開できる関数を <strong>コルーチン</strong>と呼びます。JavaScript ではジェネレータ（<code>function*</code> と <code>yield</code>）で同じ仕組みを手作りでき、Rust や C# のコンパイラは async 関数を <strong>状態機械</strong>に変換します。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: "コールバック → Promise → async / await",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "コールバック（ネストが深くなる）",
+          rightTitle: "async / await（同期処理のように読める）",
+          lang: "js",
+          tabs: [
+            {
+              id: "cb", label: "順番に 3 回", summary: "やっていることは同じ",
+              left: [
+                { t: "getUser(id, (err, user) => {", d: "del" },
+                { t: "  if (err) return done(err);", d: "del" },
+                { t: "  getOrders(user, (err, orders) => {", d: "del" },
+                { t: "    if (err) return done(err);", d: "del" },
+                { t: "    getStock(orders, (err, stock) => {", d: "del" },
+                { t: "      done(err, stock);", d: "del" },
+                { t: "    });", d: "del" },
+                { t: "  });", d: "del" },
+                { t: "});", d: "del" }
+              ],
+              right: [
+                { t: "try {", d: "add" },
+                { t: "  const user = await getUser(id);", d: "add" },
+                { t: "  const orders = await getOrders(user);", d: "add" },
+                { t: "  const stock = await getStock(orders);", d: "add" },
+                { t: "  done(null, stock);", d: "add" },
+                { t: "} catch (err) {", d: "add" },
+                { t: "  done(err);", d: "add" },
+                { t: "}", d: "add" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "ジェネレータで async / await を手作りする",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "coroutine.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "co",
+              label: "yield = await",
+              code: `// yield で Promise を渡して中断 → 解決したら値を持って再開、を繰り返すランナー
+function run(genFn) {
+  return new Promise((resolve, reject) => {
+    const gen = genFn();
+    function step(input) {
+      const { value, done } = gen.next(input);      // 次の yield まで進める
+      if (done) return resolve(value);
+      Promise.resolve(value).then(step, reject);    // Promise が解決したら続きから
+    }
+    step();
+  });
+}
+const sleep = (ms, v) => new Promise((r) => setTimeout(() => r(v), ms));
+
+const result = await run(function* () {
+  console.log("開始");
+  const a = yield sleep(30, 10);                    // await sleep(30, 10) と同じ意味
+  console.log("1 つ目が届いた:", a);
+  const b = yield sleep(30, 20);
+  console.log("2 つ目が届いた:", b);
+  return a + b;
+});
+console.log("結果:", result);
+console.log("中断している間、スレッドは他の仕事（別のジェネレータ）を進められる");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ループを止める罠",
+      titleHtml: "イベントループを止める罠 — 重い計算は別のスレッドへ",
+      leadHtml: "イベントループは 1 本のスレッドなので、どれか 1 つのコールバックが <strong>長い計算</strong>（大きな JSON の処理、画像の変換、暗号の同期 API、巨大なループ）を始めると、その間 <strong>ほかの全部の接続・タイマー・画面の描画が止まります</strong>。下のコードは、このブラウザで実際に 200 ms ループを止めて、タイマーがどれだけ遅れるかを測ります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ブロッキングでタイマーが遅れる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "blocking.js",
+          lang: "js",
+          autoRunInitial: false,
+          presets: [
+            {
+              id: "block",
+              label: "200ms の重い計算",
+              code: `const BUSY_MS = 200;   // 変えてみよう
+const t0 = performance.now();
+setTimeout(() => console.log(\`setTimeout(0) が実際に動いたのは \${(performance.now() - t0).toFixed(0)} ms 後\`), 0);
+
+const end = performance.now() + BUSY_MS;
+let n = 0;
+while (performance.now() < end) n++;          // 同期的な重い計算（ループを独占）
+console.log(\`重い計算が終わった（\${n.toLocaleString()} 回まわった）\`);
+
+await new Promise((r) => setTimeout(r, 30));
+console.log("この間、サーバーなら全接続の応答が、ブラウザならクリックや描画が止まっていた");`
+            },
+            {
+              id: "chunk",
+              label: "細かく分けて譲る",
+              code: `// 同じ量の計算を 20ms ずつに分け、間でタイマーを使って制御をループに返す
+const TOTAL_MS = 200, SLICE_MS = 20;
+const t0 = performance.now();
+const delays = [];
+const timer = setInterval(() => delays.push((performance.now() - t0).toFixed(0)), 10);
+
+let done = 0;
+while (done < TOTAL_MS) {
+  const end = performance.now() + SLICE_MS;
+  while (performance.now() < end) {}
+  done += SLICE_MS;
+  await new Promise((r) => setTimeout(r, 0));    // ここでイベントループに譲る
+}
+clearInterval(timer);
+console.log(\`計算の合間に 10ms 間隔のタイマーが \${delays.length} 回動けた: \${delays.slice(0, 8).join(", ")} … ms\`);
+console.log("本格的には Web Worker（ブラウザ）や worker_threads（Node.js）で別スレッドに逃がす");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "重い処理の逃がし先",
+          tag: { text: "整理", kind: "" },
+          headers: ["環境", "別スレッドで動かす方法", "やり取り"],
+          rows: [
+            ["<strong>ブラウザ</strong>", "Web Worker", "postMessage（構造化複製）・SharedArrayBuffer"],
+            ["<strong>Node.js</strong>", "worker_threads / 子プロセス", "postMessage・共有メモリ"],
+            ["<strong>Python asyncio</strong>", "<code>await asyncio.to_thread(f)</code>・<code>run_in_executor</code>（CPU 処理はプロセスプール）", "戻り値を await"],
+            ["<strong>Rust Tokio</strong>", "<code>tokio::task::spawn_blocking</code>", "JoinHandle を await"],
+            ["<strong>Go</strong>", "不要なことが多い（ランタイムが goroutine を複数の OS スレッドに配る）", "チャネル"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "ノンブロッキング I/O・イベントループ・async / await の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "非同期 I/O 理解度クイズ",
+          questions: [
+            { q: "Q1. epoll / kqueue の役割は？", options: ["ファイルを圧縮する", "多数のソケットのうち、読み書きできるようになったものを 1 回の待ちで教えてもらう", "スレッドを作る", "DNS を引く"], ans: 1, exp: "監視対象を登録しておき、準備できたものだけが返るので、数万接続でも 1 スレッドで捌けます。" },
+            { q: "Q2. 次の順番は？ console.log(1); setTimeout(()=>console.log(2)); Promise.resolve().then(()=>console.log(3)); console.log(4);", options: ["1 2 3 4", "1 4 3 2", "1 4 2 3", "1 3 4 2"], ans: 1, exp: "同期コード (1, 4) → マイクロタスク (3) → タスク (2) の順です。" },
+            { q: "Q3. await の意味として正しいのは？", options: ["スレッドを止めて待つ", "関数の実行を中断して呼び出し元に戻り、解決したら続きから再開する", "別スレッドで実行する", "同期処理に変換する"], ans: 1, exp: "スレッドは止まらず、その間イベントループは他の仕事を進めます。" },
+            { q: "Q4. Node.js のサーバーで 1 つのリクエストが 2 秒の同期的な計算をすると？", options: ["そのリクエストだけ遅くなる", "その 2 秒間、ほかの全リクエストの処理も止まる", "自動で別スレッドに移る", "エラーになる"], ans: 1, exp: "イベントループは 1 本のスレッドなので、ループを独占すると全体が止まります。worker_threads などへ逃がします。" },
+            { q: "Q5. Node.js でスレッドプールを使う処理は？", options: ["TCP ソケットの読み書き", "fs.readFile などのファイル I/O", "setTimeout", "Promise.then"], ans: 1, exp: "通常のファイルは epoll で待てないため、libuv はスレッドプール（既定 4 本）で実行します。" },
+            { q: "Q6. Go の goroutine がイベントループ無しで大量の接続を捌ける理由は？", options: ["1 接続ごとに OS スレッドを作るから", "ランタイムが I/O 待ちの goroutine を眠らせ、少数の OS スレッドで他の goroutine を動かすから", "接続を順番に処理するから", "UDP しか使わないから"], ans: 1, exp: "Go のランタイムは内部で epoll / kqueue などを使い（netpoller）、書き方は同期的なまま M:N で切り替えます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & API チートシート",
+          leftHeader: "意味",
+          rightHeader: "API / 用語（クリックでコピー）",
+          rows: [
+            ["まとめて同時に待つ", "JavaScript", "await Promise.all([a(), b()])"],
+            ["マイクロタスクを積む", "JavaScript", "queueMicrotask(fn)"],
+            ["今のフェーズの直後に", "Node.js", "process.nextTick(fn)"],
+            ["check フェーズで実行", "Node.js", "setImmediate(fn)"],
+            ["スレッドプールの大きさ", "Node.js（libuv）", "UV_THREADPOOL_SIZE=8 node app.js"],
+            ["CPU 処理を別スレッドへ", "Node.js", "new Worker(\"./worker.js\")"],
+            ["イベントループを動かす", "Python", "asyncio.run(main())"],
+            ["同期関数をスレッドで", "Python 3.9+", "await asyncio.to_thread(f, arg)"],
+            ["ブロッキング処理を逃がす", "Rust Tokio", "tokio::task::spawn_blocking(f)"],
+            ["多数の fd を待つ", "Linux / macOS", "epoll_wait / kevent"],
+            ["共有リングで非同期 I/O", "Linux 5.1+", "io_uring"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
