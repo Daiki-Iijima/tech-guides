@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>表計算ソフトの仕組み（数式の解析・依存グラフ・再計算・循環参照）</title>
+  <meta name="description" content="数式のトークン化と構文解析・セルの依存グラフ・トポロジカルソートと差分の再計算・循環参照の検出・相対参照と絶対参照を、小さな表計算エンジンで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "表計算ソフトの仕組み 実践ガイド",
+    badge: "Computer · Spreadsheet",
+    storageKey: "tg_hw_spreadsheet_v1",
+    defaultTheme: "dark",
+    accent: "#22c55e",
+    accentWarm: "#0ea5e9",
+    sidebarNote: "数式の解析・依存グラフ・再計算の順番・循環参照の検出・参照のずらし方を、ページ内の小さな表計算エンジンで動かします。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gss)"/>
+      <rect x="7" y="8" width="18" height="16" rx="1.5" stroke="#0b0d12" stroke-width="2"/>
+      <path d="M7 13.5h18M7 19h18M13 8v16M19 8v16" stroke="#0b0d12" stroke-width="1.6"/>
+      <defs><linearGradient id="gss" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#22c55e"/><stop offset="1" stop-color="#0ea5e9"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "数式を読む",
+      titleHtml: "数式を読む — 文字列を計算できる形にする",
+      leadHtml: "Excel や Google スプレッドシートのセルに <code>=A1*2+SUM(B1:B3)</code> と書くと、表計算ソフトはまずこの文字列を <strong>トークン</strong>（数・セル参照・演算子・関数名・かっこ）に分け、掛け算を足し算より先にするといった規則に従って <strong>構文木</strong>を作ります。プログラミング言語のコンパイラと同じ仕組みを、小さく持っているわけです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "小さな数式パーサ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "formula.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "parse",
+              label: "トークン → 構文木 → 計算",
+              code: `const tokenize = (s) => s.match(/[A-Z]+[0-9]+:[A-Z]+[0-9]+|[A-Z]+[0-9]+|[A-Z]+(?=\\()|\\d+(\\.\\d+)?|[-+*/(),]/g);
+// 再帰下降構文解析: 式 = 項 (+|- 項)* / 項 = 因子 (*|/ 因子)* / 因子 = 数 | 参照 | 関数(...) | (式)
+function parse(tokens) {
+  let i = 0;
+  const peek = () => tokens[i], next = () => tokens[i++];
+  const expr = () => { let n = term(); while (peek() === "+" || peek() === "-") n = { op: next(), l: n, r: term() }; return n; };
+  const term = () => { let n = factor(); while (peek() === "*" || peek() === "/") n = { op: next(), l: n, r: factor() }; return n; };
+  const factor = () => {
+    const t = next();
+    if (t === "(") { const n = expr(); next(); return n; }
+    if (t === "-") return { op: "neg", l: factor() };
+    if (/^\\d/.test(t)) return { num: Number(t) };
+    if (/^[A-Z]+$/.test(t)) { next(); const args = [expr()]; while (peek() === ",") { next(); args.push(expr()); } next(); return { fn: t, args }; }
+    if (t.includes(":")) return { range: t };
+    return { ref: t };
+  };
+  return expr();
+}
+const cells = { A1: 10, B1: 1, B2: 2, B3: 3 };
+function rangeValues(r) {
+  const [, c1, r1, c2, r2] = r.match(/([A-Z])(\\d+):([A-Z])(\\d+)/);
+  const out = [];
+  for (let c = c1.charCodeAt(0); c <= c2.charCodeAt(0); c++) for (let row = +r1; row <= +r2; row++) out.push(cells[String.fromCharCode(c) + row] ?? 0);
+  return out;
+}
+function evaluate(n) {
+  if ("num" in n) return n.num;
+  if (n.ref) return cells[n.ref] ?? 0;
+  if (n.fn === "SUM") return n.args.flatMap((a) => (a.range ? rangeValues(a.range) : [evaluate(a)])).reduce((a, b) => a + b, 0);
+  if (n.op === "neg") return -evaluate(n.l);
+  const [l, r] = [evaluate(n.l), evaluate(n.r)];
+  return { "+": l + r, "-": l - r, "*": l * r, "/": l / r }[n.op];
+}
+const formula = "A1*2+SUM(B1:B3)";
+const tokens = tokenize(formula);
+console.log("トークン:", JSON.stringify(tokens));
+const tree = parse(tokens);
+console.log("構文木:", JSON.stringify(tree));
+console.log("結果:", evaluate(tree), "（A1=10, B1..B3=1,2,3）");
+console.log("\\n掛け算が先: 2+3*4 =", evaluate(parse(tokenize("2+3*4"))), " / かっこ: (2+3)*4 =", evaluate(parse(tokenize("(2+3)*4"))));`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "依存グラフ",
+      titleHtml: "依存グラフ — どのセルがどのセルを使っているか",
+      leadHtml: "数式の構文木を見れば、そのセルが参照しているセルが分かります。表計算ソフトはこれを集めて、「A1 が変わったら B1 と C1 を計算し直す必要がある」という <strong>依存グラフ</strong>（有向グラフ）を持っています。矢印を「参照される側 → 参照する側」の向きにたどれば、あるセルを変えたときに影響が及ぶセルが全部分かります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "依存関係を調べる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "deps.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "deps",
+              label: "家計簿のシート",
+              code: `// セル → 数式（数式の中の参照だけを抜き出して使う）
+const sheet = {
+  B1: "1200",           // 食費
+  B2: "800",            // 交通費
+  B3: "=B1+B2",         // 小計
+  B4: "=B3*0.1",        // 税
+  B5: "=B3+B4",         // 合計
+  C1: "=B1/B5",         // 食費の割合
+  D1: "300",            // 無関係なメモ
+};
+const refsOf = (f) => (f.startsWith("=") ? f.match(/[A-Z]+\\d+/g) ?? [] : []);
+// 逆向きの辺: 参照されるセル → 参照しているセル
+const dependents = {};
+for (const [cell, f] of Object.entries(sheet)) for (const r of refsOf(f)) (dependents[r] ??= []).push(cell);
+for (const [cell, ds] of Object.entries(dependents)) console.log(\`\${cell} を使っているセル: \${ds.join(", ")}\`);
+
+function affected(start) {          // たどれる全部のセル（幅優先探索）
+  const seen = new Set(), queue = [start];
+  while (queue.length) for (const d of dependents[queue.shift()] ?? []) if (!seen.has(d)) { seen.add(d); queue.push(d); }
+  return [...seen];
+}
+console.log("\\nB2 を変えたら計算し直すセル:", affected("B2").join(", "));
+console.log("D1 を変えたら計算し直すセル:", affected("D1").join(", ") || "（なし）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "再計算の順番",
+      titleHtml: "再計算の順番 — トポロジカルソートと差分の再計算",
+      leadHtml: "影響を受けるセルが分かっても、<strong>計算する順番</strong>を間違えると、古い値を使って計算してしまいます。B5 は B3 と B4 の両方を使うので、その 2 つより後に計算しなければなりません。依存グラフの矢印に逆らわない順番に並べることを <strong>トポロジカルソート</strong>と言います。さらに、変わったセルの影響が及ぶ範囲（<strong>ダーティ</strong>なセル）だけを計算し直すことで、何万行ものシートでも 1 つのセルの編集が速く反映されます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "影響範囲だけを正しい順で計算し直す",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "recalc.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "topo",
+              label: "B1 を変更",
+              code: `const formulas = {
+  B1: () => 1200, B2: () => 800,
+  B3: (v) => v.B1 + v.B2, B4: (v) => v.B3 * 0.1, B5: (v) => v.B3 + v.B4, C1: (v) => v.B1 / v.B5,
+  D1: () => 300, D2: (v) => v.D1 * 2,
+};
+const refs = { B3: ["B1", "B2"], B4: ["B3"], B5: ["B3", "B4"], C1: ["B1", "B5"], D2: ["D1"] };
+const dependents = {};
+for (const [c, rs] of Object.entries(refs)) for (const r of rs) (dependents[r] ??= []).push(c);
+
+const values = {};
+let evaluations = 0;
+// カーンのアルゴリズム: 依存しているセルが全部計算済みになったものから順に計算
+function recalc(dirty) {
+  const indeg = {};
+  for (const c of dirty) indeg[c] = (refs[c] ?? []).filter((r) => dirty.has(r)).length;
+  const ready = [...dirty].filter((c) => indeg[c] === 0), order = [];
+  while (ready.length) {
+    const c = ready.shift();
+    order.push(c);
+    values[c] = formulas[c](values); evaluations++;
+    for (const d of dependents[c] ?? []) if (dirty.has(d) && --indeg[d] === 0) ready.push(d);
+  }
+  return order;
+}
+console.log("最初の全体計算の順番:", recalc(new Set(Object.keys(formulas))).join(" → "));
+evaluations = 0;
+
+formulas.B1 = () => 1500;                         // 食費を変更
+const dirty = new Set(["B1"]);
+const stack = ["B1"];
+while (stack.length) for (const d of dependents[stack.pop()] ?? []) if (!dirty.has(d)) { dirty.add(d); stack.push(d); }
+console.log("B1 を変えた後の再計算:", recalc(dirty).join(" → "));
+console.log(\`計算したセル: \${evaluations} 個 / 全 \${Object.keys(formulas).length} 個（D1・D2 は触らない）\`);
+console.log(\`B5 = \${values.B5}, C1 = \${values.C1.toFixed(3)}\`);`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "重いシートの原因",
+          cards: [
+            { title: "揮発性の関数", items: [
+              "<code>NOW()</code>・<code>TODAY()</code>・<code>RAND()</code> は、どのセルを編集しても毎回計算し直される",
+              "Excel では <code>INDIRECT</code>・<code>OFFSET</code> も揮発性。参照先が文字列で決まるので、依存グラフに載せられない",
+              "大量に使うと、1 文字の入力でシート全体が再計算される"
+            ] },
+            { title: "その他", items: [
+              "列全体の参照（<code>A:A</code>）を大量の数式で使う",
+              "VLOOKUP を何万行もの範囲に何万回（XLOOKUP や INDEX/MATCH、並べ替え済みの範囲の検索も検討）",
+              "シートをまたぐ参照や外部ブックへのリンク",
+              "条件付き書式・配列数式の多用"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "循環参照",
+      titleHtml: "循環参照 — 自分自身を待つセル",
+      leadHtml: "A1 が B1 を使い、B1 が A1 を使っていると、どちらを先に計算しても答えが決まりません。これが <strong>循環参照</strong>で、依存グラフに <strong>閉路（サイクル）</strong>があるということです。トポロジカルソートは閉路があると全部のセルを並べきれないので、それで検出できます。Excel は循環参照を警告し、意図的に使う場合のために「反復計算」の設定（決められた回数か、変化が小さくなるまで繰り返す）も用意しています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "閉路を見つける",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "cycle.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cycle",
+              label: "深さ優先探索で検出",
+              code: `const refs = { A1: ["B1"], B1: ["C1"], C1: ["A1"], D1: ["A1"], E1: [] };
+// 白 = 未訪問、灰 = 探索中（今たどっている道の上）、黒 = 完了。灰色のセルに戻ってきたら閉路
+function findCycle(refs) {
+  const color = {}, path = [];
+  function dfs(c) {
+    color[c] = "gray"; path.push(c);
+    for (const r of refs[c] ?? []) {
+      if (color[r] === "gray") return [...path.slice(path.indexOf(r)), r];
+      if (!color[r]) { const found = dfs(r); if (found) return found; }
+    }
+    color[c] = "black"; path.pop();
+    return null;
+  }
+  for (const c of Object.keys(refs)) if (!color[c]) { const found = dfs(c); if (found) return found; }
+  return null;
+}
+const cycle = findCycle(refs);
+console.log("循環参照:", cycle ? cycle.join(" → ") : "なし");
+console.log("D1 は閉路の中にはいないが、閉路のセルを使っているので値が決まらない");
+
+// 反復計算: x = (x + 10 / x) / 2 のような自己参照を、変化が小さくなるまで繰り返す（√10 に収束）
+let x = 1;
+for (let i = 1; i <= 6; i++) { x = (x + 10 / x) / 2; console.log(\`  反復 \${i}: \${x.toFixed(6)}\`); }
+console.log("Excel の「反復計算を行う」は、最大反復回数と変化の最大値を決めてこれを行う");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "相対参照と絶対参照",
+      titleHtml: "相対参照と絶対参照 — コピーしたときに参照がずれる理由",
+      leadHtml: "C1 の <code>=A1*B1</code> を C2 にコピーすると <code>=A2*B2</code> に変わります。数式の中の参照は、内部では「<strong>自分から見て 2 列左・同じ行</strong>」のような <strong>相対的な位置</strong>として扱われているからです。<code>$</code> を付けると、その列や行は <strong>絶対参照</strong>になり、コピーしてもずれません（<code>$B$1</code> は列も行も固定、<code>B$1</code> は行だけ固定）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "コピーで参照をずらす",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "copy-refs.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "shift",
+              label: "相対・絶対・複合",
+              code: `const colNum = (s) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+const colName = (n) => { let s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+// 数式を (dc 列, dr 行) だけずらした場所にコピーしたときの数式
+function copyFormula(formula, dc, dr) {
+  return formula.replace(/(\\$?)([A-Z]+)(\\$?)(\\d+)/g, (_, absC, col, absR, row) => {
+    const c = absC ? colNum(col) : colNum(col) + dc;
+    const r = absR ? Number(row) : Number(row) + dr;
+    if (c < 1 || r < 1) return "#REF!";                    // シートの外に出たら参照エラー
+    return absC + colName(c) + absR + r;
+  });
+}
+const cases = [
+  ["=A1*B1", 0, 1, "下にコピー（相対）"],
+  ["=A2*$B$1", 0, 3, "税率 $B$1 は固定"],
+  ["=$A2*B$1", 1, 1, "九九の表: 列 A と行 1 だけ固定"],
+  ["=A1+1", 26, 0, "26 列右へ（Z の次は AA）"],
+  ["=A1", 0, -1, "上にコピーしすぎ"],
+];
+for (const [f, dc, dr, note] of cases) console.log(\`\${f.padEnd(10)} を (\${dc}列, \${dr}行) ずらす → \${copyFormula(f, dc, dr).padEnd(10)} \${note}\`);
+console.log("\\nR1C1 形式（Excel の設定で切り替え可）では、相対参照が =RC[-2]*RC[-1] のように最初から相対の位置で表示される");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "数式の解析・依存グラフ・再計算・循環参照・参照の種類の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "表計算ソフト 理解度クイズ",
+          questions: [
+            { q: "Q1. 数式 =2+3*4 の結果が 14 になる理由は？", options: ["左から順に計算するから", "構文解析で、掛け算を足し算より先に結び付ける規則があるから", "偶然", "セルの書式のせい"], ans: 1, exp: "構文木で 3*4 が先にまとまり、その結果に 2 を足します。" },
+            { q: "Q2. 1 つのセルを編集したとき、速い表計算ソフトが計算し直すのは？", options: ["シート全体", "そのセルに依存しているセル（影響範囲）だけ", "何も計算しない", "編集したセルだけ"], ans: 1, exp: "依存グラフをたどってダーティなセルだけを再計算します（揮発性の関数は例外）。" },
+            { q: "Q3. 再計算の順番を決めるのに使うのは？", options: ["アルファベット順", "トポロジカルソート", "ランダム", "セルの色"], ans: 1, exp: "参照されるセルが、参照するセルより先に計算されるように並べます。" },
+            { q: "Q4. 循環参照はグラフで言うと？", options: ["孤立した点", "閉路（サイクル）", "木", "空のグラフ"], ans: 1, exp: "深さ優先探索で、探索中のセルに戻ってきたら閉路です。" },
+            { q: "Q5. =A2*$B$1 を 1 行下にコピーすると？", options: ["=A2*$B$1", "=A3*$B$1", "=A3*$B$2", "=B3*$C$2"], ans: 1, exp: "$ の付いた B1 は固定、A2 は相対なので A3 になります。" },
+            { q: "Q6. NOW() や RAND() を大量に使うとシートが重くなる理由は？", options: ["文字数が多いから", "揮発性の関数で、どのセルを編集しても毎回再計算されるから", "色が付くから", "保存できないから"], ans: 1, exp: "依存グラフと関係なく再計算され、それを参照するセルも全部計算し直されます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & 関数 チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / 数式（クリックでコピー）",
+          rows: [
+            ["範囲の合計", "", "=SUM(B1:B10)"],
+            ["条件付きの合計", "", "=SUMIF(A1:A10, \"食費\", B1:B10)"],
+            ["表から探す", "Excel 365 / Sheets", "=XLOOKUP(E1, A1:A100, B1:B100, \"なし\")"],
+            ["表から探す（従来）", "", "=INDEX(B1:B100, MATCH(E1, A1:A100, 0))"],
+            ["エラーのときの値", "", "=IFERROR(A1/B1, 0)"],
+            ["行と列を固定した参照", "F4 キーで切り替え", "$B$1"],
+            ["行だけ固定", "", "B$1"],
+            ["数式の参照元・参照先を表示", "Excel", "数式 → 参照元のトレース / 参照先のトレース"],
+            ["参照の依存関係で並べる", "", "トポロジカルソート"],
+            ["毎回再計算される関数", "", "NOW() / TODAY() / RAND() / INDIRECT() / OFFSET()"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
