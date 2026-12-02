@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vim 入門 — モードと「動詞 + 対象」</title>
+  <meta name="description" content="モードの切り替え、保存と終了、移動、編集、d/c/y と移動を組み合わせる文法、置換。ブラウザ内の Vim シミュレーターで練習" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ===== 小さな Vim シミュレーター（ノーマル / 挿入モードのよく使うキーだけ。Vim 9.1 と結果を突き合わせ済み） =====
+    // shortcut: ビジュアルモード・. の繰り返し・テキストオブジェクト（iw など）・レジスタ指定は未対応
+    function vimSim(initial, script) {
+      const keys = [];
+      const src = script.split("\n").filter(l => !l.trimStart().startsWith('"')).join("");
+      for (let i = 0; i < src.length; i++) {
+        const m = src.slice(i).match(/^<(Esc|CR|BS)>/i);
+        if (m) { keys.push("<" + m[1].replace(/^esc$/i, "Esc").replace(/^cr$/i, "CR").replace(/^bs$/i, "BS") + ">"); i += m[0].length - 1; }
+        else keys.push(src[i]);
+      }
+      let buf = initial.slice(), r = 0, c = 0, mode = "normal", reg = null, modified = false, lastSearch = null, want = 0;
+      const undo = [];
+      const msgs = [];
+      const snap = () => undo.push({ buf: buf.slice(), r, c });
+      const line = () => buf[r];
+      const clampN = () => { r = Math.max(0, Math.min(r, buf.length - 1)); c = Math.max(0, Math.min(c, Math.max(0, line().length - 1))); };
+      const firstNB = (row) => { const m = buf[row].match(/^\s*/)[0].length; return Math.min(m, Math.max(0, buf[row].length - 1)); };
+      const cls = (ch) => (ch === undefined ? -1 : /\s/.test(ch) ? 0 : /\w/.test(ch) ? 2 : 1);
+      // 単語移動（行をまたぐ。空行も 1 単語）
+      const wordFwd = (row, col) => {
+        const L = buf[row];
+        let k = col; const start = cls(L[k]);
+        if (start > 0) while (k < L.length && cls(L[k]) === start) k++;
+        while (true) {
+          while (k < buf[row].length && cls(buf[row][k]) === 0) k++;
+          if (k < buf[row].length) return [row, k];
+          if (row + 1 >= buf.length) return [row, Math.max(0, buf[row].length - 1), true];
+          row++; k = 0;
+          if (buf[row].length === 0) return [row, 0];
+        }
+      };
+      const wordEnd = (row, col) => {
+        let k = col + 1;
+        while (true) {
+          while (k < buf[row].length && cls(buf[row][k]) === 0) k++;
+          if (k < buf[row].length) break;
+          if (row + 1 >= buf.length) return [row, Math.max(0, buf[row].length - 1)];
+          row++; k = 0;
+        }
+        const t = cls(buf[row][k]);
+        while (k + 1 < buf[row].length && cls(buf[row][k + 1]) === t) k++;
+        return [row, k];
+      };
+      const wordBack = (row, col) => {
+        let k = col - 1;
+        while (true) {
+          while (k >= 0 && cls(buf[row][k]) === 0) k--;
+          if (k >= 0) break;
+          if (row === 0) return [0, 0];
+          row--; k = buf[row].length - 1;
+          if (buf[row].length === 0) return [row, 0];
+        }
+        const t = cls(buf[row][k]);
+        while (k > 0 && cls(buf[row][k - 1]) === t) k--;
+        return [row, k];
+      };
+      const enterInsert = () => { mode = "insert"; };
+      let ki = 0;
+      const next = () => keys[ki++];
+      const exCmd = (cmd) => {
+        let m;
+        if (cmd === "w" || cmd === "wq" || cmd === "x") {
+          const bytes = buf.reduce((s, l) => s + new TextEncoder().encode(l).length + 1, 0);
+          msgs.push(`"notes.txt" ${buf.length}L, ${bytes}B written`);
+          modified = false;
+          if (cmd !== "w") { msgs.push("（Vim を終了しました）"); return "quit"; }
+        } else if (cmd === "q") {
+          if (modified) msgs.push("E37: No write since last change (add ! to override)");
+          else { msgs.push("（Vim を終了しました）"); return "quit"; }
+        } else if (cmd === "q!") { msgs.push("（変更を捨てて終了しました）"); return "quit"; }
+        else if (/^\d+$/.test(cmd)) { r = Number(cmd) - 1; clampN(); c = firstNB(r); }
+        else if ((m = cmd.match(/^(%?)s\/((?:\\\/|[^/])*)\/((?:\\\/|[^/])*)\/?([gi]*)$/))) {
+          const re = new RegExp(m[2].replace(/\\\//g, "/"), m[4].includes("g") ? "g" : "");
+          const rows = m[1] ? buf.map((_, k) => k) : [r];
+          let last = -1, count = 0;
+          snap();
+          for (const k of rows) { if (new RegExp(re.source).test(buf[k])) { buf[k] = buf[k].replace(re, m[3].replace(/\\\//g, "/").replace(/&/g, "$&")); last = k; count++; } }
+          if (last < 0) { undo.pop(); msgs.push(`E486: Pattern not found: ${m[2]}`); }
+          else { r = last; c = firstNB(r); modified = true; if (count > 2) msgs.push(`${count} substitutions on ${count} lines`); }
+        } else msgs.push(`E492: Not an editor command: ${cmd}`);
+      };
+      const search = (pat, fromR, fromC) => {
+        const re = new RegExp(pat);
+        for (let step = 0; step <= buf.length; step++) {
+          const row = (fromR + step) % buf.length;
+          const startCol = step === 0 ? fromC + 1 : 0;
+          const m = buf[row].slice(startCol).search(re);
+          if (m >= 0) { if (step > 0 && row <= fromR && fromR + step >= buf.length) msgs.push("search hit BOTTOM, continuing at TOP"); return [row, startCol + m]; }
+        }
+        msgs.push(`E486: Pattern not found: ${pat}`);
+        return null;
+      };
+
+      while (ki < keys.length) {
+        let k = next();
+        if (mode === "insert") {
+          if (k === "<Esc>") { mode = "normal"; if (c > 0) c--; clampN(); }
+          else if (k === "<CR>") { const L = line(); buf.splice(r, 1, L.slice(0, c), L.slice(c)); r++; c = 0; }
+          else if (k === "<BS>") { if (c > 0) { buf[r] = line().slice(0, c - 1) + line().slice(c); c--; } }
+          else { buf[r] = line().slice(0, c) + k + line().slice(c); c++; }
+          continue;
+        }
+        // ノーマルモード
+        let count = 0;
+        while (/[1-9]/.test(k) || (count && k === "0")) { count = count * 10 + Number(k); k = next(); }
+        const n = count || 1;
+        if (k === undefined) break;
+        if (k === "<Esc>") continue;
+        switch (k) {
+          case "h": c = Math.max(0, c - n); break;
+          case "l": c = Math.min(Math.max(0, line().length - 1), c + n); break;
+          case "j": r = Math.min(buf.length - 1, r + n); c = want; clampN(); break;
+          case "k": r = Math.max(0, r - n); c = want; clampN(); break;
+          case "0": c = 0; break;
+          case "^": c = firstNB(r); break;
+          case "$": r = Math.min(buf.length - 1, r + n - 1); c = Math.max(0, line().length - 1); break;
+          case "w": for (let t = 0; t < n; t++) [r, c] = wordFwd(r, c); break;
+          case "b": for (let t = 0; t < n; t++) [r, c] = wordBack(r, c); break;
+          case "e": for (let t = 0; t < n; t++) [r, c] = wordEnd(r, c); break;
+          case "G": r = count ? Math.min(count, buf.length) - 1 : buf.length - 1; c = firstNB(r); break;
+          case "g": { const k2 = next(); if (k2 === "g") { r = count ? Math.min(count, buf.length) - 1 : 0; c = firstNB(r); } break; }
+          case "x": if (line().length) { snap(); const cnt = Math.min(n, line().length - c); reg = { text: line().slice(c, c + cnt), lw: false }; buf[r] = line().slice(0, c) + line().slice(c + cnt); modified = true; clampN(); } break;
+          case "X": if (c > 0) { snap(); const cnt = Math.min(n, c); reg = { text: line().slice(c - cnt, c), lw: false }; buf[r] = line().slice(0, c - cnt) + line().slice(c); c -= cnt; modified = true; } break;
+          case "D": snap(); reg = { text: line().slice(c), lw: false }; buf[r] = line().slice(0, c); modified = true; clampN(); break;
+          case "r": { const ch = next(); if (line().length >= c + n) { snap(); buf[r] = line().slice(0, c) + ch.repeat(n) + line().slice(c + n); c += n - 1; modified = true; } break; }
+          case "~": { snap(); let L = line(); for (let t = 0; t < n && c < L.length; t++) { const ch = L[c]; L = L.slice(0, c) + (ch === ch.toUpperCase() ? ch.toLowerCase() : ch.toUpperCase()) + L.slice(c + 1); c++; } buf[r] = L; clampN(); modified = true; break; }
+          case "J": { if (r + 1 < buf.length) { snap(); for (let t = 0; t < Math.max(1, n - 1) && r + 1 < buf.length; t++) { const a = line().replace(/\s+$/, ""), b2 = buf[r + 1].replace(/^\s+/, ""); const sep = a === "" || b2 === "" || b2.startsWith(")") ? "" : " "; c = a.length + (sep ? 0 : -1); buf.splice(r, 2, a + sep + b2); if (c < 0) c = 0; } modified = true; } break; }
+          case "i": snap(); enterInsert(); break;
+          case "a": snap(); if (line().length) c++; enterInsert(); break;
+          case "I": snap(); c = line().match(/^\s*/)[0].length; enterInsert(); break;
+          case "A": snap(); c = line().length; enterInsert(); break;
+          case "o": snap(); buf.splice(r + 1, 0, ""); r++; c = 0; enterInsert(); modified = true; break;
+          case "O": snap(); buf.splice(r, 0, ""); c = 0; enterInsert(); modified = true; break;
+          case "p": case "P": {
+            if (!reg) break;
+            snap(); modified = true;
+            if (reg.lw) { const at = k === "p" ? r + 1 : r; const ins = []; for (let t = 0; t < n; t++) ins.push(...reg.text); buf.splice(at, 0, ...ins); r = at; c = firstNB(r); }
+            else { const at = k === "p" && line().length ? c + 1 : c; const txt = reg.text.repeat(n); buf[r] = line().slice(0, at) + txt + line().slice(at); c = at + txt.length - 1; }
+            break;
+          }
+          case "u": if (undo.length) { const s = undo.pop(); buf = s.buf; r = s.r; c = s.c; clampN(); modified = undo.length > 0; } else msgs.push("Already at oldest change"); break;
+          case "Y": reg = { text: buf.slice(r, r + n), lw: true }; break;
+          case "d": case "c": case "y": {
+            const op = k;
+            let k2 = next(); let cnt2 = 0;
+            while (/[1-9]/.test(k2) || (cnt2 && k2 === "0")) { cnt2 = cnt2 * 10 + Number(k2); k2 = next(); }
+            const tot = n * (cnt2 || 1);
+            if (k2 === op) {
+              // dd / cc / yy: 行単位
+              const end = Math.min(buf.length, r + tot);
+              reg = { text: buf.slice(r, end), lw: true };
+              if (op === "y") break;
+              snap(); modified = true;
+              if (op === "d") { buf.splice(r, end - r); if (!buf.length) buf = [""]; r = Math.min(r, buf.length - 1); c = firstNB(r); }
+              else { buf.splice(r, end - r, ""); c = 0; enterInsert(); }
+              break;
+            }
+            // 文字単位のモーション
+            let er = r, ec = c, inclusive = false;
+            if (k2 === "w") {
+              if (op === "c" && cls(line()[c]) > 0) { for (let t = 0; t < tot; t++) { if (t > 0) [er, ec] = wordFwd(er, ec); const t0 = cls(buf[er][ec]); while (ec + 1 < buf[er].length && cls(buf[er][ec + 1]) === t0) ec++; } inclusive = true; }
+              else if (op === "d" && /^\s*$/.test(line().slice(0, c + 1)) && wordFwd(r, c)[0] !== r && !wordFwd(r, c)[2]) {
+                // 空白だけの位置から次の行頭まで → 行単位になる（Vim の exclusive-linewise 規則）
+                snap(); modified = true; reg = { text: [line()], lw: true }; buf.splice(r, 1); r = Math.min(r, buf.length - 1); c = firstNB(r); break;
+              }
+              else { for (let t = 0; t < tot; t++) { const [nr, nc, atEnd] = wordFwd(er, ec); if (nr !== er || atEnd) { ec = buf[er].length; inclusive = false; break; } er = nr; ec = nc; } }
+            } else if (k2 === "e") { for (let t = 0; t < tot; t++) [er, ec] = wordEnd(er, ec); inclusive = true; }
+            else if (k2 === "$") { ec = line().length; }
+            else if (k2 === "0") { ec = 0; }
+            else if (k2 === "b") { for (let t = 0; t < tot; t++) [er, ec] = wordBack(er, ec); }
+            else if (k2 === "l") { ec = Math.min(line().length, c + tot); }
+            else if (k2 === "h") { ec = Math.max(0, c - tot); }
+            else break;
+            if (er !== r) { er = r; ec = line().length; }
+            let s = Math.min(c, ec), e = Math.max(c, ec) + (inclusive ? 1 : 0);
+            reg = { text: line().slice(s, e), lw: false };
+            if (op === "y") { c = s; break; }
+            snap(); modified = true;
+            buf[r] = line().slice(0, s) + line().slice(e);
+            c = s;
+            if (op === "c") enterInsert(); else clampN();
+            break;
+          }
+          case ":": {
+            let cmd = ""; let t;
+            while ((t = next()) !== undefined && t !== "<CR>") cmd += t;
+            if (exCmd(cmd.trim()) === "quit") { ki = keys.length; }
+            break;
+          }
+          case "/": {
+            let pat = ""; let t;
+            while ((t = next()) !== undefined && t !== "<CR>") pat += t;
+            lastSearch = pat;
+            const pos = search(pat, r, c); if (pos) [r, c] = pos;
+            break;
+          }
+          case "n": if (lastSearch) { const pos = search(lastSearch, r, c); if (pos) [r, c] = pos; } break;
+          default: msgs.push(`（このデモでは未対応のキー: ${k}）`);
+        }
+        if (!"jk".includes(k)) want = c;
+      }
+      return { buf, r, c, mode, msgs, modified, reg };
+    }
+
+    const showVim = (initial) => (code) => {
+      const s = vimSim(initial, code);
+      const w = String(s.buf.length).length;
+      const rows = s.buf.map((L, i) => {
+        const mark = i === s.r ? "▶" : " ";
+        const text = i === s.r ? (L.length ? L.slice(0, s.c) + "[" + (L[s.c] ?? " ") + "]" + L.slice(s.c + 1) : "[ ]") : L;
+        return `${mark} ${String(i + 1).padStart(w)}  ${text}`;
+      });
+      const head = `${s.mode === "insert" ? "-- INSERT --" : "-- NORMAL --"}   カーソル: ${s.r + 1} 行 ${s.c + 1} 列${s.modified ? "   [+] 未保存の変更あり" : ""}`;
+      const reg = s.reg ? `\nレジスタ（最後に消した / コピーした内容）: ${s.reg.lw ? "行単位 " + JSON.stringify(s.reg.text.join("\n")) : JSON.stringify(s.reg.text)}` : "";
+      return [head, "", ...rows, ...(s.msgs.length ? ["", ...s.msgs] : [])].join("\n") + reg;
+    };
+
+    const NOTES = ["server_name example.com;", "  listen 80;", "root /var/www/html;", "", "# end of file"];
+    const vimRun = showVim(NOTES);
+    const HOWTO = "\" キー操作を書いて ▶ 実行。<Esc> <CR> <BS> は特殊キー。\" で始まる行はコメント\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Vim 入門 — モードと「動詞 + 対象」",
+        badge: "Linux · Vim",
+        storageKey: "tg_linux_vim_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#2dd4bf",
+        sidebarNote: "キー操作のデモはブラウザ内の小さな Vim シミュレーターで本当に処理しています（Vim 9.1 と結果を突き合わせ済み。ビジュアルモードなどは未対応）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgv)"/>
+          <path d="M8 8h6v2l-2 0 4 9 5-11h-2V8h6v2h-1.5L16 26 10 10H8z" fill="#0b0d12"/>
+          <defs><linearGradient id="lxgv" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Vim とモード",
+          titleHtml: "Vim — キーの意味が「モード」で変わるエディタ",
+          leadHtml: "サーバーに SSH で入って設定ファイルを直す時、<code>git commit</code> でエディタが開いた時、そこにいるのは多くの場合 <strong>vi / Vim</strong> です。Vim は <strong>モード</strong> を切り替えて使います。起動直後は文字を打つモードではない、というのが最初のつまずきです。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "4 つのモード",
+              tag: { text: "モード", kind: "" },
+              items: [
+                {
+                  id: "normal", title: "ノーマル", sub: "起動直後・Esc で戻る",
+                  detailTitle: "キーはすべて「コマンド」", badge: "基本の居場所",
+                  descHtml: "<code>j</code> は「下へ」、<code>x</code> は「1 文字削除」、<code>dd</code> は「1 行削除」。文字を打ち込むのではなく、移動と編集の命令を出すモードです。迷ったら <code>Esc</code> を押せばここに戻ります。",
+                  lang: "bash",
+                  code: `j   下へ    k   上へ\nx   1 文字削除\ndd  1 行削除\nu   取り消し`
+                },
+                {
+                  id: "insert", title: "挿入", sub: "i / a / o で入る",
+                  detailTitle: "普通のエディタと同じく文字を打つ", badge: "-- INSERT --",
+                  descHtml: "画面の下に <code>-- INSERT --</code> と出ている間は、打った文字がそのまま入ります。終わったら <code>Esc</code>。",
+                  lang: "bash",
+                  code: `i   カーソルの前から入力\na   カーソルの後から入力\no   下に新しい行を作って入力`
+                },
+                {
+                  id: "cmdline", title: "コマンドライン", sub: ": で入る",
+                  detailTitle: "保存・終了・置換", badge: ":w :q",
+                  descHtml: "<code>:</code> を押すと画面の一番下に入力欄が出ます。<code>:w</code> で保存、<code>:q</code> で終了、<code>:%s/a/b/g</code> で置換。",
+                  lang: "bash",
+                  code: `:w      保存\n:q      終了\n:wq     保存して終了\n:q!     保存せず終了`
+                },
+                {
+                  id: "visual", title: "ビジュアル", sub: "v / V で入る",
+                  detailTitle: "範囲を選んでから命令", badge: "選択",
+                  descHtml: "<code>v</code> で文字単位、<code>V</code> で行単位の選択。選んでから <code>d</code>（削除）や <code>y</code>（コピー）。※ このページのシミュレーターは未対応です。",
+                  lang: "bash",
+                  code: `V jj d   3 行選んで削除\nv e y    単語の終わりまで選んでコピー`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "端末で使えるエディタ",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "vi", "Vim", "Neovim", "nano"],
+              rows: [
+                ["<strong>どこにある</strong>", "ほぼすべての Unix 系（最小構成でも）", "多くのディストリで vim か vim-tiny が入っている", "別途インストール", "Ubuntu などに標準で入っている"],
+                ["<strong>操作</strong>", "モード式", "モード式 + 拡張", "Vim 互換 + Lua で設定", "普通のエディタ風（Ctrl + O 保存、Ctrl + X 終了）"],
+                ["<strong>向いている場面</strong>", "最小環境の緊急対応", "サーバー上の編集全般", "手元の開発エディタとして", "とにかくすぐ直したい"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "保存と終了",
+          titleHtml: "まず生き延びる — 保存と終了",
+          leadHtml: "「Vim から出られない」は有名な冗談ですが、<strong>Esc を押してから <code>:q</code></strong> と覚えれば大丈夫です。下のシミュレーターは、キー操作を書いて実行すると <code>notes.txt</code> がどうなるかを本当に計算します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "keys.txt",
+              lang: "none",
+              runLabel: "▶ キー操作を実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "q", label: ":q（変更なし）", code: HOWTO + ":q<CR>" },
+                { id: "e37", label: "変更して :q", code: HOWTO + "\" 1 文字消してから終了しようとすると…\nx:q<CR>" },
+                { id: "wq", label: ":wq", code: HOWTO + "x:wq<CR>" },
+                { id: "qbang", label: ":q!", code: HOWTO + "\" 変更を捨てて終了\nx:q!<CR>" },
+                { id: "w", label: ":w", code: HOWTO + "\" 保存だけして続ける\nAok<Esc>:w<CR>" }
+              ],
+              run: vimRun
+            },
+            {
+              type: "comparison-table",
+              heading: "保存・終了の早見表",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["キー", "意味"],
+              rows: [
+                ["<code>Esc</code>", "ノーマルモードに戻る（何度押しても大丈夫）"],
+                ["<code>:w</code> <code>Enter</code>", "保存"],
+                ["<code>:q</code> <code>Enter</code>", "終了（未保存の変更があると E37 で止まる）"],
+                ["<code>:wq</code> / <code>:x</code> / <code>ZZ</code>", "保存して終了"],
+                ["<code>:q!</code>", "変更を捨てて終了"],
+                ["<code>:w !sudo tee %</code>", "sudo を付け忘れて開いた時に保存（今は <code>sudoedit</code> で開くのがおすすめ）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "移動",
+          titleHtml: "移動 — 手をホームポジションから離さない",
+          leadHtml: "矢印キーも使えますが、Vim の移動は <strong>h j k l</strong>（左・下・上・右）と、単語・行・ファイル単位のジャンプが基本です。前に数字を付けると回数になります（<code>3w</code> = 3 単語進む）。結果の <code>[ ]</code> がカーソル位置です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "keys.txt",
+              lang: "none",
+              runLabel: "▶ キー操作を実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "hjkl", label: "h j k l", code: HOWTO + "\" 2 行下へ、3 文字右へ\njj3l" },
+                { id: "word", label: "w b e", code: HOWTO + "\" w: 次の単語の頭 / e: 単語の終わり / b: 前の単語の頭\nwww" },
+                { id: "line", label: "0 ^ $", code: HOWTO + "\" 2 行目の行末へ。^ なら最初の空白でない文字\nj$" },
+                { id: "file", label: "gg G", code: HOWTO + "\" G: 最終行 / gg: 先頭行 / 3G: 3 行目\nG" },
+                { id: "search", label: "/ 検索", code: HOWTO + "\" / で検索して Enter、n で次へ\n/www<CR>" },
+                { id: "count", label: "回数", code: HOWTO + "\" 2 行下、行頭の単語から 2 単語先\n2jw2w" }
+              ],
+              run: vimRun
+            },
+            {
+              type: "comparison-table",
+              heading: "移動キー",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["キー", "動き"],
+              rows: [
+                ["<code>h</code> <code>j</code> <code>k</code> <code>l</code>", "左・下・上・右"],
+                ["<code>w</code> / <code>b</code> / <code>e</code>", "次の単語の頭 / 前の単語の頭 / 単語の終わり"],
+                ["<code>0</code> / <code>^</code> / <code>$</code>", "行頭 / 最初の空白でない文字 / 行末"],
+                ["<code>gg</code> / <code>G</code> / <code>42G</code>", "先頭行 / 最終行 / 42 行目（<code>:42</code> も同じ）"],
+                ["<code>/文字</code> → <code>n</code> / <code>N</code>", "検索して次 / 前へ"],
+                ["<code>Ctrl + d</code> / <code>Ctrl + u</code>", "半画面下 / 上へ"],
+                ["<code>%</code>", "対応するかっこへ"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "編集の基本",
+          titleHtml: "編集 — 入る・消す・コピー・貼る・戻す",
+          leadHtml: "挿入モードへの入り方が何種類もあるのは、<strong>入る前の移動を省くため</strong> です。<code>A</code> は「行末へ移動して入力」、<code>o</code> は「下に行を作って入力」。消した物は自動でレジスタに入り、<code>p</code> で貼れます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "keys.txt",
+              lang: "none",
+              runLabel: "▶ キー操作を実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "A", label: "A 行末に追記", code: HOWTO + "\" 2 行目の行末に追記して Esc\njA # http<Esc>" },
+                { id: "o", label: "o 行を足す", code: HOWTO + "\" 1 行目の下に新しい行\noindex index.html;<Esc>" },
+                { id: "x", label: "x / r", code: HOWTO + "\" 80 を 81 に: 2 行目の 0 に移動して r1\nj$hr1" },
+                { id: "ddp", label: "dd と p", code: HOWTO + "\" 1 行目を切り取って、3 行目の下に貼る\nddjp" },
+                { id: "yyp", label: "yy と p", code: HOWTO + "\" 3 行目を複製\n2Gyyp" },
+                { id: "u", label: "u で戻す", code: HOWTO + "\" 消して、戻す\nddu" },
+                { id: "J", label: "J で連結", code: HOWTO + "\" 1 行目と 2 行目を 1 行に\nJ" }
+              ],
+              run: vimRun
+            },
+            {
+              type: "comparison-table",
+              heading: "挿入モードへの入り方",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["キー", "どこから入力するか"],
+              rows: [
+                ["<code>i</code> / <code>a</code>", "カーソルの前 / 後"],
+                ["<code>I</code> / <code>A</code>", "行の最初の空白でない文字の前 / 行末"],
+                ["<code>o</code> / <code>O</code>", "下 / 上に新しい行を作って"],
+                ["<code>cw</code> / <code>cc</code> / <code>C</code>", "単語 / 行 / 行末までを消してから（次の章）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "動詞 + 対象",
+          titleHtml: "Vim の文法 — 「動詞 + 回数 + 対象」",
+          leadHtml: "<code>d</code>（消す）・<code>c</code>（消して入力）・<code>y</code>（コピー）は <strong>動詞</strong> で、その後に移動キーを <strong>対象</strong> として続けます。<code>dw</code> = 単語を消す、<code>d$</code> = 行末まで消す、<code>c2w</code> = 2 単語を書き換える。同じ動詞を 2 回（<code>dd</code> <code>cc</code> <code>yy</code>）は「行全体」です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "動詞 × 対象の表",
+              tag: { text: "文法", kind: "" },
+              headers: ["", "<code>w</code>（単語）", "<code>$</code>（行末まで）", "<code>0</code>（行頭まで）", "同じ文字 2 回（行）"],
+              rows: [
+                ["<strong><code>d</code> 消す</strong>", "<code>dw</code>", "<code>d$</code> = <code>D</code>", "<code>d0</code>", "<code>dd</code>"],
+                ["<strong><code>c</code> 消して入力</strong>", "<code>cw</code>", "<code>c$</code> = <code>C</code>", "<code>c0</code>", "<code>cc</code>"],
+                ["<strong><code>y</code> コピー</strong>", "<code>yw</code>", "<code>y$</code>", "<code>y0</code>", "<code>yy</code> = <code>Y</code>"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "keys.txt",
+              lang: "none",
+              runLabel: "▶ キー操作を実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "cw", label: "cw", code: HOWTO + "\" example.com を書き換える\nwcwmysite<Esc>" },
+                { id: "dollar", label: "d$", code: HOWTO + "\" 1 行目の 2 単語目から行末まで消す\nwd$" },
+                { id: "c2w", label: "c2w", code: HOWTO + "\" 3 行目: root と次の単語までを書き換え\n2Gjc2wdocroot<Esc>" },
+                { id: "3dd", label: "3dd", code: HOWTO + "\" 3 行まとめて消して、最後に貼る\n3ddGp" },
+                { id: "yw", label: "yw → P", code: HOWTO + "\" 単語をコピーして行頭に貼る\nyw2G^P" }
+              ],
+              run: vimRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "置換",
+          titleHtml: "置換 — <code>:s</code> と <code>:%s</code>",
+          leadHtml: "<code>:s/前/後/</code> は今の行、<code>:%s/前/後/g</code> はファイル全体の置換です（<code>%</code> = 全行、<code>g</code> = 行内のすべて）。sed の <code>s</code> コマンドと同じ形です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "keys.txt",
+              lang: "none",
+              runLabel: "▶ キー操作を実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "s", label: ":s", code: HOWTO + ":s/example/mysite/<CR>" },
+                { id: "all", label: ":%s", code: HOWTO + "\" 全体で 80 → 8080\n:%s/80/8080/g<CR>" },
+                { id: "nf", label: "見つからない", code: HOWTO + ":%s/nginx/apache/g<CR>" },
+                { id: "save", label: "置換して保存", code: HOWTO + ":%s/www/srv/g<CR>:wq<CR>" }
+              ],
+              run: vimRun
+            },
+            {
+              type: "comparison-table",
+              heading: "置換のバリエーション",
+              tag: { text: "一覧", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>:%s/foo/bar/gc</code>", "1 件ずつ確認しながら（y / n で選ぶ）"],
+                ["<code>:%s/foo/bar/gi</code>", "大文字小文字を区別しない"],
+                ["<code>:10,20s/foo/bar/g</code>", "10〜20 行目だけ"],
+                ["<code>:%s#/var/www#/srv#g</code>", "区切りは / 以外も使える（パスの置換に便利）"],
+                ["<code>:g/^#/d</code>", "# で始まる行をすべて削除"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "VS Code と Vim",
+          titleHtml: "VS Code の統合ターミナルと Vim の付き合い方",
+          leadHtml: "普段は VS Code で書き、サーバーやコミットメッセージで Vim に出会う — という人が多いはずです。エディタの切り替え方と、最小の設定を押さえておきます。",
+          blocks: [
+            {
+              type: "checklist",
+              heading: "よくある場面",
+              cards: [
+                {
+                  title: "Vim が勝手に開く",
+                  items: [
+                    "<code>git commit</code>（-m なし）→ 1 行目にメッセージを書いて <code>:wq</code>。やめるなら中身を空にして <code>:q!</code>",
+                    "<code>crontab -e</code> / <code>visudo</code> / <code>systemctl edit</code> も同じ",
+                    "Git のエディタを VS Code にする: <code>git config --global core.editor \"code --wait\"</code>",
+                    "全体を変える: <code>export EDITOR=nano</code>（~/.bashrc に）"
+                  ]
+                },
+                {
+                  title: "練習する",
+                  items: [
+                    "<code>vimtutor</code> コマンドで 30 分の公式チュートリアル（日本語版もある）",
+                    "VS Code に <strong>Vim 拡張（VSCodeVim）</strong> を入れて普段の編集で練習",
+                    "root の設定ファイルは <code>sudoedit /etc/…</code>（自分の設定のまま安全に編集）",
+                    "まずは <code>i</code> <code>Esc</code> <code>:wq</code> <code>dd</code> <code>u</code> だけで十分"
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "最小の ~/.vimrc",
+              tag: { text: "設定", kind: "diff" },
+              leftTitle: "何も書かない",
+              rightTitle: "~/.vimrc に数行",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "rc", label: "見やすく",
+                  summary: "行番号・構文の色・検索の強調",
+                  left: [
+                    { t: "\" 行番号なし、検索も強調されない", d: "" }
+                  ],
+                  right: [
+                    { t: "set number", d: "add" },
+                    { t: "syntax on", d: "add" },
+                    { t: "set hlsearch incsearch ignorecase smartcase", d: "add" },
+                    { t: "set expandtab shiftwidth=2 tabstop=2", d: "add" },
+                    { t: "set mouse=a", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Vim チートシート",
+          leadHtml: "モードと文法を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Vim クイズ",
+              questions: [
+                {
+                  q: "Q1. Vim を起動した直後、<code>dd</code> と打つとどうなる？",
+                  options: ["dd という文字が入る", "今の行が消える", "保存される", "何も起きない"],
+                  ans: 1,
+                  exp: "起動直後はノーマルモードなので、dd は「行を削除」の命令です。文字を打つなら先に i。"
+                },
+                {
+                  q: "Q2. 変更を捨てて終了するのは？",
+                  options: ["<code>:wq</code>", "<code>:q</code>", "<code>:q!</code>", "<code>Ctrl + C</code>"],
+                  ans: 2,
+                  exp: "<code>:q</code> は未保存の変更があると E37 で止まります。<code>!</code> で強制。"
+                },
+                {
+                  q: "Q3. <code>c2w</code> の意味は？",
+                  options: ["2 行コピー", "2 単語を消して挿入モードへ", "2 回 c を押す", "2 文字右へ"],
+                  ans: 1,
+                  exp: "動詞 c（消して入力）+ 回数 2 + 対象 w（単語）です。"
+                },
+                {
+                  q: "Q4. ファイル全体の foo を bar に置換するのは？",
+                  options: ["<code>:s/foo/bar/</code>", "<code>:%s/foo/bar/g</code>", "<code>/foo/bar</code>", "<code>rfoo</code>"],
+                  ans: 1,
+                  exp: "% が全行、g が行内のすべての出現です。"
+                },
+                {
+                  q: "Q5. 行末に文字を追加したい。一番早いのは？",
+                  options: ["<code>$i</code>", "<code>A</code>", "<code>o</code>", "<code>I</code>"],
+                  ans: 1,
+                  exp: "<code>A</code> は行末へ移動して挿入モードに入ります（<code>$a</code> と同じ）。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Vim チートシート",
+              leftHeader: "説明",
+              rightHeader: "キー（クリックでコピー）",
+              rows: [
+                ["ノーマルに戻る", "迷ったら", "Esc"],
+                ["保存して終了", "", ":wq"],
+                ["保存せず終了", "", ":q!"],
+                ["入力開始", "カーソルの前 / 行末 / 下に行", "i / A / o"],
+                ["移動", "左 下 上 右", "h j k l"],
+                ["単語移動", "次 / 前", "w / b"],
+                ["行頭・行末", "", "0 / $"],
+                ["ファイルの先頭・末尾", "", "gg / G"],
+                ["1 文字削除", "", "x"],
+                ["行削除", "3 行なら 3dd", "dd"],
+                ["行コピー・貼り付け", "", "yy / p"],
+                ["単語を書き換え", "", "cw"],
+                ["行末まで削除", "", "D"],
+                ["取り消し / やり直し", "", "u / Ctrl + r"],
+                ["検索", "次は n", "/pattern"],
+                ["全体置換", "", ":%s/old/new/g"],
+                ["行番号表示", "", ":set number"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
