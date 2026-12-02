@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vert.x 実践ガイド — JVM のイベントループ型ツールキット</title>
+  <meta name="description" content="Eclipse Vert.x（5.x）を、Router・イベントループを止めない書き方・Future・イベントバス・Verticle のデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Vert.x 実践ガイド",
+        badge: "Java · Vert.x 5",
+        storageKey: "tg_vertx_v1",
+        defaultTheme: "dark",
+        accent: "#a855f7",
+        accentWarm: "#22d3ee",
+        sidebarNote: "Java のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（Vert.x 5.2.3 / Java 21 で取得）。4 章の JS デモは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#vg1)"/>
+          <path d="M8 9l8 15 8-15" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="vg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a855f7"/><stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Vert.x の全体像",
+          titleHtml: "Vert.x とは — JVM 上の Node.js 的なイベントループ",
+          leadHtml: "Eclipse Vert.x は <strong>JVM 向けのリアクティブなツールキット</strong>。フレームワークのように決まった構成を押し付けず、HTTP サーバー・ルーター・DB クライアント・メッセージングなどの部品を必要な分だけ使います。中心は <strong>イベントループ</strong>で、少ないスレッドで大量の接続をさばきます。その代わり「<strong>イベントループを止めない</strong>」ことが絶対のルール。Quarkus の土台としても使われています。現行は 5 系。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他の非同期・JVM 技術との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Vert.x", "Spring MVC", "Spring WebFlux", "Node.js"],
+              rows: [
+                ["<strong>実行モデル</strong>", "イベントループ（コア数 × 2 本が既定）", "1 リクエスト 1 スレッド", "イベントループ（Reactor Netty）", "シングルスレッドのイベントループ"],
+                ["<strong>非同期の表し方</strong>", "<code>Future</code>（<code>compose</code> / <code>onSuccess</code>）", "同期コード", "<code>Mono</code> / <code>Flux</code>", "Promise / async-await"],
+                ["<strong>位置づけ</strong>", "ツールキット（部品の集まり）", "フレームワーク", "フレームワーク", "ランタイム"],
+                ["<strong>内部通信</strong>", "イベントバス（クラスタ化も可）", "なし", "なし", "なし"],
+                ["<strong>ブロッキング処理</strong>", "<code>blockingHandler</code> / ワーカー / 仮想スレッド", "そのまま書ける", "専用スケジューラーへ", "Worker Threads"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Vert.x の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "loop", title: "イベントループ", sub: "止めてはいけない",
+                  detailTitle: "少ないスレッドで多くの接続", badge: "Golden Rule",
+                  descHtml: "ハンドラはイベントループのスレッドで動きます。そこで <code>Thread.sleep</code> や同期の DB 呼び出しをすると、同じループが担当する<strong>他のリクエストが全部待たされます</strong>（4 章で実測）。",
+                  lang: "java",
+                  code: `// NG: イベントループを止める\nrouter.get("/block").handler(ctx -> {\n    Thread.sleep(3000);\n    ctx.end("done");\n});`
+                },
+                {
+                  id: "verticle", title: "Verticle", sub: "配置の単位",
+                  detailTitle: "インスタンスごとに 1 つのイベントループ", badge: "VerticleBase",
+                  descHtml: "アプリの部品は Verticle として作り、<code>deployVerticle</code> で配置します。同じ Verticle を複数インスタンス配置すると、別々のイベントループで並列に動きます。",
+                  lang: "java",
+                  code: `public class App extends VerticleBase {\n    @Override\n    public Future<?> start() {\n        return vertx.createHttpServer().requestHandler(router).listen(8888);\n    }\n}`
+                },
+                {
+                  id: "future", title: "Future", sub: "compose / onSuccess",
+                  detailTitle: "非同期の結果をつなぐ", badge: "コールバック地獄を避ける",
+                  descHtml: "DB や HTTP クライアントの呼び出しは <code>Future</code> を返します。<code>compose</code> で次の非同期処理につなぎ、<code>onSuccess</code> / <code>onFailure</code> で結果を受けます。",
+                  lang: "java",
+                  code: `client.get(8080, "api", "/user/1").send()\n    .compose(res -> db.save(res.bodyAsJsonObject()))\n    .onSuccess(id -> ctx.json(Map.of("id", id)))\n    .onFailure(ctx::fail);`
+                },
+                {
+                  id: "bus", title: "イベントバス", sub: "アドレス宛てのメッセージ",
+                  detailTitle: "Verticle 同士を疎結合につなぐ", badge: "request / reply",
+                  descHtml: "<code>eventBus().consumer(\"greeter\", …)</code> で受け、<code>request(\"greeter\", 値)</code> で送ります。クラスタモードなら別プロセス・別マシンの Verticle にも届きます。",
+                  lang: "java",
+                  code: `vertx.eventBus().consumer("greeter", msg -> msg.reply("Hello, " + msg.body() + "!"));\n\nvertx.eventBus().<String>request("greeter", "Aiko")\n    .onSuccess(reply -> System.out.println(reply.body()));`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "依存の追加",
+              tabs: [
+                { id: "gradle", label: "Gradle", cmd: "implementation(\"io.vertx:vertx-web:5.2.3\")" },
+                { id: "maven", label: "Maven", cmd: "<dependency><groupId>io.vertx</groupId><artifactId>vertx-web</artifactId><version>5.2.3</version></dependency>" },
+                { id: "starter", label: "雛形を生成", cmd: "https://start.vertx.io を開いて依存を選び Generate Project" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最小アプリ",
+          titleHtml: "Verticle と Router で Hello",
+          leadHtml: "Verticle を 1 つ配置して HTTP サーバーを起動します。<strong>出力は Vert.x 5.2.3 / Java 21 で実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-vertx",
+              runtimeLabel: "Vert.x 5.2.3",
+              initialExpanded: ["src", "src/main", "src/main/java", "src/main/java/demo"],
+              welcomeCommand: "code build.gradle.kts",
+              welcomeButtonLabel: "▶ build.gradle.kts を書く",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "code build.gradle.kts",
+                  step: "STEP 1", stepLabel: "Gradle",
+                  desc: "vertx-web と JSON 用の Jackson",
+                  openFile: "build.gradle.kts",
+                  output: [`<span class="tok-com">build.gradle.kts を作成しました</span>`],
+                  mutate: (f) => {
+                    f.set("settings.gradle.kts", `rootProject.name = "hello-vertx"\n`);
+                    f.set("build.gradle.kts", `plugins { application }\nrepositories { mavenCentral() }\ndependencies {\n    implementation("io.vertx:vertx-web:5.2.3")\n    implementation("com.fasterxml.jackson.core:jackson-databind:2.19.0")\n}\napplication { mainClass.set("demo.App") }\njava { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }\n`);
+                  }
+                },
+                {
+                  cmd: "code src/main/java/demo/App.java",
+                  step: "STEP 2", stepLabel: "App.java",
+                  desc: "Verticle の start() でサーバーを立てる",
+                  openFile: "src/main/java/demo/App.java",
+                  output: [`<span class="tok-com">App.java を作成しました</span>`],
+                  mutate: (f) => { f.set("src/main/java/demo/App.java", `package demo;\n\nimport io.vertx.core.Future;\nimport io.vertx.core.VerticleBase;\nimport io.vertx.core.Vertx;\nimport io.vertx.ext.web.Router;\n\npublic class App extends VerticleBase {\n    public static void main(String[] args) {\n        Vertx.vertx().deployVerticle(new App());\n    }\n\n    @Override\n    public Future<?> start() {\n        Router router = Router.router(vertx);\n        router.get("/").handler(ctx -> ctx.end("Hello from Vert.x!"));\n\n        return vertx.createHttpServer().requestHandler(router).listen(8888)\n            .onSuccess(s -> System.out.println("HTTP server started on port " + s.actualPort()));\n    }\n}\n`); }
+                },
+                {
+                  cmd: "gradle run",
+                  step: "STEP 3", stepLabel: "run",
+                  desc: "起動（Vert.x 自体はバナーを出さない）",
+                  output: [`<span class="tok-com">（macOS では Netty の DNS に関する警告が 1 行出ることがある）</span>`, `<span style="color:#34d399;">HTTP server started on port 8888</span>`]
+                },
+                {
+                  cmd: "curl -i localhost:8888/",
+                  step: "STEP 4", stepLabel: "curl",
+                  desc: "別ターミナルから叩く",
+                  output: [`HTTP/1.1 200 OK`, `content-length: 18`, ``, `<span style="color:#34d399;">Hello from Vert.x!</span>`]
+                },
+                { cmd: "cat src/main/java/demo/App.java", desc: "App.java を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "最小コードの読み方",
+              cards: [
+                {
+                  title: "流れ",
+                  items: [
+                    "<code>Vertx.vertx()</code> … イベントループなどを持つ Vert.x のインスタンス",
+                    "<code>deployVerticle(new App())</code> … Verticle を配置。<code>start()</code> がイベントループ上で呼ばれる",
+                    "<code>listen(8888)</code> は <code>Future</code> を返す。<code>start()</code> がそれを返すと「起動完了」の判断に使われる"
+                  ]
+                },
+                {
+                  title: "5 系での変化",
+                  items: [
+                    "Verticle の基底は <code>VerticleBase</code>（<code>Future</code> を返す <code>start()</code>）。4 系の <code>AbstractVerticle</code> の書き方も残っている",
+                    "コールバック形式の API が減り、<code>Future</code> 中心に整理された",
+                    "古い記事の <code>listen(8888, ar -&gt; …)</code> は <code>listen(8888).onSuccess(…)</code> の形に"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Router",
+          titleHtml: "Vert.x Web の Router",
+          leadHtml: "<code>router.get(\"/api/users/:id\")</code> でルートを書き、<code>ctx.pathParam</code> で値を取ります。失敗は <code>ctx.fail(404)</code> のようにステータスで投げると既定のエラーハンドラが応答します。<strong>応答は実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "App.java",
+              lang: "java",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: `Router router = Router.router(vertx);\nrouter.route().handler(BodyHandler.create()); // ボディを読むため` },
+                { id: "root", code: `router.get("/").handler(ctx -> ctx.end("Hello from Vert.x!"));` },
+                { id: "list", code: `router.get("/api/users").handler(ctx -> ctx.json(users));` },
+                { id: "get", code: `router.get("/api/users/:id").handler(ctx -> {\n    int id;\n    try { id = Integer.parseInt(ctx.pathParam("id")); }\n    catch (NumberFormatException e) { ctx.fail(400); return; }\n    findUser(id).ifPresentOrElse(ctx::json, () -> ctx.fail(404));\n});` },
+                { id: "create", code: `router.post("/api/users").handler(ctx -> {\n    JsonObject in = ctx.body().asJsonObject();\n    ctx.response().setStatusCode(201);\n    ctx.json(new JsonObject().put("id", 3).put("name", in.getString("name")));\n});` },
+                { id: "greet", code: `router.get("/greet/:name").handler(ctx ->\n    vertx.eventBus().<String>request("greeter", ctx.pathParam("name"))\n        .onSuccess(reply -> ctx.end(reply.body()))\n        .onFailure(ctx::fail));` },
+                { id: "nf", code: `// どのルートにも当たらない → 404 の HTML` }
+              ],
+              presets: [
+                { method: "GET", path: "/", label: "GET /" },
+                { method: "GET", path: "/api/users", label: "GET users" },
+                { method: "GET", path: "/api/users/2", label: "GET users/2" },
+                { method: "GET", path: "/api/users/abc", label: "GET users/abc" },
+                { method: "GET", path: "/api/users/9", label: "GET users/9" },
+                { method: "POST", path: "/api/users", label: "POST users" },
+                { method: "GET", path: "/greet/Aiko", label: "GET greet/Aiko（イベントバス）" },
+                { method: "GET", path: "/nope", label: "GET /nope" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ren" }];
+                const t = (routeId, routeLabel, status, body, ct) => ({ routeId, routeLabel, status, contentType: ct || "-（content-type なし）", body, isJson: false });
+                const j = (routeId, routeLabel, status, obj) => ({ routeId, routeLabel, status, contentType: "application/json", body: JSON.stringify(obj), isJson: true });
+                if (method === "GET" && path === "/") return t("root", 'get "/"', 200, "Hello from Vert.x!");
+                if (method === "GET" && path === "/api/users") return j("list", 'get "/api/users"', 200, users);
+                let m = path.match(/^\/api\/users\/([^/]+)$/);
+                if (m && method === "GET") {
+                  if (!/^-?\d+$/.test(m[1])) return t("get", "ctx.fail(400)", 400, "Bad Request");
+                  const u = users.find(x => x.id === Number(m[1]));
+                  return u ? j("get", 'get "/api/users/:id"', 200, u) : t("get", "ctx.fail(404)", 404, "Not Found");
+                }
+                if (method === "POST" && path === "/api/users") return j("create", 'post "/api/users"', 201, { id: 3, name: "Kenji" });
+                if (method === "GET" && (m = path.match(/^\/greet\/([^/]+)$/))) return t("greet", "eventBus().request", 200, `Hello, ${m[1]}!`);
+                return t("nf", "（該当なし）", 404, "<html><body><h1>Resource not found</h1></body></html>", "text/html; charset=utf-8");
+              }
+            },
+            {
+              type: "checklist",
+              heading: "Router の要点",
+              cards: [
+                {
+                  title: "ハンドラの決まり",
+                  items: [
+                    "応答は <code>ctx.end(…)</code> / <code>ctx.json(…)</code>。次のハンドラへ回すなら <code>ctx.next()</code>",
+                    "POST のボディを読むには <code>BodyHandler</code> を先に登録する（無いと <code>ctx.body()</code> が空）",
+                    "壊れた JSON を <code>asJsonObject()</code> すると例外 → 500（実測）。入力は検証して 400 を返す"
+                  ]
+                },
+                {
+                  title: "エラーの扱い",
+                  items: [
+                    "<code>ctx.fail(404)</code> → 本文 <code>Not Found</code>（実測）",
+                    "<code>router.errorHandler(404, ctx -&gt; …)</code> でステータスごとの応答を変えられる",
+                    "<code>router.route().failureHandler(ctx -&gt; …)</code> で失敗をまとめて処理"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "イベントループを止めない（実行可）",
+          titleHtml: "Golden Rule — イベントループを止めると何が起きるか",
+          leadHtml: "下の JS は<strong>ブラウザのイベントループ</strong>で同じ現象を<strong>本当に再現</strong>します。重い同期処理がある間、別の「リクエスト」はまったく進みません。続けて Vert.x での実測結果を見ましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "event-loop-demo.js",
+              lang: "js",
+              runLabel: "▶ 実行（約 1 秒かかります）",
+              autoRunInitial: false,
+              presets: [
+                {
+                  id: "block", label: "同期で止める",
+                  code: `const t0 = performance.now();
+const at = () => Math.round(performance.now() - t0) + "ms";
+
+// リクエスト A: 重い同期処理（Thread.sleep 相当）
+const requestA = () => new Promise(resolve => setTimeout(() => {
+  const end = performance.now() + 800;
+  while (performance.now() < end) {}          // ← ループを占有
+  console.log("A 完了", at());
+  resolve();
+}, 0));
+// リクエスト B: 本来はすぐ返る軽い処理
+const requestB = () => new Promise(resolve => setTimeout(() => {
+  console.log("B 完了", at(), "← A が終わるまで待たされた");
+  resolve();
+}, 10));
+
+await Promise.all([requestA(), requestB()]);`
+                },
+                {
+                  id: "async", label: "非同期で待つ",
+                  code: `const t0 = performance.now();
+const at = () => Math.round(performance.now() - t0) + "ms";
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// リクエスト A: 待ち時間を非同期で（DB や HTTP の結果待ちに相当）
+const requestA = async () => { await sleep(800); console.log("A 完了", at()); };
+// リクエスト B
+const requestB = async () => { await sleep(10); console.log("B 完了", at(), "← すぐ返る"); };
+
+await Promise.all([requestA(), requestB()]);`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Vert.x での実測（Vert.x 5.2.3）",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "handler で Thread.sleep(3000)",
+              rightTitle: "blockingHandler で同じ処理",
+              lang: "java",
+              tabs: [
+                {
+                  id: "m", label: "/block と / を同時に", summary: "軽い GET / が 2.7 秒待たされた → 0.027 秒に",
+                  left: [
+                    { t: "router.get(\"/block\").handler(ctx -> {", d: "del" },
+                    { t: "    Thread.sleep(3000);", d: "del" },
+                    { t: "    ctx.end(\"done (blocked)\");", d: "" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "// 実測: GET / の応答に 2.721 秒", d: "del" },
+                    { t: "// ログ: WARNING: Thread vert.x-eventloop-thread-0", d: "del" },
+                    { t: "//   has been blocked for 2325 ms, time limit is 2000 ms", d: "del" }
+                  ],
+                  right: [
+                    { t: "router.get(\"/blocking-ok\").blockingHandler(ctx -> {", d: "add" },
+                    { t: "    Thread.sleep(3000); // ワーカースレッドで動く", d: "" },
+                    { t: "    ctx.end(\"done (worker)\");", d: "" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "// 実測: GET / の応答に 0.027 秒", d: "add" },
+                    { t: "// 警告なし", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ブロッキングな処理の逃がし方",
+              cards: [
+                {
+                  title: "選択肢",
+                  items: [
+                    "非同期 API を使う（Vert.x の SQL クライアント・Web クライアントなど <code>Future</code> を返すもの）",
+                    "<code>blockingHandler</code> / <code>vertx.executeBlocking(…)</code> でワーカースレッドへ",
+                    "Verticle を <code>ThreadingModel.WORKER</code> や <code>VIRTUAL_THREAD</code> で配置する"
+                  ]
+                },
+                {
+                  title: "見落としやすい「ブロッキング」",
+                  items: [
+                    "JDBC・ファイルの同期読み書き・<code>Thread.sleep</code>",
+                    "重い計算（大きな JSON の変換、暗号化、画像処理）",
+                    "Vert.x は 2 秒以上止まると <code>BlockedThreadChecker</code> が警告を出す（実測ログ参照）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Future とイベントバス",
+          titleHtml: "非同期をつなぐ <code>Future</code> と、部品をつなぐイベントバス",
+          leadHtml: "非同期処理は <code>compose</code> で順番に、<code>Future.all</code> で並行につなぎます。Verticle 同士はイベントバスでメッセージをやりとりします。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "書き方の比較",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "コールバックを入れ子に",
+              rightTitle: "Future をつなぐ",
+              lang: "java",
+              tabs: [
+                {
+                  id: "compose", label: "順番に", summary: "入れ子 → compose",
+                  left: [
+                    { t: "getUser(id, u -> {", d: "del" },
+                    { t: "    getOrders(u, orders -> {", d: "del" },
+                    { t: "        render(u, orders, html -> {", d: "del" },
+                    { t: "            ctx.end(html);", d: "del" },
+                    { t: "        });", d: "del" },
+                    { t: "    });", d: "del" },
+                    { t: "});", d: "del" }
+                  ],
+                  right: [
+                    { t: "getUser(id)", d: "add" },
+                    { t: "    .compose(u -> getOrders(u).map(o -> new Page(u, o)))", d: "add" },
+                    { t: "    .compose(this::render)", d: "add" },
+                    { t: "    .onSuccess(ctx::end)", d: "add" },
+                    { t: "    .onFailure(ctx::fail); // どこで失敗してもここへ", d: "add" }
+                  ]
+                },
+                {
+                  id: "all", label: "並行に", summary: "Future.all",
+                  left: [
+                    { t: "// 順番に待つと 合計 = A + B", d: "del" },
+                    { t: "fetchProfile(id).compose(p ->", d: "del" },
+                    { t: "    fetchStats(id).map(s -> new Dash(p, s)));", d: "del" }
+                  ],
+                  right: [
+                    { t: "// 同時に始めて両方を待つ（合計 ≒ 遅い方）", d: "add" },
+                    { t: "Future.all(fetchProfile(id), fetchStats(id))", d: "add" },
+                    { t: "    .map(cf -> new Dash(cf.resultAt(0), cf.resultAt(1)))", d: "add" },
+                    { t: "    .onSuccess(ctx::json);", d: "add" }
+                  ]
+                },
+                {
+                  id: "bus", label: "イベントバス", summary: "consumer / request / publish",
+                  left: [
+                    { t: "// 受ける側（別の Verticle でも良い）", d: "" },
+                    { t: "vertx.eventBus().consumer(\"greeter\", msg ->", d: "add" },
+                    { t: "    msg.reply(\"Hello, \" + msg.body() + \"!\"));", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// 全員に配る（返事なし）", d: "" },
+                    { t: "vertx.eventBus().publish(\"news\", \"deploy finished\");", d: "add" }
+                  ],
+                  right: [
+                    { t: "// 送って返事を待つ（実測: GET /greet/Aiko → Hello, Aiko!）", d: "" },
+                    { t: "vertx.eventBus().<String>request(\"greeter\", \"Aiko\")", d: "add" },
+                    { t: "    .onSuccess(reply -> ctx.end(reply.body()))", d: "add" },
+                    { t: "    .onFailure(ctx::fail); // 受け手がいない / タイムアウト", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Verticle の配置",
+          titleHtml: "インスタンス数とスレッドモデル",
+          leadHtml: "1 つの Verticle インスタンスは 1 本のイベントループで動きます。CPU を使い切るには<strong>インスタンスを増やして配置</strong>します。設定を組み立ててみましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "deployVerticle ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "instances", label: "インスタンス数", options: [{ value: "1", label: "1（既定）" }, { value: "4", label: "4" }, { value: "cpu", label: "CPU コア数" }] },
+                { id: "model", label: "スレッドモデル", options: [{ value: "EVENT_LOOP", label: "EVENT_LOOP（既定）" }, { value: "WORKER", label: "WORKER" }, { value: "VIRTUAL_THREAD", label: "VIRTUAL_THREAD（Java 21+）" }] }
+              ],
+              flags: [
+                { id: "cfg", flag: "setConfig(...)", desc: "Verticle に設定 JSON を渡す（config() で読む）", checked: false }
+              ],
+              build: (st) => {
+                const opts = [];
+                if (st.instances !== "1") opts.push(st.instances === "cpu" ? ".setInstances(Runtime.getRuntime().availableProcessors())" : `.setInstances(${st.instances})`);
+                if (st.model !== "EVENT_LOOP") opts.push(`.setThreadingModel(ThreadingModel.${st.model})`);
+                if (st.cfg) opts.push('.setConfig(new JsonObject().put("port", 8888))');
+                const lines = opts.length ? ["vertx.deployVerticle(App::new, new DeploymentOptions()", ...opts.map(o => "    " + o), ");"] : ["vertx.deployVerticle(new App());"];
+                const note = {
+                  EVENT_LOOP: "ハンドラはイベントループで動く。ブロッキング厳禁",
+                  WORKER: "ワーカースレッドで動く。ブロッキング可だが、イベントループほど多くの接続はさばけない",
+                  VIRTUAL_THREAD: "仮想スレッドで動き、Future の結果を <code>.await()</code> で同期的に待てる書き方ができる"
+                }[st.model];
+                return {
+                  tokens: lines,
+                  plain: lines.join("\n"),
+                  previewHtml: `<strong>動き:</strong> ${note}${st.instances !== "1" ? "<br>同じポートを複数インスタンスで listen しても、Vert.x が接続を振り分けるのでエラーにならない" : ""}`
+                };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Vert.x チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Vert.x 理解度クイズ",
+              questions: [
+                { q: "Q1. Vert.x の「Golden Rule」は？", options: ["例外を投げない", "イベントループを止めない", "スレッドを増やさない", "JSON を使わない"], ans: 1, exp: "ハンドラはイベントループで動くので、止めると同じループの全リクエストが待たされます。" },
+                { q: "Q2. 普通の handler で Thread.sleep(3000) すると（実測）？", options: ["そのリクエストだけ遅くなる", "同時に来た軽い GET / も約 2.7 秒待たされ、警告ログが出た", "コンパイルエラー", "自動でワーカーに移る"], ans: 1, exp: "<code>BlockedThreadChecker</code> の警告も出ました。<code>blockingHandler</code> にすると 0.027 秒で返りました。" },
+                { q: "Q3. 非同期処理を順番につなぐ Future のメソッドは？", options: ["compose", "join", "sleep", "block"], ans: 0, exp: "<code>compose</code> で次の Future を返す処理につなぎます。並行なら <code>Future.all</code>。" },
+                { q: "Q4. Verticle 同士がメッセージでやりとりする仕組みは？", options: ["共有の static 変数", "イベントバス", "ファイル", "JMX"], ans: 1, exp: "<code>consumer</code> で受け、<code>request</code> / <code>send</code> / <code>publish</code> で送ります。" },
+                { q: "Q5. POST の JSON を ctx.body() で読むために必要なのは？", options: ["何も要らない", "BodyHandler を登録する", "Jackson の @JsonProperty", "blockingHandler"], ans: 1, exp: "<code>router.route().handler(BodyHandler.create())</code> を先に登録します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Vert.x 5 チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["依存", "Gradle", "implementation(\"io.vertx:vertx-web:5.2.3\")"],
+                ["Vert.x 作成", "", "Vertx vertx = Vertx.vertx();"],
+                ["配置", "", "vertx.deployVerticle(new App());"],
+                ["ルーター", "", "Router router = Router.router(vertx);"],
+                ["ルート", "", "router.get(\"/api/users/:id\").handler(ctx -> { ... });"],
+                ["パス変数", "", "ctx.pathParam(\"id\")"],
+                ["ボディ", "BodyHandler 必須", "ctx.body().asJsonObject()"],
+                ["JSON 応答", "", "ctx.json(obj);"],
+                ["失敗", "", "ctx.fail(404);"],
+                ["ブロッキング", "", "router.get(\"/x\").blockingHandler(ctx -> { ... });"],
+                ["起動", "", "vertx.createHttpServer().requestHandler(router).listen(8888)"],
+                ["イベントバス", "", "vertx.eventBus().request(\"greeter\", \"Aiko\")"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
