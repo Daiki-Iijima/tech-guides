@@ -34,6 +34,36 @@
 | `quiz` | 理解度クイズ（解説＋完了時紙吹雪） | `title`, `questions[]` (`q`, `options`, `ans`, `exp`) |
 | `checklist` | 2 カラムの導入ステップ・注意点カード | `cards[]` (`title`, `items[]`) |
 | `cheatsheet` | 検索・クリックコピー対応コマンド置換表 | `leftHeader`, `rightHeader`, `rows[]` |
+| `callout` | 要点・ヒント・注意の枠（lead に詰めない補足・前提・落とし穴の置き場） | `variant`（`tldr` 要点 / `tip` ヒント（既定） / `warn` 注意）, `title`（省略時は種類の名前）, `html` |
+| `diagram` | 横の流れの図（スマホ幅では縦）または入れ子の箱 | `steps[]`（`label`, `sub`）＋ `arrows[]`（矢印の上の言葉）, または `nested`（`label`, `sub`, `children[]` を再帰）, `caption` |
+
+### 全ブロック共通のキー
+
+- `heading` / `tag` … 見出し（h2）。サイドバーの今の章の下に目次として並ぶ。
+- `guideSteps: string[]` … 見出しの下・デモの上に「触ってみよう 1. 2. 3.」を出す（HTML 可）。デモ系ブロックには付ける。
+
+### `code-playground` の追加キー（どれも省略時は従来どおり）
+
+- `readOnly: true` … 「プリセット比較モード（編集不可）」と表示し、エディタを読み取り専用にする。プリセット切替と実行はできる。ブラウザで動かない言語（Rust・Go など）のデモに使う。
+- `hiddenPrefix` / `hiddenSuffix` … エディタに見せない前後のコード。`hiddenPrefix + 本文 + hiddenSuffix` を `run(code)`（`run` が無いときは既定の JS 実行）に渡す。シミュレータ本体を隠し、命令列と設定だけ見せるときに使う。
+- `outputMode: "html"` … `run` の戻り値を HTML として出力欄に描く（`script` 要素と `on…` 属性は除く）。表のセルに `class="out-bad"`（赤）/ `out-warn`（黄）/ `out-good`（緑）で色を付けられる。既定は `"text"`。
+
+```js
+{ type: "callout", variant: "warn", title: "落とし穴", html: "<code>git add</code> し忘れた変更はコミットに入らない。" },
+{ type: "diagram", heading: "3 つの場所", steps: [{ label: "作業ツリー", sub: "編集中のファイル" }, { label: "インデックス" }, { label: "リポジトリ" }], arrows: ["add", "commit"] },
+{ type: "diagram", heading: ".layer() の順", nested: { label: "後に書いた層（外側）", children: [{ label: "先に書いた層", children: [{ label: "ハンドラ" }] }] } },
+{ type: "code-playground", heading: "触る", guideSteps: ["プリセットを切り替える", "▶ 実行を押す"], filename: "sim.js",
+  hiddenPrefix: "function simulate(prog) { /* 本体 */ }\n", hiddenSuffix: "\nreturn simulate(program);", outputMode: "html",
+  run: (code) => new Function(code)(), presets: [{ id: "a", label: "例", code: "const program = [...];" }] }
+```
+
+## 書き方の決まり
+
+- `leadHtml` は 2 文・120 字まで。補足・前提・落とし穴は `callout` へ。1 章の新しい用語は 3 つまで。
+- 第 1 章の順: 一言で何か（lead）→ 図（`diagram`）か最小の例 → 柱（`pillars`）→ 他との比較表 → 導入（`install`）。
+- 各章: 図 → 触る（`guideSteps` 付きのデモ）→ まとめ・落とし穴（`callout`）。
+- ブラウザで動かせない言語のデモは `readOnly: true` にする。
+- 章は URL の `#ch-1`, `#ch-2` … と同期する（戻る・進む・共有で同じ章が開く）。
 
 ## 対応シンタックスハイライト言語（`lang`）
 

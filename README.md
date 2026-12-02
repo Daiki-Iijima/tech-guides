@@ -6,8 +6,7 @@
 
 - `assets/guide.css` / `assets/guide-engine.js` … 全ページ共通のエンジン（元は `interactive-guide-template.html` の CSS と GUIDE_ENGINE）。
 - `guides/<slug>.html` … 1 解説 = 1 ファイル。中身は `guides/_template.html` を複製して `GUIDE_CONFIG` と head の meta だけ書き換えたもの。
-- `guides/bun.html` … 最初の見本（エンジン内蔵の旧形式。このままで良い）。
-- 使えるブロックの説明: `docs-TEMPLATE_README.md`。見本の書きぶりは `guides/bun.html`。
+- 使えるブロックの説明: `docs-TEMPLATE_README.md`。新しい書き方の見本は `guides/_template.html`・`guides/hw-git.html`・`guides/hw-cpu.html`。
 
 ## 1 ページの決まり
 
@@ -20,6 +19,14 @@
 - `meta.storageKey` はページごとに一意（例 `tg_nextjs_v1`）。
 - 外部 CDN・外部ライブラリは使わない。1 ファイルで完結。
 - `../assets/` 以外の共有ファイルは触らない（一覧ページは CI が `guides/*.html` から自動で作る）。
+
+## 書き方の決まり
+
+- `leadHtml` は 2 文・120 字まで。補足・前提・落とし穴は `callout`（`tldr` 要点 / `tip` ヒント / `warn` 注意）へ。1 章の新しい用語は 3 つまで。
+- 第 1 章の順: 一言で何か → 図（`diagram`）か最小の例 → 柱（`pillars`）→ 他との比較表 → 導入。
+- 各章: 図 → 触る（デモに `guideSteps` を付ける）→ まとめ・落とし穴。
+- ブラウザで動かせない言語のデモは `code-playground` を `readOnly: true` にする。シミュレータ本体は `hiddenPrefix` に隠し、出力の色分けは `outputMode: "html"`。
+- 各ブロックのキーと例は `docs-TEMPLATE_README.md`。
 
 ## 一覧ページと公開
 
