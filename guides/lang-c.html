@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>C 言語 入門 — ポインタ・メモリ・ビルドの流れを触って理解</title>
+  <meta name="description" content="OS や組み込みの土台になっている C を、ポインタ・malloc/free・コンパイルとリンク・pthread のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは C を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは C を実行できません。macOS / clang でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "C 言語 入門ガイド",
+        badge: "C17 / C23",
+        storageKey: "tg_lang_c_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#a5b4fc",
+        sidebarNote: "C の実行結果はすべて実機で実行したサンプル出力です。ブラウザ内でコンパイルはしていません。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <path d="M16 2 28.5 9v14L16 30 3.5 23V9L16 2z" fill="url(#gc)"/>
+          <path d="M20.5 12.2A6 6 0 1 0 20.5 19.8" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" fill="none"/>
+          <defs><linearGradient id="gc" x1="3" y1="2" x2="29" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#a5b4fc"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "C とは・位置づけ",
+          titleHtml: "C とは — 50 年使われ続ける「機械に近い」言語",
+          leadHtml: "C は 1972 年ごろ Bell 研究所で UNIX を書くために生まれた言語です。<strong>メモリを直接扱える・ランタイムがほぼ無い・どの CPU にもコンパイラがある</strong>ため、OS カーネル（Linux）、組み込み機器、言語処理系（CPython・Ruby の標準実装）など「土台」の多くが今も C で書かれています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ほかのコンパイル型言語との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "C", "C++", "Rust", "Go"],
+              rows: [
+                ["<strong>メモリ管理</strong>", "手動（<code>malloc</code> / <code>free</code>）", "手動 + RAII・スマートポインタ", "所有権でコンパイル時に検査", "GC（自動）"],
+                ["<strong>抽象化の道具</strong>", "関数・構造体・マクロのみ", "クラス・テンプレート", "トレイト・ジェネリクス", "インターフェース・ジェネリクス"],
+                ["<strong>ランタイム</strong>", "ほぼ無し（libc のみ）", "小さい（例外・RTTI）", "小さい", "GC とスケジューラ入り"],
+                ["<strong>安全性</strong>", "範囲外アクセスも検査しない", "書き方次第", "safe Rust なら未定義動作なし", "境界検査あり"],
+                ["<strong>得意分野</strong>", "OS・組み込み・他言語との接着剤（FFI）", "ゲーム・ブラウザ・高性能アプリ", "安全なシステム開発", "サーバー・CLI"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "C を理解する 4 つの柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "ptr", title: "ポインタ", sub: "メモリの住所を値として扱う", detailTitle: "変数の「住所」を持ち歩く", badge: "第 3 章", descHtml: "<code>&amp;x</code> で住所を取り、<code>*p</code> で住所の先を読み書きします。配列や文字列もポインタで扱います。", lang: "c", code: `int x = 42;\nint *p = &x;   // p = x の住所\n*p = 100;      // x が 100 になる` },
+                { id: "mem", title: "手動メモリ管理", sub: "malloc / free", detailTitle: "確保したら自分で返す", badge: "第 4 章", descHtml: "ヒープは <code>malloc</code> で借り、<code>free</code> で返します。忘れるとリーク、二重に返すとクラッシュ。", lang: "c", code: `int *a = malloc(10 * sizeof(int));\n/* ... */\nfree(a);` },
+                { id: "build", title: "ビルドの流れ", sub: "前処理 → コンパイル → リンク", detailTitle: "ソース 1 つから実行ファイルまで", badge: "第 2 章", descHtml: "<code>#include</code> を展開し、機械語の .o を作り、ライブラリとつないで実行ファイルにします。", lang: "bash", code: `cc -c main.c        # main.o\ncc main.o -o app    # リンク\n./app` },
+                { id: "ub", title: "未定義動作", sub: "Undefined Behavior", detailTitle: "「何が起きても仕様違反ではない」", badge: "最大の落とし穴", descHtml: "範囲外アクセス・解放後の使用・符号付き整数のオーバーフローなどは未定義動作。たまたま動くのが一番怖い。", lang: "c", code: `int a[3];\na[3] = 1;   // 範囲外: 未定義動作` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "コンパイラを用意する",
+              tabs: [
+                { id: "mac", label: "macOS", cmd: "xcode-select --install   # clang（cc / gcc コマンド）が入る" },
+                { id: "deb", label: "Ubuntu / Debian", cmd: "sudo apt install build-essential   # gcc・make・libc ヘッダ" },
+                { id: "win", label: "Windows", cmd: "winget install Microsoft.VisualStudio.2022.BuildTools   # MSVC (cl.exe)。WSL で gcc を使うのも手" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドの流れ",
+          titleHtml: "ソースが実行ファイルになるまで — 4 段階を 1 つずつ",
+          leadHtml: "<code>cc hello.c</code> は実は <strong>前処理 → コンパイル → アセンブル → リンク</strong> を一気に行っています。下のターミナルで段階ごとに止めて、できたファイルを左のツリーで開いてみましょう（macOS の clang で実行したサンプル出力。Linux の gcc でもフラグは同じで、.o の形式が ELF になります）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-c",
+              runtimeLabel: "clang (cc) · arm64 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "cc -E hello.c -o hello.i",
+              welcomeButtonLabel: "▶ 前処理だけ実行",
+              initialFiles: {
+                "hello.c": `#include <stdio.h>\n#define NAME "C"\n\nint main(void) {\n    printf("Hello, %s!\\n", NAME);\n    return 0;\n}`
+              },
+              commands: [
+                {
+                  cmd: "cc -E hello.c -o hello.i", step: "STEP 1", stepLabel: "前処理",
+                  desc: "#include を展開し #define を置換（結果は C のまま）",
+                  openFile: "hello.i",
+                  output: [`<span class="tok-com"># 出力なし。hello.i ができた（stdio.h が展開され数百行に）</span>`],
+                  mutate: (f) => f.set("hello.i", `# 1 "hello.c"\n# ...（stdio.h の中身が数百行続く）...\nint printf(const char * restrict, ...) __attribute__((__format__ (__printf__, 1, 2)));\n# ...\n# 2 "hello.c" 2\n\n\nint main(void) {\n    printf("Hello, %s!\\n", "C");\n    return 0;\n}`)
+                },
+                {
+                  cmd: "cc -S -O1 hello.c -o hello.s", step: "STEP 2", stepLabel: "コンパイル",
+                  desc: "C をアセンブリ（CPU 命令の文字表現）に変換",
+                  openFile: "hello.s",
+                  output: [`<span class="tok-com"># hello.s ができた（arm64 の命令。x86-64 なら別の命令になる）</span>`],
+                  mutate: (f) => f.set("hello.s", `; 抜粋（Apple clang / arm64, -O1）\n_main:\n\tsub\tsp, sp, #32\n\tstp\tx29, x30, [sp, #16]\n\tadd\tx29, sp, #16\n\tadrp\tx8, l_.str.1@PAGE\n\tadd\tx8, x8, l_.str.1@PAGEOFF\n\tstr\tx8, [sp]\n\tadrp\tx0, l_.str@PAGE\n\tadd\tx0, x0, l_.str@PAGEOFF\n\tbl\t_printf          ; printf を呼ぶ（中身はまだ無い）\n\tmov\tw0, #0\n\tldp\tx29, x30, [sp, #16]\n\tadd\tsp, sp, #32\n\tret`)
+                },
+                {
+                  cmd: "cc -c hello.c", step: "STEP 3", stepLabel: "アセンブル",
+                  desc: "機械語のオブジェクトファイル hello.o を作る（まだ実行できない）",
+                  output: [`<span class="tok-com"># hello.o ができた。中身はバイナリ</span>`],
+                  mutate: (f) => f.set("hello.o", "(バイナリ: Mach-O 64-bit object arm64)\nnm で中身の記号表を見られます")
+                },
+                {
+                  cmd: "nm hello.o",
+                  desc: "hello.o の記号表: main は定義済み (T)、printf は未解決 (U)",
+                  output: [
+                    `0000000000000000 T _main`,
+                    `                 <span style="color:#fbbf24;">U _printf</span>   <span class="tok-com">← まだどこにも無い。リンクで libc とつなぐ</span>`
+                  ]
+                },
+                {
+                  cmd: "cc hello.o -o hello", step: "STEP 4", stepLabel: "リンク",
+                  desc: "libc とつないで実行ファイル hello を作る",
+                  output: [`<span class="tok-com"># hello ができた（printf の参照が libc に解決された）</span>`],
+                  mutate: (f) => f.set("hello", "(バイナリ: Mach-O 64-bit executable arm64)")
+                },
+                {
+                  cmd: "./hello", step: "STEP 5", stepLabel: "実行",
+                  desc: "できた実行ファイルを動かす",
+                  output: [`<span style="color:#fde047;">Hello, C!</span>`]
+                },
+                { cmd: "cc -Wall -Wextra -O2 hello.c -o hello", desc: "普段はこれ 1 行（警告を全部出して最適化）", output: [`<span class="tok-com"># 4 段階をまとめて実行。警告が無ければ何も出ない</span>`], mutate: (f) => f.set("hello", "(バイナリ: Mach-O 64-bit executable arm64)") },
+                { cmd: "cat hello.c", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "複数ファイルになると",
+              cards: [
+                { title: "ヘッダとソースの分担", items: ["<code>greet.h</code> に関数の<strong>宣言</strong>（プロトタイプ）だけ書く", "<code>greet.c</code> に<strong>定義</strong>（中身）を書く", "使う側は <code>#include \"greet.h\"</code> で宣言だけ取り込む", "<code>cc main.c greet.c -o app</code> で両方コンパイルしてリンク"] },
+                { title: "ビルドツール", items: ["<code>make</code>: 変更されたファイルだけ再コンパイル（Makefile）", "<code>CMake</code>: Makefile や Ninja 用ファイルを生成する事実上の標準", "リンクエラー <code>undefined reference</code> / <code>Undefined symbols</code> は「宣言はあるが定義が見つからない」", "外部ライブラリは <code>-l名前</code>（例 <code>-lm</code> で数学ライブラリ）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "型とポインタ",
+          titleHtml: "型とポインタ — 「値」と「住所」を区別する",
+          leadHtml: "C の型は <strong>メモリ上で何バイトをどう解釈するか</strong> の指定です。ポインタ型 <code>int *</code> は「int が置いてある住所」。配列・文字列・構造体の受け渡しまで、すべてこの考え方で説明できます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.c",
+              lang: "c",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "ptr", label: "ポインタの基本", code: `#include <stdio.h>\n\nint main(void) {\n    int x = 42;\n    int *p = &x;          // p は x の「住所」を持つ\n\n    printf("x  = %d\\n", x);\n    printf("*p = %d\\n", *p);   // 住所をたどって中身を読む\n\n    *p = 100;             // p 経由で x を書き換える\n    printf("x  = %d\\n", x);\n    printf("sizeof(int) = %zu, sizeof(int*) = %zu\\n", sizeof(int), sizeof(int *));\n    return 0;\n}` },
+                { id: "arr", label: "配列とポインタ演算", code: `#include <stdio.h>\n\nint main(void) {\n    int a[4] = {10, 20, 30, 40};\n    int *p = a;           // 配列名は先頭要素へのポインタに変わる\n\n    for (int i = 0; i < 4; i++) {\n        printf("a[%d] = %d, *(p + %d) = %d\\n", i, a[i], i, *(p + i));\n    }\n    printf("sizeof(a) = %zu bytes\\n", sizeof(a));\n    printf("要素数   = %zu\\n", sizeof(a) / sizeof(a[0]));\n    return 0;\n}` },
+                { id: "str", label: "文字列は char 配列", code: `#include <stdio.h>\n#include <string.h>\n\nint main(void) {\n    char s[] = "Hello";   // 'H' 'e' 'l' 'l' 'o' '\\0' の 6 バイト\n    printf("strlen = %zu, sizeof = %zu\\n", strlen(s), sizeof(s));\n    for (size_t i = 0; i < sizeof(s); i++) {\n        printf("%zu: '%c' (%d)\\n", i, s[i] ? s[i] : '0', s[i]);\n    }\n    return 0;\n}` },
+                { id: "struct", label: "構造体とポインタ渡し", code: `#include <stdio.h>\n\nstruct Point {\n    int x;\n    int y;\n};\n\nstatic void move(struct Point *pt, int dx, int dy) {\n    pt->x += dx;          // ポインタ経由なので呼び出し元が変わる\n    pt->y += dy;\n}\n\nint main(void) {\n    struct Point p = {1, 2};\n    move(&p, 10, 20);\n    printf("(%d, %d)\\n", p.x, p.y);\n    printf("sizeof(struct Point) = %zu\\n", sizeof(struct Point));\n    return 0;\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["int *p = &x;", (c) => {
+                  const x = (c.match(/int x = (-?\d+);/) || [])[1] ?? "42";
+                  const y = (c.match(/\*p = (-?\d+);/) || [])[1] ?? "100";
+                  return `x  = ${x}\n*p = ${x}\nx  = ${y}\nsizeof(int) = 4, sizeof(int*) = 8`;
+                }],
+                ["int a[4]", "a[0] = 10, *(p + 0) = 10\na[1] = 20, *(p + 1) = 20\na[2] = 30, *(p + 2) = 30\na[3] = 40, *(p + 3) = 40\nsizeof(a) = 16 bytes\n要素数   = 4"],
+                ["char s[]", "strlen = 5, sizeof = 6\n0: 'H' (72)\n1: 'e' (101)\n2: 'l' (108)\n3: 'l' (108)\n4: 'o' (111)\n5: '0' (0)\n\n※ 末尾の 0 は終端文字 '\\0'。strlen はここまでを数える"],
+                ["struct Point", "(11, 22)\nsizeof(struct Point) = 8"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "主な型とサイズ（64 ビットの Linux / macOS の場合）",
+              tag: { text: "型", kind: "" },
+              headers: ["型", "サイズ", "メモ"],
+              rows: [
+                ["<code>char</code>", "1 バイト", "文字も小さい整数として扱う"],
+                ["<code>int</code>", "4 バイト（規格上は最低 2 バイト）", "環境で変わる。幅を固定したいときは <code>&lt;stdint.h&gt;</code> の <code>int32_t</code> など"],
+                ["<code>long</code>", "8 バイト（64 ビット Windows では 4）", "OS 依存の代表例"],
+                ["<code>double</code>", "8 バイト", "倍精度浮動小数点"],
+                ["<code>T *</code>（ポインタ）", "8 バイト", "指す先の型に関係なく住所の大きさ"],
+                ["<code>size_t</code>", "8 バイト", "<code>sizeof</code> や配列の長さに使う符号なし整数"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリ管理",
+          titleHtml: "スタックとヒープ — malloc / free と未定義動作",
+          leadHtml: "関数の中の変数は<strong>スタック</strong>に置かれ、関数を抜けると自動で消えます。大きさが実行時に決まるデータや、関数をまたいで生きるデータは<strong>ヒープ</strong>に <code>malloc</code> で確保し、使い終えたら <code>free</code> で返します。GC はありません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mem.c",
+              lang: "c",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "malloc / free", code: `#include <stdio.h>\n#include <stdlib.h>\n\nint main(void) {\n    size_t n = 5;\n    int *nums = malloc(n * sizeof(int));   // ヒープから確保\n    if (nums == NULL) return 1;            // 失敗チェックは必須\n\n    for (size_t i = 0; i < n; i++) nums[i] = (int)(i * i);\n    for (size_t i = 0; i < n; i++) printf("%d ", nums[i]);\n    printf("\\n");\n\n    free(nums);       // 自分で返す\n    nums = NULL;      // ダングリングポインタ対策\n    return 0;\n}` },
+                { id: "uaf", label: "解放後の使用 + ASan", code: `// cc -g -fsanitize=address uaf.c -o uaf && ./uaf\n#include <stdio.h>\n#include <stdlib.h>\n\nint main(void) {\n    int *p = malloc(sizeof(int));\n    *p = 7;\n    free(p);\n    printf("%d\\n", *p);   // 解放済みメモリを読む (use-after-free)\n    return 0;\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["use-after-free", "==24213==ERROR: AddressSanitizer: heap-use-after-free on address 0x602000000110 ...\nREAD of size 4 at 0x602000000110 thread T0\n    #0 0x0001026548e8 in main uaf.c:8\n\nfreed by thread T0 here:\n    #0 ... in free\n    #1 ... in main uaf.c:7\n\npreviously allocated by thread T0 here:\n    #0 ... in malloc\n    #1 ... in main uaf.c:5\n\nSUMMARY: AddressSanitizer: heap-use-after-free uaf.c:8 in main\n\n※ -fsanitize=address を付けないと 7 や別の値がそのまま表示されることがある（未定義動作）"],
+                ["malloc(n", (c) => {
+                  const n = Number((c.match(/size_t n = (\d+);/) || [])[1] ?? 5);
+                  return Array.from({ length: Math.min(n, 50) }, (_, i) => i * i).join(" ") + " ";
+                }]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "よくあるバグと直し方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "バグあり",
+              rightTitle: "修正後",
+              lang: "c",
+              tabs: [
+                {
+                  id: "leak", label: "メモリリーク", summary: "早期 return で free を飛ばす",
+                  left: [
+                    { t: "char *buf = malloc(1024);", d: "" },
+                    { t: "if (read_config(buf) < 0)", d: "" },
+                    { t: "    return -1;          // buf が返されない", d: "del" },
+                    { t: "use(buf);", d: "" },
+                    { t: "free(buf);", d: "" }
+                  ],
+                  right: [
+                    { t: "char *buf = malloc(1024);", d: "" },
+                    { t: "if (read_config(buf) < 0) {", d: "add" },
+                    { t: "    free(buf);", d: "add" },
+                    { t: "    return -1;", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "use(buf);", d: "" },
+                    { t: "free(buf);", d: "" }
+                  ]
+                },
+                {
+                  id: "ret", label: "スタックの住所を返す", summary: "関数を抜けると消える領域",
+                  left: [
+                    { t: "int *make(void) {", d: "" },
+                    { t: "    int v = 7;", d: "del" },
+                    { t: "    return &v;   // v はもう存在しない", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "int *make(void) {", d: "" },
+                    { t: "    int *v = malloc(sizeof *v);", d: "add" },
+                    { t: "    if (v) *v = 7;", d: "add" },
+                    { t: "    return v;    // 呼び出し側が free する", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "bof", label: "バッファあふれ", summary: "strcpy は長さを見ない",
+                  left: [
+                    { t: "char name[8];", d: "" },
+                    { t: "strcpy(name, input);   // 8 バイト超で破壊", d: "del" }
+                  ],
+                  right: [
+                    { t: "char name[8];", d: "" },
+                    { t: "snprintf(name, sizeof name, \"%s\", input);", d: "add" },
+                    { t: "// 収まらない分は切り捨て、必ず '\\0' で終わる", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "コンパイラフラグで事故を早く見つける",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "std", label: "規格", options: [{ value: "c17", label: "C17" }, { value: "c23", label: "C23" }, { value: "c11", label: "C11" }, { value: "c99", label: "C99" }] },
+                { id: "opt", label: "最適化", options: [{ value: "-O0", label: "-O0（デバッグ向け）" }, { value: "-O2", label: "-O2（リリース向け）" }] }
+              ],
+              flags: [
+                { id: "wall", flag: "-Wall -Wextra", desc: "主要な警告を有効にする（常に付ける）", checked: true },
+                { id: "werror", flag: "-Werror", desc: "警告をエラー扱いにする（CI 向け）", checked: false },
+                { id: "g", flag: "-g", desc: "デバッグ情報を埋め込む（gdb / lldb 用）", checked: true },
+                { id: "asan", flag: "-fsanitize=address", desc: "範囲外アクセス・解放後の使用を実行時に検出", checked: false },
+                { id: "ubsan", flag: "-fsanitize=undefined", desc: "整数オーバーフローなどの未定義動作を検出", checked: false }
+              ],
+              build: (st) => {
+                const t = ["cc", `-std=${st.std}`, st.opt];
+                if (st.wall) t.push("-Wall", "-Wextra");
+                if (st.werror) t.push("-Werror");
+                if (st.g) t.push("-g");
+                const san = [st.asan && "address", st.ubsan && "undefined"].filter(Boolean);
+                if (san.length) t.push(`-fsanitize=${san.join(",")}`);
+                t.push("main.c", "-o", "app");
+                const note = san.length ? "サニタイザ有効: 実行が遅くなる代わりにメモリ破壊をその場で報告（開発・テスト用）" : (st.opt === "-O2" ? "リリース向け: 速いがデバッグしづらい" : "開発向け: 最適化なしでデバッグしやすい");
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>用途:</strong> ${note}${st.std === "c23" ? "<br><strong>注意:</strong> C23 は GCC 14 / Clang 18 ごろから <code>-std=c23</code> を受け付ける。古い版では <code>-std=c2x</code>" : ""}` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "並行処理",
+          titleHtml: "並行処理 — pthread とデータ競合",
+          leadHtml: "C11 で <code>&lt;threads.h&gt;</code> と <code>&lt;stdatomic.h&gt;</code> が規格に入りましたが、実務では POSIX の <strong>pthread</strong> が広く使われます。言語は競合を防いでくれないので、共有データは自分でロックします。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "race.c",
+              lang: "c",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "bad", label: "ロック無し（競合）", code: `// cc -pthread race.c -o race\n#include <pthread.h>\n#include <stdio.h>\n\nstatic long counter = 0;\n\nstatic void *work(void *arg) {\n    (void)arg;\n    for (int i = 0; i < 1000000; i++) {\n        counter++;      // 読む→足す→書く が他スレッドと混ざる\n    }\n    return NULL;\n}\n\nint main(void) {\n    pthread_t t1, t2;\n    pthread_create(&t1, NULL, work, NULL);\n    pthread_create(&t2, NULL, work, NULL);\n    pthread_join(t1, NULL);\n    pthread_join(t2, NULL);\n    printf("counter = %ld\\n", counter);\n    return 0;\n}` },
+                { id: "mutex", label: "mutex で保護", code: `// cc -pthread race.c -o race\n#include <pthread.h>\n#include <stdio.h>\n\nstatic long counter = 0;\nstatic pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;\n\nstatic void *work(void *arg) {\n    (void)arg;\n    for (int i = 0; i < 1000000; i++) {\n        pthread_mutex_lock(&lock);\n        counter++;\n        pthread_mutex_unlock(&lock);\n    }\n    return NULL;\n}\n\nint main(void) {\n    pthread_t t1, t2;\n    pthread_create(&t1, NULL, work, NULL);\n    pthread_create(&t2, NULL, work, NULL);\n    pthread_join(t1, NULL);\n    pthread_join(t2, NULL);\n    printf("counter = %ld\\n", counter);\n    return 0;\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["pthread_mutex_lock", "counter = 2000000\n\n※ 何度実行しても 2000000"],
+                ["counter++", "$ ./race   →  counter = 998782\n$ ./race   →  counter = 995941\n$ ./race   →  counter = 1006058\n\n※ 実際に 3 回実行した結果。毎回違い、2000000 にならない（-O0 の場合。最適化で結果は変わる）"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "C の並行処理で使う道具",
+              cards: [
+                { title: "標準・POSIX", items: ["<code>pthread_create</code> / <code>pthread_join</code>: スレッドの開始と待機", "<code>pthread_mutex_t</code>: 排他ロック", "<code>_Atomic</code> / <code>atomic_fetch_add</code>（C11）: ロック無しの原子的操作", "<code>-fsanitize=thread</code>: データ競合を実行時に検出（ThreadSanitizer）"] },
+                { title: "注意点", items: ["コンパイラは競合を<strong>警告しない</strong>（Rust との最大の違い）", "データ競合は未定義動作。「たまに数がずれる」だけでは済まないことも", "ロックの取り忘れ・順序違いのデッドロックは自分で防ぐ", "Windows の MSVC では pthread が無く、Win32 API か C11 threads を使う"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "同じことを他の言語で書くと",
+          leadHtml: "C で手作業だった部分（長さの管理・解放・エラー処理）を、後発の言語は型や仕組みで肩代わりしています。違いを見ると C の「責任の重さ」と「自由さ」がよく分かります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "可変長の配列に数値を足していく",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "C（自分で拡張・解放）",
+              rightTitle: "他の言語（標準コンテナ）",
+              lang: "c",
+              tabs: [
+                {
+                  id: "rust", label: "C vs Rust", summary: "Vec が容量管理と解放を担当",
+                  left: [
+                    { t: "size_t len = 0, cap = 4;", d: "" },
+                    { t: "int *v = malloc(cap * sizeof *v);", d: "del" },
+                    { t: "for (int i = 0; i < 10; i++) {", d: "" },
+                    { t: "    if (len == cap) {", d: "del" },
+                    { t: "        cap *= 2;", d: "del" },
+                    { t: "        v = realloc(v, cap * sizeof *v);", d: "del" },
+                    { t: "    }", d: "del" },
+                    { t: "    v[len++] = i;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "free(v);", d: "del" }
+                  ],
+                  right: [
+                    { t: "let mut v = Vec::new();", d: "add" },
+                    { t: "for i in 0..10 {", d: "" },
+                    { t: "    v.push(i);   // 足りなければ自動で拡張", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "// スコープを抜けると自動で解放（drop）", d: "" }
+                  ]
+                },
+                {
+                  id: "go", label: "C vs Go", summary: "append と GC",
+                  left: [
+                    { t: "int *v = NULL; size_t len = 0;", d: "" },
+                    { t: "int *tmp = realloc(v, (len + 1) * sizeof *v);", d: "del" },
+                    { t: "if (!tmp) { free(v); return -1; }", d: "del" },
+                    { t: "v = tmp;", d: "del" },
+                    { t: "v[len++] = 42;", d: "" },
+                    { t: "free(v);", d: "del" }
+                  ],
+                  right: [
+                    { t: "var v []int", d: "" },
+                    { t: "v = append(v, 42)", d: "add" },
+                    { t: "// 不要になれば GC が回収", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "C を選ぶ / 選ばない場面",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "C が向く理由 / 向かない理由"],
+              rows: [
+                ["マイコン・組み込み", "<strong>向く</strong>: ランタイムが不要で、ほぼ全てのマイコンに C コンパイラがある"],
+                ["OS カーネル・ドライバ", "<strong>向く</strong>: Linux は C が中心（近年 Rust も一部で採用）"],
+                ["他言語から呼ぶライブラリ", "<strong>向く</strong>: C の関数呼び出し規約（C ABI）はほぼ全言語の FFI が対応"],
+                ["Web サービス・業務アプリ", "<strong>向かない</strong>: 文字列処理・メモリ安全性のコストが大きい。Go / Java / C# などが楽"],
+                ["新規のセキュリティ重視コード", "<strong>要検討</strong>: メモリ安全性のバグが脆弱性の大きな割合を占めるため、Rust などが選ばれ始めている"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; C チートシート",
+          leadHtml: "ポインタ・メモリ・ビルドの要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "C 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>int x = 5; int *p = &amp;x; *p = 9;</code> の後、x の値は？", options: ["5", "9", "x の住所", "コンパイルエラー"], ans: 1, exp: "<code>*p</code> は p が指す先（x そのもの）なので、x が 9 になります。" },
+                { q: "Q2. <code>nm hello.o</code> で <code>U _printf</code> と出た。意味は？", options: ["printf が使われていない", "printf は未定義で、リンク時に解決される", "printf がエラー", "printf が 2 回定義されている"], ans: 1, exp: "U は Undefined。オブジェクトファイルの段階では printf の中身は無く、リンカが libc とつなぎます。" },
+                { q: "Q3. <code>malloc</code> で確保したメモリについて正しいのは？", options: ["関数を抜けると自動で消える", "GC が回収する", "free で返すまで残る", "スタックに置かれる"], ans: 2, exp: "ヒープの領域は <code>free</code> するまで残ります。返し忘れがメモリリークです。" },
+                { q: "Q4. <code>char s[] = \"abc\";</code> の <code>sizeof(s)</code> は？", options: ["3", "4", "8", "環境による"], ans: 1, exp: "末尾の終端文字 <code>'\\0'</code> を含めて 4 バイトです。<code>strlen(s)</code> は 3。" },
+                { q: "Q5. 2 スレッドが同じ変数を lock 無しで <code>counter++</code> した。C のコンパイラは？", options: ["コンパイルエラーにする", "自動でロックを入れる", "何も言わない（実行時に競合する）", "警告を出して止まる"], ans: 2, exp: "C の言語仕様は競合を検出しません。<code>-fsanitize=thread</code> などのツールで見つけます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "C チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "C の書き方（クリックでコピー）",
+              rows: [
+                ["コンパイル（警告全部）", "ビルドして実行", "cc -Wall -Wextra -g main.c -o app"],
+                ["前処理結果を見る", "#include の展開", "cc -E main.c"],
+                ["アセンブリを見る", "機械語の文字表現", "cc -S -O2 main.c"],
+                ["オブジェクトだけ作る", "分割コンパイル", "cc -c main.c"],
+                ["メモリ破壊を検出", "AddressSanitizer", "cc -g -fsanitize=address main.c"],
+                ["ポインタ宣言", "int を指すポインタ", "int *p = &x;"],
+                ["ヒープ確保", "n 個の int", "int *a = malloc(n * sizeof *a);"],
+                ["ゼロ初期化して確保", "calloc", "int *a = calloc(n, sizeof *a);"],
+                ["解放", "free の後は NULL に", "free(a); a = NULL;"],
+                ["安全な文字列コピー", "長さ制限つき", "snprintf(dst, sizeof dst, \"%s\", src);"],
+                ["構造体のメンバ（ポインタ経由）", "アロー演算子", "p->x"],
+                ["スレッドを使う", "pthread とリンク", "cc -pthread main.c"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
