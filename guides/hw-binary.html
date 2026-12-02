@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2 進数とビット演算入門 — 16 進数・2 の補数・エンディアン・オーバーフロー</title>
+  <meta name="description" content="2 進数と 16 進数、負の数の表し方（2 の補数）、ビット演算とマスク、エンディアン、整数オーバーフローを、変換器や chmod ビルダーで触りながら理解する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // 基数変換器: 1 行に 1 つ、10 進 / 0x16 進 / 0b2 進 / 0o8 進 の整数を書く（# 以降はメモ）
+    function convertNumbers(src) {
+      const group = (s, n) => s.replace(new RegExp("\\B(?=(.{" + n + "})+$)", "g"), "_");
+      const out = [];
+      for (const raw of src.split("\n")) {
+        const t = raw.replace(/#.*$/, "").trim().replace(/_/g, "");
+        if (!t) continue;
+        const neg = t.startsWith("-");
+        const body = neg ? t.slice(1) : t;
+        if (!/^(0x[0-9a-f]+|0b[01]+|0o[0-7]+|\d+)$/i.test(body)) { out.push(raw.trim() + "\n  → 整数として読めません（例: 255, 0xFF, 0b1010, 0o755）"); continue; }
+        const n = neg ? -BigInt(body) : BigInt(body);
+        const abs = n < 0n ? -n : n;
+        const lines = [raw.trim(),
+          "  10 進: " + n.toString() + "   16 進: " + (neg ? "-" : "") + "0x" + abs.toString(16).toUpperCase() + "   8 進: " + (neg ? "-" : "") + "0o" + abs.toString(8),
+          "   2 進: " + (neg ? "-" : "") + "0b" + group(abs.toString(2), 4) + "（" + abs.toString(2).length + " ビット）"];
+        if (neg) {
+          for (const bits of [8, 16, 32]) {
+            const min = -(1n << BigInt(bits - 1));
+            if (n >= min) {
+              const tc = (1n << BigInt(bits)) + n;
+              lines.push("  " + bits + " ビットの 2 の補数: 0b" + group(tc.toString(2).padStart(bits, "0"), 4) + " = 0x" + tc.toString(16).toUpperCase());
+              break;
+            }
+          }
+        }
+        out.push(lines.join("\n"));
+      }
+      return out.join("\n\n") || "整数を 1 行に 1 つ書いてください";
+    }
+
+    const PERM_BITS = [["ur", "u+r", 0o400], ["uw", "u+w", 0o200], ["ux", "u+x", 0o100], ["gr", "g+r", 0o040], ["gw", "g+w", 0o020], ["gx", "g+x", 0o010], ["or", "o+r", 0o004], ["ow", "o+w", 0o002], ["ox", "o+x", 0o001]];
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "2 進数とビット演算 — コンピュータの数の正体",
+        badge: "Computer",
+        storageKey: "tg_hw_binary_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#fbbf24",
+        sidebarNote: "変換器・ラボはブラウザの JavaScript で実際に計算しています。第 6 章のターミナルだけはサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#bn1)"/>
+          <text x="16" y="20.5" text-anchor="middle" font-family="Menlo, monospace" font-weight="800" font-size="10" fill="#0b0d12">0101</text>
+          <defs><linearGradient id="bn1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "2 進数と 16 進数",
+          titleHtml: "2 進数と 16 進数 — 0 と 1 の並びを人間が読む工夫",
+          leadHtml: "コンピュータの回路は電圧の高い・低いの 2 状態しか区別しないので、数は 0 と 1 の <strong>2 進数</strong>で扱います。10 進数の各桁が 1・10・100…の重みを持つのと同じく、2 進数の各桁は 1・2・4・8…の重みです。ただ 0 と 1 の並びは人間には長すぎるので、<strong>4 ビットを 1 文字</strong>にまとめた 16 進数（0〜9, A〜F）がよく使われます。色の <code>#FF8800</code>、メモリアドレス、バイト列のダンプは全部 16 進数です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "numbers.txt",
+              lang: "txt",
+              runLabel: "▶ 変換",
+              autoRunInitial: true,
+              run: (code) => convertNumbers(code),
+              presets: [
+                { id: "basic", label: "いろいろな書き方", code: "255\n0xFF\n0b1111_1111\n0o377\n# どれも同じ数" },
+                { id: "pow", label: "2 の累乗", code: "1\n16\n256\n1024\n65536\n4294967296" },
+                { id: "color", label: "色コード", code: "0xFF8800   # オレンジ。RR=FF, GG=88, BB=00\n0x1E90FF   # DodgerBlue" },
+                { id: "neg", label: "負の数", code: "-1\n-128\n-129\n-2147483648" }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "2 進数 ↔ 16 進数 対応表（4 ビット = 16 進 1 文字）",
+              tag: { text: "表", kind: "" },
+              highlightCol: 2,
+              headers: ["10 進", "2 進", "16 進", "10 進", "2 進", "16 進"],
+              rows: [
+                ["0", "<code>0000</code>", "<code>0</code>", "8", "<code>1000</code>", "<code>8</code>"],
+                ["1", "<code>0001</code>", "<code>1</code>", "9", "<code>1001</code>", "<code>9</code>"],
+                ["2", "<code>0010</code>", "<code>2</code>", "10", "<code>1010</code>", "<code>A</code>"],
+                ["3", "<code>0011</code>", "<code>3</code>", "11", "<code>1011</code>", "<code>B</code>"],
+                ["4", "<code>0100</code>", "<code>4</code>", "12", "<code>1100</code>", "<code>C</code>"],
+                ["5", "<code>0101</code>", "<code>5</code>", "13", "<code>1101</code>", "<code>D</code>"],
+                ["6", "<code>0110</code>", "<code>6</code>", "14", "<code>1110</code>", "<code>E</code>"],
+                ["7", "<code>0111</code>", "<code>7</code>", "15", "<code>1111</code>", "<code>F</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ビット・バイト・単位",
+          titleHtml: "ビットとバイト — KB と KiB は別の単位",
+          leadHtml: "2 進数の 1 桁が <strong>ビット</strong>、8 ビットが <strong>1 バイト</strong>です。1 バイトで表せるのは 2<sup>8</sup> = 256 通り（0〜255、16 進で 00〜FF）。大きな量の単位には 2 系統があり、SI 接頭辞の <strong>KB = 1,000 バイト</strong>と、2 の累乗の <strong>KiB = 1,024 バイト</strong>（IEC 規格）です。「1 TB の SSD が OS で 931 GB と表示される」のは、メーカーが 10 進、OS（Windows など）が 2 進で数えながら同じ「GB」と書いているからです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "units.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "tb",
+                  label: "1 TB は何 GiB？",
+                  code: `const bytes = 1e12;   // メーカー表記の 1 TB = 10 の 12 乗バイト
+console.log("1 TB  =", bytes.toLocaleString(), "バイト");
+console.log("      =", (bytes / 2 ** 30).toFixed(1), "GiB（2 の 30 乗バイト単位）");
+console.log("      =", (bytes / 2 ** 40).toFixed(3), "TiB");
+
+// 回線速度はビット、ファイルサイズはバイト。8 倍違う
+const mbps = 100;   // 100 Mbps の回線
+console.log(mbps + " Mbps は最大で毎秒", mbps / 8, "MB（オーバーヘッド抜きの理論値）");`
+                },
+                {
+                  id: "range",
+                  label: "n ビットで表せる数",
+                  code: `for (const bits of [1, 4, 8, 16, 32, 64]) {
+  const count = 2n ** BigInt(bits);
+  console.log(String(bits).padStart(2), "ビット:", count.toLocaleString(), "通り（符号なし 0 〜", (count - 1n).toLocaleString() + "）");
+}`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "単位の 2 系統",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["10 進（SI）", "大きさ", "2 進（IEC）", "大きさ", "差"],
+              rows: [
+                ["kB", "10<sup>3</sup> = 1,000", "KiB", "2<sup>10</sup> = 1,024", "2.4 %"],
+                ["MB", "10<sup>6</sup>", "MiB", "2<sup>20</sup> = 1,048,576", "4.9 %"],
+                ["GB", "10<sup>9</sup>", "GiB", "2<sup>30</sup>", "7.4 %"],
+                ["TB", "10<sup>12</sup>", "TiB", "2<sup>40</sup>", "10.0 %"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "負の数と 2 の補数",
+          titleHtml: "負の数 — 2 の補数で「引き算を足し算に」",
+          leadHtml: "整数の負の数は、ほぼすべての CPU で <strong>2 の補数</strong>という方法で表します。8 ビットなら −1 は <code>1111_1111</code>（0xFF）、−128 は <code>1000_0000</code>。作り方は「全ビットを反転して 1 を足す」です。この表し方だと、<strong>正負を気にせず普通に足し算するだけ</strong>で正しい答えが出るので、CPU は足し算回路を 1 つ持てば引き算もできます。先頭ビットが 1 なら負の数、という見分け方もできます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "twos.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "int8",
+                  label: "8 ビット整数の世界",
+                  code: `// Int8Array は 8 ビット符号付き整数の配列。範囲外は 2 の補数で折り返される
+const a = new Int8Array(1);
+const bin8 = (n) => (n & 0xFF).toString(2).padStart(8, "0");
+
+for (const v of [5, 1, 0, -1, -5, 127, -128]) {
+  a[0] = v;
+  console.log(String(a[0]).padStart(4), "=", bin8(a[0]));
+}
+
+a[0] = 127; a[0]++;
+console.log("127 + 1 =", a[0], "← オーバーフローで最小値に回り込む");`
+                },
+                {
+                  id: "negate",
+                  label: "反転して 1 を足す",
+                  code: `// 8 ビットで 5 → -5 を作る手順
+const bin8 = (n) => (n & 0xFF).toString(2).padStart(8, "0");
+const five = 5;
+const inverted = ~five & 0xFF;     // 全ビット反転
+const minusFive = (inverted + 1) & 0xFF;
+console.log("  5        =", bin8(five));
+console.log(" 反転      =", bin8(inverted));
+console.log(" +1 (= -5) =", bin8(minusFive));
+
+// 足し算回路だけで引き算: 7 - 5 = 7 + (-5)
+console.log("7 + (-5)   =", bin8((7 + minusFive) & 0xFF), "=", (7 + minusFive) & 0xFF, "（はみ出した 9 ビット目は捨てる）");`
+                },
+                {
+                  id: "unsigned",
+                  label: "同じビット、違う解釈",
+                  code: `// 同じ 1 バイト 0xFF を、符号なしで読むか符号付きで読むか
+const buf = new Uint8Array([0xFF, 0x80, 0x7F]);
+const signed = new Int8Array(buf.buffer);
+for (let i = 0; i < buf.length; i++) {
+  console.log("0x" + buf[i].toString(16).toUpperCase(), "符号なし:", buf[i], " 符号付き:", signed[i]);
+}`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "整数型の範囲",
+              tag: { text: "表", kind: "" },
+              highlightCol: 2,
+              headers: ["ビット数", "符号なしの範囲", "符号付き（2 の補数）の範囲", "代表的な型"],
+              rows: [
+                ["8", "0 〜 255", "−128 〜 127", "<code>uint8_t</code> / <code>i8</code> / Java <code>byte</code>（符号付き）"],
+                ["16", "0 〜 65,535", "−32,768 〜 32,767", "<code>int16_t</code> / <code>i16</code> / Java <code>short</code>"],
+                ["32", "0 〜 約 42.9 億", "約 −21.4 億 〜 約 21.4 億", "<code>int32_t</code> / Go <code>int32</code> / Java <code>int</code>"],
+                ["64", "0 〜 約 1,845 京", "約 −922 京 〜 約 922 京", "<code>int64_t</code> / <code>i64</code> / Java <code>long</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ビット演算",
+          titleHtml: "ビット演算 — AND・OR・XOR・シフトでフラグを操る",
+          leadHtml: "ビット演算は、2 進数の各桁を独立に計算する演算です。<code>AND</code>（&amp;）は「両方 1 なら 1」で特定のビットを<strong>取り出す</strong>、<code>OR</code>（|）は「どちらか 1 なら 1」でビットを<strong>立てる</strong>、<code>XOR</code>（^）は「違えば 1」でビットを<strong>反転</strong>します。シフト（&lt;&lt; &gt;&gt;）は桁をずらす操作で、左に 1 つずらすと 2 倍になります。1 つの整数に 32 個の ON/OFF を詰め込む<strong>ビットフラグ</strong>は、OS や通信プロトコルの至るところで使われています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "bitops.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "ops",
+                  label: "演算の一覧",
+                  code: `const b = (n) => (n >>> 0).toString(2).padStart(8, "0").slice(-8);
+const x = 0b1100_1010, y = 0b1010_0110;
+console.log("x       =", b(x));
+console.log("y       =", b(y));
+console.log("x & y   =", b(x & y), "（AND）");
+console.log("x | y   =", b(x | y), "（OR）");
+console.log("x ^ y   =", b(x ^ y), "（XOR）");
+console.log("~x      =", b(~x), "（NOT、下位 8 ビットだけ表示）");
+console.log("x << 1  =", b(x << 1), "（左シフト。はみ出たビットは表示外）");
+console.log("x >> 2  =", b(x >> 2), "（右シフト）");`
+                },
+                {
+                  id: "flags",
+                  label: "ビットフラグ",
+                  code: `// 権限を 1 ビットずつ割り当てる
+const READ = 1 << 0, WRITE = 1 << 1, DELETE = 1 << 2, ADMIN = 1 << 3;
+const show = (p) => p.toString(2).padStart(4, "0") + " [" + [["READ", READ], ["WRITE", WRITE], ["DELETE", DELETE], ["ADMIN", ADMIN]].filter(([, f]) => p & f).map(([n]) => n).join(", ") + "]";
+
+let perm = READ | WRITE;                 // 立てる: OR
+console.log("初期       :", show(perm));
+perm |= DELETE;                          // 追加
+console.log("DELETE 追加:", show(perm));
+perm &= ~WRITE;                          // 消す: AND と NOT
+console.log("WRITE 削除 :", show(perm));
+perm ^= ADMIN;                           // 反転: XOR
+console.log("ADMIN 反転 :", show(perm));
+console.log("READ ある？:", (perm & READ) !== 0);`
+                },
+                {
+                  id: "tricks",
+                  label: "定番テクニック",
+                  code: `// 2 の累乗かどうか: 2 の累乗は 1 が 1 個だけ → n & (n - 1) が 0
+for (const n of [1, 6, 8, 1024, 1000]) console.log(n, "は 2 の累乗?", n > 0 && (n & (n - 1)) === 0);
+
+// 立っているビットの数（popcount）
+const popcount = (n) => { let c = 0; while (n) { n &= n - 1; c++; } return c; };
+console.log("0b1011_0110 の 1 の数:", popcount(0b1011_0110));
+
+// 色コードから R G B を取り出す
+const color = 0x1E90FF;
+console.log("R =", (color >> 16) & 0xFF, " G =", (color >> 8) & 0xFF, " B =", color & 0xFF);`
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ビット演算の落とし穴（言語別）",
+              cards: [
+                {
+                  title: "JavaScript",
+                  items: [
+                    "ビット演算子は値を<strong>32 ビット符号付き整数</strong>に変換してから計算する（<code>2 ** 32 | 0</code> は 0）",
+                    "<code>&gt;&gt;</code> は符号を保つ右シフト、<code>&gt;&gt;&gt;</code> は 0 を詰める右シフト",
+                    "64 ビットのビット演算が必要なら <code>BigInt</code>（<code>1n &lt;&lt; 40n</code>）"
+                  ]
+                },
+                {
+                  title: "C / C++ / その他",
+                  items: [
+                    "C で符号付き整数を負の数だけ右シフトした結果や、ビット幅以上のシフトは定義されていない（または実装依存）",
+                    "演算子の優先順位: <code>x &amp; 1 == 0</code> は C や JS では <code>x &amp; (1 == 0)</code> と解釈される（Java では型エラー）→ かっこを付ける",
+                    "Python の整数は桁数無制限なので <code>~5</code> は <code>-6</code>。固定幅にしたいときは <code>&amp; 0xFF</code> などでマスクする"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "身近なビット: chmod",
+          titleHtml: "身近なビット — Unix のパーミッションは 9 ビット",
+          leadHtml: "Linux / macOS のファイルのパーミッション <code>rwxr-xr-x</code> は、所有者（u）・グループ（g）・その他（o）それぞれの読み（r=4）・書き（w=2）・実行（x=1）の <strong>9 ビット</strong>です。3 ビットずつ区切ると 8 進数 1 桁になるので、<code>chmod 755</code> のように 8 進数で書きます。下のビルダーでビットを切り替えると、コマンドと 2 進数の対応が分かります。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "chmod パーミッションビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "target",
+                  label: "対象",
+                  options: [
+                    { value: "deploy.sh", label: "deploy.sh（スクリプト）" },
+                    { value: "id_ed25519", label: "id_ed25519（SSH 秘密鍵）" },
+                    { value: "public/", label: "public/（ディレクトリ）" }
+                  ]
+                }
+              ],
+              flags: PERM_BITS.map(([id, flag, bit]) => ({
+                id, flag,
+                desc: { u: "所有者", g: "グループ", o: "その他" }[flag[0]] + "が" + { r: "読める", w: "書ける", x: "実行できる（ディレクトリなら中に入れる）" }[flag[2]] + "（" + bit.toString(8).padStart(3, "0") + "）",
+                checked: ["ur", "uw", "ux", "gr", "gx", "or", "ox"].includes(id)
+              })),
+              build: (st) => {
+                const mode = PERM_BITS.reduce((m, [id, , bit]) => (st[id] ? m | bit : m), 0);
+                const octal = mode.toString(8).padStart(3, "0");
+                const sym = PERM_BITS.map(([id, flag]) => (st[id] ? flag[2] : "-")).join("");
+                const bits = mode.toString(2).padStart(9, "0").replace(/(...)(?=.)/g, "$1 ");
+                const warn = st.target === "id_ed25519" && (mode & 0o077) ? " ⚠ SSH は秘密鍵がグループ・その他から読めると使用を拒否する（600 にする）"
+                  : (mode & 0o002) ? " ⚠ 誰でも書き込める設定"
+                  : "";
+                return {
+                  tokens: ["chmod", octal, st.target],
+                  plain: "chmod " + octal + " " + st.target,
+                  previewHtml: `<strong>2 進数:</strong> <code>${bits}</code> &nbsp;|&nbsp; <strong>ls -l 表示:</strong> <code>${st.target.endsWith("/") ? "d" : "-"}${sym}</code>${warn ? `<br><span style="color:var(--accent-warm);">${warn}</span>` : ""}`
+                };
+              }
+            },
+            {
+              type: "code-playground",
+              filename: "chmod.js",
+              lang: "js",
+              presets: [
+                {
+                  id: "decode",
+                  label: "8 進数を読み解く",
+                  code: `// 8 進数 1 桁 = 3 ビット = rwx
+const toSymbolic = (mode) => [6, 3, 0].map((shift) => {
+  const v = (mode >> shift) & 0b111;
+  return (v & 4 ? "r" : "-") + (v & 2 ? "w" : "-") + (v & 1 ? "x" : "-");
+}).join("");
+
+for (const mode of [0o755, 0o644, 0o600, 0o700, 0o777]) {
+  console.log(mode.toString(8), "=", mode.toString(2).padStart(9, "0"), "=", toSymbolic(mode));
+}
+
+// umask はビットを「落とす」マスク: 新規ファイルは 0o666 & ~umask
+const umask = 0o022;
+console.log("umask 022 のときの新規ファイル:", (0o666 & ~umask).toString(8));`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "エンディアン",
+          titleHtml: "エンディアン — 複数バイトの数をどちらから並べるか",
+          leadHtml: "32 ビットの数 <code>0x01020304</code> をメモリに置くとき、上位バイトから並べる（<code>01 02 03 04</code>）のが<strong>ビッグエンディアン</strong>、下位バイトから並べる（<code>04 03 02 01</code>）のが<strong>リトルエンディアン</strong>です。x86-64 や（通常の設定の）ARM はリトルエンディアン、ネットワークのプロトコルはビッグエンディアン（ネットワークバイトオーダー）。ファイル形式やバイナリ通信を扱うときは、どちらで書かれているかを必ず確認します。ターミナルの出力は<strong>サンプル出力</strong>（Apple Silicon の macOS で実行した結果）です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "endian.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "dataview",
+                  label: "並び順を比べる",
+                  code: `const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, "0")).join(" ");
+const buf = new ArrayBuffer(4);
+const view = new DataView(buf);
+
+view.setUint32(0, 0x01020304, false);   // false = ビッグエンディアン
+console.log("ビッグエンディアン  :", hex(new Uint8Array(buf)));
+view.setUint32(0, 0x01020304, true);    // true = リトルエンディアン
+console.log("リトルエンディアン  :", hex(new Uint8Array(buf)));
+
+// 型付き配列は「この CPU の並び」を使う
+const native = new Uint8Array(new Uint32Array([0x01020304]).buffer);
+console.log("この PC のネイティブ:", hex(native), native[0] === 4 ? "→ リトルエンディアン" : "→ ビッグエンディアン");`
+                },
+                {
+                  id: "misread",
+                  label: "逆に読むと",
+                  code: `// ビッグエンディアンで書かれたポート番号 8080 を、リトルエンディアンで読み違えると…
+const bytes = new Uint8Array([0x1F, 0x90]);   // 8080 = 0x1F90
+const view = new DataView(bytes.buffer);
+console.log("ビッグで読む  :", view.getUint16(0, false));
+console.log("リトルで読む  :", view.getUint16(0, true), "← 全然違う数になる");`
+                }
+              ]
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "endian-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "printf '\\x01\\x02\\x03\\x04' > n.bin",
+              welcomeButtonLabel: "▶ 4 バイトのファイルを作る",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "printf '\\x01\\x02\\x03\\x04' > n.bin",
+                  step: "STEP 1",
+                  stepLabel: "4 バイト書く",
+                  desc: "01 02 03 04 の 4 バイトだけのファイルを作る",
+                  output: [`<span class="tok-com"># 何も表示されない。n.bin（4 バイト）ができる</span>`],
+                  mutate: (files) => { files.set("n.bin", "（バイナリ 4 バイト: 01 02 03 04）"); }
+                },
+                {
+                  cmd: "xxd n.bin",
+                  step: "STEP 2",
+                  stepLabel: "バイト順に見る",
+                  desc: "xxd は 1 バイトずつ、ファイルに並んでいる順に表示する",
+                  output: ["00000000: 0102 0304                                ...."]
+                },
+                {
+                  cmd: "od -t x1 n.bin",
+                  step: "STEP 3",
+                  stepLabel: "1 バイト単位",
+                  desc: "od の -t x1 も 1 バイトずつ",
+                  output: ["0000000 01 02 03 04", "0000004"]
+                },
+                {
+                  cmd: "od -t x4 n.bin",
+                  step: "STEP 4",
+                  stepLabel: "4 バイト整数として",
+                  desc: "-t x4 は 4 バイトを「この CPU の整数」として読む。リトルエンディアンなので逆順に見える",
+                  output: ["0000000 04030201", "0000004"]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "整数オーバーフロー",
+          titleHtml: "整数オーバーフロー — 型の上限を超えたとき",
+          leadHtml: "固定幅の整数は上限を超えると、2 の補数の折り返しで<strong>最小値に戻ったり</strong>、言語によってはエラーになったり、未定義動作になったりします。2014 年には YouTube の再生回数が 32 ビット整数の上限（2,147,483,647）を超えそうになって 64 ビットに変更され、2015 年には米連邦航空局が「248 日連続で電源を入れたままだと発電機の制御装置が停止する」ボーイング 787 の不具合（32 ビットのカウンタのあふれ）に対して定期的な再起動を義務付けました。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "overflow.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "wrap",
+                  label: "32 ビットの折り返し",
+                  code: `// Int32Array は 32 ビット符号付き整数
+const views = new Int32Array(1);
+views[0] = 2147483647;        // int32 の最大値
+console.log("最大値     :", views[0]);
+views[0] += 1;
+console.log("+1 すると  :", views[0]);
+
+// 248 日問題: 1/100 秒ごとに +1 するカウンタが int32 であふれるまでの日数
+console.log("int32 を 1/100 秒で数えると", (2 ** 31 / 100 / 86400).toFixed(1), "日であふれる");`
+                },
+                {
+                  id: "js",
+                  label: "JavaScript の数",
+                  code: `// JS の number は浮動小数点なので、整数は 2^53 までしか正確でない
+console.log(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 2);
+// BigInt は桁数無制限
+console.log(2n ** 64n, (2n ** 64n).toString(16));
+// 固定幅に切り詰める関数もある
+console.log(BigInt.asIntN(8, 200n), BigInt.asUintN(8, -1n));`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "オーバーフローしたときの言語ごとの動き",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["言語", "符号付き整数があふれると", "安全に扱う方法"],
+              rows: [
+                ["C / C++", "<strong>未定義動作</strong>（最適化で想定外のコードになりうる）。符号なしは折り返し", "<code>__builtin_add_overflow</code>（GCC / Clang）、C23 の <code>ckd_add</code>"],
+                ["Rust", "デバッグビルドでは panic、リリースビルドでは既定で折り返し", "<code>checked_add</code> / <code>wrapping_add</code> / <code>saturating_add</code> で意図を明示"],
+                ["Java / Go / C#", "折り返す（C# は <code>checked</code> 文脈なら例外）", "Java: <code>Math.addExact</code>（例外を投げる）"],
+                ["Python", "起きない（整数は桁数無制限）", "—（NumPy の固定幅型では折り返す）"],
+                ["JavaScript", "number は浮動小数点なので精度が落ちていく。型付き配列は折り返す", "<code>BigInt</code>、<code>Number.isSafeInteger</code> で確認"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ビット操作チートシート",
+          leadHtml: "ここまでの振り返りと、よく使うビット操作の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "2 進数とビット演算 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. 16 進数の <code>0xFF</code> を 10 進数にすると？",
+                  options: ["15", "16", "255", "256"],
+                  ans: 2,
+                  exp: "F = 15 なので 15 × 16 + 15 = 255。1 バイトの最大値です。"
+                },
+                {
+                  q: "Q2. 8 ビットの 2 の補数で <code>1111_1111</code> が表す数は？",
+                  options: ["255", "−1", "−127", "−128"],
+                  ans: 1,
+                  exp: "符号付きで読むと −1 です（符号なしなら 255）。同じビット列でも型によって意味が変わります。"
+                },
+                {
+                  q: "Q3. フラグ変数 <code>p</code> から WRITE ビットだけを消す正しい書き方は？",
+                  options: ["<code>p | WRITE</code>", "<code>p &amp; ~WRITE</code>", "<code>p ^ WRITE</code>", "<code>p &lt;&lt; WRITE</code>"],
+                  ans: 1,
+                  exp: "WRITE 以外を 1 にしたマスク（<code>~WRITE</code>）と AND を取ると、そのビットだけ 0 になります。XOR は反転なので、元が 0 なら立ってしまいます。"
+                },
+                {
+                  q: "Q4. <code>chmod 640</code> の意味は？",
+                  options: ["rw-r-----", "rwxr-x---", "rw-rw-r--", "r--r-----"],
+                  ans: 0,
+                  exp: "6 = 110 = rw-、4 = 100 = r--、0 = 000 = ---。所有者は読み書き、グループは読みだけ、その他は何もできません。"
+                },
+                {
+                  q: "Q5. 32 ビット値 <code>0x01020304</code> をリトルエンディアンでメモリに置くと、先頭のバイトは？",
+                  options: ["01", "02", "03", "04"],
+                  ans: 3,
+                  exp: "リトルエンディアンは下位バイトから並べるので <code>04 03 02 01</code> になります。"
+                },
+                {
+                  q: "Q6. 「1 TB」の SSD が OS で約 931 GB と表示される理由は？",
+                  options: ["不良セクタがあるから", "メーカーは 10<sup>12</sup> バイト、OS は 2<sup>30</sup> バイト単位で数えて GB と表示しているから", "ファイルシステムが 7% 使うから", "圧縮されているから"],
+                  ans: 1,
+                  exp: "10<sup>12</sup> ÷ 2<sup>30</sup> ≈ 931。本来は 931 GiB と書くべきところを GB と表示しています。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ビット操作チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["n ビット目を立てる", "OR", "x | (1 << n)"],
+                ["n ビット目を消す", "AND + NOT", "x & ~(1 << n)"],
+                ["n ビット目を反転", "XOR", "x ^ (1 << n)"],
+                ["n ビット目が立っているか", "AND", "(x >> n) & 1"],
+                ["下位 8 ビットだけ取り出す", "マスク", "x & 0xFF"],
+                ["2 の累乗か判定", "n & (n-1)", "n > 0 && (n & (n - 1)) === 0"],
+                ["2 進数で表示（JS）", "toString", "(x >>> 0).toString(2).padStart(32, '0')"],
+                ["2 進数で表示（Python）", "format", "format(x, '08b')"],
+                ["16 進 → 10 進（シェル）", "bash の算術展開", "echo $((16#ff))"],
+                ["10 進 → 16 進（シェル）", "printf", "printf '%x\\n' 255"],
+                ["バイト列を 16 進で見る", "xxd", "xxd file.bin | head"],
+                ["パーミッションを 8 進で見る（Linux）", "GNU stat", "stat -c '%a %n' file"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
