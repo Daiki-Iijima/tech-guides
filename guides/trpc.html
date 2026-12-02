@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>tRPC 実践ガイド — API の型をサーバーからクライアントへ直結</title>
+  <meta name="description" content="スキーマもコード生成も無しで、TypeScript の型推論だけで型安全な API を作る tRPC 11 を、手順・HTTP の中身・ミニ実装で理解する。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "tRPC 実践ガイド",
+        badge: "tRPC 11",
+        storageKey: "tg_trpc_v1",
+        defaultTheme: "dark",
+        accent: "#38bdf8",
+        accentWarm: "#818cf8",
+        sidebarNote: "HTTP の応答例は tRPC 11.35（standalone アダプター）で実際に取得したものです。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gtr)"/>
+          <path d="M9 11h14M16 11v12" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round"/>
+          <circle cx="9" cy="22" r="2.2" fill="#0b0d12"/><circle cx="23" cy="22" r="2.2" fill="#0b0d12"/>
+          <defs><linearGradient id="gtr" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "tRPC とは",
+          titleHtml: "tRPC とは — 「関数を呼ぶように」API を呼ぶ",
+          leadHtml: "tRPC は、サーバーとクライアントの両方を TypeScript で書くときに、<strong>サーバー側の関数（プロシージャ）の型をそのままクライアントで使える</strong> ようにするライブラリです。OpenAPI や GraphQL のスキーマもコード生成も要らず、<code>import type { AppRouter }</code> するだけ。通信は普通の HTTP（JSON）です。2025 年 3 月に v11 が出ました。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "REST・GraphQL との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 3,
+              headers: ["項目", "REST（+ OpenAPI）", "GraphQL", "tRPC"],
+              rows: [
+                ["<strong>型の共有</strong>", "スキーマから型を生成", "スキーマから型を生成", "TypeScript の型をそのまま import"],
+                ["<strong>前提</strong>", "言語を問わない", "言語を問わない", "サーバーもクライアントも TypeScript"],
+                ["<strong>呼び出し方</strong>", "<code>fetch(\"/users/1\")</code>", "クエリ文字列を書く", "<code>client.user.byId.query(1)</code>"],
+                ["<strong>公開 API 向き？</strong>", "◎", "◎", "△（自分たちのフロント専用の API 向け）"],
+                ["<strong>相性が良い構成</strong>", "何でも", "何でも", "Next.js などのモノレポ・フルスタック TS"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "tRPC の 4 つの部品",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "init", title: "initTRPC", sub: "t = initTRPC.create()",
+                  detailTitle: "部品の作り手を用意する", badge: "1 アプリに 1 回",
+                  descHtml: "<code>t.router</code>・<code>t.procedure</code>・<code>t.middleware</code> を取り出して使います。",
+                  lang: "ts",
+                  code: `import { initTRPC } from "@trpc/server";\nconst t = initTRPC.create();\nexport const router = t.router;\nexport const publicProcedure = t.procedure;`
+                },
+                {
+                  id: "proc", title: "プロシージャ", sub: "query / mutation",
+                  detailTitle: "API の 1 つ 1 つの関数", badge: "読む = query / 書く = mutation",
+                  descHtml: "<code>.input(zod スキーマ)</code> で入力を検証し、<code>.query()</code>（取得）か <code>.mutation()</code>（変更）で処理を書きます。",
+                  lang: "ts",
+                  code: `byId: publicProcedure\n  .input(z.number())\n  .query(({ input }) => db.user.find(input)),`
+                },
+                {
+                  id: "router", title: "ルーター", sub: "t.router({ … })",
+                  detailTitle: "プロシージャを木構造にまとめる", badge: "AppRouter 型を export",
+                  descHtml: "ネストした名前がそのまま URL のパス（<code>user.byId</code>）とクライアントのプロパティになります。",
+                  lang: "ts",
+                  code: `export const appRouter = router({\n  user: router({ list, byId, create }),\n});\nexport type AppRouter = typeof appRouter;`
+                },
+                {
+                  id: "client", title: "クライアント", sub: "@trpc/client",
+                  detailTitle: "型だけ import して呼ぶ", badge: "コード生成なし",
+                  descHtml: "<code>import type</code> なのでサーバーのコードはクライアントのバンドルに入りません。",
+                  lang: "ts",
+                  code: `import type { AppRouter } from "./server";\nconst client = createTRPCClient<AppRouter>({\n  links: [httpBatchLink({ url: "http://localhost:3000" })],\n});\nconst user = await client.user.byId.query(1);`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "サーバー + クライアント", cmd: "npm install @trpc/server @trpc/client zod" },
+                { id: "react", label: "React (TanStack Query)", cmd: "npm install @trpc/server @trpc/client @trpc/tanstack-react-query @tanstack/react-query zod" },
+                { id: "next", label: "Next.js 雛形", cmd: "npx create-t3-app@latest" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "最初のルーター",
+          titleHtml: "サーバーとクライアントを 1 つずつ書く",
+          leadHtml: "standalone アダプターで Node.js のサーバーを立て、別ファイルのクライアントから呼びます。<code>tsx</code> で TypeScript をそのまま実行します（出力は実際の実行結果を元にしたサンプルです）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-trpc",
+              runtimeLabel: "Node.js + tRPC",
+              welcomeCommand: "npm install @trpc/server @trpc/client zod",
+              welcomeButtonLabel: "▶ インストール",
+              initialFiles: { "package.json": JSON.stringify({ name: "hello-trpc", type: "module" }, null, 2) },
+              commands: [
+                {
+                  cmd: "npm install @trpc/server @trpc/client zod", step: "STEP 1", stepLabel: "install",
+                  desc: "サーバー・クライアント・検証ライブラリを追加",
+                  openFile: "package.json",
+                  output: [``, `added 5 packages in 3s`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"hello-trpc","type":"module"}');
+                    p.dependencies = { "@trpc/client": "^11.35.2", "@trpc/server": "^11.35.2", zod: "^4.6.7" };
+                    p.devDependencies = { tsx: "^4.23.0", typescript: "^6.0.2" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code server.ts", step: "STEP 2", stepLabel: "server.ts",
+                  desc: "ルーターとサーバーを書く（自動で書き込まれます）",
+                  openFile: "server.ts",
+                  output: [`<span class="tok-com">server.ts を作成しました</span>`],
+                  mutate: (files) => files.set("server.ts", `import { initTRPC, TRPCError } from "@trpc/server";\nimport { createHTTPServer } from "@trpc/server/adapters/standalone";\nimport { z } from "zod";\n\nconst t = initTRPC.create();\nconst users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ben" }];\n\nexport const appRouter = t.router({\n  greet: t.procedure\n    .input(z.object({ name: z.string() }))\n    .query(({ input }) => \`Hello, \${input.name}!\`),\n  user: t.router({\n    list: t.procedure.query(() => users),\n    byId: t.procedure.input(z.number()).query(({ input }) => {\n      const user = users.find((u) => u.id === input);\n      if (!user) throw new TRPCError({ code: "NOT_FOUND", message: "user not found" });\n      return user;\n    }),\n    create: t.procedure\n      .input(z.object({ name: z.string().min(1) }))\n      .mutation(({ input }) => {\n        const user = { id: users.length + 1, name: input.name };\n        users.push(user);\n        return user;\n      }),\n  }),\n});\n\n// クライアントが使うのは「型」だけ\nexport type AppRouter = typeof appRouter;\n\ncreateHTTPServer({ router: appRouter }).listen(3000);\nconsole.log("tRPC server on http://localhost:3000");`)
+                },
+                {
+                  cmd: "code client.ts", step: "STEP 3", stepLabel: "client.ts",
+                  desc: "クライアントを書く（自動で書き込まれます）",
+                  openFile: "client.ts",
+                  output: [`<span class="tok-com">client.ts を作成しました</span>`],
+                  mutate: (files) => files.set("client.ts", `import { createTRPCClient, httpBatchLink } from "@trpc/client";\nimport type { AppRouter } from "./server";\n\nconst client = createTRPCClient<AppRouter>({\n  links: [httpBatchLink({ url: "http://localhost:3000" })],\n});\n\nconsole.log(await client.greet.query({ name: "tRPC" }));\nconsole.log(await client.user.list.query());\nconsole.log(await client.user.create.mutate({ name: "Chika" }));\n\n// ↓ 型エラー: Argument of type 'string' is not assignable to parameter of type 'number'.\n// await client.user.byId.query("1");`)
+                },
+                {
+                  cmd: "npx tsx server.ts", step: "STEP 4", stepLabel: "サーバー起動",
+                  desc: "別ターミナルでサーバーを起動したとする",
+                  output: [`<span style="color:#fde047;">tRPC server on http://localhost:3000</span>`]
+                },
+                {
+                  cmd: "npx tsx client.ts", step: "STEP 5", stepLabel: "クライアント実行",
+                  desc: "関数呼び出しのように API を呼ぶ",
+                  openFile: "client.ts",
+                  output: [`Hello, tRPC!`, `[ { id: 1, name: 'Aiko' }, { id: 2, name: 'Ben' } ]`, `{ id: 3, name: 'Chika' }`]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "HTTP の中身",
+          titleHtml: "tRPC の通信は普通の HTTP",
+          leadHtml: "クライアントが裏で送っているリクエストを、直接送ってみましょう。<strong>query は GET</strong>（入力は <code>?input=</code> に JSON）、<strong>mutation は POST</strong>（入力は本文の JSON）です。応答は必ず <code>{\"result\":{\"data\":…}}</code> か <code>{\"error\":…}</code> の形。<code>?batch=1</code> で複数の呼び出しが 1 リクエストにまとまります。応答は tRPC 11 で実際に取得したもの（<code>stack</code> は省略）です。",
+          blocks: (() => {
+            let users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ben" }];
+            const names = ["Chika", "Daichi", "Emi"];
+            const J = "application/json";
+            const ok = (routeId, label, data) => ({ routeId, routeLabel: label, status: 200, contentType: J, body: JSON.stringify({ result: { data } }, null, 2), isJson: true });
+            const err = (routeId, label, status, message, code, trpcCode, path) => ({ routeId, routeLabel: label, status, contentType: J, body: JSON.stringify({ error: { message, code, data: { code: trpcCode, httpStatus: status, path } } }, null, 2), isJson: true });
+            const parseInput = (qs) => { const raw = new URLSearchParams(qs).get("input"); if (raw === null) return undefined; try { return JSON.parse(raw); } catch { return Symbol.for("bad"); } };
+            return [
+              {
+                type: "api-tester",
+                filename: "server.ts",
+                lang: "ts",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: null, code: `export const appRouter = t.router({` },
+                  { id: "greet", code: `  greet: t.procedure\n    .input(z.object({ name: z.string() }))\n    .query(({ input }) => \`Hello, \${input.name}!\`),` },
+                  { id: null, code: `  user: t.router({` },
+                  { id: "list", code: `    list: t.procedure.query(() => users),` },
+                  { id: "byId", code: `    byId: t.procedure.input(z.number()).query(({ input }) => {\n      const user = users.find((u) => u.id === input);\n      if (!user) throw new TRPCError({ code: "NOT_FOUND", message: "user not found" });\n      return user;\n    }),` },
+                  { id: "create", code: `    create: t.procedure\n      .input(z.object({ name: z.string().min(1) }))\n      .mutation(({ input }) => { … }),` },
+                  { id: null, code: `  }),\n});` },
+                  { id: "notfound", code: `// 存在しないプロシージャ → NOT_FOUND (404)` }
+                ],
+                presets: [
+                  { method: "GET", path: "/user.list", label: "query: user.list" },
+                  { method: "GET", path: "/user.byId?input=1", label: "query: user.byId(1)" },
+                  { method: "GET", path: "/user.byId?input=9", label: "user.byId(9)" },
+                  { method: "GET", path: "/user.byId?input=%22abc%22", label: "user.byId(\"abc\")" },
+                  { method: "GET", path: "/greet?input=%7B%22name%22%3A%22tRPC%22%7D", label: "greet({name})" },
+                  { method: "POST", path: "/user.create", label: "mutation: user.create" },
+                  { method: "GET", path: "/user.create?input=%7B%22name%22%3A%22x%22%7D", label: "GET で mutation" },
+                  { method: "GET", path: "/user.list,greet?batch=1&input=%7B%221%22%3A%7B%22name%22%3A%22batch%22%7D%7D", label: "batch" },
+                  { method: "GET", path: "/nope", label: "GET /nope" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const [p, qs = ""] = path.split("?");
+                  const procs = p.replace(/^\//, "").split(",");
+                  const batch = new URLSearchParams(qs).get("batch") === "1";
+                  if (batch) {
+                    const inputs = parseInput(qs) || {};
+                    const results = procs.map((name, i) => name === "user.list" ? { result: { data: users } } : name === "greet" ? { result: { data: `Hello, ${inputs[i]?.name}!` } } : name === "user.byId" ? (users.find(u => u.id === inputs[i]) ? { result: { data: users.find(u => u.id === inputs[i]) } } : { error: { message: "user not found", code: -32004, data: { code: "NOT_FOUND", httpStatus: 404, path: name } } }) : { error: { message: `No procedure found on path "${name}"`, code: -32004, data: { code: "NOT_FOUND", httpStatus: 404, path: name } } });
+                    const firstRoute = procs.includes("user.list") ? "list" : procs.includes("greet") ? "greet" : "notfound";
+                    return { routeId: firstRoute, routeLabel: `batch: ${procs.join(" + ")}（1 リクエスト）`, status: 200, contentType: J, body: JSON.stringify(results, null, 2), isJson: true };
+                  }
+                  const name = procs[0];
+                  const input = parseInput(qs);
+                  const isMutation = name === "user.create";
+                  if (["user.list", "user.byId", "greet"].includes(name) && method !== "GET") return err(name === "greet" ? "greet" : name.split(".")[1], "query に POST", 405, `Unsupported POST-request to query procedure at path "${name}"`, -32005, "METHOD_NOT_SUPPORTED", name);
+                  if (isMutation && method !== "POST") return err("create", "mutation に GET", 405, `Unsupported GET-request to mutation procedure at path "${name}"`, -32005, "METHOD_NOT_SUPPORTED", name);
+                  if (name === "user.list") return ok("list", "user.list（query）", users);
+                  if (name === "greet") {
+                    if (!input || typeof input !== "object" || typeof input.name !== "string") return err("greet", "入力の検証で BAD_REQUEST", 400, `[\n  {\n    "expected": "string",\n    "code": "invalid_type",\n    "path": ["name"],\n    "message": "Invalid input: expected string, received ${input?.name === undefined ? "undefined" : typeof input.name}"\n  }\n]`, -32600, "BAD_REQUEST", name);
+                    return ok("greet", "greet（query）", `Hello, ${input.name}!`);
+                  }
+                  if (name === "user.byId") {
+                    if (typeof input !== "number") return err("byId", "z.number() の検証で BAD_REQUEST", 400, `[\n  {\n    "expected": "number",\n    "code": "invalid_type",\n    "path": [],\n    "message": "Invalid input: expected number, received ${input === undefined ? "undefined" : typeof input}"\n  }\n]`, -32600, "BAD_REQUEST", name);
+                    const u = users.find(x => x.id === input);
+                    return u ? ok("byId", "user.byId（query）", u) : err("byId", "TRPCError NOT_FOUND", 404, "user not found", -32004, "NOT_FOUND", name);
+                  }
+                  if (isMutation) {
+                    const u = { id: users.length + 1, name: names[(users.length - 2) % names.length] };
+                    users.push(u);
+                    return ok("create", `user.create（mutation） body: {"name":"${u.name}"}`, u);
+                  }
+                  return err("notfound", "該当なし", 404, `No procedure found on path "${name}"`, -32004, "NOT_FOUND", name);
+                }
+              },
+              {
+                type: "comparison-table",
+                heading: "エラーコードと HTTP ステータス",
+                tag: { text: "早見表", kind: "" },
+                headers: ["TRPCError の code", "HTTP", "使いどころ"],
+                rows: [
+                  ["<code>BAD_REQUEST</code>", "400", "入力の検証失敗（自動）"],
+                  ["<code>UNAUTHORIZED</code>", "401", "未ログイン"],
+                  ["<code>FORBIDDEN</code>", "403", "権限なし"],
+                  ["<code>NOT_FOUND</code>", "404", "対象が無い / プロシージャが無い"],
+                  ["<code>METHOD_NOT_SUPPORTED</code>", "405", "query に POST、mutation に GET"],
+                  ["<code>CONFLICT</code>", "409", "重複など"],
+                  ["<code>TOO_MANY_REQUESTS</code>", "429", "レート制限"],
+                  ["<code>INTERNAL_SERVER_ERROR</code>", "500", "想定外の例外"]
+                ]
+              }
+            ];
+          })()
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "仕組みを再現",
+          titleHtml: "クライアントの仕組みを 40 行で再現",
+          leadHtml: "<code>client.user.byId.query(1)</code> のような呼び出しは、JavaScript の <strong>Proxy</strong> で「アクセスしたプロパティ名を集めて URL を作る」ことで実現されています。下はその仕組みのミニ実装です（ブラウザで実際に実行）。型の補完は TypeScript が <code>AppRouter</code> 型から作るもので、実行時には存在しないことも分かります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mini-trpc.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "proxy",
+                  label: "Proxy クライアント",
+                  code: `// --- サーバー側: プロシージャの木 ---
+    const users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ben" }];
+    const router = {
+      greet: { type: "query", resolve: (input) => \`Hello, \${input.name}!\` },
+      user: {
+        list: { type: "query", resolve: () => users },
+        byId: { type: "query", resolve: (id) => users.find(u => u.id === id) ?? null },
+        create: { type: "mutation", resolve: (input) => { const u = { id: users.length + 1, ...input }; users.push(u); return u; } },
+      },
+    };
+    // HTTP サーバーの代わり: "user.byId" のようなパスで木をたどって実行
+    async function handle(method, path, input) {
+      const proc = path.split(".").reduce((node, key) => node?.[key], router);
+      if (!proc?.resolve) return { error: { message: \`No procedure found on path "\${path}"\` } };
+      if ((proc.type === "query") !== (method === "GET")) return { error: { message: "METHOD_NOT_SUPPORTED" } };
+      return { result: { data: await proc.resolve(input) } };
+    }
+
+    // --- クライアント側: Proxy でプロパティ名を集める ---
+    function createClient() {
+      const build = (segments) => new Proxy(() => {}, {
+        get: (_, key) => build([...segments, key]),
+        apply: async (_, __, [input]) => {
+          const action = segments.at(-1);                 // "query" か "mutate"
+          const path = segments.slice(0, -1).join(".");
+          const method = action === "query" ? "GET" : "POST";
+          const url = method === "GET" ? \`/\${path}?input=\${encodeURIComponent(JSON.stringify(input))}\` : \`/\${path}\`;
+          console.log(\`  → \${method} \${url}\`);
+          const res = await handle(method, path, input);
+          if (res.error) throw new Error(res.error.message);
+          return res.result.data;
+        },
+      });
+      return build([]);
+    }
+
+    const client = createClient();
+    console.log(await client.greet.query({ name: "tRPC" }));
+    console.log(await client.user.byId.query(1));
+    console.log(await client.user.create.mutate({ name: "Chika" }));
+    try { await client.user.delete.mutate(1); } catch (e) { console.log("エラー:", e.message); }`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "fetch で書く場合との違い",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "REST + fetch",
+              rightTitle: "tRPC クライアント",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "get",
+                  label: "取得",
+                  summary: "URL も型も書かない",
+                  left: [
+                    { t: "type User = { id: number; name: string };  // 手で同期", d: "del" },
+                    { t: 'const res = await fetch(`/api/users/${id}`);', d: "del" },
+                    { t: "if (!res.ok) throw new Error(String(res.status));", d: "del" },
+                    { t: "const user = (await res.json()) as User;", d: "del" }
+                  ],
+                  right: [
+                    { t: "const user = await client.user.byId.query(id);", d: "add" },
+                    { t: "// user: { id: number; name: string }（サーバーの戻り値から推論）", d: "" }
+                  ]
+                },
+                {
+                  id: "rename",
+                  label: "サーバーを変更したら",
+                  summary: "壊れた所がコンパイルエラーになる",
+                  left: [
+                    { t: "// サーバーで name → displayName に変えても…", d: "" },
+                    { t: "console.log(user.name);   // 実行するまで気付かない", d: "del" }
+                  ],
+                  right: [
+                    { t: "// サーバーで name → displayName に変えると…", d: "" },
+                    { t: "console.log(user.name);", d: "" },
+                    { t: "// error TS2339: Property 'name' does not exist on type", d: "add" },
+                    { t: "// '{ id: number; displayName: string; }'.", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "コンテキストと認証",
+          titleHtml: "コンテキスト・ミドルウェア・保護されたプロシージャ",
+          leadHtml: "リクエストごとの情報（ログインユーザー、DB 接続など）は <strong>context</strong> に入れ、<strong>ミドルウェア</strong> で「ログイン必須のプロシージャ」を作るのが定番です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "書き方",
+              tag: { text: "パターン", kind: "diff" },
+              leftTitle: "サーバー",
+              rightTitle: "使う側",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "ctx",
+                  label: "context",
+                  summary: "リクエストからユーザーを作る",
+                  left: [
+                    { t: "// context.ts", d: "" },
+                    { t: "export async function createContext({ req }: CreateHTTPContextOptions) {", d: "add" },
+                    { t: "  const token = req.headers.authorization?.replace(\"Bearer \", \"\");", d: "add" },
+                    { t: "  return { user: token ? await verify(token) : null };", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "export type Context = Awaited<ReturnType<typeof createContext>>;", d: "add" },
+                    { t: "", d: "" },
+                    { t: "const t = initTRPC.context<Context>().create();", d: "add" }
+                  ],
+                  right: [
+                    { t: "createHTTPServer({", d: "" },
+                    { t: "  router: appRouter,", d: "" },
+                    { t: "  createContext,", d: "add" },
+                    { t: "}).listen(3000);", d: "" },
+                    { t: "", d: "" },
+                    { t: "// プロシージャで ctx.user が使える", d: "" },
+                    { t: "me: t.procedure.query(({ ctx }) => ctx.user),", d: "add" }
+                  ]
+                },
+                {
+                  id: "protected",
+                  label: "protectedProcedure",
+                  summary: "ctx.user が null でない型に絞られる",
+                  left: [
+                    { t: "export const protectedProcedure = t.procedure.use(({ ctx, next }) => {", d: "add" },
+                    { t: "  if (!ctx.user) {", d: "add" },
+                    { t: '    throw new TRPCError({ code: "UNAUTHORIZED" });', d: "add" },
+                    { t: "  }", d: "add" },
+                    { t: "  return next({ ctx: { user: ctx.user } });", d: "add" },
+                    { t: "});", d: "add" }
+                  ],
+                  right: [
+                    { t: "post: t.router({", d: "" },
+                    { t: "  create: protectedProcedure", d: "add" },
+                    { t: "    .input(z.object({ title: z.string() }))", d: "" },
+                    { t: "    .mutation(({ ctx, input }) => {", d: "" },
+                    { t: "      // ctx.user は User 型（null ではない）", d: "add" },
+                    { t: "      return db.post.create({ ...input, authorId: ctx.user.id });", d: "" },
+                    { t: "    }),", d: "" },
+                    { t: "}),", d: "" }
+                  ]
+                },
+                {
+                  id: "react",
+                  label: "React で使う",
+                  summary: "@trpc/tanstack-react-query（v11）",
+                  left: [
+                    { t: "// utils/trpc.ts", d: "" },
+                    { t: 'import { createTRPCContext } from "@trpc/tanstack-react-query";', d: "add" },
+                    { t: 'import type { AppRouter } from "../server/router";', d: "" },
+                    { t: "export const { TRPCProvider, useTRPC } = createTRPCContext<AppRouter>();", d: "add" }
+                  ],
+                  right: [
+                    { t: "function UserName({ id }: { id: number }) {", d: "" },
+                    { t: "  const trpc = useTRPC();", d: "add" },
+                    { t: "  const { data } = useQuery(trpc.user.byId.queryOptions(id));", d: "add" },
+                    { t: "  const create = useMutation(trpc.user.create.mutationOptions());", d: "add" },
+                    { t: "  return <p>{data?.name}</p>;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "アダプター選びビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "adapter", label: "サーバーの土台",
+                  options: [
+                    { value: "standalone", label: "standalone（Node.js だけ）" },
+                    { value: "express", label: "Express" },
+                    { value: "fastify", label: "Fastify" },
+                    { value: "fetch", label: "fetch（Next.js App Router / Workers / Bun / Deno など）" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "zod", flag: "zod", desc: "入力検証に Zod を使う（Valibot など Standard Schema 対応ライブラリも可）", checked: true },
+                { id: "react", flag: "@trpc/tanstack-react-query", desc: "React + TanStack Query で使う", checked: false }
+              ],
+              build: (st) => {
+                const extra = { express: ["express"], fastify: ["fastify"] }[st.adapter] || [];
+                const tokens = ["npm", "install", "@trpc/server", "@trpc/client", ...extra];
+                if (st.zod) tokens.push("zod");
+                if (st.react) tokens.push("@trpc/tanstack-react-query", "@tanstack/react-query");
+                const code = {
+                  standalone: 'import { createHTTPServer } from "@trpc/server/adapters/standalone";\ncreateHTTPServer({ router: appRouter, createContext }).listen(3000);',
+                  express: 'import { createExpressMiddleware } from "@trpc/server/adapters/express";\napp.use("/trpc", createExpressMiddleware({ router: appRouter, createContext }));',
+                  fastify: 'import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";\nserver.register(fastifyTRPCPlugin, { prefix: "/trpc", trpcOptions: { router: appRouter, createContext } });',
+                  fetch: 'import { fetchRequestHandler } from "@trpc/server/adapters/fetch";\nconst handler = (req: Request) =>\n  fetchRequestHandler({ endpoint: "/api/trpc", req, router: appRouter, createContext: () => ({}) });\nexport { handler as GET, handler as POST };   // Next.js App Router の例'
+                }[st.adapter];
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return {
+                  tokens,
+                  plain: tokens.join(" "),
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.78rem; white-space:pre-wrap;">${esc(code)}</pre>`
+                };
+              }
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "tRPC の考え方と通信の形を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "tRPC 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. クライアントがサーバーの型を知るために必要なものは？",
+                  options: ["OpenAPI のスキーマ", "コード生成コマンド", "import type { AppRouter }", "GraphQL のスキーマ"],
+                  ans: 2,
+                  exp: "ルーターの型を <code>import type</code> するだけです。型だけなのでサーバーのコードはバンドルされません。"
+                },
+                {
+                  q: "Q2. データを変更する（作成・更新・削除）プロシージャは？",
+                  options: [".query()", ".mutation()", ".subscription()", ".action()"],
+                  ans: 1,
+                  exp: "取得は <code>query</code>（HTTP GET）、変更は <code>mutation</code>（HTTP POST）です。"
+                },
+                {
+                  q: "Q3. <code>z.number()</code> の入力に文字列を送ると？",
+                  options: ["自動で数値に変換", "400 BAD_REQUEST", "500 エラー", "null として扱う"],
+                  ans: 1,
+                  exp: "入力検証に失敗すると <code>BAD_REQUEST</code>（HTTP 400）になります。TypeScript 側ではそもそもコンパイルエラーになります。"
+                },
+                {
+                  q: "Q4. <code>httpBatchLink</code> の役割は？",
+                  options: ["レスポンスをキャッシュする", "同時に発生した複数の呼び出しを 1 つの HTTP リクエストにまとめる", "WebSocket に切り替える", "認証ヘッダーを付ける"],
+                  ans: 1,
+                  exp: "<code>/user.list,greet?batch=1</code> のように 1 リクエストにまとめ、配列で結果を受け取ります。"
+                },
+                {
+                  q: "Q5. tRPC が向いていないのは？",
+                  options: ["Next.js のフルスタックアプリ", "TypeScript のモノレポ", "他社や他言語のクライアントにも公開する API", "社内管理画面"],
+                  ans: 2,
+                  exp: "tRPC はサーバーとクライアントが TypeScript で同じ型を共有できる前提。公開 API には REST + OpenAPI や GraphQL が向きます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "tRPC チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["初期化", "1 回だけ", "const t = initTRPC.create();"],
+                ["ルーター", "木構造", "export const appRouter = t.router({ user: userRouter });"],
+                ["型を公開", "クライアント用", "export type AppRouter = typeof appRouter;"],
+                ["query", "取得（GET）", "t.procedure.input(z.number()).query(({ input }) => find(input))"],
+                ["mutation", "変更（POST）", "t.procedure.input(z.object({ name: z.string() })).mutation(({ input }) => create(input))"],
+                ["エラー", "HTTP ステータスに対応", "throw new TRPCError({ code: \"NOT_FOUND\", message: \"user not found\" });"],
+                ["context", "リクエストごとの値", "const t = initTRPC.context<Context>().create();"],
+                ["ミドルウェア", "認証など", "const protectedProcedure = t.procedure.use(({ ctx, next }) => next({ ctx }));"],
+                ["クライアント", "型付き", "const client = createTRPCClient<AppRouter>({ links: [httpBatchLink({ url })] });"],
+                ["呼び出し", "query / mutate", "await client.user.byId.query(1);"],
+                ["React", "TanStack Query", "useQuery(trpc.user.byId.queryOptions(1))"],
+                ["サーバー起動", "Node.js 単体", "createHTTPServer({ router: appRouter }).listen(3000);"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
