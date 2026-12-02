@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Huma 実践ガイド — Go の型から OpenAPI を作る API フレームワーク</title>
+  <meta name="description" content="Go の API フレームワーク Huma（v2）を、入出力の構造体とタグ・自動バリデーションと RFC 9457 のエラー・OpenAPI 3.1 と /docs の自動生成・chi などのルーターとの組み合わせを実際の応答で理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Huma 実践ガイド",
+        badge: "Go · Huma v2",
+        storageKey: "tg_huma_v1",
+        defaultTheme: "dark",
+        accent: "#00add8",
+        accentWarm: "#f472b6",
+        sidebarNote: "Go のコードはブラウザでは実行できないため、応答は「実際に実行した時のサンプル出力」です（Huma v2.41.0 + chi v5.5.0 で取得）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#hmg1)"/>
+          <path d="M9 8v16M23 8v16M9 16h14" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+          <defs><linearGradient id="hmg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#00add8"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Huma の全体像",
+          titleHtml: "Huma とは — 型を書けば、検証とドキュメントがついてくる",
+          leadHtml: "Huma は Go の <strong>REST / HTTP API フレームワーク</strong>。ハンドラーの<strong>入力と出力を構造体で定義</strong>し、タグ（<code>minLength</code>・<code>format:\"email\"</code> など）を付けるだけで、<strong>リクエストの検証</strong>・<strong>RFC 9457 形式のエラー応答</strong>・<strong>OpenAPI 3.1 の仕様書とドキュメント画面</strong>が自動で用意されます。ルーター自体は持たず、chi・Gin・Echo・Fiber・標準の <code>http.ServeMux</code> などの上で動きます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ルーターだけのフレームワークとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Huma", "chi / Gin / Echo だけ", "FastAPI（Python）"],
+              rows: [
+                ["<strong>入力の受け取り</strong>", "構造体（path / query / header / Body）", "<code>c.Param</code>・<code>Bind</code> を自分で", "型ヒント"],
+                ["<strong>検証</strong>", "タグから自動（422 で全項目を返す）", "validator を自分で呼ぶ", "Pydantic で自動"],
+                ["<strong>OpenAPI</strong>", "コードから自動生成（3.1）", "swag などのコメントから生成", "自動生成"],
+                ["<strong>エラー形式</strong>", "RFC 9457（problem+json）", "自分で決める", "独自形式"],
+                ["<strong>ルーター</strong>", "既存のものを使う（アダプター）", "それ自体", "Starlette"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Huma の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "io", title: "入出力の構造体", sub: "Input / Output",
+                  detailTitle: "どこから読むかをタグで", badge: "path / query / header / Body",
+                  descHtml: "入力構造体のフィールドに <code>path:\"name\"</code> や <code>query:\"q\"</code> を付け、リクエストボディは <code>Body</code> フィールドに書きます。出力も <code>Body</code> が JSON になります。",
+                  lang: "go",
+                  code: "type CreateUserInput struct {\n\tBody struct {\n\t\tName  string `json:\"name\" minLength:\"1\" maxLength:\"20\" doc:\"User name\"`\n\t\tEmail string `json:\"email\" format:\"email\"`\n\t\tAge   int    `json:\"age,omitempty\" minimum:\"0\" maximum:\"150\"`\n\t}\n}"
+                },
+                {
+                  id: "op", title: "オペレーション登録", sub: "huma.Get / huma.Post",
+                  detailTitle: "ジェネリクスで型を推論", badge: "func(ctx, *In) (*Out, error)",
+                  descHtml: "ハンドラーは「入力構造体のポインタを受け取り、出力構造体のポインタとエラーを返す」普通の関数です。",
+                  lang: "go",
+                  code: "huma.Post(api, \"/users\", func(ctx context.Context, input *CreateUserInput) (*UserOutput, error) {\n\tout := &UserOutput{}\n\tout.Body.ID = 1\n\tout.Body.Name = input.Body.Name\n\treturn out, nil\n})"
+                },
+                {
+                  id: "err", title: "エラー", sub: "huma.Error4xx",
+                  detailTitle: "RFC 9457 の problem+json", badge: "Error409Conflict など",
+                  descHtml: "<code>huma.Error404NotFound(\"…\")</code> などを返すと、ステータスと problem+json の本文が作られます。",
+                  lang: "go",
+                  code: "if input.Body.Name == \"admin\" {\n\treturn nil, huma.Error409Conflict(\"name already taken\")\n}"
+                },
+                {
+                  id: "adapter", title: "アダプター", sub: "humachi / humagin / humago …",
+                  detailTitle: "好きなルーターの上で", badge: "huma.DefaultConfig",
+                  descHtml: "ルーターを作り、アダプターで Huma の API に包みます。<code>/openapi.json</code> と <code>/docs</code> が自動で生えます。",
+                  lang: "go",
+                  code: "router := chi.NewMux()\napi := humachi.New(router, huma.DefaultConfig(\"Users API\", \"1.0.0\"))\nhttp.ListenAndServe(\":8094\", router)"
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "get", label: "go get", cmd: "go get github.com/danielgtaylor/huma/v2" },
+                { id: "chi", label: "chi と使う", cmd: "go get github.com/go-chi/chi/v5（アダプターは huma/v2/adapters/humachi）" },
+                { id: "std", label: "標準ライブラリだけ", cmd: "adapters/humago（Go 1.22 以降の http.ServeMux）" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "API を作る",
+          titleHtml: "GET と POST のエンドポイントを作る",
+          leadHtml: "パス引数付きの GET と、ボディを検証する POST を作ります。<strong>応答はすべて実際に curl したもの</strong>です（Date ヘッダーは省略）。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "main.go",
+              lang: "go",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: "router := chi.NewMux()\napi := humachi.New(router, huma.DefaultConfig(\"Users API\", \"1.0.0\"))\n" },
+                { id: "greet", code: "huma.Get(api, \"/greeting/{name}\", func(ctx context.Context, input *struct {\n\tName string `path:\"name\" maxLength:\"30\" example:\"world\" doc:\"Name to greet\"`\n}) (*GreetingOutput, error) {\n\tresp := &GreetingOutput{}\n\tresp.Body.Message = fmt.Sprintf(\"Hello, %s!\", input.Name)\n\treturn resp, nil\n})" },
+                { id: "create", code: "huma.Post(api, \"/users\", func(ctx context.Context, input *CreateUserInput) (*UserOutput, error) {\n\tif input.Body.Name == \"admin\" {\n\t\treturn nil, huma.Error409Conflict(\"name already taken\")\n\t}\n\tout := &UserOutput{}\n\tout.Body.ID = 1\n\tout.Body.Name = input.Body.Name\n\treturn out, nil\n})" },
+                { id: "valid", code: "// （検証は Huma がハンドラーの前に行う）" }
+              ],
+              presets: [
+                { method: "GET", path: "/greeting/aiko", label: "GET greeting" },
+                { method: "POST", path: "/users?body=ok", label: "POST 正常" },
+                { method: "POST", path: "/users?body=invalid", label: "POST 検証エラー" },
+                { method: "POST", path: "/users?body=admin", label: "POST 409" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const j = (routeId, routeLabel, status, obj, ct) => ({ routeId, routeLabel, status, contentType: ct || "application/json", body: JSON.stringify(obj), isJson: true });
+                const g = path.match(/^\/greeting\/([^/?]+)$/);
+                if (method === "GET" && g) return j("greet", "GET /greeting/{name}", 200, { "$schema": "http://localhost:8094/schemas/GreetingOutputBody.json", message: "Hello, " + decodeURIComponent(g[1]) + "!" });
+                if (method === "POST" && path.startsWith("/users")) {
+                  if (path.includes("body=invalid")) return j("valid", "検証エラー（ハンドラーは呼ばれない）", 422, { "$schema": "http://localhost:8094/schemas/ErrorModel.json", title: "Unprocessable Entity", status: 422, detail: "validation failed", errors: [{ message: "expected number <= 150", location: "body.age", value: 200 }, { message: "expected string to be RFC 5322 email: mail: missing '@' or angle-addr", location: "body.email", value: "nope" }, { message: "expected length >= 1", location: "body.name", value: "" }] }, "application/problem+json");
+                  if (path.includes("body=admin")) return j("create", "huma.Error409Conflict", 409, { "$schema": "http://localhost:8094/schemas/ErrorModel.json", title: "Conflict", status: 409, detail: "name already taken" }, "application/problem+json");
+                  return j("create", "POST /users", 200, { "$schema": "http://localhost:8094/schemas/UserOutputBody.json", id: 1, name: "Ren" });
+                }
+                return j(null, "（該当なし）", 404, { title: "Not Found", status: 404 }, "application/problem+json");
+              }
+            },
+            {
+              type: "checklist",
+              heading: "応答から読み取れること（実測）",
+              cards: [
+                {
+                  title: "送ったボディ",
+                  items: [
+                    "正常: <code>{\"name\":\"Ren\",\"email\":\"ren@example.com\"}</code>",
+                    "検証エラー: <code>{\"name\":\"\",\"email\":\"nope\",\"age\":200}</code>",
+                    "409: <code>{\"name\":\"admin\",\"email\":\"a@example.com\"}</code>"
+                  ]
+                },
+                {
+                  title: "自動で付いたもの",
+                  items: [
+                    "検証エラーは<strong>3 項目すべて</strong>が location 付きで返った（最初の 1 つで止まらない）",
+                    "応答に <code>$schema</code> と <code>Link: …; rel=\"describedBy\"</code> が付く（JSON Schema の場所）",
+                    "POST の成功は既定で <strong>200</strong>。201 にしたい時は <code>huma.Register</code> で <code>DefaultStatus: 201</code> を指定"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "OpenAPI とドキュメント",
+          titleHtml: "コードから OpenAPI 3.1 が生成される",
+          leadHtml: "登録したオペレーションと構造体のタグから、<code>/openapi.json</code>（と <code>/openapi.yaml</code>）と、ブラウザで読める <code>/docs</code> が自動で用意されます。<strong>実際に取得した仕様書の一部</strong>です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "タグ → JSON Schema",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "Go の構造体",
+              rightTitle: "/openapi.json の components.schemas.CreateUserInputBody",
+              lang: "go",
+              tabs: [
+                {
+                  id: "schema", label: "CreateUserInput", summary: "タグがそのまま制約に",
+                  left: [
+                    { t: "type CreateUserInput struct {", d: "" },
+                    { t: "\tBody struct {", d: "" },
+                    { t: "\t\tName  string `json:\"name\" minLength:\"1\" maxLength:\"20\" doc:\"User name\"`", d: "add" },
+                    { t: "\t\tEmail string `json:\"email\" format:\"email\"`", d: "add" },
+                    { t: "\t\tAge   int    `json:\"age,omitempty\" minimum:\"0\" maximum:\"150\"`", d: "add" },
+                    { t: "\t}", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "{\"additionalProperties\": false,", d: "" },
+                    { t: " \"properties\": {", d: "" },
+                    { t: "   \"name\":  {\"description\": \"User name\", \"maxLength\": 20, \"minLength\": 1, \"type\": \"string\"},", d: "add" },
+                    { t: "   \"email\": {\"format\": \"email\", \"type\": \"string\"},", d: "add" },
+                    { t: "   \"age\":   {\"format\": \"int64\", \"maximum\": 150, \"minimum\": 0, \"type\": \"integer\"},", d: "add" },
+                    { t: "   \"$schema\": {…}", d: "" },
+                    { t: " },", d: "" },
+                    { t: " \"required\": [\"name\", \"email\"],", d: "add" },
+                    { t: " \"type\": \"object\"}", d: "" },
+                    { t: "", d: "" },
+                    { t: "// omitempty の age は必須に入らない", d: "" }
+                  ]
+                },
+                {
+                  id: "root", label: "全体", summary: "openapi 3.1.0",
+                  left: [
+                    { t: "huma.DefaultConfig(\"Users API\", \"1.0.0\")", d: "add" }
+                  ],
+                  right: [
+                    { t: "{\"openapi\": \"3.1.0\",", d: "add" },
+                    { t: " \"info\": {\"title\": \"Users API\", \"version\": \"1.0.0\"},", d: "add" },
+                    { t: " \"paths\": [\"/greeting/{name}\", \"/users\"]}", d: "" },
+                    { t: "", d: "" },
+                    { t: "GET /docs → 200 text/html（ドキュメント画面）", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "仕様書を活かす",
+              cards: [
+                {
+                  title: "使い道",
+                  items: [
+                    "<code>/docs</code> でブラウザから試せるドキュメント",
+                    "OpenAPI からフロントエンド用のクライアント（TypeScript など）を生成",
+                    "仕様書の差分を CI で確認して、破壊的変更に気づく"
+                  ]
+                },
+                {
+                  title: "よく使うタグ",
+                  items: [
+                    "<code>doc:\"…\"</code> 説明、<code>example:\"…\"</code> 例",
+                    "<code>enum:\"a,b,c\"</code>・<code>pattern:\"^[a-z]+$\"</code>・<code>default:\"10\"</code>",
+                    "<code>required:\"false\"</code> で任意に（または <code>omitempty</code>）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Huma チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Huma 理解度クイズ",
+              questions: [
+                { q: "Q1. Huma が持っていないものは？", options: ["検証", "OpenAPI 生成", "自前のルーター", "エラー形式"], ans: 2, exp: "chi・Gin・Echo・標準の ServeMux などの上でアダプター経由で動きます。" },
+                { q: "Q2. 3 項目が不正なボディを送ると（実測）？", options: ["最初の 1 項目だけ 400", "422 で 3 項目すべてのエラー", "500", "ハンドラーが呼ばれる"], ans: 1, exp: "location 付きで全項目が返りました。" },
+                { q: "Q3. huma.Error409Conflict の Content-Type は（実測）？", options: ["text/plain", "application/json", "application/problem+json", "text/html"], ans: 2, exp: "RFC 9457 の problem+json です。" },
+                { q: "Q4. ボディの検証ルールを書く場所は？", options: ["ハンドラーの if 文", "構造体のタグ（minLength など）", "YAML", "ミドルウェア"], ans: 1, exp: "同じタグが OpenAPI の JSON Schema にもなります。" },
+                { q: "Q5. 自動で用意されるドキュメント画面のパスは？", options: ["/swagger", "/docs", "/api", "/help"], ans: 1, exp: "/openapi.json と /docs が自動で生えます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Huma チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "", "go get github.com/danielgtaylor/huma/v2"],
+                ["API 作成", "chi", "api := humachi.New(router, huma.DefaultConfig(\"My API\", \"1.0.0\"))"],
+                ["GET", "", "huma.Get(api, \"/items/{id}\", handler)"],
+                ["POST", "", "huma.Post(api, \"/items\", handler)"],
+                ["詳細指定", "", "huma.Register(api, huma.Operation{Method: http.MethodPost, Path: \"/items\", DefaultStatus: 201}, handler)"],
+                ["パス引数", "", "ID int `path:\"id\" minimum:\"1\"`"],
+                ["クエリ", "", "Q string `query:\"q\" maxLength:\"50\"`"],
+                ["ヘッダー", "", "Auth string `header:\"Authorization\"`"],
+                ["ボディ", "", "Body struct { Name string `json:\"name\" minLength:\"1\"` }"],
+                ["エラー", "", "return nil, huma.Error404NotFound(\"item not found\")"],
+                ["仕様書", "", "curl localhost:8094/openapi.json"],
+                ["ドキュメント", "", "http://localhost:8094/docs"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
