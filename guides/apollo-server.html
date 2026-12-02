@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Apollo Server 実践ガイド — Node.js で GraphQL API を作る</title>
+  <meta name="description" content="スキーマとリゾルバだけで GraphQL API が立つ Apollo Server 5 を、ブラウザで動く簡易クエリラボ・HTTP の中身・N+1 と DataLoader で学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Apollo Server 実践ガイド",
+        badge: "Apollo Server 5",
+        storageKey: "tg_apollo_server_v1",
+        defaultTheme: "dark",
+        accent: "#e535ab",
+        accentWarm: "#a78bfa",
+        sidebarNote: "応答例は @apollo/server 5.5 + graphql 16.15 で実際に取得したものです（stacktrace は省略）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gap)"/>
+          <path d="M16 7l7.8 4.5v9L16 25l-7.8-4.5v-9L16 7z" stroke="#0b0d12" stroke-width="1.8"/>
+          <path d="M16 7 8.2 20.5h15.6L16 7z" stroke="#0b0d12" stroke-width="1.8" stroke-linejoin="round"/>
+          <defs><linearGradient id="gap" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#e535ab"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "GraphQL と Apollo",
+          titleHtml: "GraphQL と Apollo Server — 「欲しい形」をクライアントが決める API",
+          leadHtml: "GraphQL は、クライアントが <strong>必要なフィールドだけを、入れ子の形のまま 1 回で</strong> 取得できる API の方式です。サーバーは <strong>スキーマ（型の定義）</strong> と、各フィールドの値を返す <strong>リゾルバ</strong> を用意します。Apollo Server はその GraphQL サーバーを Node.js で動かす定番のライブラリです。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "REST との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "REST", "GraphQL"],
+              rows: [
+                ["<strong>エンドポイント</strong>", "リソースごとに複数（<code>/books</code>, <code>/authors/1</code>）", "<strong>1 つ</strong>（例 <code>POST /</code> や <code>/graphql</code>）"],
+                ["<strong>返す形</strong>", "サーバーが決める", "クライアントがクエリで決める"],
+                ["<strong>関連データ</strong>", "何度も取りに行く or 専用 API", "入れ子のクエリで 1 回"],
+                ["<strong>型</strong>", "OpenAPI などで別に定義", "スキーマが必須（自己記述・補完が効く）"],
+                ["<strong>エラー</strong>", "HTTP ステータスで表す", "200 + <code>errors</code> 配列が基本（構文や検証エラーは 400）"],
+                ["<strong>キャッシュ</strong>", "HTTP キャッシュが効きやすい", "クライアント側のキャッシュ（Apollo Client など）が中心"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Apollo Server の 4 つの部品",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "sdl", title: "スキーマ（SDL）", sub: "typeDefs",
+                  detailTitle: "型とクエリの入り口を宣言", badge: "Query / Mutation",
+                  descHtml: "<code>!</code> は null にならない、<code>[ ]</code> は配列。<code>Query</code> が読み取り、<code>Mutation</code> が書き込みの入り口です。",
+                  lang: "ts",
+                  code: "const typeDefs = `#graphql\n  type Book { id: ID!, title: String!, author: Author! }\n  type Author { id: ID!, name: String!, books: [Book!]! }\n  type Query { books: [Book!]!, book(id: ID!): Book }\n  type Mutation { addBook(title: String!, authorId: ID!): Book! }\n`;"
+                },
+                {
+                  id: "resolvers", title: "リゾルバ", sub: "resolvers",
+                  detailTitle: "フィールドごとに値を返す関数", badge: "(parent, args, context)",
+                  descHtml: "<code>Book.author</code> のように型のフィールドにもリゾルバを書くと、入れ子のクエリのときだけ呼ばれます。",
+                  lang: "ts",
+                  code: `const resolvers = {\n  Query: {\n    books: () => books,\n    book: (_, { id }) => books.find((b) => b.id === id) ?? null,\n  },\n  Book: {\n    author: (book) => authors.find((a) => a.id === book.authorId),\n  },\n};`
+                },
+                {
+                  id: "server", title: "サーバー", sub: "startStandaloneServer",
+                  detailTitle: "単体でも Express などに組み込んでも", badge: "1 行で起動",
+                  descHtml: "単体起動なら <code>startStandaloneServer</code>、既存アプリへは Express などの連携パッケージを使います。",
+                  lang: "ts",
+                  code: `const server = new ApolloServer({ typeDefs, resolvers });\nconst { url } = await startStandaloneServer(server, { listen: { port: 4000 } });`
+                },
+                {
+                  id: "sandbox", title: "Apollo Sandbox", sub: "ブラウザの IDE",
+                  detailTitle: "開発中は URL を開くだけでクエリを試せる", badge: "補完付き",
+                  descHtml: "開発モードではサーバーの URL をブラウザで開くと、スキーマを読み込んだクエリ作成画面（Sandbox）が使えます。",
+                  lang: "bash",
+                  code: `open http://localhost:4000/`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install @apollo/server graphql" },
+                { id: "express", label: "Express に組み込む", cmd: "npm install @apollo/server @as-integrations/express5 graphql express cors" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "最初のサーバー",
+          titleHtml: "最初の GraphQL サーバー",
+          leadHtml: "本（Book）と著者（Author）を返すサーバーを作ります。出力は実際の Apollo Server 5.5 のものです。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "books-api",
+              runtimeLabel: "Apollo Server 5",
+              welcomeCommand: "npm init -y",
+              welcomeButtonLabel: "▶ npm init -y を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "npm init -y", step: "STEP 1", stepLabel: "npm init",
+                  desc: "package.json を作り ESM にする",
+                  openFile: "package.json",
+                  output: [`Wrote to /home/you/books-api/package.json`],
+                  mutate: (files) => files.set("package.json", JSON.stringify({ name: "books-api", version: "1.0.0", type: "module" }, null, 2))
+                },
+                {
+                  cmd: "npm install @apollo/server graphql", step: "STEP 2", stepLabel: "install",
+                  desc: "Apollo Server と graphql 本体を追加",
+                  openFile: "package.json",
+                  output: [``, `added packages`, `<span class="tok-com">（@apollo/server 5.5.3 / graphql 16.15.0）</span>`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"books-api","type":"module"}');
+                    p.dependencies = { "@apollo/server": "^5.5.3", graphql: "^16.15.0" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code index.js", step: "STEP 3", stepLabel: "index.js",
+                  desc: "スキーマとリゾルバを書く（自動で書き込まれます）",
+                  openFile: "index.js",
+                  output: [`<span class="tok-com">index.js を作成しました</span>`],
+                  mutate: (files) => files.set("index.js", "import { ApolloServer } from \"@apollo/server\";\nimport { startStandaloneServer } from \"@apollo/server/standalone\";\nimport { GraphQLError } from \"graphql\";\n\nconst typeDefs = `#graphql\n  type Book { id: ID!, title: String!, author: Author! }\n  type Author { id: ID!, name: String!, books: [Book!]! }\n  type Query { books: [Book!]!, book(id: ID!): Book }\n  type Mutation { addBook(title: String!, authorId: ID!): Book! }\n`;\n\nconst authors = [{ id: \"1\", name: \"Natsume Soseki\" }, { id: \"2\", name: \"Akutagawa Ryunosuke\" }];\nconst books = [{ id: \"1\", title: \"Kokoro\", authorId: \"1\" }, { id: \"2\", title: \"Rashomon\", authorId: \"2\" }];\n\nconst resolvers = {\n  Query: {\n    books: () => books,\n    book: (_, { id }) => books.find((b) => b.id === id) ?? null,\n  },\n  Mutation: {\n    addBook: (_, { title, authorId }) => {\n      if (!authors.find((a) => a.id === authorId)) {\n        throw new GraphQLError(\"author not found\", { extensions: { code: \"BAD_USER_INPUT\" } });\n      }\n      const book = { id: String(books.length + 1), title, authorId };\n      books.push(book);\n      return book;\n    },\n  },\n  Book: { author: (b) => authors.find((a) => a.id === b.authorId) },\n  Author: { books: (a) => books.filter((b) => b.authorId === a.id) },\n};\n\nconst server = new ApolloServer({ typeDefs, resolvers });\nconst { url } = await startStandaloneServer(server, { listen: { port: 4000 } });\nconsole.log(`🚀  Server ready at: ${url}`);")
+                },
+                {
+                  cmd: "node index.js", step: "STEP 4", stepLabel: "起動",
+                  desc: "起動。URL をブラウザで開くと Apollo Sandbox が使える",
+                  openFile: "index.js",
+                  output: [`<span style="color:#fde047;">🚀  Server ready at: http://localhost:4000/</span>`]
+                },
+                {
+                  cmd: "curl -s -H 'content-type: application/json' -d '{\"query\":\"{ books { title } }\"}' localhost:4000", step: "STEP 5", stepLabel: "curl",
+                  desc: "クエリを POST する",
+                  output: [`<span style="color:#34d399;">{"data":{"books":[{"title":"Kokoro"},{"title":"Rashomon"}]}}</span>`]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "クエリラボ",
+          titleHtml: "クエリラボ — 欲しいフィールドだけ取る",
+          leadHtml: "前の章のスキーマ（<code>books</code> / <code>book(id)</code> / <code>Book.author</code> / <code>Author.books</code>）に対して、クエリを書き換えて <strong>▶ 実行</strong> してみましょう。このラボは <strong>ブラウザ内の簡易 GraphQL 実行器</strong>（引数は <code>book(id: \"1\")</code> の形だけ対応）で、応答とエラーメッセージは実際の Apollo Server と同じ形にしています。フィールド名を打ち間違えると「Did you mean …?」と候補が出ます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "query.graphql",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "basic", label: "一覧", code: `{\n  books {\n    title\n  }\n}` },
+                { id: "nested", label: "入れ子", code: `{\n  books {\n    title\n    author {\n      name\n    }\n  }\n}` },
+                { id: "arg", label: "引数", code: `{\n  book(id: "1") {\n    title\n    author {\n      name\n      books {\n        title\n      }\n    }\n  }\n}` },
+                { id: "null", label: "見つからない", code: `{\n  book(id: "9") {\n    title\n  }\n}` },
+                { id: "typo", label: "打ち間違い", code: `{\n  books {\n    titel\n  }\n}` },
+                { id: "nosel", label: "選択忘れ", code: `{\n  books\n}` },
+                { id: "syntax", label: "構文エラー", code: `{\n  books {\n    title\n  }` }
+              ],
+              run: (code) => {
+                const authors = [{ id: "1", name: "Natsume Soseki" }, { id: "2", name: "Akutagawa Ryunosuke" }];
+                const books = [{ id: "1", title: "Kokoro", authorId: "1" }, { id: "2", title: "Rashomon", authorId: "2" }];
+                const schema = {
+                  Query: { books: { type: "[Book!]!", of: "Book", list: true, resolve: () => books }, book: { type: "Book", of: "Book", args: ["id"], resolve: (_, a) => books.find(b => b.id === a.id) ?? null } },
+                  Book: { id: { type: "ID!" }, title: { type: "String!" }, author: { type: "Author!", of: "Author", resolve: (b) => authors.find(a => a.id === b.authorId) } },
+                  Author: { id: { type: "ID!" }, name: { type: "String!" }, books: { type: "[Book!]!", of: "Book", list: true, resolve: (a) => books.filter(b => b.authorId === a.id) } }
+                };
+                const head = "（ブラウザ内の簡易実行器による出力。メッセージは Apollo Server 5 と同じ。locations / stacktrace は省略）\n";
+                const res = (status, body) => head + `HTTP ${status}\n` + JSON.stringify(body, null, 2);
+                // --- 字句解析 ---
+                const src = code.replace(/^\s*(query\s*\w*\s*)/, "");
+                const toks = [];
+                const re = /\s*(\{|\}|\(|\)|:|"[^"]*"|[A-Za-z_][A-Za-z0-9_]*)/y;
+                let m, pos = 0;
+                while (pos < src.length) {
+                  re.lastIndex = pos;
+                  m = re.exec(src);
+                  if (!m) { if (/^\s*$/.test(src.slice(pos))) break; return res(400, { errors: [{ message: `Syntax Error: Unexpected character: "${src.slice(pos).trim()[0]}".`, extensions: { code: "GRAPHQL_PARSE_FAILED" } }] }); }
+                  toks.push(m[1]); pos = re.lastIndex;
+                }
+                let i = 0;
+                const parseErr = (exp) => { throw { parse: true, message: `Syntax Error: Expected ${exp}, found ${i < toks.length ? `"${toks[i]}"` : "<EOF>"}.` }; };
+                const parseSel = () => {
+                  if (toks[i] !== "{") parseErr('"{"');
+                  i++;
+                  const fields = [];
+                  while (toks[i] !== "}") {
+                    if (i >= toks.length || !/^[A-Za-z_]/.test(toks[i])) parseErr("Name");
+                    const f = { name: toks[i++], args: {} };
+                    if (toks[i] === "(") { i++; while (toks[i] !== ")") { if (i >= toks.length) parseErr("Name"); const k = toks[i++]; if (toks[i++] !== ":") parseErr('":"'); const v = toks[i++] || ""; f.args[k] = v.replace(/^"|"$/g, ""); } i++; }
+                    if (toks[i] === "{") f.sel = parseSel();
+                    fields.push(f);
+                  }
+                  i++;
+                  return fields;
+                };
+                let root;
+                try { root = parseSel(); if (i < toks.length) throw { parse: true, message: `Syntax Error: Unexpected "${toks[i]}".` }; }
+                catch (e) { if (e.parse) return res(400, { errors: [{ message: e.message, extensions: { code: "GRAPHQL_PARSE_FAILED" } }] }); throw e; }
+                // --- 検証 ---
+                const dist = (a, b) => { const d = Array.from({ length: a.length + 1 }, (_, x) => [x, ...Array(b.length).fill(0)]); for (let y = 1; y <= b.length; y++) d[0][y] = y; for (let x = 1; x <= a.length; x++) for (let y = 1; y <= b.length; y++) d[x][y] = Math.min(d[x - 1][y] + 1, d[x][y - 1] + 1, d[x - 1][y - 1] + (a[x - 1] === b[y - 1] ? 0 : 1), x > 1 && y > 1 && a[x - 1] === b[y - 2] && a[x - 2] === b[y - 1] ? d[x - 2][y - 2] + 1 : Infinity); return d[a.length][b.length]; };
+                const errors = [];
+                const validate = (fields, typeName) => {
+                  for (const f of fields) {
+                    const def = schema[typeName][f.name];
+                    if (!def) {
+                      const th = Math.floor(f.name.length * 0.4) + 1;
+                      const sug = Object.keys(schema[typeName]).map(k => [k, dist(f.name.toLowerCase(), k.toLowerCase())]).filter(([, d]) => d <= th).sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0])).map(([k]) => k);
+                      errors.push(`Cannot query field "${f.name}" on type "${typeName}".` + (sug.length ? ` Did you mean ${sug.map(s => `"${s}"`).join(" or ")}?` : ""));
+                      continue;
+                    }
+                    if (def.of && !f.sel) errors.push(`Field "${f.name}" of type "${def.type}" must have a selection of subfields. Did you mean "${f.name} { ... }"?`);
+                    if (!def.of && f.sel) errors.push(`Field "${f.name}" must not have a selection since type "${def.type}" has no subfields.`);
+                    if (def.args && !("id" in f.args)) errors.push(`Field "${f.name}" argument "id" of type "ID!" is required, but it was not provided.`);
+                    if (def.of && f.sel) validate(f.sel, def.of);
+                  }
+                };
+                validate(root, "Query");
+                if (errors.length) return res(400, { errors: errors.map(message => ({ message, extensions: { code: "GRAPHQL_VALIDATION_FAILED" } })) });
+                // --- 実行 ---
+                const exec = (fields, typeName, parent) => {
+                  const out = {};
+                  for (const f of fields) {
+                    const def = schema[typeName][f.name];
+                    const v = def.resolve ? def.resolve(parent, f.args) : parent[f.name];
+                    out[f.name] = v == null ? null : def.of ? (def.list ? v.map(x => exec(f.sel, def.of, x)) : exec(f.sel, def.of, v)) : v;
+                  }
+                  return out;
+                };
+                return res(200, { data: exec(root, "Query", null) });
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "GraphQL のエラーの返り方（Apollo Server）",
+              tag: { text: "早見表", kind: "" },
+              headers: ["種類", "HTTP", "extensions.code"],
+              rows: [
+                ["構文エラー", "400", "<code>GRAPHQL_PARSE_FAILED</code>"],
+                ["スキーマに無いフィールド等", "400", "<code>GRAPHQL_VALIDATION_FAILED</code>"],
+                ["リゾルバで <code>throw new GraphQLError(…)</code>", "200（<code>data</code> と <code>errors</code> が両方返る）", "自分で指定（例 <code>BAD_USER_INPUT</code>）"],
+                ["リゾルバで想定外の例外", "200", "<code>INTERNAL_SERVER_ERROR</code>"],
+                ["CSRF 対策で拒否", "400", "<code>BAD_REQUEST</code>"]
+              ]
+            }
+          ]
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "HTTP の中身",
+          titleHtml: "HTTP の中身 — 1 つの URL に POST する",
+          leadHtml: "GraphQL の通信は普通の HTTP です。クエリは JSON の <code>{\"query\": \"…\", \"variables\": {…}}</code> を <code>POST</code> します。<code>GET /?query=…</code> も使えますが、Apollo Server は既定で <strong>CSRF 対策</strong> をしていて、特別なヘッダーなしの GET は 400 で拒否します。テスターは本文とヘッダーを送れないので、URL の <code>#</code> 以降に書いて表しています。応答は実際の Apollo Server 5.5 のものです。",
+          blocks: (() => {
+            const books = [{ title: "Kokoro" }, { title: "Rashomon" }];
+            let added = false;
+            const J = "application/json; charset=utf-8";
+            const r = (routeId, label, status, body) => ({ routeId, routeLabel: label, status, contentType: J, body: JSON.stringify(body, null, 2), isJson: true });
+            return [
+              {
+                type: "api-tester",
+                filename: "index.js",
+                lang: "js",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "engine", code: `const server = new ApolloServer({ typeDefs, resolvers });\nawait startStandaloneServer(server, { listen: { port: 4000 } });\n// すべてのリクエストは 1 つの URL（/）で受ける\n` },
+                  { id: "query", code: `Query: {\n  books: () => books,\n  book: (_, { id }) => books.find((b) => b.id === id) ?? null,\n},` },
+                  { id: "mutation", code: `Mutation: {\n  addBook: (_, { title, authorId }) => {\n    if (!authors.find((a) => a.id === authorId))\n      throw new GraphQLError("author not found", { extensions: { code: "BAD_USER_INPUT" } });\n    …\n  },\n},` },
+                  { id: "csrf", code: `// csrfPrevention（既定で有効）: 単純な GET / フォーム送信を拒否` }
+                ],
+                presets: [
+                  { method: "POST", path: '/#{"query":"{ books { title } }"}', label: "POST query" },
+                  { method: "POST", path: '/#{"query":"query($id: ID!) { book(id: $id) { title } }","variables":{"id":"2"}}', label: "POST + variables" },
+                  { method: "POST", path: '/#{"query":"mutation { addBook(title: \\"Botchan\\", authorId: \\"1\\") { id title } }"}', label: "POST mutation" },
+                  { method: "POST", path: '/#{"query":"mutation { addBook(title: \\"X\\", authorId: \\"9\\") { id } }"}', label: "mutation エラー" },
+                  { method: "GET", path: "/?query={books{title}}", label: "GET（ヘッダーなし）" },
+                  { method: "GET", path: "/?query={books{title}}#apollo-require-preflight: true", label: "GET（ヘッダー付き）" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const [beforeHash, hash = ""] = path.split("#");
+                  if (method === "GET") {
+                    if (!/apollo-require-preflight/.test(hash)) return r("csrf", "CSRF 対策で拒否", 400, { errors: [{ message: "This operation has been blocked as a potential Cross-Site Request Forgery (CSRF). Please either specify a 'content-type' header (with a type that is not one of application/x-www-form-urlencoded, multipart/form-data, text/plain) or provide a non-empty value for one of the following headers: x-apollo-operation-name, apollo-require-preflight\n", extensions: { code: "BAD_REQUEST" } }] });
+                    return r("query", "GET でも query は実行できる", 200, { data: { books } });
+                  }
+                  if (method === "POST") {
+                    if (hash.includes("addBook")) {
+                      if (hash.includes('\\"9\\"')) return r("mutation", "リゾルバで GraphQLError → 200 + errors", 200, { errors: [{ message: "author not found", locations: [{ line: 1, column: 12 }], path: ["addBook"], extensions: { code: "BAD_USER_INPUT" } }], data: null });
+                      if (!added) { books.push({ title: "Botchan" }); added = true; }
+                      return r("mutation", "Mutation.addBook", 200, { data: { addBook: { id: "3", title: "Botchan" } } });
+                    }
+                    if (hash.includes("book(id")) return r("query", "Query.book（$id = \"2\"）", 200, { data: { book: { title: "Rashomon" } } });
+                    if (hash.includes("books")) return r("query", "Query.books", 200, { data: { books } });
+                    return r("engine", "本文が無い", 400, { errors: [{ message: "POST body missing, invalid Content-Type, or JSON object has no keys.", extensions: { code: "BAD_REQUEST" } }] });
+                  }
+                  return r("engine", "対応していないメソッド", 405, { errors: [{ message: "Apollo Server supports only GET/POST requests.", extensions: { code: "BAD_REQUEST" } }] });
+                }
+              }
+            ];
+          })()
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "N+1 と DataLoader",
+          titleHtml: "リゾルバの落とし穴 — N+1 問題と DataLoader",
+          leadHtml: "<code>books { author { name } }</code> のようなクエリでは、本の数だけ <code>Book.author</code> リゾルバが呼ばれ、素直に書くと <strong>本 N 冊 → 著者の取得 N 回</strong>（N+1 問題）になります。下のシミュレーター（ブラウザで実行）で、<code>dataloader</code> パッケージと同じ考え方の「まとめて取得」との違いを比べてください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "n-plus-1.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "n1",
+                  label: "N+1 と一括取得",
+                  code: `const authors = { "1": "Natsume", "2": "Akutagawa", "3": "Dazai" };
+    const books = Array.from({ length: 6 }, (_, i) => ({ id: String(i + 1), authorId: String((i % 3) + 1) }));
+    let queries = 0;
+
+    // DB の代わり: 1 回の呼び出し = 1 回の SQL
+    const db = {
+      authorById: async (id) => { queries++; console.log(\`  SQL: SELECT * FROM authors WHERE id = \${id}\`); return authors[id]; },
+      authorsByIds: async (ids) => { queries++; console.log(\`  SQL: SELECT * FROM authors WHERE id IN (\${ids.join(", ")})\`); return ids.map(id => authors[id]); },
+    };
+
+    // DataLoader の最小実装: 同じタイミングの load() をまとめて 1 回で取りに行く
+    function createLoader(batchFn) {
+      let queue = [];
+      return {
+        load(key) {
+          return new Promise((resolve) => {
+            queue.push({ key, resolve });
+            if (queue.length === 1) queueMicrotask(async () => {
+              const batch = queue; queue = [];
+              const keys = [...new Set(batch.map(b => b.key))];
+              const values = await batchFn(keys);
+              batch.forEach(b => b.resolve(values[keys.indexOf(b.key)]));
+            });
+          });
+        }
+      };
+    }
+
+    console.log("① 素直なリゾルバ: Book.author = (book) => db.authorById(book.authorId)");
+    queries = 0;
+    await Promise.all(books.map(b => db.authorById(b.authorId)));
+    console.log(\`  → 本 \${books.length} 冊で \${queries} 回\\n\`);
+
+    console.log("② DataLoader: Book.author = (book, _, ctx) => ctx.loader.load(book.authorId)");
+    queries = 0;
+    const loader = createLoader(db.authorsByIds);   // 本物はリクエストごとに context で作る
+    await Promise.all(books.map(b => loader.load(b.authorId)));
+    console.log(\`  → 本 \${books.length} 冊で \${queries} 回（重複 ID もまとめる）\`);`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "context で DataLoader を渡す",
+              tag: { text: "コード", kind: "diff" },
+              leftTitle: "N+1 になる書き方",
+              rightTitle: "DataLoader を使う書き方",
+              lang: "js",
+              tabs: [
+                {
+                  id: "dl",
+                  label: "DataLoader",
+                  summary: "リクエストごとに作って context へ",
+                  left: [
+                    { t: "Book: {", d: "" },
+                    { t: "  author: (book) => db.authorById(book.authorId),", d: "del" },
+                    { t: "},", d: "" }
+                  ],
+                  right: [
+                    { t: 'import DataLoader from "dataloader";', d: "add" },
+                    { t: "", d: "" },
+                    { t: "await startStandaloneServer(server, {", d: "" },
+                    { t: "  context: async () => ({", d: "add" },
+                    { t: "    authorLoader: new DataLoader((ids) => db.authorsByIds(ids)),", d: "add" },
+                    { t: "  }),", d: "add" },
+                    { t: "});", d: "" },
+                    { t: "", d: "" },
+                    { t: "Book: {", d: "" },
+                    { t: "  author: (book, _, ctx) => ctx.authorLoader.load(book.authorId),", d: "add" },
+                    { t: "},", d: "" }
+                  ]
+                },
+                {
+                  id: "auth",
+                  label: "認証",
+                  summary: "context にユーザーを入れる",
+                  left: [
+                    { t: "// リゾルバごとにトークンを読む", d: "del" }
+                  ],
+                  right: [
+                    { t: "context: async ({ req }) => ({", d: "add" },
+                    { t: "  user: await verify(req.headers.authorization),", d: "add" },
+                    { t: "}),", d: "add" },
+                    { t: "// リゾルバ側", d: "" },
+                    { t: "me: (_, __, ctx) => {", d: "" },
+                    { t: '  if (!ctx.user) throw new GraphQLError("login required", { extensions: { code: "UNAUTHENTICATED" } });', d: "add" },
+                    { t: "  return ctx.user;", d: "" },
+                    { t: "},", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "GraphQL と Apollo Server の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Apollo Server 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. GraphQL でクライアントが決められることは？",
+                  options: ["サーバーの言語", "返してほしいフィールドと入れ子の形", "DB の種類", "HTTP ステータス"],
+                  ans: 1,
+                  exp: "クエリに書いたフィールドだけが、その形のまま返ります。"
+                },
+                {
+                  q: "Q2. リゾルバで <code>throw new GraphQLError(\"…\")</code> したときの HTTP ステータスは（既定）？",
+                  options: ["400", "200（errors 配列付き）", "500", "404"],
+                  ans: 1,
+                  exp: "実行中のエラーは 200 で返り、<code>errors</code> に入ります。構文・検証エラーは 400 です。"
+                },
+                {
+                  q: "Q3. <code>{ books }</code>（Book 型なのに中身を選んでいない）を送ると？",
+                  options: ["全フィールドが返る", "id だけ返る", "検証エラー（must have a selection of subfields）", "空配列"],
+                  ans: 2,
+                  exp: "オブジェクト型のフィールドには、取り出すフィールドの指定が必須です。"
+                },
+                {
+                  q: "Q4. N+1 問題の対策として定番なのは？",
+                  options: ["キャッシュを無効にする", "DataLoader で同じタイミングの取得をまとめる", "クエリを禁止する", "REST に戻す"],
+                  ans: 1,
+                  exp: "DataLoader は同じイベントループの周回で呼ばれた <code>load()</code> を 1 回の一括取得にまとめます。"
+                },
+                {
+                  q: "Q5. ヘッダー無しの <code>GET /?query=…</code> が 400 になる理由は？",
+                  options: ["GET 非対応だから", "CSRF 対策（csrfPrevention）で単純なリクエストを拒否しているから", "クエリが長すぎるから", "認証が必要だから"],
+                  ans: 1,
+                  exp: "<code>apollo-require-preflight</code> などのヘッダーか、<code>content-type: application/json</code> を付けると通ります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Apollo Server チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["インストール", "", "npm install @apollo/server graphql"],
+                ["サーバー作成", "", "const server = new ApolloServer({ typeDefs, resolvers });"],
+                ["単体起動", "", "await startStandaloneServer(server, { listen: { port: 4000 } });"],
+                ["型", "SDL", "type Book { id: ID!, title: String! }"],
+                ["読み取りの入口", "", "type Query { books: [Book!]! }"],
+                ["書き込みの入口", "", "type Mutation { addBook(title: String!): Book! }"],
+                ["リゾルバの引数", "", "(parent, args, contextValue, info) => …"],
+                ["エラーを返す", "", "throw new GraphQLError(\"msg\", { extensions: { code: \"BAD_USER_INPUT\" } });"],
+                ["context", "認証・DataLoader", "context: async ({ req }) => ({ user })"],
+                ["クエリを送る", "curl", "curl -H 'content-type: application/json' -d '{\"query\":\"{ books { title } }\"}' localhost:4000"],
+                ["変数付き", "", "{\"query\":\"query($id: ID!) { book(id: $id) { title } }\",\"variables\":{\"id\":\"1\"}}"],
+                ["N+1 対策", "", "new DataLoader((ids) => db.authorsByIds(ids))"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
