@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jsonnet 入門 — JSON を関数と継承で組み立てる設定言語</title>
+  <meta name="description" content="local と関数・オブジェクトの継承と +: マージ・隠しフィールド・外部変数と YAML 出力・self と $ の落とし穴を、触れるデモで解説" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // Jsonnet はブラウザで実行できないため、プリセットごとに「実際に実行した出力」を返す
+    const JN = {"basic": "// JSON に変数・関数・計算を足した言語\nlocal app = 'shop';\nlocal replicas = 3;\n{\n  name: app + '-api',\n  replicas: replicas * 2,\n  image: 'registry.example.com/%s:%s' % [app, '1.4.2'],\n  ports: [8080 + i for i in std.range(0, 2)],\n  debug: replicas > 5,\n  labels: { app: app, tier: 'backend' },\n  note: std.length(self.ports) + ' ports',\n}", "fn": "// 関数で「ひな形」を作る\nlocal service(name, port, replicas=1, env={}) = {\n  name: name,\n  replicas: replicas,\n  url: 'http://%s:%d' % [name, port],\n  env: [k + '=' + env[k] for k in std.objectFields(env)],\n};\n\n{\n  services: [\n    service('api', 8080, replicas=3, env={ LOG_LEVEL: 'info', TZ: 'Asia/Tokyo' }),\n    service('worker', 9000),\n  ],\n  total_replicas: std.foldl(function(acc, s) acc + s.replicas, self.services, 0),\n}", "merge": "// 継承とマージ: 共通設定を環境ごとに上書きする\nlocal base = {\n  name: 'shop-api',\n  replicas: 1,\n  resources:: { cpu: '100m', memory: '128Mi' },  // :: は出力しない隠しフィールド\n  limits: self.resources,\n  labels: { app: 'shop', env: 'dev' },\n};\n\nlocal prod = base {\n  replicas: 5,\n  resources+:: { memory: '1Gi' },   // +:: で一部だけ上書き\n  labels+: { env: 'prod' },          // +: でマージ\n  description: 'prod (base replicas: %d)' % super.replicas,\n};\n\n{ dev: base, prod: prod }", "ext": "// 外から値を渡す: jsonnet --ext-str env=prod ext.jsonnet\nlocal env = std.extVar('env');\nlocal sizes = { dev: 1, stg: 2, prod: 5 };\n{\n  env: env,\n  replicas: sizes[env],\n  host: if env == 'prod' then 'shop.example.com' else env + '.shop.example.com',\n}", "err": "local port(p) = if p < 1024 then error 'port %d is privileged' % p else p;\n{ http: port(8080), admin: port(80) }", "yaml": "local cfg = { name: 'shop-api', ports: [8080, 8081], debug: false };\nstd.manifestYamlDoc(cfg, quote_keys=false)", "pit": "local base = { labels: { app: 'shop', env: 'dev' } };\n{\n  // ① + だけだとネストしたオブジェクトは丸ごと置き換わる\n  replaced: base { labels: { env: 'prod' } },\n  merged: base { labels+: { env: 'prod' } },\n  // ② 数値はすべて倍精度浮動小数点\n  big: 9007199254740993,\n  div: 7 / 2,\n  // ③ 遅延評価: 使われないフィールドの中のエラーは起きない\n  lazy: local unused = error 'ここは評価されない'; 'ok',\n  // ④ 文字列の比較・連結\n  concat: 'v' + 1,\n  eq: [1, 2] == [1, 2],\n}", "dollar": "{\n  name: 'shop',\n  db: {\n    name: 'db',\n    host: self.name + '.internal',\n    owner: $.name,\n  },\n}"};
+    const JO = {"basic": "{\n   \"debug\": false,\n   \"image\": \"registry.example.com/shop:1.4.2\",\n   \"labels\": {\n      \"app\": \"shop\",\n      \"tier\": \"backend\"\n   },\n   \"name\": \"shop-api\",\n   \"note\": \"3 ports\",\n   \"ports\": [\n      8080,\n      8081,\n      8082\n   ],\n   \"replicas\": 6\n}", "fn": "{\n   \"services\": [\n      {\n         \"env\": [\n            \"LOG_LEVEL=info\",\n            \"TZ=Asia/Tokyo\"\n         ],\n         \"name\": \"api\",\n         \"replicas\": 3,\n         \"url\": \"http://api:8080\"\n      },\n      {\n         \"env\": [ ],\n         \"name\": \"worker\",\n         \"replicas\": 1,\n         \"url\": \"http://worker:9000\"\n      }\n   ],\n   \"total_replicas\": 4\n}", "merge": "{\n   \"dev\": {\n      \"labels\": {\n         \"app\": \"shop\",\n         \"env\": \"dev\"\n      },\n      \"limits\": {\n         \"cpu\": \"100m\",\n         \"memory\": \"128Mi\"\n      },\n      \"name\": \"shop-api\",\n      \"replicas\": 1\n   },\n   \"prod\": {\n      \"description\": \"prod (base replicas: 1)\",\n      \"labels\": {\n         \"app\": \"shop\",\n         \"env\": \"prod\"\n      },\n      \"limits\": {\n         \"cpu\": \"100m\",\n         \"memory\": \"1Gi\"\n      },\n      \"name\": \"shop-api\",\n      \"replicas\": 5\n   }\n}", "pit": "{\n   \"big\": 9007199254740992,\n   \"concat\": \"v1\",\n   \"div\": 3.5,\n   \"eq\": true,\n   \"lazy\": \"ok\",\n   \"merged\": {\n      \"labels\": {\n         \"app\": \"shop\",\n         \"env\": \"prod\"\n      }\n   },\n   \"replaced\": {\n      \"labels\": {\n         \"env\": \"prod\"\n      }\n   }\n}", "dollar": "{\n   \"db\": {\n      \"host\": \"db.internal\",\n      \"name\": \"db\",\n      \"owner\": \"shop\"\n   },\n   \"name\": \"shop\"\n}", "ext": "{\n   \"env\": \"prod\",\n   \"host\": \"shop.example.com\",\n   \"replicas\": 5\n}", "ext_stg": "{\n   \"env\": \"stg\",\n   \"host\": \"stg.shop.example.com\",\n   \"replicas\": 2\n}", "ext_qa": "RUNTIME ERROR: Field does not exist: qa\n\text.jsonnet:6:13-23\tobject <anonymous>\n\tField \"replicas\"\t\n\tDuring manifestation\t", "err": "RUNTIME ERROR: port 80 is privileged\n\terr.jsonnet:1:34-67\tfunction <port>\n\terr.jsonnet:2:28-36\tobject <anonymous>\n\tField \"admin\"\t\n\tDuring manifestation\t", "yaml": "debug: false\nname: \"shop-api\"\nports:\n- 8080\n- 8081"};
+    function sampleRun(note) {
+      return function (code) {
+        const src = code.trim();
+        const exact = this.presets.find(p => p.code.trim() === src);
+        if (exact) return note + exact.out;
+        for (const p of this.presets) for (const v of (p.variants || [])) if (v.test(src)) return note + v.out;
+        return note + "このデモは書き換えたコードまでは実行できません。上のタブからプリセットを選んでください。";
+      };
+    }
+    const JN_NOTE = "// サンプル出力（ブラウザでは動きません。go-jsonnet v0.22.0 の jsonnet コマンドで実際に実行した結果です）\n\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Jsonnet 入門 — JSON を関数と継承で組み立てる設定言語",
+        badge: "Language",
+        storageKey: "tg_lang_jsonnet_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#c084fc",
+        sidebarNote: "Jsonnet のコード実行はサンプル出力です（go-jsonnet v0.22.0 で実際に動かした結果を表示）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="url(#gjn)"/>
+          <path d="M12 9c-3 0-3 2-3 4s-1 3-3 3c2 0 3 1 3 3s0 4 3 4M20 9c3 0 3 2 3 4s1 3 3 3c-2 0-3 1-3 3s0 4-3 4" stroke="#0b0d12" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+          <defs><linearGradient id="gjn" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#c084fc"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Jsonnet とは",
+          titleHtml: "Jsonnet とは — JSON を「計算して」作る",
+          leadHtml: "Jsonnet は Google が公開した設定ファイル用の言語で、<strong>JSON に変数・関数・条件分岐・内包表記・オブジェクトの継承</strong>を足したものです。<code>jsonnet</code> コマンドで評価すると普通の JSON（や YAML）が出てくるので、Kubernetes のマニフェスト・Grafana のダッシュボード（Grafonnet）・CI 設定など、<strong>似た設定を大量に書く場面</strong>で、コピペの代わりに使われます。すべての JSON はそのまま正しい Jsonnet です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "設定を共通化する方法の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Jsonnet", "YAML + テンプレート（Helm）", "CUE", "汎用言語で生成"],
+              rows: [
+                ["<strong>仕組み</strong>", "式を評価して JSON を出す", "文字列のテンプレート置換", "型（制約）と値を統合", "Python などで出力"],
+                ["<strong>インデントの崩れ</strong>", "起きない（データ構造で扱う）", "起きやすい（<code>nindent</code> 頼み）", "起きない", "起きない"],
+                ["<strong>上書き・継承</strong>", "オブジェクトの継承と <code>+:</code>", "values の上書き", "制約の統合（上書きしない）", "自由"],
+                ["<strong>副作用</strong>", "無い（決定的）", "無い", "無い", "何でもできる"],
+                ["<strong>学習コスト</strong>", "小〜中", "小", "中〜大", "言語次第"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Jsonnet の 4 つの道具",
+              tag: { text: "特徴", kind: "" },
+              items: [
+                { id: "local", title: "local と式", sub: "変数・計算",
+                  detailTitle: "値に名前を付けて使い回す", badge: "JSON の上位互換",
+                  descHtml: "<code>local</code> で変数を作り、四則演算・文字列フォーマット・内包表記で値を計算します。",
+                  lang: "javascript", code: `local port = 8080;\n{ url: 'http://localhost:%d' % port }` },
+                { id: "fn", title: "関数", sub: "ひな形",
+                  detailTitle: "似た設定を関数で量産", badge: "既定値付き引数",
+                  descHtml: "引数を受け取ってオブジェクトを返す関数が、テンプレートの役割をします。",
+                  lang: "javascript", code: `local svc(name, port=80) = { name: name, port: port };\n[svc('api', 8080), svc('web')]` },
+                { id: "inherit", title: "継承とマージ", sub: "+ / +: / super",
+                  detailTitle: "共通設定を環境ごとに上書き", badge: "self は遅延束縛",
+                  descHtml: "<code>base { ... }</code> で base を継承した新しいオブジェクトを作り、<code>+:</code> でネストした部分だけマージします。",
+                  lang: "javascript", code: `local prod = base { replicas: 5, labels+: { env: 'prod' } };` },
+                { id: "import", title: "import と外部変数", sub: "libsonnet / extVar",
+                  detailTitle: "ファイル分割と環境ごとの値", badge: "--ext-str / --tla-str",
+                  descHtml: "共通部品は <code>.libsonnet</code> に分けて <code>import</code> し、環境名などは実行時に外から渡します。",
+                  lang: "javascript", code: `local k = import 'k8s.libsonnet';\nlocal env = std.extVar('env');` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "Homebrew", cmd: "brew install go-jsonnet" },
+                { id: "go", label: "go install", cmd: "go install github.com/google/go-jsonnet/cmd/jsonnet@latest" },
+                { id: "jb", label: "パッケージ管理（jsonnet-bundler）", cmd: "go install github.com/jsonnet-bundler/jsonnet-bundler/cmd/jb@latest && jb init" },
+                { id: "fmt", label: "整形", cmd: "jsonnetfmt -i main.jsonnet" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "基本の書き方",
+          titleHtml: "基本 — local・式・内包表記",
+          leadHtml: "キーはクォート不要、文字列はシングルクォートも使え、末尾のカンマも書けます。<code>%</code> で文字列フォーマット、<code>[式 for x in 配列]</code> で配列を作れます。<code>self</code> は自分自身のオブジェクトを指します。出力される JSON のキーはアルファベット順に並びます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "main.jsonnet",
+              lang: "javascript",
+              runLabel: "▶ jsonnet main.jsonnet（サンプル出力）",
+              autoRunInitial: true,
+              run: sampleRun(JN_NOTE),
+              presets: [
+                { id: "basic", label: "基本", code: JN.basic, out: JO.basic + `\n\n// replicas は 3 * 2 = 6、ports は内包表記、note は self.ports の長さを使っている\n// 数値 + 文字列は文字列の連結になる（3 + ' ports' → "3 ports"）` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使う標準ライブラリ（std）",
+              tag: { text: "一覧", kind: "" },
+              headers: ["関数", "意味"],
+              rows: [
+                ["<code>std.length(x)</code>", "配列・文字列・オブジェクトの長さ"],
+                ["<code>std.range(a, b)</code>", "a から b まで（b を含む）の配列"],
+                ["<code>std.objectFields(o)</code>", "オブジェクトのキー一覧（隠しフィールドを除く）"],
+                ["<code>std.map(f, arr)</code> / <code>std.filter(f, arr)</code> / <code>std.foldl(f, arr, init)</code>", "map / filter / reduce"],
+                ["<code>std.join(sep, arr)</code> / <code>std.split(s, sep)</code>", "連結 / 分割"],
+                ["<code>std.manifestYamlDoc(v)</code>", "値を YAML の文字列に"],
+                ["<code>std.extVar('name')</code>", "コマンドラインから渡された外部変数"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "関数でひな形を作る",
+          titleHtml: "関数 — 似た設定を量産する",
+          leadHtml: "関数は <code>local 名前(引数, 既定値付き引数=値) = 式;</code> で定義します。呼び出し時は名前付き引数も使えます。無名関数は <code>function(x) 式</code> です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "services.jsonnet",
+              lang: "javascript",
+              runLabel: "▶ jsonnet services.jsonnet（サンプル出力）",
+              run: sampleRun(JN_NOTE),
+              presets: [
+                { id: "fn", label: "service() 関数", code: JN.fn, out: JO.fn + `\n\n// env の辞書を "KEY=value" の配列に変換している。total_replicas は foldl で合計（3 + 1）` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "継承とマージ",
+          titleHtml: "継承とマージ — 環境ごとの差分だけ書く",
+          leadHtml: "<code>base { ... }</code> は「base を継承し、中のフィールドで上書きした新しいオブジェクト」です。<code>+:</code> はネストしたオブジェクトをマージ、<code>::</code> は出力に含めない<strong>隠しフィールド</strong>、<code>super</code> は継承元の値です。<code>self</code> は<strong>遅延束縛</strong>なので、base の中の <code>self.resources</code> は prod では上書き後の値を指します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "env.jsonnet",
+              lang: "javascript",
+              runLabel: "▶ jsonnet env.jsonnet（サンプル出力）",
+              run: sampleRun(JN_NOTE),
+              presets: [
+                { id: "merge", label: "dev と prod", code: JN.merge, out: JO.merge + `\n\n// resources は :: なので出力されないが、limits: self.resources 経由で使われる\n// prod では resources の memory だけ 1Gi に変わり、limits にも反映された（self の遅延束縛）\n// labels+: でマージしたので app: shop が残っている` }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "フィールドの書き方",
+              tag: { text: "重要", kind: "" },
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>a: v</code>", "通常のフィールド（継承先で上書きすると丸ごと置き換え）"],
+                ["<code>a+: v</code>", "継承元の a と v をマージ（オブジェクトなら合成、配列・文字列なら連結）"],
+                ["<code>a:: v</code>", "隠しフィールド（出力されない。部品や設定値の置き場）"],
+                ["<code>a+:: v</code>", "隠しフィールドをマージ"],
+                ["<code>self.a</code> / <code>super.a</code> / <code>$.a</code>", "自分 / 継承元 / 一番外側のオブジェクト"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "外部変数とエラー",
+          titleHtml: "外部変数・エラー・YAML 出力",
+          leadHtml: "環境名などは <code>--ext-str 名前=値</code> で外から渡し、<code>std.extVar()</code> で受け取ります。おかしな値は <code>error</code> で評価を止められます。Kubernetes などで YAML が欲しいときは <code>std.manifestYamlDoc()</code> と <code>-S</code>（文字列をそのまま出力）を使います。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "ext.jsonnet",
+              lang: "javascript",
+              runLabel: "▶ jsonnet（サンプル出力）",
+              run: sampleRun(JN_NOTE),
+              presets: [
+                { id: "ext", label: "--ext-str env=...", code: JN.ext, out: `$ jsonnet --ext-str env=prod ext.jsonnet\n` + JO.ext + `\n\n$ jsonnet --ext-str env=stg ext.jsonnet\n` + JO.ext_stg + `\n\n$ jsonnet --ext-str env=qa ext.jsonnet\n` + JO.ext_qa + `\n\n// sizes に無い環境名を渡すと、フィールドが無いというエラーで止まる` },
+                { id: "err", label: "error で検証", code: JN.err, out: JO.err + `\n\n// error 式でメッセージを出して評価を止められる（どのフィールドで起きたかも表示される）` },
+                { id: "yaml", label: "YAML で出力", code: JN.yaml, out: `$ jsonnet -S yaml.jsonnet\n` + JO.yaml + `\n\n// -S を付けないと、YAML の文字列が JSON の文字列（"debug: false\\n..."）として出力される` }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "Jsonnet の落とし穴",
+          leadHtml: "継承の書き方・数値の精度・遅延評価・<code>self</code> と <code>$</code> の違いなど、つまずきやすい点を実際の出力で確認します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "pit.jsonnet",
+              lang: "javascript",
+              runLabel: "▶ jsonnet pit.jsonnet（サンプル出力）",
+              run: sampleRun(JN_NOTE),
+              presets: [
+                { id: "pit", label: "4 つの落とし穴", code: JN.pit, out: JO.pit + `\n\n// ① replaced は + の後ろの labels で丸ごと置き換わり app が消えた。残したいなら +:\n// ② 数値はすべて倍精度浮動小数点。9007199254740993 は 9007199254740992 になる。7 / 2 は 3.5\n// ③ 使われない unused の中の error は評価されない（遅延評価）。逆に、出力されるフィールドのエラーは必ず起きる\n// ④ 文字列と数値の + は連結になる。配列やオブジェクトは == で中身を比較できる` },
+                { id: "dollar", label: "self と $", code: JN.dollar, out: JO.dollar + `\n\n// db の中の self は db オブジェクト自身なので self.name は "db"\n// 外側の name を参照したいときは $（一番外側のオブジェクト）を使う` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "大きな設定を書くときのコツ",
+              cards: [
+                { title: "構成", items: [
+                  "部品は <code>.libsonnet</code>、出力の入口は <code>.jsonnet</code> に分ける",
+                  "外部ライブラリは jsonnet-bundler（<code>jb install</code>）で vendor/ に入れる",
+                  "<code>-J vendor</code> で import の検索パスを追加",
+                  "<code>-m 出力ディレクトリ</code> で 1 つの評価から複数ファイルを出力できる"
+                ] },
+                { title: "運用", items: [
+                  "<code>jsonnetfmt</code> と <code>jsonnet-lint</code> を CI で回す",
+                  "環境ごとの差分は継承と <code>+:</code> で書き、コピペしない",
+                  "生成した JSON / YAML も一緒にレビューすると差分が分かりやすい",
+                  "Kubernetes 向けには Tanka などのツールがある"
+                ] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Jsonnet チートシート",
+          leadHtml: "ここまでの確認と、よく使う書き方・コマンドの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Jsonnet 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>base { labels: { env: 'prod' } }</code> で base の labels の他のキーは？", options: ["残る", "消える（丸ごと置き換わる）", "エラーになる", "配列になる"], ans: 1,
+                  exp: "<code>:</code> は置き換えです。残したいなら <code>labels+:</code> でマージします。" },
+                { q: "Q2. <code>a:: 1</code> のフィールドは？", options: ["2 回出力される", "出力されない隠しフィールド", "定数になる", "エラー"], ans: 1,
+                  exp: "<code>::</code> は隠しフィールドです。参照はできますが JSON には出ません。" },
+                { q: "Q3. コマンドラインから値を渡して受け取る組み合わせは？", options: ["--ext-str と std.extVar()", "-e と std.env()", "--set と $.values", "-D と import"], ans: 0,
+                  exp: "<code>jsonnet --ext-str env=prod</code> で渡し、<code>std.extVar('env')</code> で受け取ります。" },
+                { q: "Q4. ネストしたオブジェクトの中から一番外側のフィールドを参照するには？", options: ["self", "super", "$", "this"], ans: 2,
+                  exp: "<code>$</code> は一番外側のオブジェクトです。self は今いるオブジェクトです。" },
+                { q: "Q5. 使われないローカル変数の中に error があると？", options: ["必ずエラー", "評価されないのでエラーにならない", "警告が出る", "null になる"], ans: 1,
+                  exp: "Jsonnet は遅延評価なので、使われない式は評価されません。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Jsonnet チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方 / コマンド（クリックでコピー）",
+              rows: [
+                ["評価", "JSON を出力", "jsonnet main.jsonnet"],
+                ["外部変数", "文字列を渡す", "jsonnet --ext-str env=prod main.jsonnet"],
+                ["YAML / 文字列で出力", "-S", "jsonnet -S main.jsonnet"],
+                ["複数ファイル出力", "-m", "jsonnet -m out/ main.jsonnet"],
+                ["変数", "local", "local port = 8080;"],
+                ["関数", "既定値付き", "local svc(name, port=80) = { name: name, port: port };"],
+                ["継承して上書き", "マージ", "base { replicas: 3, labels+: { env: 'prod' } }"],
+                ["隠しフィールド", "出力しない", "{ config:: { debug: true } }"],
+                ["条件", "if 式", "if env == 'prod' then 5 else 1"],
+                ["内包表記", "配列", "[p + 1 for p in [8080, 8081]]"],
+                ["読み込み", "import", "local lib = import 'lib.libsonnet';"],
+                ["検証", "error", "if port < 1024 then error 'privileged' else port"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
