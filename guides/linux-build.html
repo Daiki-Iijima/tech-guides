@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ソースからビルドする — configure・make・make install</title>
+  <meta name="description" content="ソースからビルドする場面、GNU Hello を実際にビルド、--prefix とインストール先の計算ツール、-dev パッケージなど失敗した時の対処、消し方" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- ./configure --prefix から、make install が置く場所と、そのまま使えるかを計算する（GNU の標準のディレクトリ） ----
+    const DEFAULT_PATH = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];
+    const prefixRun = (code) => {
+      const env = { HOME: "/home/dev" };
+      let prefix = "/usr/local", bindir = null, path = DEFAULT_PATH.slice(), user = "dev";
+      for (const raw of code.split("\n")) {
+        const line = raw.replace(/#.*/, "").trim();
+        const pm = line.match(/--prefix=(\S+)/); if (pm) prefix = pm[1].replace(/^\$HOME|^~/, env.HOME);
+        const bm = line.match(/--bindir=(\S+)/); if (bm) bindir = bm[1];
+        const xm = line.match(/^export PATH="?([^"]+)"?$/); if (xm) path = xm[1].replace(/\$HOME|~/g, env.HOME).split(":").flatMap(p => p === "$PATH" ? DEFAULT_PATH : [p]);
+        const um = line.match(/^user\s*=\s*(\S+)/); if (um) user = um[1];
+      }
+      const dirs = [
+        ["実行ファイル", (bindir || "${prefix}/bin").replace("${prefix}", prefix)],
+        ["ライブラリ", `${prefix}/lib`],
+        ["ヘッダー", `${prefix}/include`],
+        ["man ページ", `${prefix}/share/man/man1`],
+        ["その他のデータ", `${prefix}/share`],
+        ["設定ファイル", prefix === "/usr" ? "/etc" : `${prefix}/etc`]
+      ];
+      const out = [`prefix = ${prefix}`, "", ...dirs.map(([k, v]) => `  ${k.padEnd(8)} ${v}`), ""];
+      const home = prefix.startsWith(env.HOME);
+      out.push(home ? "make install: sudo は要らない（自分のホームの中）" : `make install: ${user === "root" ? "root なので書ける" : "書き込めない → sudo make install が必要"}`);
+      const bin = dirs[0][1];
+      out.push(path.includes(bin) ? `PATH に ${bin} が入っている → hello と打てば動く` : `PATH に ${bin} が無い → hello: command not found。export PATH="${bin}:$PATH" を ~/.bashrc に${bin === env.HOME + "/.local/bin" ? "（Ubuntu の ~/.profile は、このディレクトリがあれば次のログインから PATH に足す）" : ""}`);
+      if (prefix === "/usr") out.push("⚠ /usr は apt が管理する場所。同じ名前のパッケージのファイルを上書きし、apt の更新で戻される → /usr/local を使う");
+      if (prefix === "/usr/local") out.push("/usr/local は「apt が触らない、手で入れた物の場所」。ここが既定");
+      if (prefix.startsWith("/opt/")) out.push("/opt/名前 は 1 つのソフトをまとめて置く場所。消す時はディレクトリごと消せる");
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ソースからビルドする — configure・make・make install",
+        badge: "Linux · Build",
+        storageKey: "tg_linux_build_v1",
+        defaultTheme: "dark",
+        accent: "#f59e0b",
+        accentWarm: "#22c55e",
+        sidebarNote: "ターミナルの出力は Ubuntu 24.04（gcc 13.3・GNU Make 4.3）で GNU Hello 2.12.1 を実際にビルドした結果を元にしています。インストール先の計算はブラウザ内で行っています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgbd)"/>
+          <path d="M9 22l7-12 7 12z" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M13 22h6" stroke="#0b0d12" stroke-width="2.2"/>
+          <defs><linearGradient id="lxgbd" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f59e0b"/><stop offset="1" stop-color="#22c55e"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "なぜソースから",
+          titleHtml: "ソースからビルドするのはどんな時か",
+          leadHtml: "普段は <code>apt</code> などのパッケージで入れるのが一番です（更新もアンインストールも楽）。ソースからビルドするのは、<strong>パッケージに無い</strong>・<strong>新しい版が必要</strong>・<strong>特別なオプションで作りたい</strong> 時です。C で書かれた昔ながらのソフトは、<code>./configure</code> → <code>make</code> → <code>make install</code> の 3 ステップが定番です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "3 つのステップ",
+              tag: { text: "流れ", kind: "" },
+              highlightCol: 0,
+              headers: ["ステップ", "すること", "作られる物"],
+              rows: [
+                ["<code>./configure</code>", "コンパイラ・ライブラリが揃っているか調べ、インストール先などを決める", "<code>Makefile</code>・<code>config.h</code>・<code>config.log</code>"],
+                ["<code>make</code>", "Makefile に従ってコンパイル（<code>-j4</code> で 4 並列）", "実行ファイル・ライブラリ（ソースのディレクトリの中）"],
+                ["<code>make install</code>", "決めた場所にコピー", "<code>/usr/local/bin/…</code> など"]
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "他のビルドの仕組み",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["目印のファイル", "仕組み", "手順"],
+              rows: [
+                ["<code>configure</code>", "Autotools", "<code>./configure &amp;&amp; make &amp;&amp; sudo make install</code>"],
+                ["<code>CMakeLists.txt</code>", "CMake", "<code>cmake -B build &amp;&amp; cmake --build build &amp;&amp; sudo cmake --install build</code>"],
+                ["<code>meson.build</code>", "Meson", "<code>meson setup build &amp;&amp; ninja -C build &amp;&amp; sudo ninja -C build install</code>"],
+                ["<code>Cargo.toml</code> / <code>go.mod</code>", "Rust / Go", "<code>cargo install --path .</code> / <code>go install</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ビルドしてみる",
+          titleHtml: "GNU Hello をビルドする",
+          leadHtml: "GNU Hello は「Hello, world!」と出すだけの、ビルドの練習用のソフトです。<strong>sudo を使わずに、自分のホーム（~/.local）に入れて</strong> みます。※ 出力は実際に実行した結果です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "build",
+              runtimeLabel: "実行結果 · Ubuntu 24.04",
+              initialFiles: {},
+              welcomeCommand: "sudo apt install build-essential",
+              welcomeButtonLabel: "▶ 道具を入れる",
+              commands: [
+                { cmd: "sudo apt install build-essential && gcc --version | head -1 && make --version | head -1", step: "STEP 1", stepLabel: "道具", desc: "gcc・make などをまとめて入れる", output: lines("gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0\nGNU Make 4.3") },
+                { cmd: "curl -LO https://ftp.gnu.org/gnu/hello/hello-2.12.1.tar.gz && tar xf hello-2.12.1.tar.gz && cd hello-2.12.1 && ls", step: "STEP 2", stepLabel: "ソース", desc: "展開して中を見る（README と INSTALL に手順がある）", output: lines("ABOUT-NLS AUTHORS COPYING ChangeLog ChangeLog.O GNUmakefile INSTALL Makefile.am Makefile.in NEWS README README-dev THANKS TODO aclocal.m4 build-aux config.in configure configure.ac contrib doc hello.1 lib m4 maint.mk man po src tests") },
+                { cmd: "./configure --prefix=$HOME/.local", step: "STEP 3", stepLabel: "configure", desc: "環境を調べて Makefile を作る（最初と最後だけ表示）", output: lines("checking for a BSD-compatible install... /usr/bin/install -c\nchecking whether build environment is sane... yes\nchecking for a thread-safe mkdir -p... /usr/bin/mkdir -p\n…\nconfig.status: creating po/POTFILES\nconfig.status: creating po/Makefile") },
+                { cmd: "make -j$(nproc)", step: "STEP 4", stepLabel: "make", desc: "コンパイル（CPU の数だけ並列に）", output: lines("…（コンパイルのログ）") },
+                { cmd: "make install", step: "STEP 5", stepLabel: "install", desc: "~/.local に入れる（自分のホームなので sudo は不要）", output: lines(" /usr/bin/mkdir -p '/home/dev/.local/bin'\n  /usr/bin/install -c hello '/home/dev/.local/bin'\n /usr/bin/mkdir -p '/home/dev/.local/share/info'\n /usr/bin/install -c -m 644 ./doc/hello.info '/home/dev/.local/share/info'\n…") },
+                { cmd: "~/.local/bin/hello && ~/.local/bin/hello --version | head -1", step: "STEP 6", stepLabel: "実行", desc: "動いた", output: lines("Hello, world!\nhello (GNU Hello) 2.12.1") },
+                { cmd: "which hello || echo 'not in PATH'", desc: "~/.local/bin が PATH に無いと、名前だけでは動かない（Ubuntu の ~/.profile は、ログイン時にこのディレクトリがあれば PATH に足す）", output: lines("not in PATH") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "インストール先",
+          titleHtml: "--prefix でインストール先が決まる",
+          leadHtml: "<code>--prefix</code> の既定は <code>/usr/local</code> で、実行ファイルは <code>$prefix/bin</code>、man ページは <code>$prefix/share/man</code> のように決まります。下を書き換えて実行すると、置かれる場所・sudo が要るか・PATH で動くかを計算します（ブラウザ内で計算）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "configure.sh",
+              lang: "bash",
+              runLabel: "▶ 計算する",
+              autoRunInitial: true,
+              presets: [
+                { id: "default", label: "既定（/usr/local）", code: "./configure" },
+                { id: "home", label: "~/.local", code: "./configure --prefix=$HOME/.local" },
+                { id: "homepath", label: "~/.local ＋ PATH", code: "./configure --prefix=$HOME/.local\nexport PATH=\"$HOME/.local/bin:$PATH\"" },
+                { id: "opt", label: "/opt", code: "./configure --prefix=/opt/hello-2.12.1" },
+                { id: "usr", label: "/usr（おすすめしない）", code: "./configure --prefix=/usr" }
+              ],
+              run: prefixRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "失敗した時",
+          titleHtml: "configure や make が失敗した時",
+          leadHtml: "失敗の多くは <strong>道具やライブラリの不足</strong> です。ライブラリは「使うため」のパッケージ（<code>libssl3</code>）とは別に、<strong>ビルドするための <code>-dev</code> パッケージ</strong>（<code>libssl-dev</code>）が必要です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "よくあるエラーと対処",
+              tag: { text: "対処", kind: "diff" },
+              leftTitle: "エラー",
+              rightTitle: "対処",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "cc", label: "コンパイラが無い",
+                  summary: "build-essential を入れる",
+                  left: [
+                    { t: "configure: error: no acceptable C compiler found in $PATH", d: "del" },
+                    { t: "See `config.log' for more details", d: "del" }
+                  ],
+                  right: [
+                    { t: "sudo apt install build-essential", d: "add" }
+                  ]
+                },
+                {
+                  id: "lib", label: "ライブラリが無い",
+                  summary: "-dev パッケージを探して入れる",
+                  left: [
+                    { t: "configure: error: OpenSSL library not found", d: "del" },
+                    { t: "fatal error: openssl/ssl.h: No such file or directory", d: "del" }
+                  ],
+                  right: [
+                    { t: "apt search libssl | grep dev     # -dev を探す", d: "add" },
+                    { t: "sudo apt install libssl-dev pkg-config", d: "add" },
+                    { t: "pkg-config --modversion openssl  # 見つかるか確認", d: "add" }
+                  ]
+                },
+                {
+                  id: "builddep", label: "Ubuntu にある物の新しい版",
+                  summary: "古い版のパッケージのビルドに必要な物をまとめて入れる",
+                  left: [
+                    { t: "# 足りない物を 1 つずつ探すのは大変", d: "del" }
+                  ],
+                  right: [
+                    { t: "# /etc/apt/sources.list.d/ubuntu.sources の Types: に deb-src を足してから", d: "" },
+                    { t: "sudo apt update && sudo apt build-dep hello", d: "add" }
+                  ]
+                },
+                {
+                  id: "log", label: "原因が分からない",
+                  summary: "config.log の最後の方に本当の理由がある",
+                  left: [
+                    { t: "configure: error: … See `config.log' for more details", d: "del" }
+                  ],
+                  right: [
+                    { t: "grep -n -B5 'error' config.log | tail -30", d: "add" },
+                    { t: "make V=1                          # 実際のコンパイルのコマンドを表示", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "後片付け",
+          titleHtml: "消し方と、管理を楽にする方法",
+          leadHtml: "<code>make install</code> は apt のように「何を入れたか」を覚えていません。<strong>消す時のために、ビルドしたディレクトリを残しておく</strong> か、最初から消しやすい場所に入れます。",
+          blocks: [
+            {
+              type: "checklist",
+              heading: "消しやすくする方法",
+              cards: [
+                {
+                  title: "方法",
+                  items: [
+                    "<code>sudo make uninstall</code>（用意されているソフトなら。ビルドしたディレクトリで）",
+                    "<code>--prefix=/opt/名前-版</code> に入れる → ディレクトリごと消せる",
+                    "<code>--prefix=$HOME/.local</code> → 自分だけ・sudo 不要",
+                    "<code>make install DESTDIR=/tmp/stage</code> で一度別の場所に入れて、何が入るかを確かめる"
+                  ]
+                },
+                {
+                  title: "そもそも",
+                  items: [
+                    "新しい版が欲しいだけなら、公式の apt リポジトリ・PPA・Flatpak・Snap を先に探す",
+                    "開発用のツールならコンテナの中でビルドする手もある",
+                    "セキュリティの更新は自分で追いかける必要がある（apt は面倒を見ない）",
+                    "ダウンロードしたソースは署名（<code>.sig</code>）やハッシュで確かめる"
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "DESTDIR で中身を確かめる",
+              tag: { text: "例", kind: "diff" },
+              leftTitle: "いきなり",
+              rightTitle: "確かめてから",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "destdir", label: "DESTDIR",
+                  summary: "DESTDIR はパッケージを作る時にも使われる仕組み",
+                  left: [
+                    { t: "sudo make install", d: "del" }
+                  ],
+                  right: [
+                    { t: "make install DESTDIR=/tmp/stage", d: "add" },
+                    { t: "find /tmp/stage -type f      # 入る物の一覧", d: "add" },
+                    { t: "sudo make install", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ビルドチートシート",
+          leadHtml: "ソースからのビルドを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ビルドクイズ",
+              questions: [
+                {
+                  q: "Q1. ./configure の役割は？",
+                  options: ["コンパイルする", "環境を調べてインストール先などを決め、Makefile を作る", "インストールする", "ダウンロードする"],
+                  ans: 1,
+                  exp: "コンパイルは make、コピーは make install です。"
+                },
+                {
+                  q: "Q2. --prefix を付けない時のインストール先は？",
+                  options: ["/usr", "/usr/local", "/opt", "~/.local"],
+                  ans: 1,
+                  exp: "/usr/local は apt が触らない、手で入れた物の場所です。"
+                },
+                {
+                  q: "Q3. fatal error: openssl/ssl.h: No such file or directory の対処は？",
+                  options: ["sudo apt install openssl", "sudo apt install libssl-dev", "make clean", "gcc を入れ直す"],
+                  ans: 1,
+                  exp: "ヘッダーファイルは -dev パッケージに入っています。"
+                },
+                {
+                  q: "Q4. sudo を使わずに自分だけにインストールするには？",
+                  options: ["--prefix=/usr", "--prefix=$HOME/.local", "make -j4", "chmod 777 /usr/local"],
+                  ans: 1,
+                  exp: "~/.local/bin を PATH に入れて使います。"
+                },
+                {
+                  q: "Q5. --prefix=/usr をおすすめしない理由は？",
+                  options: ["遅い", "apt が管理するファイルと混ざり、上書き・巻き戻しが起きる", "動かない", "root が使えない"],
+                  ans: 1,
+                  exp: "手で入れた物は /usr/local か /opt に。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ビルドチートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["道具", "", "sudo apt install build-essential pkg-config"],
+                ["展開", "", "tar xf hello-2.12.1.tar.gz && cd hello-2.12.1"],
+                ["オプション一覧", "", "./configure --help"],
+                ["自分のホームに", "", "./configure --prefix=$HOME/.local"],
+                ["並列ビルド", "", "make -j$(nproc)"],
+                ["インストール", "", "sudo make install"],
+                ["入る物の確認", "", "make install DESTDIR=/tmp/stage"],
+                ["消す", "", "sudo make uninstall"],
+                ["ビルド結果を消す", "", "make clean"],
+                ["必要な物をまとめて", "deb-src", "sudo apt build-dep hello"],
+                ["ライブラリの確認", "", "pkg-config --modversion openssl"],
+                ["CMake", "", "cmake -B build && cmake --build build -j"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
