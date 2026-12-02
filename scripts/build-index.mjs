@@ -232,7 +232,6 @@ const page = `<!DOCTYPE html>
     .chip-n { font-family: var(--mono); font-size: 0.72rem; opacity: 0.7; }
     @media (max-width: 640px) {
       .wrap { padding: 0 14px; }
-      .chips.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: 100%; padding-bottom: 2px; }
       .chip { flex-shrink: 0; }
       .search kbd { display: none; }
       header.hero { padding-top: 36px; }
@@ -266,8 +265,8 @@ const page = `<!DOCTYPE html>
         <span class="count" id="count" aria-live="polite"></span>
         <button type="button" class="clear" id="clear" hidden>条件をクリア</button>
       </div>
-      <div class="chips scroll" role="group" aria-label="役割で絞り込み"><span class="chips-label">役割</span><button type="button" class="chip" data-clear="role" aria-pressed="true">すべて</button>${roleChips}</div>
-      <div class="chips scroll" role="group" aria-label="言語で絞り込み"><span class="chips-label">言語</span>${langChips}</div>
+      <div class="chips" role="group" aria-label="役割で絞り込み"><span class="chips-label">役割</span><button type="button" class="chip" data-clear="role" aria-pressed="true">すべて</button>${roleChips}</div>
+      <div class="chips" role="group" aria-label="言語で絞り込み"><span class="chips-label">言語</span>${langChips}</div>
       <details class="more"><summary>種類・題材で絞り込む</summary><div class="chips" role="group" aria-label="種類で絞り込み">${kindChips}</div><div class="chips" role="group" aria-label="題材で絞り込み">${topicChips}</div></details>
     </div>
   </div>
