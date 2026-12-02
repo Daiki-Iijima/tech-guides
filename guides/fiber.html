@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fiber 実践ガイド — Express 風に書ける Go Web フレームワーク</title>
+  <meta name="description" content="fasthttp の上に作られた Go の Web フレームワーク Fiber（v3）を、Express との比較とゼロアロケーションの注意点つきで体験する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Fiber 実践ガイド",
+        badge: "Go · Fiber v3",
+        storageKey: "tg_fiber_v1",
+        defaultTheme: "dark",
+        accent: "#00acd7",
+        accentWarm: "#34d399",
+        sidebarNote: "Go のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#fg1)"/>
+          <path d="M11 23V9h11M11 16h8" stroke="#0b0d12" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="fg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#00acd7"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Fiber の全体像",
+          titleHtml: "Fiber とは — Go で Express のように書く",
+          leadHtml: "Fiber は <strong>Node.js の Express に似た書き味</strong>を持つ Go の Web フレームワーク。土台に標準 <code>net/http</code> ではなく高速な <strong>fasthttp</strong> を使い、メモリ割り当てを減らす設計（ゼロアロケーション）で速さを狙っています。現行は <strong>v3</strong>。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Express・他の Go フレームワークとの違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Fiber v3", "Express (Node.js)", "Gin / Echo"],
+              rows: [
+                ["<strong>言語 / 土台</strong>", "Go / fasthttp", "JavaScript / Node の http", "Go / net/http"],
+                ["<strong>ルート登録</strong>", "<code>app.Get(\"/users/:id\", h)</code>", "<code>app.get('/users/:id', h)</code>", "<code>r.GET(\"/users/:id\", h)</code>"],
+                ["<strong>ハンドラ</strong>", "<code>func(c fiber.Ctx) error</code>", "<code>(req, res) =&gt; {}</code>", "<code>*gin.Context</code> / <code>*echo.Context</code>"],
+                ["<strong>パラメータ</strong>", "<code>c.Params(\"id\")</code>", "<code>req.params.id</code>", "<code>c.Param(\"id\")</code>"],
+                ["<strong>値の寿命</strong>", "<span style=\"color:var(--accent-warm)\">既定ではハンドラ内だけ有効</span>（要コピー）", "GC 任せ", "通常の Go の文字列"],
+                ["<strong>net/http 資産</strong>", "ハンドラは自動変換・adaptor で橋渡し（変換コストあり）", "—", "そのまま使える"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Fiber の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "express", title: "Express 風 API", sub: "app.Get / c.Params / c.JSON",
+                  detailTitle: "Node から来ても迷わない", badge: "移行しやすい",
+                  descHtml: "メソッド名が Express と対応しています（<code>get → Get</code>, <code>req.params → c.Params</code>, <code>res.json → c.JSON</code>）。v3 では Express 風の <code>(req, res)</code> 形式のハンドラも受け付けます。",
+                  lang: "go",
+                  code: `app.Get("/users/:id", func(c fiber.Ctx) error {\n    return c.JSON(fiber.Map{"id": c.Params("id")})\n})`
+                },
+                {
+                  id: "fast", title: "fasthttp", sub: "ゼロアロケーション志向",
+                  detailTitle: "バッファを使い回して速くする", badge: "net/http ではない",
+                  descHtml: "fasthttp は Ctx やバッファを使い回すことで割り当てを減らします。その代わり <code>c.Params()</code> などが返す文字列は<strong>ハンドラを抜けると中身が書き換わり得る</strong>ため、保存するならコピーが必要です（5 章で体験）。",
+                  lang: "go",
+                  code: `app := fiber.New(fiber.Config{\n    Immutable: true, // 返り値を常にコピー（安全側・少し遅い）\n})`
+                },
+                {
+                  id: "routing", title: "柔軟なルート", sub: ":param / ? / * / -",
+                  detailTitle: "区切り文字入りのパラメータも", badge: "/flights/:from-:to",
+                  descHtml: "<code>:name?</code>（省略可）、<code>*</code>（ワイルドカード）、<code>:from-:to</code> や <code>:file.:ext</code> のように <code>-</code> <code>.</code> で区切ったパラメータを書けます。",
+                  lang: "go",
+                  code: `app.Get("/flights/:from-:to", h)  // /flights/HND-CTS\napp.Get("/:file.:ext", h)          // /report.pdf\napp.Get("/api/*", h)               // c.Params("*")`
+                },
+                {
+                  id: "mw", title: "同梱ミドルウェア", sub: "middleware/ 以下",
+                  detailTitle: "よく使うものは本体リポジトリに", badge: "logger / recover / cors / limiter ...",
+                  descHtml: "<code>github.com/gofiber/fiber/v3/middleware/…</code> にログ・panic 復帰・CORS・レート制限・圧縮などがそろっています。<code>app.Use(logger.New())</code> のように <code>New()</code> で作って登録します。",
+                  lang: "go",
+                  code: `import "github.com/gofiber/fiber/v3/middleware/logger"\n\napp.Use(logger.New())`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "get", label: "go get", cmd: "go get -u github.com/gofiber/fiber/v3" },
+                { id: "init", label: "モジュール作成から", cmd: "go mod init example.com/hello-fiber && go get -u github.com/gofiber/fiber/v3" },
+                { id: "migrate", label: "v2 → v3 移行", cmd: "go install github.com/gofiber/cli/fiber@latest && fiber migrate --to v3" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最小サーバー",
+          titleHtml: "Hello, World 👋! を返すまで",
+          leadHtml: "公式 README と同じ最小構成です。ターミナルで順に実行してください。<strong>出力は実際に実行した時のサンプル</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-fiber",
+              runtimeLabel: "Go + Fiber v3",
+              initialExpanded: [],
+              welcomeCommand: "go mod init example.com/hello-fiber",
+              welcomeButtonLabel: "▶ go mod init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "go mod init example.com/hello-fiber",
+                  step: "STEP 1", stepLabel: "mod init",
+                  desc: "Go モジュールを作る",
+                  openFile: "go.mod",
+                  output: [`go: creating new go.mod: module example.com/hello-fiber`],
+                  mutate: (f) => { f.set("go.mod", "module example.com/hello-fiber\n\ngo 1.26\n"); }
+                },
+                {
+                  cmd: "go get -u github.com/gofiber/fiber/v3",
+                  step: "STEP 2", stepLabel: "go get",
+                  desc: "Fiber v3 を追加（fasthttp なども一緒に入る）",
+                  openFile: "go.mod",
+                  output: [`go: downloading github.com/gofiber/fiber/v3 v3.7.0`, `go: downloading github.com/valyala/fasthttp ...`, `go: added github.com/gofiber/fiber/v3 v3.7.0`],
+                  mutate: (f) => {
+                    f.set("go.mod", "module example.com/hello-fiber\n\ngo 1.26\n\nrequire github.com/gofiber/fiber/v3 v3.7.0\n\nrequire (\n\tgithub.com/valyala/fasthttp v1.x.x // indirect\n\t// ほかの indirect 依存（省略）\n)\n");
+                    f.set("go.sum", "github.com/gofiber/fiber/v3 v3.7.0 h1:...\n// 依存のハッシュ（省略）");
+                  }
+                },
+                {
+                  cmd: "code main.go",
+                  step: "STEP 3", stepLabel: "main.go",
+                  desc: "最小のサーバー",
+                  openFile: "main.go",
+                  output: [`<span class="tok-com">main.go を作成しました</span>`],
+                  mutate: (f) => {
+                    f.set("main.go", `package main\n\nimport (\n\t"log"\n\n\t"github.com/gofiber/fiber/v3"\n)\n\nfunc main() {\n\tapp := fiber.New()\n\n\tapp.Get("/", func(c fiber.Ctx) error {\n\t\treturn c.SendString("Hello, World 👋!")\n\t})\n\n\tlog.Fatal(app.Listen(":3000"))\n}\n`);
+                  }
+                },
+                {
+                  cmd: "go run .",
+                  step: "STEP 4", stepLabel: "run",
+                  desc: "起動（Fiber のバナーと起動情報が出る）",
+                  openFile: "main.go",
+                  output: [
+                    `<span style="color:#f87171;">（FIBER のアスキーアート）  v3.7.0</span>`,
+                    `--------------------------------------------------`,
+                    `INFO Server started on:   <span style="color:#34d399;">http://127.0.0.1:3000 (bound on host 0.0.0.0 and port 3000)</span>`,
+                    `INFO Total handlers:      1`,
+                    `INFO Prefork:             Disabled`,
+                    `INFO PID:                 48213`,
+                    `INFO Total process count: 1`
+                  ]
+                },
+                {
+                  cmd: "curl localhost:3000",
+                  step: "STEP 5", stepLabel: "curl",
+                  desc: "別ターミナルから叩く",
+                  output: [`<span style="color:#34d399;">Hello, World 👋!</span>`]
+                },
+                { cmd: "cat main.go", desc: "main.go を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ルーティング",
+          titleHtml: "ルーティング — パラメータの書き方いろいろ",
+          leadHtml: "Fiber は Express と同じく<strong>登録した順</strong>にルートを見ます。右のテスターで、区切り付きパラメータ・省略可能パラメータ・ワイルドカードの当たり方を確かめましょう。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "main.go",
+              lang: "go",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: `app := fiber.New()\n` },
+                { id: "flights", code: `app.Get("/flights/:from-:to", func(c fiber.Ctx) error {\n    return c.SendString("From: " + c.Params("from") + ", To: " + c.Params("to"))\n})` },
+                { id: "file", code: `app.Get("/files/:file.:ext", func(c fiber.Ctx) error {\n    return c.SendString(c.Params("file") + " (" + c.Params("ext") + ")")\n})` },
+                { id: "user", code: `app.Get("/users/:id<int>", func(c fiber.Ctx) error {\n    id := fiber.Params[int](c, "id")\n    return c.JSON(fiber.Map{"id": id, "name": "Aiko"})\n})` },
+                { id: "hello", code: `app.Get("/hello/:name?", func(c fiber.Ctx) error {\n    name := c.Params("name", "guest") // 省略時の既定値\n    return c.SendString("Hello, " + name)\n})` },
+                { id: "create", code: `app.Post("/users", func(c fiber.Ctx) error {\n    u := new(User)\n    if err := c.Bind().Body(u); err != nil { return err }\n    return c.Status(fiber.StatusCreated).JSON(u)\n})` },
+                { id: "wild", code: `app.Get("/api/*", func(c fiber.Ctx) error {\n    return c.SendString("api path: " + c.Params("*"))\n})` },
+                { id: null, code: `// どれにも当たらなければ 404 "Not Found"` }
+              ],
+              presets: [
+                { method: "GET", path: "/flights/HND-CTS", label: "flights/HND-CTS" },
+                { method: "GET", path: "/files/report.pdf", label: "files/report.pdf" },
+                { method: "GET", path: "/users/42", label: "users/42" },
+                { method: "GET", path: "/users/abc", label: "users/abc" },
+                { method: "GET", path: "/hello", label: "hello" },
+                { method: "GET", path: "/hello/Ren", label: "hello/Ren" },
+                { method: "POST", path: "/users", label: "POST users" },
+                { method: "GET", path: "/api/v1/items/3", label: "api/v1/items/3" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const t = (routeId, routeLabel, status, body) => ({ routeId, routeLabel, status, contentType: "text/plain; charset=utf-8", body, isJson: false });
+                const nf = { routeId: null, routeLabel: "（該当なし）", status: 404, contentType: "text/plain; charset=utf-8", body: "Not Found", isJson: false };
+                let m;
+                if (method === "GET" && (m = path.match(/^\/flights\/([^/-]+)-([^/]+)$/))) return t("flights", 'Get "/flights/:from-:to"', 200, `From: ${m[1]}, To: ${m[2]}`);
+                if (method === "GET" && (m = path.match(/^\/files\/([^/.]+)\.([^/]+)$/))) return t("file", 'Get "/files/:file.:ext"', 200, `${m[1]} (${m[2]})`);
+                if (method === "GET" && (m = path.match(/^\/users\/([^/]+)$/))) {
+                  if (!/^-?\d+$/.test(m[1])) return { ...nf, routeLabel: ":id<int> 制約に合わず該当なし" };
+                  return { routeId: "user", routeLabel: 'Get "/users/:id<int>"', status: 200, contentType: "application/json", body: JSON.stringify({ id: Number(m[1]), name: "Aiko" }, null, 2), isJson: true };
+                }
+                if (method === "GET" && (m = path.match(/^\/hello(?:\/([^/]+))?\/?$/))) return t("hello", 'Get "/hello/:name?"', 200, `Hello, ${m[1] || "guest"}`);
+                if (method === "POST" && path === "/users") return { routeId: "create", routeLabel: 'Post "/users"', status: 201, contentType: "application/json", body: JSON.stringify({ id: 3, name: "Kenji" }, null, 2), isJson: true };
+                if (method === "GET" && (m = path.match(/^\/api\/(.*)$/))) return t("wild", 'Get "/api/*"', 200, `api path: ${m[1]}`);
+                return nf;
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "Express から来た人へ",
+          titleHtml: "Express のコードを Fiber に書き換える",
+          leadHtml: "対応関係を左右で見比べましょう。違いは主に <strong>Go の型</strong>と<strong>エラーを return する</strong>点です。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Express（JavaScript）→ Fiber（Go）",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Express",
+              rightTitle: "Fiber v3",
+              lang: "go",
+              tabs: [
+                {
+                  id: "hello", label: "起動 + ルート", summary: "ほぼ 1 対 1 で対応",
+                  left: [
+                    { t: "const express = require('express')", d: "del" },
+                    { t: "const app = express()", d: "del" },
+                    { t: "app.get('/', (req, res) => {", d: "del" },
+                    { t: "  res.send('Hello')", d: "del" },
+                    { t: "})", d: "del" },
+                    { t: "app.listen(3000)", d: "del" }
+                  ],
+                  right: [
+                    { t: "app := fiber.New()", d: "add" },
+                    { t: "app.Get(\"/\", func(c fiber.Ctx) error {", d: "add" },
+                    { t: "    return c.SendString(\"Hello\")", d: "add" },
+                    { t: "})", d: "add" },
+                    { t: "log.Fatal(app.Listen(\":3000\"))", d: "add" }
+                  ]
+                },
+                {
+                  id: "json", label: "JSON 受け取り", summary: "req.body → c.Bind().Body(&u)",
+                  left: [
+                    { t: "app.use(express.json())", d: "del" },
+                    { t: "app.post('/users', (req, res) => {", d: "" },
+                    { t: "  const u = req.body", d: "del" },
+                    { t: "  res.status(201).json(u)", d: "del" },
+                    { t: "})", d: "" }
+                  ],
+                  right: [
+                    { t: "app.Post(\"/users\", func(c fiber.Ctx) error {", d: "" },
+                    { t: "    u := new(User)", d: "add" },
+                    { t: "    if err := c.Bind().Body(u); err != nil {", d: "add" },
+                    { t: "        return err", d: "add" },
+                    { t: "    }", d: "add" },
+                    { t: "    return c.Status(fiber.StatusCreated).JSON(u)", d: "add" },
+                    { t: "})", d: "" }
+                  ]
+                },
+                {
+                  id: "mw", label: "ミドルウェア", summary: "next() → c.Next()",
+                  left: [
+                    { t: "app.use((req, res, next) => {", d: "" },
+                    { t: "  console.log(req.method, req.path)", d: "del" },
+                    { t: "  next()", d: "del" },
+                    { t: "})", d: "" }
+                  ],
+                  right: [
+                    { t: "app.Use(func(c fiber.Ctx) error {", d: "" },
+                    { t: "    log.Println(c.Method(), c.Path())", d: "add" },
+                    { t: "    return c.Next()", d: "add" },
+                    { t: "})", d: "" }
+                  ]
+                },
+                {
+                  id: "err", label: "エラー", summary: "throw → return fiber.NewError",
+                  left: [
+                    { t: "app.get('/users/:id', (req, res) => {", d: "" },
+                    { t: "  if (!found) return res.status(404).send('user not found')", d: "del" },
+                    { t: "})", d: "" }
+                  ],
+                  right: [
+                    { t: "app.Get(\"/users/:id\", func(c fiber.Ctx) error {", d: "" },
+                    { t: "    if !found {", d: "add" },
+                    { t: "        return fiber.NewError(fiber.StatusNotFound, \"user not found\")", d: "add" },
+                    { t: "    }", d: "add" },
+                    { t: "    ...", d: "" },
+                    { t: "})", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "既定のエラーハンドラ（DefaultErrorHandler）",
+              cards: [
+                {
+                  title: "返したエラー → 応答",
+                  items: [
+                    "<code>fiber.NewError(404, \"user not found\")</code> → 404 本文 <code>user not found</code>",
+                    "<code>fiber.ErrBadRequest</code> など → そのステータスと標準文言",
+                    "<span style=\"color:var(--accent-warm)\">普通の <code>errors.New(\"db down\")</code> → 500 本文 <code>db down</code>（中身がそのまま見える）</span>"
+                  ]
+                },
+                {
+                  title: "本番での注意",
+                  items: [
+                    "内部のエラー文を外に出したくないなら <code>fiber.Config{ErrorHandler: …}</code> で上書きする",
+                    "panic はそのままではプロセスが落ちる。<code>recover</code> ミドルウェアを入れる",
+                    "応答は既定で text/plain。JSON にしたいなら ErrorHandler で <code>c.Status(code).JSON(…)</code>"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ゼロアロケーションの罠",
+          titleHtml: "値の寿命 — ハンドラの外に持ち出すとどうなるか",
+          leadHtml: "fasthttp はリクエストのバッファを<strong>次のリクエストで使い回します</strong>。<code>c.Params()</code> などが返す文字列をそのまま保存すると、後で中身が別のリクエストの値に化けることがあります。プリセットで「壊れる書き方」と「直し方」を比べましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cache.go",
+              lang: "go",
+              runLabel: "▶ 2 回リクエストする",
+              autoRunInitial: true,
+              presets: [
+                { id: "bad", label: "そのまま保存（危険）", code: `var lastUser string\n\napp.Get("/login/:name", func(c fiber.Ctx) error {\n    lastUser = c.Params("name") // バッファを指したまま保存\n    return c.SendString("ok")\n})\n\napp.Get("/whoami", func(c fiber.Ctx) error {\n    return c.SendString("last login: " + lastUser)\n})\n\n// GET /login/alice → GET /whoami` },
+                { id: "copy", label: "コピーして保存", code: `var lastUser string\n\napp.Get("/login/:name", func(c fiber.Ctx) error {\n    lastUser = strings.Clone(c.Params("name")) // 自分のメモリにコピー\n    return c.SendString("ok")\n})\n\napp.Get("/whoami", func(c fiber.Ctx) error {\n    return c.SendString("last login: " + lastUser)\n})\n\n// GET /login/alice → GET /whoami` },
+                { id: "immutable", label: "Immutable 設定", code: `app := fiber.New(fiber.Config{\n    Immutable: true, // 返り値を常にコピーして返す\n})\n\nvar lastUser string\n\napp.Get("/login/:name", func(c fiber.Ctx) error {\n    lastUser = c.Params("name")\n    return c.SendString("ok")\n})\n\napp.Get("/whoami", func(c fiber.Ctx) error {\n    return c.SendString("last login: " + lastUser)\n})\n\n// GET /login/alice → GET /whoami` },
+                { id: "goroutine", label: "goroutine に渡す", code: `app.Get("/jobs/:id", func(c fiber.Ctx) error {\n    id := c.Params("id")\n    go func() {\n        time.Sleep(time.Second)\n        log.Println("process job", id) // ハンドラ終了後に読む\n    }()\n    return c.SendStatus(fiber.StatusAccepted)\n})` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（同じ接続でリクエストが続いた場合の一例）\n\n";
+                if (code.includes("go func()")) {
+                  if (code.includes("strings.Clone") || code.includes("Immutable: true")) return h + "GET /jobs/101 → 202\nGET /jobs/102 → 202\n(1 秒後) process job 101\n(1 秒後) process job 102\n\n→ コピーしていれば正しい";
+                  return h + "GET /jobs/101 → 202\nGET /jobs/102 → 202\n(1 秒後) process job ???   ← 101 のはずが化けることがある\n(1 秒後) process job 102\n\n→ goroutine に渡す値も strings.Clone(...) でコピーする";
+                }
+                if (code.includes("strings.Clone") || code.includes("Immutable: true")) return h + "GET /login/alice → ok\nGET /whoami      → last login: alice\n\n→ 期待どおり";
+                return h + "GET /login/alice → ok\nGET /whoami      → last login: （alice ではない別のバイト列）   ← 壊れることがある\n\n→ lastUser は前のリクエストのバッファを指していて、\n  次のリクエスト（/whoami）の内容で上書きされた。\n  保存・goroutine へ渡す値は strings.Clone(...) でコピーするか、\n  fiber.Config{Immutable: true} にする。";
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "ミドルウェア & 起動設定",
+          titleHtml: "ミドルウェアと <code>Listen</code> の設定",
+          leadHtml: "v3 では起動時の設定（prefork・起動メッセージ・終了待ち）を <code>app.Listen(addr, fiber.ListenConfig{…})</code> に渡します。ビルダーで組み立ててみましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "app.Listen ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "addr", label: "アドレス", options: [{ value: ":3000", label: ":3000" }, { value: "127.0.0.1:3000", label: "127.0.0.1:3000" }, { value: ":8080", label: ":8080" }] }
+              ],
+              flags: [
+                { id: "logger", flag: "app.Use(logger.New())", desc: "アクセスログ（[時刻] IP ステータス - 時間 メソッド パス）", checked: true },
+                { id: "recover", flag: "app.Use(recoverer.New())", desc: "panic で落ちずに 500 を返す", checked: true },
+                { id: "prefork", flag: "EnablePrefork: true", desc: "CPU 数ぶん子プロセスを立て SO_REUSEPORT で同じポートを共有", checked: false },
+                { id: "quiet", flag: "DisableStartupMessage: true", desc: "起動バナーを出さない", checked: false }
+              ],
+              build: (st) => {
+                const lines = [];
+                if (st.logger) lines.push("app.Use(logger.New())");
+                if (st.recover) lines.push("app.Use(recoverer.New()) // import recoverer \"github.com/gofiber/fiber/v3/middleware/recover\"");
+                const cfg = [];
+                if (st.prefork) cfg.push("EnablePrefork: true");
+                if (st.quiet) cfg.push("DisableStartupMessage: true");
+                lines.push(cfg.length ? `log.Fatal(app.Listen("${st.addr}", fiber.ListenConfig{${cfg.join(", ")}}))` : `log.Fatal(app.Listen("${st.addr}"))`);
+                const notes = [];
+                notes.push(st.quiet ? "起動メッセージ: 出ない" : `起動メッセージ: Prefork ${st.prefork ? "Enabled / Total process count = CPU 数 + 親" : "Disabled"}`);
+                if (st.logger) notes.push("ログ例: <code>[11:40:02] 127.0.0.1 200 - 25.1µs GET /</code>");
+                if (st.prefork) notes.push("<span style=\"color:var(--accent-warm)\">プロセスごとにメモリが分かれる（メモリ内キャッシュやセッションは共有されない）</span>");
+                if (!st.recover) notes.push("<span style=\"color:var(--accent-warm)\">panic するとプロセスが落ちる</span>");
+                return { tokens: lines, plain: lines.join("\n"), previewHtml: notes.join("<br>") };
+              }
+            },
+            {
+              type: "cheatsheet",
+              heading: "同梱ミドルウェア（github.com/gofiber/fiber/v3/middleware/…）",
+              leftHeader: "用途",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["アクセスログ", "middleware/logger", "app.Use(logger.New())"],
+                ["panic 復帰", "middleware/recover", "app.Use(recoverer.New())"],
+                ["CORS", "middleware/cors", "app.Use(cors.New())"],
+                ["レート制限", "middleware/limiter", "app.Use(limiter.New())"],
+                ["圧縮", "middleware/compress", "app.Use(compress.New())"],
+                ["セキュリティヘッダ", "middleware/helmet", "app.Use(helmet.New())"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Fiber チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Fiber 理解度クイズ",
+              questions: [
+                { q: "Q1. Fiber が土台にしている HTTP 実装は？", options: ["net/http", "fasthttp", "Node.js の http", "hyper"], ans: 1, exp: "Fiber は fasthttp の上に作られています。そのため net/http のミドルウェアはそのままでは使えず、変換（adaptor）を挟みます。" },
+                { q: "Q2. v3 のハンドラの型は？", options: ["func(c *fiber.Ctx) error", "func(c fiber.Ctx) error", "func(w, r)", "func(req, res)"], ans: 1, exp: "v3 で Ctx はインターフェースになり、<code>fiber.Ctx</code>（ポインタなし）を受け取ります。<code>*fiber.Ctx</code> は v2 の形です。" },
+                { q: "Q3. c.Params(\"name\") の値をグローバル変数に保存したい。正しいのは？", options: ["そのまま代入すれば良い", "strings.Clone でコピーするか Immutable: true にする", "ポインタで保存する", "保存は不可能"], ans: 1, exp: "既定ではハンドラ内でのみ有効な値です。保存・goroutine へ渡すならコピーが必要です。" },
+                { q: "Q4. 普通の errors.New(\"db down\") を返すと既定では？", options: ["200 になる", "500 で本文に db down が出る", "404 になる", "プロセスが終了する"], ans: 1, exp: "DefaultErrorHandler は fiber.Error 以外を 500 にし、<code>err.Error()</code> を本文にします。外に出したくない場合は ErrorHandler を上書きします。" },
+                { q: "Q5. /flights/HND-CTS を from=HND, to=CTS に分けるルートは？", options: ["/flights/:from/:to", "/flights/:from-:to", "/flights/*", "/flights?from&to"], ans: 1, exp: "Fiber は <code>-</code> や <code>.</code> で区切ったパラメータを書けます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Fiber v3 チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["導入", "", "go get -u github.com/gofiber/fiber/v3"],
+                ["アプリ作成", "", "app := fiber.New()"],
+                ["ルート", "Get / Post / Put / Delete", "app.Get(\"/users/:id\", handler)"],
+                ["グループ", "接頭辞", "api := app.Group(\"/api\")"],
+                ["パラメータ", "文字列 / 既定値", "c.Params(\"name\", \"guest\")"],
+                ["型付きパラメータ", "int に変換", "id := fiber.Params[int](c, \"id\")"],
+                ["クエリ", "?page=", "page := fiber.Query[int](c, \"page\", 1)"],
+                ["ボディ", "構造体へ", "if err := c.Bind().Body(u); err != nil { return err }"],
+                ["JSON 返却", "ステータス付き", "return c.Status(fiber.StatusCreated).JSON(u)"],
+                ["エラー", "ステータス + 文言", "return fiber.NewError(fiber.StatusNotFound, \"user not found\")"],
+                ["値を保存", "コピー", "saved := strings.Clone(c.Params(\"id\"))"],
+                ["テスト", "サーバーを立てずに", "resp, err := app.Test(httptest.NewRequest(\"GET\", \"/\", nil))"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
