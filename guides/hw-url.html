@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>URL の仕組み（部品・パーセントエンコード・Punycode・オリジン）</title>
+  <meta name="description" content="URL の部品と URL API・パーセントエンコードの使い分け・国際化ドメイン名と Punycode・相対 URL の解決・オリジンと安全なリダイレクト検査を、ブラウザ標準の URL API で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "URL の仕組み 実践ガイド",
+    badge: "Computer · URL",
+    storageKey: "tg_hw_url_v1",
+    defaultTheme: "dark",
+    accent: "#0ea5e9",
+    accentWarm: "#84cc16",
+    sidebarNote: "URL の分解・パーセントエンコード・Punycode・相対 URL の解決・オリジンの判定は、ブラウザ標準の URL API で実際に計算します。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gurl)"/>
+      <path d="M14 18l4-4M12.5 15.5l-2 2a3.2 3.2 0 0 0 4.5 4.5l2-2M19.5 16.5l2-2a3.2 3.2 0 0 0-4.5-4.5l-2 2" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+      <defs><linearGradient id="gurl" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#0ea5e9"/><stop offset="1" stop-color="#84cc16"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "URL の部品",
+      titleHtml: "URL の部品 — 1 行の中に何が書いてあるか",
+      leadHtml: "<strong>URL</strong> は、ネット上の資源の「場所と取り出し方」を 1 行で表したものです。<code>https://user@shop.example.com:8443/items/42?color=red&amp;size=M#reviews</code> には、<strong>スキーム</strong>（どの方式で）、<strong>ホスト</strong>と <strong>ポート</strong>（どのサーバーの）、<strong>パス</strong>（どの資源を）、<strong>クエリ</strong>（追加の条件）、<strong>フラグメント</strong>（ページ内の場所）が入っています。フラグメントはブラウザの中だけで使われ、<strong>サーバーには送られません</strong>。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "URL API で分解する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "parts.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "parts",
+              label: "部品に分ける",
+              code: `const u = new URL("https://user@shop.example.com:8443/items/42?color=red&size=M#reviews");
+for (const k of ["protocol", "username", "hostname", "port", "host", "origin", "pathname", "search", "hash"]) {
+  console.log(\`\${k.padEnd(9)} \${JSON.stringify(u[k])}\`);
+}
+console.log("\\nクエリを 1 つずつ:");
+for (const [k, v] of u.searchParams) console.log(\`  \${k} = \${v}\`);
+u.searchParams.set("size", "L");
+u.searchParams.append("tag", "セール");
+console.log("\\n書き換えた URL:", u.href);
+console.log("既定のポートは省略される:", new URL("https://example.com:443/").href);`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "URL の部品",
+          tag: { text: "整理", kind: "" },
+          headers: ["部品", "例", "メモ"],
+          rows: [
+            ["<strong>スキーム</strong>", "https:", "http・https・ftp・mailto・file・data など"],
+            ["<strong>ユーザー情報</strong>", "user@", "パスワードを書く形式（user:pass@）は危険。ブラウザも警告・制限する"],
+            ["<strong>ホスト</strong>", "shop.example.com", "ドメイン名か IP アドレス（IPv6 は [::1] のように角かっこ）"],
+            ["<strong>ポート</strong>", ":8443", "省略すると https は 443、http は 80"],
+            ["<strong>パス</strong>", "/items/42", "/ 区切りの階層"],
+            ["<strong>クエリ</strong>", "?color=red&amp;size=M", "名前=値 を &amp; でつなぐのが慣習"],
+            ["<strong>フラグメント</strong>", "#reviews", "サーバーに送られない。ページ内の位置や SPA の状態に使う"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "パーセントエンコード",
+      titleHtml: "パーセントエンコード — 使えない文字を %XX にする",
+      leadHtml: "URL に使える文字は英数字と一部の記号に限られています。日本語や空白、URL の中で特別な意味を持つ記号（<code>?</code> <code>&amp;</code> <code>=</code> <code>#</code> <code>/</code>）をデータとして入れたいときは、文字を <strong>UTF-8 のバイト列</strong>にして、1 バイトずつ <code>%E3</code> のような <strong>%＋16 進数 2 桁</strong>で書きます。JavaScript の <code>encodeURIComponent</code> は値 1 つ分を、<code>encodeURI</code> は URL 全体を、それぞれ記号の残し方を変えて変換します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "エンコードの違いを比べる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "encode.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "encode",
+              label: "encodeURIComponent と encodeURI",
+              code: `const value = "東京 & 大阪/2024?#1";
+console.log("UTF-8 のバイト:", [...new TextEncoder().encode("東")].map((b) => "%" + b.toString(16).toUpperCase()).join(""));
+console.log("encodeURIComponent:", encodeURIComponent(value));
+console.log("encodeURI         :", encodeURI(value), "← & / ? # がそのまま残る（値には使えない）");
+console.log("URLSearchParams   :", new URLSearchParams({ q: value }).toString(), "← 空白が + になる（フォーム送信の形式）");
+
+// よくあるバグ: 値をエンコードせずにつなぐ
+const bad = "https://example.com/search?q=" + value;
+console.log("\\nエンコードし忘れ:", new URL(bad).searchParams.get("q"), "← & 以降が別のパラメータに、# 以降はフラグメントになった");
+const good = "https://example.com/search?q=" + encodeURIComponent(value);
+console.log("正しく:", new URL(good).searchParams.get("q"));
+
+// 二重エンコード
+console.log("\\n二重エンコード:", encodeURIComponent(encodeURIComponent("東")), "← %25 は「%」そのもの");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "国際化ドメイン名",
+      titleHtml: "国際化ドメイン名 — 日本語のドメインと Punycode",
+      leadHtml: "DNS のホスト名は、もともと英数字とハイフンしか使えません。<code>日本語.jp</code> のような <strong>国際化ドメイン名（IDN）</strong>は、<strong>Punycode</strong> という方式で <code>xn--</code> から始まる英数字の文字列に変換して DNS に問い合わせています。見た目がそっくりな別の文字（キリル文字の「а」とラテン文字の「a」など）を使った偽のドメインで利用者をだます <strong>ホモグラフ攻撃</strong>があるため、ブラウザは怪しい組み合わせを Punycode のまま表示します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ホスト名を変換する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "idn.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "idn",
+              label: "Punycode とそっくりな文字",
+              code: `for (const host of ["日本語.jp", "例え.テスト", "münchen.de"]) {
+  console.log(\`\${host.padEnd(12)} → \${new URL("https://" + host + "/").hostname}\`);
+}
+// ラテン文字の a（U+0061）と、キリル文字の а（U+0430）
+const latin = "apple.com", fake = "\\u0430pple.com";
+console.log(\`\\n見た目: "\${latin}" と "\${fake}"  同じ文字列か: \${latin === fake}\`);
+console.log("本物:", new URL("https://" + latin).hostname);
+console.log("偽物:", new URL("https://" + fake).hostname, "← 実際は別のドメイン");
+console.log("\\nホスト名は大文字小文字を区別しない（小文字にそろえられる）:", new URL("https://EXAMPLE.com/Path").href);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "相対 URL",
+      titleHtml: "相対 URL — 今いる場所からの道のり",
+      leadHtml: "HTML のリンクや画像の <code>src</code> には、<code>../img/a.png</code> のような <strong>相対 URL</strong> がよく使われます。ブラウザは、今のページの URL（<strong>ベース URL</strong>）を基準にして、相対 URL を完全な URL に <strong>解決</strong>します。<code>/</code> で始まればホストの直下から、<code>//</code> で始まればスキームだけを引き継ぎ、それ以外は今のディレクトリからたどります。末尾の <code>/</code> の有無で結果が変わるのがよくある落とし穴です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "相対 URL を解決する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "relative.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "resolve",
+              label: "ベース URL からの解決",
+              code: `const bases = ["https://example.com/docs/guide/intro.html", "https://example.com/docs/guide", "https://example.com/docs/guide/"];
+const refs = ["page2.html", "../img/a.png", "/top", "//cdn.example.net/x.js", "?page=2", "#sec3"];
+for (const base of bases) {
+  console.log(\`ベース: \${base}\`);
+  for (const r of refs) console.log(\`  \${r.padEnd(24)} → \${new URL(r, base).href}\`);
+}
+console.log("\\n「/docs/guide」と「/docs/guide/」では、page2.html の行き先が変わる（最後の / より後ろはファイル名とみなされる）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "オリジンと安全",
+      titleHtml: "オリジンと安全 — URL の比べ方を間違えない",
+      leadHtml: "ブラウザのセキュリティの基本単位は <strong>オリジン</strong>（スキーム・ホスト・ポートの組）です。スキーム・ホスト・ポートのどれか 1 つでも違えば別のオリジンとして扱われ、Cookie・localStorage・fetch のレスポンスの読み取りなどが制限されます。リダイレクト先の検査などで URL を <strong>文字列のまま比べる</strong>と、<code>https://example.com.evil.net</code> や <code>https://example.com@evil.net</code> のような細工を見逃すので、必ず URL API で分解してから比べます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "安全なリダイレクト先の検査",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "origin.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "origin",
+              label: "文字列比較と URL API",
+              code: `const ALLOWED = "https://example.com";
+const naiveCheck = (url) => url.startsWith(ALLOWED);
+function safeCheck(url) {
+  try { return new URL(url, ALLOWED).origin === ALLOWED; }   // 相対 URL は自サイトとして解決
+  catch { return false; }
+}
+const cases = [
+  "https://example.com/account",
+  "https://example.com.evil.net/login",
+  "https://example.com@evil.net/",
+  "https://example.com:8080/",
+  "http://example.com/",
+  "/mypage",
+  "//evil.net/",
+  "javascript:alert(1)",
+];
+console.log("URL".padEnd(38), "文字列比較  URL API");
+for (const c of cases) console.log(c.padEnd(38), (naiveCheck(c) ? "許可" : "拒否").padEnd(10), safeCheck(c) ? "許可" : "拒否");
+console.log("\\n@ の前はユーザー情報なので、example.com@evil.net のホストは evil.net。//evil.net は別ホストへの相対 URL");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "URL を扱うときのチェックリスト",
+          cards: [
+            { title: "作るとき", items: [
+              "値は必ず <code>encodeURIComponent</code> か <code>URLSearchParams</code> でエンコードしてからつなぐ",
+              "文字列の連結より <code>new URL()</code> と <code>searchParams.set()</code> で組み立てる",
+              "秘密の情報（トークン・パスワード）をクエリに入れない。ログ・履歴・Referer に残る",
+              "長すぎる URL はサーバーやプロキシに拒否されることがある（数千文字程度を目安に、大きなデータは本文で送る）"
+            ] },
+            { title: "受け取るとき", items: [
+              "リダイレクト先や埋め込む URL は、URL API で分解してオリジンやスキームを検査する",
+              "<code>javascript:</code> や <code>data:</code> のスキームを href に入れない（XSS の原因）",
+              "表示用には <code>decodeURIComponent</code>。ただし不正な % の並びで例外が出るので try で囲む",
+              "パスの <code>../</code> でサーバーのファイルを読まれないよう、正規化してから検査する（パストラバーサル）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "URL の部品・エンコード・IDN・相対 URL・オリジンの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "URL 理解度クイズ",
+          questions: [
+            { q: "Q1. サーバーに送られない URL の部品は？", options: ["パス", "クエリ", "フラグメント（# 以降）", "ホスト"], ans: 2, exp: "フラグメントはブラウザの中だけで使われます。" },
+            { q: "Q2. クエリの値 1 つ分をエンコードするのに使うのは？", options: ["encodeURI", "encodeURIComponent", "escape", "btoa"], ans: 1, exp: "encodeURI は & や ? などを残すので、値には使えません。" },
+            { q: "Q3. xn-- から始まるホスト名は？", options: ["エラー", "国際化ドメイン名を Punycode で表したもの", "IPv6 アドレス", "暗号化された URL"], ans: 1, exp: "日本語などのドメインは、DNS では Punycode で問い合わせます。" },
+            { q: "Q4. ベース https://a.com/docs/guide に page2.html を解決すると？", options: ["https://a.com/docs/guide/page2.html", "https://a.com/docs/page2.html", "https://a.com/page2.html", "エラー"], ans: 1, exp: "最後の / より後ろ（guide）はファイル名とみなされ、置き換えられます。" },
+            { q: "Q5. https://example.com@evil.net/ のホストは？", options: ["example.com", "evil.net", "両方", "無し"], ans: 1, exp: "@ の前はユーザー情報です。文字列の前方一致で検査すると見逃します。" },
+            { q: "Q6. 同じオリジンとみなされるのは？", options: ["http://a.com と https://a.com", "https://a.com と https://a.com:443", "https://a.com と https://b.a.com", "https://a.com:8080 と https://a.com"], ans: 1, exp: "https の既定のポートは 443 なので、同じスキーム・ホスト・ポートになります。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コード チートシート",
+          leftHeader: "意味",
+          rightHeader: "コード（クリックでコピー）",
+          rows: [
+            ["URL を分解", "JavaScript", "const u = new URL(href);"],
+            ["相対 URL を解決", "JavaScript", "new URL(\"../a.png\", location.href).href"],
+            ["クエリを読む", "JavaScript", "u.searchParams.get(\"q\")"],
+            ["クエリを設定", "JavaScript", "u.searchParams.set(\"page\", \"2\")"],
+            ["値をエンコード", "JavaScript", "encodeURIComponent(value)"],
+            ["URL として正しいか", "JavaScript", "URL.canParse(input)"],
+            ["オリジンを比べる", "JavaScript", "new URL(a).origin === new URL(b).origin"],
+            ["Python で分解", "Python", "from urllib.parse import urlsplit, quote, parse_qs"],
+            ["curl でエンコードして送る", "curl", "curl -G --data-urlencode \"q=東京 & 大阪\" https://example.com/search"],
+            ["Punycode に変換", "Python", "\"日本語.jp\".encode(\"idna\")"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
