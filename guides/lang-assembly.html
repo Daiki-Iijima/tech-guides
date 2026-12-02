@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>アセンブリ言語 入門 — arm64 と x86-64 をコンパイラの出力から読み解く</title>
+  <meta name="description" content="CPU が実際に実行する命令を書くアセンブリ言語を、C からのコンパイル結果、レジスタと呼び出し規約、スタックと再帰、SIMD 最適化、アトミック命令、システムコールのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザではアセンブルできないため、プリセットに対する実際の出力（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザではアセンブル・実行できません。macOS / Apple clang で実際に出力・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "アセンブリ言語 入門ガイド",
+        badge: "arm64 / x86-64",
+        storageKey: "tg_lang_assembly_v1",
+        defaultTheme: "dark",
+        accent: "#94a3b8",
+        accentWarm: "#38bdf8",
+        sidebarNote: "アセンブリの出力・実行結果はすべて Apple clang（arm64 macOS）で実際に生成・実行したものです。x86-64 の出力は同じ clang に -target x86_64-linux-gnu を付けて生成しました。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="7" y="7" width="18" height="18" rx="3" fill="url(#gasm)"/>
+          <path d="M11 3v4M16 3v4M21 3v4M11 25v4M16 25v4M21 25v4M3 11h4M3 16h4M3 21h4M25 11h4M25 16h4M25 21h4" stroke="url(#gasm)" stroke-width="2" stroke-linecap="round"/>
+          <path d="M12 16h8M16 12v8" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="gasm" x1="3" y1="3" x2="29" y2="29"><stop stop-color="#94a3b8"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "アセンブリとは",
+          titleHtml: "アセンブリ言語とは — CPU の命令を 1 つずつ書く",
+          leadHtml: "アセンブリ言語は、CPU が実行する<strong>機械語の命令を人が読める文字で書いたもの</strong>です。<code>add x0, x1, x0</code> のような 1 行がほぼ 1 命令に対応し、アセンブラが機械語のバイト列に変換します。<strong>命令の種類やレジスタは CPU のアーキテクチャごとに違う</strong>ため、「アセンブリ言語」は 1 つではありません。今主流なのは PC・サーバーの <strong>x86-64</strong> と、スマホ・Apple Silicon・多くのクラウドサーバーの <strong>arm64（AArch64）</strong>、そして オープンな <strong>RISC-V</strong> です。手で全部を書く場面は少なくなりましたが、<strong>コンパイラの出力を読む力</strong>は性能改善やデバッグ、セキュリティで今も役立ちます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "主なアーキテクチャ",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["項目", "x86-64", "arm64（AArch64）", "RISC-V（RV64）"],
+              rows: [
+                ["<strong>主な用途</strong>", "PC・サーバー（Intel・AMD）", "スマホ・Apple Silicon・クラウド（AWS Graviton など）", "組み込み・研究・新興のチップ"],
+                ["<strong>命令の設計</strong>", "CISC（命令長は可変 1〜15 バイト）", "RISC（命令長は 4 バイト固定）", "RISC（基本 4 バイト）"],
+                ["<strong>汎用レジスタ</strong>", "16 本（rax, rbx, …, r15）", "31 本（x0〜x30）+ ゼロ / sp", "32 本（x0 は常に 0）"],
+                ["<strong>メモリ操作</strong>", "演算命令が直接メモリを読める", "ロード / ストア命令だけがメモリに触る", "ロード / ストアのみ"],
+                ["<strong>関数の引数</strong>", "rdi, rsi, rdx, rcx, r8, r9（System V）", "x0〜x7", "a0〜a7"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "アセンブリを読むための 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "reg", title: "レジスタ", sub: "CPU 内の超高速な変数", detailTitle: "計算はレジスタで行う", badge: "第 3 章", descHtml: "arm64 なら <code>x0</code>〜<code>x30</code>（64 ビット）、下位 32 ビットは <code>w0</code>〜。<code>sp</code> はスタックポインタ。", lang: "asm", code: `add  x0, x1, x0    // x0 = x1 + x0\nmov  x2, #14       // x2 = 14` },
+                { id: "abi", title: "呼び出し規約", sub: "ABI", detailTitle: "引数と戻り値の置き場所の約束", badge: "第 3 章", descHtml: "arm64 では引数を <code>x0, x1, …</code> に入れて <code>bl</code> で呼び、戻り値は <code>x0</code>。この約束のおかげで C とアセンブリを混ぜられます。", lang: "asm", code: `mov  x0, #5\nbl   _fact        // 戻り値は x0` },
+                { id: "stack", title: "スタック", sub: "関数ごとの作業領域", detailTitle: "戻り先と退避した値を積む", badge: "第 4 章", descHtml: "関数呼び出しで壊れるレジスタを退避し、戻り先アドレス（x30）を保存します。C のローカル変数もここ。", lang: "asm", code: `stp  x29, x30, [sp, #-16]!\n...\nldp  x29, x30, [sp], #16` },
+                { id: "opt", title: "最適化の痕跡", sub: "SIMD・アトミック", detailTitle: "コンパイラが何をしたか読める", badge: "第 5・6 章", descHtml: "-O2 でループがベクトル命令に化けたり、atomic が専用命令（<code>ldadd</code> / <code>lock</code>）になったりする様子が見えます。", lang: "asm", code: `ldaddal x9, x8, [x8]   // アトミック加算` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "道具（アセンブラ・逆アセンブラ）",
+              tabs: [
+                { id: "mac", label: "macOS", cmd: "xcode-select --install   # clang（アセンブラ内蔵）と objdump" },
+                { id: "deb", label: "Ubuntu / Debian", cmd: "sudo apt install build-essential binutils   # gcc・as・objdump" },
+                { id: "web", label: "ブラウザ", cmd: "# Compiler Explorer（godbolt.org）で C / C++ / Rust などのコンパイル結果をその場で見られる" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ビルドの流れ",
+          titleHtml: "ビルドの流れ — .s をアセンブルして C とリンクする",
+          leadHtml: "アセンブリのソース（<code>.s</code>）はアセンブラで <strong>機械語のオブジェクトファイル（.o）</strong>になり、C のオブジェクトと同じようにリンクできます。<code>objdump -d</code> で、各命令が何バイトの機械語になったかを確認できます（出力は Apple Silicon の macOS で実行したもの。macOS では C の関数名の先頭に <code>_</code> が付きます）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "asm-demo",
+              runtimeLabel: "clang · arm64 macOS · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "clang -c fact.s -o fact.o",
+              welcomeButtonLabel: "▶ fact.s をアセンブル",
+              initialFiles: {
+                "fact.s": `// long fact(long n)  — arm64 (macOS では関数名の先頭に _ が付く)\n    .globl _fact\n    .p2align 2\n_fact:\n    cmp     x0, #1              // n <= 1 なら 1 を返す\n    b.gt    1f\n    mov     x0, #1\n    ret\n1:\n    stp     x29, x30, [sp, #-16]!   // フレームポインタと戻り先をスタックに退避\n    mov     x29, sp\n    str     x0, [sp, #-16]!         // n を退避（再帰呼び出しで x0 が壊れるため）\n    sub     x0, x0, #1\n    bl      _fact                   // fact(n - 1)。戻り値は x0\n    ldr     x1, [sp], #16           // 退避した n を戻す\n    mul     x0, x0, x1              // n * fact(n - 1)\n    ldp     x29, x30, [sp], #16\n    ret`,
+                "main.c": `#include <stdio.h>\n\nlong fact(long n);   // 実装は fact.s\n\nint main(void) {\n    for (long i = 1; i <= 10; i += 3) {\n        printf("fact(%ld) = %ld\\n", i, fact(i));\n    }\n    return 0;\n}`
+              },
+              commands: [
+                { cmd: "clang -c fact.s -o fact.o", step: "STEP 1", stepLabel: "assemble", desc: "アセンブリを機械語のオブジェクトファイルに", output: [`<span class="tok-com"># 出力なし。fact.o ができた</span>`], mutate: (f) => f.set("fact.o", "(バイナリ: Mach-O arm64 object)") },
+                {
+                  cmd: "objdump -d fact.o", step: "STEP 2", stepLabel: "objdump",
+                  desc: "機械語（左の 16 進数）と命令の対応を見る",
+                  output: [
+                    `fact.o:\tfile format mach-o arm64`, ``, `Disassembly of section __TEXT,__text:`, ``,
+                    `       0: f100041f     \tcmp\tx0, #0x1`,
+                    `       4: 5400006c     \tb.gt\t0x10`,
+                    `       8: d2800020     \tmov\tx0, #0x1`,
+                    `       c: d65f03c0     \tret`,
+                    `      10: a9bf7bfd     \tstp\tx29, x30, [sp, #-0x10]!`,
+                    `      14: 910003fd     \tmov\tx29, sp`,
+                    `      ...`,
+                    `<span class="tok-com"># arm64 の命令はどれも 4 バイト（アドレスが 4 ずつ増える）</span>`
+                  ]
+                },
+                { cmd: "clang main.c fact.o -o app", step: "STEP 3", stepLabel: "link", desc: "C の main とリンク（呼び出し規約が同じなので普通に呼べる）", output: [`<span class="tok-com"># 出力なし</span>`], mutate: (f) => f.set("app", "(バイナリ: 実行ファイル)") },
+                { cmd: "./app", step: "STEP 4", stepLabel: "run", desc: "実行", output: [`fact(1) = 1`, `fact(4) = 24`, `fact(7) = 5040`, `fact(10) = 3628800`] },
+                { cmd: "clang -O2 -S main.c -o main.s", desc: "逆向き: C からアセンブリを出力する（-S）", output: [`<span class="tok-com"># main.s ができる。最適化レベルで中身が大きく変わる</span>`] },
+                { cmd: "cat fact.s", desc: "アセンブリのソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "文法の流派に注意",
+              cards: [
+                { title: "x86-64 の 2 つの書き方", items: ["<strong>AT&amp;T 記法</strong>（GNU as・clang の既定）: <code>movq %rsp, %rbp</code>（左が元、右が先）", "<strong>Intel 記法</strong>（Intel のマニュアル・NASM・MSVC）: <code>mov rbp, rsp</code>（左が先）", "<code>clang -S -masm=intel</code> で Intel 記法で出力できる", "AT&amp;T はレジスタに <code>%</code>、即値に <code>$</code> が付く"] },
+                { title: "OS による違い", items: ["macOS は C の関数名に <code>_</code> が付く（<code>_main</code>）。Linux は付かない", "システムコールの番号と呼び方は OS ごとに違う", "macOS はシステムコール番号を公式には保証しないので、普通は libc を呼ぶ", "Windows x64 は引数レジスタが rcx, rdx, r8, r9（System V と違う）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "レジスタと呼び出し規約",
+          titleHtml: "レジスタと呼び出し規約 — C の関数はどう訳されるか",
+          leadHtml: "一番簡単な C の関数をコンパイルしてみましょう。<code>long add(long a, long b)</code> は、arm64 では引数が <code>x0</code> と <code>x1</code> に入ってきて、戻り値を <code>x0</code> に置いて <code>ret</code> するだけ。x86-64 では引数が <code>rdi</code> と <code>rsi</code>、戻り値は <code>rax</code> です。このレジスタの割り当て（<strong>呼び出し規約</strong>）が言語をまたいで関数を呼べる土台です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "add.c",
+              lang: "c",
+              runLabel: "▶ アセンブリを出力（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "arm", label: "arm64 で出力", code: `// clang -O2 -S add.c   （arm64 macOS）\nlong add(long a, long b) {\n    return a + b;\n}` },
+                { id: "x86", label: "x86-64 で出力", code: `// clang -O2 -S -target x86_64-linux-gnu add.c\nlong add(long a, long b) {\n    return a + b;\n}` },
+                { id: "x86intel", label: "x86-64（Intel 記法）", code: `// clang -O2 -S -target x86_64-linux-gnu -masm=intel add.c\nlong add(long a, long b) {\n    return a + b;\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["-masm=intel", "add:\n\tlea\trax, [rdi + rsi]\n\tret\n\n※ Intel 記法では「lea 先, 元」。中身は AT&T 記法と同じ命令"],
+                ["x86_64", "add:                                    # @add\n\tleaq\t(%rdi,%rsi), %rax\n\tretq\n\n※ 足し算に「アドレス計算命令」lea を流用して 1 命令で rax = rdi + rsi。x86 のコンパイラがよく使う技"],
+                ["long add", "_add:                                   ; @add\n\tadd\tx0, x1, x0\n\tret\n\n※ 引数 a は x0、b は x1。結果を x0 に入れて戻る。たった 2 命令"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "arm64 の主なレジスタ（AAPCS64）",
+              tag: { text: "ABI", kind: "" },
+              headers: ["レジスタ", "役割"],
+              rows: [
+                ["<code>x0</code>〜<code>x7</code>", "引数と戻り値（戻り値は x0）"],
+                ["<code>x8</code>〜<code>x18</code>", "一時用（呼び出し先が自由に壊してよい）。x8 は Linux のシステムコール番号にも使う"],
+                ["<code>x19</code>〜<code>x28</code>", "呼び出し先が保存する（使うなら元に戻す義務がある）"],
+                ["<code>x29</code> / <code>x30</code>", "フレームポインタ / リンクレジスタ（<code>bl</code> が戻り先を入れる）"],
+                ["<code>sp</code> / <code>xzr</code>", "スタックポインタ / 読むと常に 0 のゼロレジスタ"],
+                ["<code>v0</code>〜<code>v31</code>", "浮動小数点・SIMD 用の 128 ビットレジスタ"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "メモリとスタック",
+          titleHtml: "メモリとスタック — ロード・ストアと再帰",
+          leadHtml: "arm64 では計算はレジスタだけで行い、メモリとのやり取りは <code>ldr</code>（読む）と <code>str</code>（書く）だけです。関数を呼ぶと戻り先が <code>x30</code> に入るので、さらに別の関数を呼ぶ前に<strong>スタックに退避</strong>しないと戻れなくなります。最適化なし（-O0）の C を見ると、ローカル変数が毎回スタックを往復しているのも分かります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "fact.s",
+              lang: "asm",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "fact", label: "手書きの再帰 fact", code: `// clang main.c fact.s -o app && ./app\n    .globl _fact\n    .p2align 2\n_fact:\n    cmp     x0, #1              // n <= 1 なら 1 を返す\n    b.gt    1f\n    mov     x0, #1\n    ret\n1:\n    stp     x29, x30, [sp, #-16]!   // フレームポインタと戻り先をスタックに退避\n    mov     x29, sp\n    str     x0, [sp, #-16]!         // n を退避（再帰呼び出しで x0 が壊れるため）\n    sub     x0, x0, #1\n    bl      _fact                   // fact(n - 1)。戻り値は x0\n    ldr     x1, [sp], #16           // 退避した n を戻す\n    mul     x0, x0, x1              // n * fact(n - 1)\n    ldp     x29, x30, [sp], #16\n    ret` },
+                { id: "o0", label: "-O0 の C はスタックを往復", code: `// clang -O0 -S sum.c\nlong sum(const long *a, long n) {\n    long s = 0;\n    for (long i = 0; i < n; i++) s += a[i];\n    return s;\n}` },
+                { id: "hello", label: "システムコールで Hello", code: `// clang hello.s -o hello && ./hello   （macOS arm64）\n    .globl _main\n    .p2align 2\n_main:\n    mov     x0, #1                  // 第 1 引数: fd = 1 (標準出力)\n    adrp    x1, msg@PAGE            // 第 2 引数: 文字列の住所\n    add     x1, x1, msg@PAGEOFF\n    mov     x2, #14                 // 第 3 引数: 長さ\n    mov     x16, #4                 // システムコール番号 4 = write\n    svc     #0x80                   // カーネルを呼ぶ\n    mov     x0, #0                  // 終了コード 0\n    mov     x16, #1                 // 1 = exit\n    svc     #0x80\n\n    .data\nmsg:\n    .ascii  "Hello, arm64!\\n"` }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("_fact") && !/stp\s+x29, x30/.test(c), "(x30 を退避しないと、内側の bl _fact が x30 を上書きし、ret で正しい場所に戻れなくなる。\n 実行するとクラッシュするか無限ループになる)"],
+                ["_fact", "fact(1) = 1\nfact(4) = 24\nfact(7) = 5040\nfact(10) = 3628800\n\n※ main.c から普通の C の関数として呼んでいる"],
+                ["svc", "Hello, arm64!\n$ echo $?\n0\n\n※ Linux arm64 なら番号は x8 に入れて svc #0（write = 64, exit = 93）。OS ごとに違う"],
+                ["long sum", "_sum:\n\tsub\tsp, sp, #32\n\tstr\tx0, [sp, #24]          ; 引数 a をスタックへ\n\tstr\tx1, [sp, #16]          ; 引数 n をスタックへ\n\tstr\txzr, [sp, #8]          ; s = 0\n\tstr\txzr, [sp]              ; i = 0\n\tb\tLBB0_1\nLBB0_1:\n\tldr\tx8, [sp]\n\tldr\tx9, [sp, #16]\n\tsubs\tx8, x8, x9\n\tb.ge\tLBB0_4\n\tb\tLBB0_2\nLBB0_2:\n\tldr\tx8, [sp, #24]\n\tldr\tx9, [sp]\n\tldr\tx9, [x8, x9, lsl #3]   ; a[i]（i * 8 バイト先）\n\tldr\tx8, [sp, #8]\n\tadd\tx8, x8, x9\n\tstr\tx8, [sp, #8]           ; s を書き戻す\n\tb\tLBB0_3\nLBB0_3:\n\tldr\tx8, [sp]\n\tadd\tx8, x8, #1\n\tstr\tx8, [sp]               ; i++\n\tb\tLBB0_1\nLBB0_4:\n\tldr\tx0, [sp, #8]           ; 戻り値 s\n\tadd\tsp, sp, #32\n\tret\n\n※ （; のコメントは解説用に追記）-O0 は全ての変数をスタックに置くのでデバッガで見やすいが遅い"]
+              ])
+            }
+          ]
+        },
+
+        {
+          navTitle: "最適化と SIMD",
+          titleHtml: "最適化 — ループが SIMD 命令に変わる",
+          leadHtml: "同じ <code>sum</code> 関数を <code>-O2</code> でコンパイルすると、コンパイラは<strong>ループを自動でベクトル化</strong>します。arm64 の NEON 命令 <code>add.2d</code> は 1 命令で 64 ビット整数を 2 つ同時に足し、それを 4 本のレジスタで並べて 1 周に 8 要素を処理しています。アセンブリを読めると、「本当に速いコードになっているか」を確かめられます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "sum.c",
+              lang: "c",
+              runLabel: "▶ アセンブリを出力（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "o2", label: "-O2（arm64）", code: `// clang -O2 -S sum.c\nlong sum(const long *a, long n) {\n    long s = 0;\n    for (long i = 0; i < n; i++) s += a[i];\n    return s;\n}` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["long sum", "_sum:\n\tcmp\tx1, #1\n\tb.lt\tLBB0_3\n\tcmp\tx1, #8\n\tb.hs\tLBB0_4               ; 8 要素以上ならベクトル版へ\n\t...\nLBB0_4:\n\tand\tx9, x1, #0x7ffffffffffffff8\n\tadd\tx8, x0, #32\n\tmovi.2d\tv0, #0000000000000000\n\t...\nLBB0_5:                                 ; =>This Inner Loop Header: Depth=1\n\tldp\tq4, q5, [x8, #-32]     ; 128 ビット × 2 を一度に読む\n\tldp\tq6, q7, [x8], #64\n\tadd.2d\tv0, v4, v0          ; 2 要素ずつ足す × 4 本 = 1 周 8 要素\n\tadd.2d\tv1, v5, v1\n\tadd.2d\tv2, v6, v2\n\tadd.2d\tv3, v7, v3\n\tsubs\tx10, x10, #8\n\tb.ne\tLBB0_5\n\tadd.2d\tv0, v1, v0\n\tadd.2d\tv0, v2, v0\n\tadd.2d\tv0, v3, v0\n\taddp.2d\td0, v0              ; 最後に横方向に合計\n\t...\n\n※ 抜粋（; の一部は解説用に追記）。端数は後ろのスカラーループで処理。\n   x86-64 向けに出力すると paddq（SSE2 の 64 ビット加算）が並ぶ"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "-O0 と -O2 の内側ループ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "-O0（1 周 1 要素・毎回メモリ往復）",
+              rightTitle: "-O2（1 周 8 要素・レジスタ上）",
+              lang: "asm",
+              tabs: [
+                {
+                  id: "loop", label: "ループ本体", summary: "命令数と要素数",
+                  left: [
+                    { t: "ldr  x8, [sp, #24]", d: "del" },
+                    { t: "ldr  x9, [sp]", d: "del" },
+                    { t: "ldr  x9, [x8, x9, lsl #3]", d: "" },
+                    { t: "ldr  x8, [sp, #8]", d: "del" },
+                    { t: "add  x8, x8, x9", d: "" },
+                    { t: "str  x8, [sp, #8]", d: "del" }
+                  ],
+                  right: [
+                    { t: "ldp    q4, q5, [x8, #-32]", d: "add" },
+                    { t: "ldp    q6, q7, [x8], #64", d: "add" },
+                    { t: "add.2d v0, v4, v0", d: "add" },
+                    { t: "add.2d v1, v5, v1", d: "add" },
+                    { t: "add.2d v2, v6, v2", d: "add" },
+                    { t: "add.2d v3, v7, v3", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "アトミック命令",
+          titleHtml: "並行処理の土台 — アトミック命令",
+          leadHtml: "高水準言語の <code>atomic</code> や <code>Mutex</code> は、最終的には CPU の<strong>アトミック命令</strong>で実現されています。C の <code>atomic_fetch_add</code> は arm64 では <code>ldaddal</code>（読んで足して書くを 1 命令で、他のコアに割り込まれずに行う）、x86-64 では <code>lock</code> 接頭辞付きの命令になります。普通の <code>plain++</code> が「読む・足す・書く」の 3 命令に分かれるのと比べると、データ競合が起きる理由が見えます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "atom.c",
+              lang: "c",
+              runLabel: "▶ アセンブリを出力（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "arm", label: "arm64", code: `// clang -O2 -S atom.c\n#include <stdatomic.h>\natomic_long counter;\nvoid inc(void) { atomic_fetch_add(&counter, 1); }\nlong plain;\nvoid inc_plain(void) { plain++; }` },
+                { id: "x86", label: "x86-64", code: `// clang -O2 -S -target x86_64-linux-gnu atom.c\n#include <stdatomic.h>\natomic_long counter;\nvoid inc(void) { atomic_fetch_add(&counter, 1); }\nlong plain;\nvoid inc_plain(void) { plain++; }` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["x86_64", "inc:                                    # @inc\n\tlock\t\tincq\tcounter(%rip)\n\tretq\ninc_plain:                              # @inc_plain\n\tincq\tplain(%rip)\n\tretq\n\n※ 違いは lock 接頭辞だけ。lock 無しの incq も 1 命令だが、内部では読む・書くが分かれており、マルチコアでは他のコアの書き込みと混ざりうる"],
+                ["atomic_fetch_add", "_inc:                                   ; @inc\n\tadrp\tx8, _counter@GOTPAGE\n\tldr\tx8, [x8, _counter@GOTPAGEOFF]\n\tmov\tw9, #1\n\tldaddal\tx9, x8, [x8]         ; アトミックに +1（acquire + release 付き）\n_inc_plain:                             ; @inc_plain\n\tadrp\tx8, _plain@GOTPAGE\n\tldr\tx8, [x8, _plain@GOTPAGEOFF]\n\tldr\tx9, [x8]               ; 読む\n\tadd\tx9, x9, #1             ; 足す\n\tstr\tx9, [x8]               ; 書く  ← この間に他のコアが割り込める\n\tret\n\n※ ldaddal は ARMv8.1 の LSE 命令。古い arm64 向けには ldxr / stxr のループ（失敗したらやり直す）が出る"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "アセンブリを読む・書く場面",
+              cards: [
+                { title: "読む", items: ["性能: ベクトル化されたか、余計な呼び出しが残っていないか", "デバッグ: クラッシュ地点の命令とレジスタ（gdb / lldb の <code>disassemble</code>）", "セキュリティ: 脆弱性解析・マルウェア解析・リバースエンジニアリング", "Compiler Explorer（godbolt.org）で言語・コンパイラ・フラグを変えて比較"] },
+                { title: "書く", items: ["OS の起動処理・割り込みハンドラ・コンテキストスイッチ", "暗号・動画コーデックなどの極端に速さが必要なループ（多くは intrinsics で代用）", "C / Rust の中に <code>asm!</code> / インラインアセンブリで少しだけ", "組み込み・マイコンの特殊な命令を使うとき"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; アセンブリ チートシート",
+          leadHtml: "レジスタ・呼び出し規約・スタック・アトミック命令の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "アセンブリ理解度クイズ",
+              questions: [
+                { q: "Q1. arm64 で関数の戻り値が入るレジスタは？", options: ["x30", "x0", "sp", "x8"], ans: 1, exp: "引数も x0 から順に入ります。x86-64（System V）なら戻り値は rax。" },
+                { q: "Q2. <code>bl</code> 命令で関数を呼ぶと、戻り先アドレスはどこに入る？", options: ["x0", "x30（リンクレジスタ）", "スタックに自動で積まれる", "どこにも入らない"], ans: 1, exp: "だから関数の中でさらに bl する前に x30 をスタックに退避します（x86-64 の call はスタックに積む）。" },
+                { q: "Q3. arm64 でメモリから値を読む命令は？", options: ["add", "ldr", "mov", "ret"], ans: 1, exp: "arm64 はロード / ストア型。演算命令は直接メモリを読めません。" },
+                { q: "Q4. <code>-O2</code> で <code>add.2d</code> などが並んだ理由は？", options: ["バグ", "ループが SIMD 命令に自動ベクトル化された", "デバッグ情報", "x86 用の命令"], ans: 1, exp: "1 命令で 2 要素を足す NEON 命令です。" },
+                { q: "Q5. x86-64 で <code>incq</code> をアトミックにする接頭辞は？", options: ["atomic", "lock", "sync", "volatile"], ans: 1, exp: "lock 接頭辞で、その命令の読み書きが他のコアから割り込まれなくなります。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "アセンブリ チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "コマンド / 命令（クリックでコピー）",
+              rows: [
+                ["C からアセンブリを出力", "clang / gcc", "clang -O2 -S main.c -o main.s"],
+                ["Intel 記法で出力", "x86-64", "clang -O2 -S -masm=intel main.c"],
+                ["別アーキテクチャ向けに出力", "クロス", "clang -O2 -S -target x86_64-linux-gnu main.c"],
+                ["アセンブル", ".s → .o", "clang -c fact.s -o fact.o"],
+                ["逆アセンブル", "機械語を読む", "objdump -d app"],
+                ["デバッガで命令を見る", "lldb / gdb", "disassemble --frame"],
+                ["arm64: 足し算", "x0 = x1 + x2", "add x0, x1, x2"],
+                ["arm64: 読む / 書く", "8 バイト", "ldr x0, [x1] / str x0, [x1]"],
+                ["arm64: 関数呼び出し / 戻る", "bl / ret", "bl _func / ret"],
+                ["arm64: レジスタ退避", "2 本まとめて", "stp x29, x30, [sp, #-16]!"],
+                ["x86-64: 足し算（AT&T）", "rax += rbx", "addq %rbx, %rax"],
+                ["x86-64: 関数呼び出し", "戻り先はスタックへ", "call func / ret"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
