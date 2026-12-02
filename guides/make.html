@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Make 入門 — Makefile の書き方と差分ビルドの仕組み</title>
+  <meta name="description" content="Makefile のルール・変数・自動変数・パターンルール・.PHONY と、更新時刻を比べて必要な所だけ作り直す差分ビルドの仕組みを、ブラウザで動く Make シミュレーターで体験する" />
+  <meta name="guide-category" content="tool" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ---------------------------------------------------------------------
+    // Make シミュレーター: 「---」より上が Makefile、下が操作（make / make 目標 / make -n / touch ファイル）
+    //   対応: 変数 NAME = 値、ルール、パターンルール %.o: %.c、.PHONY、$@ $< $^ $(NAME)、行頭 @
+    //   コマンドは実行せず表示だけする（echo だけは出力も表示）。ファイルの更新時刻は仮想の時計で数える
+    // ---------------------------------------------------------------------
+    function makeSim(src) {
+      const [mk, ops = "make"] = src.split(/^---\s*$/m);
+      const vars = {}, rules = {}, patterns = [], phony = new Set(), notes = [];
+      let current = null, defaultGoal = null;
+      mk.split("\n").forEach((line, i) => {
+        if (/^\s*(#.*)?$/.test(line)) return;
+        if (/^[ \t]/.test(line)) {
+          if (!current) throw new Error("Makefile:" + (i + 1) + ": *** commands commence before first target.  Stop.");
+          if (!line.startsWith("\t") && !notes.length) notes.push("注: " + (i + 1) + " 行目はスペースで字下げしています。本物の make ではレシピの行頭は必ずタブ文字で、スペースだと「missing separator」エラーになります（このエディタの Tab キーはスペース 2 個を入れます）");
+          current.recipe.push(line.trim());
+          return;
+        }
+        let m;
+        if ((m = line.match(/^([A-Za-z_][\w]*)\s*[:?]?=\s*(.*)$/))) { vars[m[1]] = m[2].trim(); current = null; return; }
+        if ((m = line.match(/^([^:=]+):(.*)$/))) {
+          const targets = m[1].trim().split(/\s+/), deps = m[2].trim() ? m[2].trim().split(/\s+/) : [];
+          if (targets[0] === ".PHONY") { deps.forEach((d) => phony.add(d)); current = null; return; }
+          current = { deps, recipe: [] };
+          for (const t of targets) {
+            if (t.includes("%")) patterns.push({ target: t, ...current });
+            else { rules[t] = current; if (!defaultGoal) defaultGoal = t; }
+          }
+          return;
+        }
+        throw new Error("Makefile:" + (i + 1) + ": *** missing separator.  Stop.");
+      });
+      const expandVars = (s) => s.replace(/\$\(([A-Za-z_]\w*)\)/g, (_, n) => expandVars(vars[n] ?? ""));
+      for (const r of [...Object.values(rules), ...patterns]) r.deps = r.deps.flatMap((d) => expandVars(d).split(/\s+/).filter(Boolean));
+
+      // 仮想のディスク: 作ったファイルと touch したファイルは時刻付きで記録。
+      // ルールの無い依存ファイル（ソース）は、.o / .a 以外なら最初から時刻 0 で存在するとみなす
+      const mtime = new Map(), removed = new Set();
+      let clock = 0;
+      const patternMatch = (p, t) => {
+        const [pre, suf] = p.target.split("%");
+        return t.startsWith(pre) && t.endsWith(suf) && t.length > pre.length + suf.length ? t.slice(pre.length, t.length - suf.length) : null;
+      };
+      const isProduct = (t) => rules[t] || phony.has(t) || patterns.some((p) => patternMatch(p, t) !== null);
+      const exists = (t) => mtime.has(t) || (!removed.has(t) && !isProduct(t) && !/\.(o|a)$/.test(t));
+      const timeOf = (t) => mtime.get(t) ?? 0;
+
+      const out = [];
+      const ruleFor = (t) => {
+        if (rules[t] && (rules[t].recipe.length || !patterns.length)) return rules[t];
+        for (const p of patterns) {
+          const stem = patternMatch(p, t);
+          if (stem === null) continue;
+          const deps = p.deps.map((d) => d.replace("%", stem)).concat(rules[t] ? rules[t].deps : []);
+          if (deps.every((d) => exists(d) || isProduct(d))) return { deps, recipe: p.recipe };
+        }
+        return rules[t];
+      };
+      function build(t, dry, chain) {
+        if (chain.includes(t)) { out.push("make: Circular " + chain[chain.length - 1] + " <- " + t + " dependency dropped."); return { time: mtime.get(t) || 0, ran: false }; }
+        const rule = ruleFor(t);
+        if (!rule) {
+          if (mtime.has(t) || (chain.length && exists(t))) return { time: timeOf(t), ran: false };
+          throw new Error("make: *** No rule to make target `" + t + "'" + (chain.length ? ", needed by `" + chain[chain.length - 1] + "'" : "") + ".  Stop.");
+        }
+        let ran = false, newest = 0;
+        for (const d of rule.deps) { const r = build(d, dry, chain.concat(t)); ran = ran || r.ran; newest = Math.max(newest, r.time); }
+        const isPhony = phony.has(t);
+        const need = isPhony || !exists(t) || newest > timeOf(t);
+        if (need && rule.recipe.length) {
+          for (const line of rule.recipe) {
+            const silent = line.startsWith("@");
+            const cmd = expandVars(line.replace(/^@/, "").replace(/\$\$/g, "\u0000"))
+              .replace(/\$@/g, t).replace(/\$</g, rule.deps[0] || "").replace(/\$\^/g, [...new Set(rule.deps)].join(" "))
+              .replace(/\u0000/g, "$");
+            if (!silent || dry) out.push(cmd);
+            if (dry) continue;
+            const e = cmd.match(/^echo\s+(.*)$/);
+            if (e) out.push(e[1].replace(/^["']|["']$/g, ""));
+            const rm = cmd.match(/^rm\s+(?:-f\s+)?(.+)$/);
+            if (rm) removeFiles(rm[1]);
+          }
+          ran = true;
+        }
+        if (need && !dry && !isPhony) { mtime.set(t, ++clock); removed.delete(t); }
+        // make -n は「作り直したことにして」親の判定を続ける
+        return { time: isPhony || (need && dry) ? Infinity : timeOf(t), ran: ran || (need && rule.recipe.length > 0) };
+      }
+      function removeFiles(args) {
+        for (const pat of args.split(/\s+/)) {
+          const re = new RegExp("^" + pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
+          for (const f of [...mtime.keys()]) if (re.test(f)) mtime.delete(f);
+          if (!pat.includes("*")) { mtime.delete(pat); removed.add(pat); }
+        }
+      }
+
+      for (const raw of ops.split("\n")) {
+        const op = raw.replace(/#.*$/, "").trim();
+        if (!op) continue;
+        out.push("$ " + op);
+        let m;
+        if ((m = op.match(/^touch\s+(.+)$/))) { for (const f of m[1].split(/\s+/)) { mtime.set(f, ++clock); removed.delete(f); } continue; }
+        if ((m = op.match(/^rm\s+(?:-f\s+)?(.+)$/))) { removeFiles(m[1]); continue; }
+        if ((m = op.match(/^make(\s+-n)?(?:\s+(.+))?$/))) {
+          const dry = !!m[1], goals = m[2] ? m[2].split(/\s+/) : [defaultGoal];
+          if (!goals[0]) { out.push("make: *** No targets.  Stop."); continue; }
+          try {
+            for (const g of goals) {
+              const r = build(g, dry, []);
+              if (!r.ran) out.push(phony.has(g) || !ruleFor(g)?.recipe.length && ruleFor(g)?.deps.length ? "make: Nothing to be done for `" + g + "'." : "make: `" + g + "' is up to date.");
+            }
+          } catch (e) { out.push(e.message); }
+          continue;
+        }
+        out.push("（このシミュレーターで使える操作: make / make 目標 / make -n / touch ファイル / rm ファイル）");
+      }
+      return (notes.length ? notes.join("\n") + "\n\n" : "") + out.join("\n");
+    }
+
+    const BASE_MAKEFILE = "CC = cc\nCFLAGS = -Wall -O2\n\nhello: main.o greet.o\n\t$(CC) -o $@ $^\n\n%.o: %.c greet.h\n\t$(CC) $(CFLAGS) -c $<\n\n.PHONY: clean run\nrun: hello\n\t./hello\n\nclean:\n\trm -f hello *.o\n";
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Make — 依存関係で「必要な所だけ」作り直す",
+        badge: "Tool",
+        storageKey: "tg_make_v1",
+        defaultTheme: "dark",
+        accent: "#60a5fa",
+        accentWarm: "#818cf8",
+        sidebarNote: "シミュレーターはこのページの中で Makefile を解釈し、ファイルの更新時刻を比べて実行するコマンドを決めています（コマンド自体は実行せず表示だけ）。第 6 章のターミナルは実機で取ったサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#mk1)"/>
+          <path d="M9 22V10l7 7 7-7v12" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="mk1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Make とは",
+          titleHtml: "Make — 「何から何を作るか」を書いておくビルド道具",
+          leadHtml: "Make は 1976 年に生まれたビルド自動化の道具です。<code>Makefile</code> に「<strong>このファイルは、あのファイルたちから、このコマンドで作る</strong>」という規則を書いておくと、<code>make</code> コマンドがファイルの<strong>更新時刻</strong>を比べて、古くなったものだけを作り直します。C 言語のビルドで生まれましたが、今でもプロジェクトの定番タスク（テスト・リント・デプロイ）をまとめる入口として、言語を問わずよく使われます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "ビルド・タスク道具の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 0,
+              headers: ["道具", "得意なこと", "注意点"],
+              rows: [
+                ["<strong>make</strong>", "ファイルの依存関係と差分ビルド。ほぼどの Unix 系 OS にもある", "タブ必須などの独特な文法。Windows では別途インストールが要る"],
+                ["<strong>npm scripts</strong>", "Node.js プロジェクトのタスク実行", "依存関係や差分ビルドの仕組みは持たない"],
+                ["<strong>just</strong>", "make 風の書き方のタスク実行専用ツール", "差分ビルドはしない（コマンドランナー）"],
+                ["<strong>CMake / Meson</strong>", "C / C++ の大規模ビルドの設定を生成", "自身は Makefile や Ninja のビルドファイルを生成する役"],
+                ["<strong>Ninja</strong>", "生成されたビルドファイルを高速に実行", "人が直接書くことは想定していない"]
+              ]
+            },
+            {
+              type: "code-playground",
+              filename: "Makefile",
+              lang: "bash",
+              runLabel: "▶ make を実行",
+              autoRunInitial: true,
+              run: (code) => makeSim(code),
+              presets: [
+                { id: "first", label: "最初の Makefile", code: "# 目標: 依存するもの\n# <TAB>作るためのコマンド\nhello: main.c\n\tcc -o hello main.c\n---\nmake\nmake\n# 2 回目は「もう最新」と言われる" }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ルールと依存関係",
+          titleHtml: "ルール — 目標・依存・レシピの 3 点セット",
+          leadHtml: "Makefile の基本単位は<strong>ルール</strong>です。<code>目標: 依存1 依存2</code> の行の下に、<strong>タブ文字で字下げした</strong>コマンド（レシピ）を書きます。依存の中にまた別のルールの目標があれば、make はそちらを先に作ります。こうして依存関係の木を下から順にたどるので、コマンドを並べる順番を自分で考える必要がありません。下のエディタの <code>---</code> より上が Makefile、下が実行する操作です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Makefile",
+              lang: "bash",
+              runLabel: "▶ make を実行",
+              autoRunInitial: true,
+              run: (code) => makeSim(code),
+              presets: [
+                { id: "tree", label: "依存の木", code: "hello: main.o greet.o\n\tcc -o hello main.o greet.o\n\nmain.o: main.c greet.h\n\tcc -c main.c\n\ngreet.o: greet.c greet.h\n\tcc -c greet.c\n---\nmake\n# hello を作るために、先に main.o と greet.o が作られる" },
+                { id: "goal", label: "目標を指定", code: "hello: main.o greet.o\n\tcc -o hello main.o greet.o\n\nmain.o: main.c\n\tcc -c main.c\n\ngreet.o: greet.c\n\tcc -c greet.c\n---\nmake greet.o\n# 目標を指定するとその部分だけ。指定しなければ最初のルールの目標（hello）" },
+                { id: "norule", label: "作り方が無い", code: "hello: main.o util.o\n\tcc -o hello main.o util.o\n\nmain.o: main.c\n\tcc -c main.c\n---\nmake\n# util.o を作るルールが無く、ファイルも無い\nmake clean" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "最初につまずく所",
+              cards: [
+                {
+                  title: "文法",
+                  items: [
+                    "レシピの行頭は<strong>タブ文字</strong>。スペースだと <code>*** missing separator.  Stop.</code>（エディタの設定で Makefile だけタブにする）",
+                    "レシピは<strong>1 行ずつ別のシェル</strong>で実行される。<code>cd dir</code> の効果は次の行に残らない → <code>cd dir &amp;&amp; make</code> と 1 行に書く",
+                    "<code>$</code> は make の変数に使われるので、シェルの <code>$HOME</code> は <code>$$HOME</code> と書く"
+                  ]
+                },
+                {
+                  title: "動き",
+                  items: [
+                    "引数なしの <code>make</code> は、ファイルの中で最初に書かれたルールの目標を作る（だから先頭に <code>all</code> を置く習慣がある）",
+                    "コマンドが失敗（終了コードが 0 以外）すると、そこで止まる",
+                    "実行前に何が走るかだけ見たいときは <code>make -n</code>（dry run）"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "差分ビルド",
+          titleHtml: "差分ビルド — 更新時刻を比べて、古いものだけ作り直す",
+          leadHtml: "make の判断はとても単純です。<strong>目標のファイルが無い</strong>か、<strong>依存のどれかが目標より新しい</strong>なら作り直す。それだけです。<code>greet.c</code> を編集すると <code>greet.o</code> が古くなり、<code>greet.o</code> が作り直されると今度は <code>hello</code> が古くなる、という連鎖で必要な所だけが動きます。<code>touch</code> は中身を変えずに更新時刻だけを新しくするコマンドで、「編集した」ことの代わりに使えます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Makefile",
+              lang: "bash",
+              runLabel: "▶ make を実行",
+              autoRunInitial: true,
+              run: (code) => makeSim(code),
+              presets: [
+                { id: "touch", label: "1 ファイル編集", code: "hello: main.o greet.o\n\tcc -o hello main.o greet.o\n\nmain.o: main.c greet.h\n\tcc -c main.c\n\ngreet.o: greet.c greet.h\n\tcc -c greet.c\n---\nmake\ntouch greet.c\nmake\n# greet.c に関係する greet.o と hello だけが作り直される" },
+                { id: "header", label: "ヘッダを編集", code: "hello: main.o greet.o\n\tcc -o hello main.o greet.o\n\nmain.o: main.c greet.h\n\tcc -c main.c\n\ngreet.o: greet.c greet.h\n\tcc -c greet.c\n---\nmake\ntouch greet.h\nmake\n# 両方が greet.h に依存しているので全部作り直し" },
+                { id: "forgot", label: "依存の書き忘れ", code: "hello: main.o greet.o\n\tcc -o hello main.o greet.o\n\nmain.o: main.c\n\tcc -c main.c\n\ngreet.o: greet.c\n\tcc -c greet.c\n---\nmake\ntouch greet.h\nmake\n# ヘッダを依存に書いていないので、変更しても何も作り直されない（古いままのバグの元）" },
+                { id: "delete", label: "成果物を消す", code: "hello: main.o greet.o\n\tcc -o hello main.o greet.o\n\nmain.o: main.c\n\tcc -c main.c\n\ngreet.o: greet.c\n\tcc -c greet.c\n---\nmake\nrm main.o\nmake\n# 無くなった main.o と、それより古くなった hello だけ" }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "make の判断表",
+              tag: { text: "表", kind: "" },
+              highlightCol: 2,
+              headers: ["目標のファイル", "依存の更新時刻", "make の動き"],
+              rows: [
+                ["無い", "—", "作る"],
+                ["ある", "全部、目標より古い", "何もしない（is up to date）"],
+                ["ある", "1 つでも目標より新しい", "作り直す"],
+                ["（.PHONY の目標）", "—", "毎回レシピを実行する"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "変数とパターンルール",
+          titleHtml: "変数・自動変数・パターンルールで短く書く",
+          leadHtml: "同じようなルールを何度も書かないための仕組みがあります。<code>CC = cc</code> のような<strong>変数</strong>は <code>$(CC)</code> で参照します。レシピの中では、<code>$@</code>（目標）、<code>$&lt;</code>（最初の依存）、<code>$^</code>（依存すべて）という<strong>自動変数</strong>が使えます。さらに <code>%.o: %.c</code> の<strong>パターンルール</strong>を書けば、「どの .o も同じ名前の .c から作る」を 1 つのルールで表せます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Makefile",
+              lang: "bash",
+              runLabel: "▶ make を実行",
+              autoRunInitial: true,
+              run: (code) => makeSim(code),
+              presets: [
+                { id: "pattern", label: "パターンルール", code: BASE_MAKEFILE + "---\nmake\n# %.o: %.c greet.h が main.o と greet.o の両方に使われる" },
+                { id: "auto", label: "自動変数の中身", code: "OBJS = main.o util.o net.o\n\napp: $(OBJS)\n\t@echo '$$@ = $@'\n\t@echo '$$< = $<'\n\t@echo '$$^ = $^'\n\n%.o: %.c\n\t@echo build $@\n---\nmake\n# 行頭の @ はコマンド自体の表示を省略する（echo の出力だけが出る）" },
+                { id: "vars", label: "変数を差し替え", code: "CC = cc\nCFLAGS = -O0 -g\n\nhello: main.o\n\t$(CC) -o $@ $^\n\n%.o: %.c\n\t$(CC) $(CFLAGS) -c $<\n---\nmake\n# CFLAGS を -Wall -O2 に書き換えて再実行してみよう。本物の make なら make CFLAGS=-O2 とコマンドラインから上書きもできる" }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "同じ Makefile を短くする",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "全部書き出す",
+              rightTitle: "変数とパターンルール",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "shorten",
+                  label: "ルールをまとめる",
+                  summary: "ファイルが増えても 1 行足すだけ",
+                  left: [
+                    { t: "hello: main.o greet.o util.o", d: "" },
+                    { t: "\tcc -o hello main.o greet.o util.o", d: "del" },
+                    { t: "main.o: main.c", d: "del" },
+                    { t: "\tcc -Wall -O2 -c main.c", d: "del" },
+                    { t: "greet.o: greet.c", d: "del" },
+                    { t: "\tcc -Wall -O2 -c greet.c", d: "del" },
+                    { t: "util.o: util.c", d: "del" },
+                    { t: "\tcc -Wall -O2 -c util.c", d: "del" }
+                  ],
+                  right: [
+                    { t: "CC = cc", d: "add" },
+                    { t: "CFLAGS = -Wall -O2", d: "add" },
+                    { t: "OBJS = main.o greet.o util.o", d: "add" },
+                    { t: "hello: $(OBJS)", d: "" },
+                    { t: "\t$(CC) -o $@ $^", d: "add" },
+                    { t: "%.o: %.c", d: "add" },
+                    { t: "\t$(CC) $(CFLAGS) -c $<", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: ".PHONY とタスク",
+          titleHtml: ".PHONY — ファイルを作らない「タスク」の目標",
+          leadHtml: "<code>make clean</code> や <code>make test</code> の <code>clean</code>・<code>test</code> はファイルではなく作業の名前です。これを <code>.PHONY</code> に書いておくと、同じ名前のファイルがあっても関係なく毎回レシピを実行します。書き忘れると、たまたま <code>test</code> というディレクトリがあるだけで「<code>make: `test' is up to date.</code>」となり、テストが走らなくなります。現在は多くのプロジェクトが、Makefile を言語を問わないタスクの入口として使っています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Makefile",
+              lang: "bash",
+              runLabel: "▶ make を実行",
+              autoRunInitial: true,
+              run: (code) => makeSim(code),
+              presets: [
+                { id: "phony", label: ".PHONY あり / なし", code: "test:\n\tgo test ./...\n\nlint:\n\tgolangci-lint run\n\n.PHONY: lint\n---\ntouch test lint\n# test と lint という名前のファイル（ディレクトリ）があるとする\nmake test\nmake lint\n# .PHONY に書いた lint だけが実行される" },
+                { id: "tasks", label: "タスクの入口として", code: ".PHONY: all fmt lint test build\n\nall: fmt lint test build\n\nfmt:\n\tgofmt -w .\n\nlint:\n\tgolangci-lint run\n\ntest:\n\tgo test ./...\n\nbuild:\n\tgo build -o bin/app ./cmd/app\n---\nmake\n# 依存に並べた順にタスクが走る（make -j なら並列に）" },
+                { id: "dry", label: "make -n で確認", code: BASE_MAKEFILE + "---\nmake -n\n# -n は実行せずにコマンドだけ表示する\nmake\nmake -n clean" }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "make のオプションビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "goal",
+                  label: "目標",
+                  options: [
+                    { value: "", label: "（なし: 最初のルール）" },
+                    { value: "test", label: "test" },
+                    { value: "clean", label: "clean" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "n", flag: "-n", desc: "実行せずにコマンドだけ表示（dry run）", checked: false },
+                { id: "j", flag: "-j4", desc: "4 つまで並列に実行（依存関係は守られる）", checked: false },
+                { id: "C", flag: "-C backend", desc: "backend ディレクトリに移動してから実行", checked: false },
+                { id: "B", flag: "-B", desc: "更新時刻を無視して全部作り直す", checked: false },
+                { id: "var", flag: "CFLAGS=-O0", desc: "変数をコマンドラインから上書き", checked: false }
+              ],
+              build: (st) => {
+                const tokens = ["make"];
+                for (const [id, f] of [["C", "-C backend"], ["j", "-j4"], ["n", "-n"], ["B", "-B"]]) if (st[id]) tokens.push(...f.split(" "));
+                if (st.var) tokens.push("CFLAGS=-O0");
+                if (st.goal) tokens.push(st.goal);
+                const notes = [];
+                if (st.n) notes.push("何も変更されない（確認用）");
+                if (st.j) notes.push("出力の順番が混ざることがある");
+                if (st.B) notes.push("差分ビルドを無効にして全部やり直す");
+                if (!notes.length) notes.push(st.goal ? st.goal + " を作る（実行する）" : "Makefile の最初のルールの目標を作る");
+                return { tokens, plain: tokens.join(" "), previewHtml: "<strong>動作:</strong> " + notes.join("、") };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "実機で動かす",
+          titleHtml: "実機の make — C プログラムをビルドする",
+          leadHtml: "シミュレーターと同じ Makefile を本物の GNU Make で動かした結果です。<strong>ターミナルの出力はサンプル出力</strong>で、macOS に標準で入っている GNU Make 3.81 で実際に実行したものを写しています（新しい GNU Make では <code>`hello'</code> の引用符が <code>'hello'</code> になるなど、メッセージの細部が少し違います）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "make-lab",
+              runtimeLabel: "サンプル出力（実行はしません）",
+              initialExpanded: [],
+              welcomeCommand: "make",
+              welcomeButtonLabel: "▶ make を実行",
+              initialFiles: {
+                "Makefile": BASE_MAKEFILE,
+                "main.c": "#include <stdio.h>\n#include \"greet.h\"\nint main(void) { greet(\"make\"); return 0; }\n",
+                "greet.c": "#include <stdio.h>\n#include \"greet.h\"\nvoid greet(const char *name) { printf(\"Hello, %s!\\n\", name); }\n",
+                "greet.h": "void greet(const char *name);\n"
+              },
+              commands: [
+                {
+                  cmd: "make",
+                  step: "STEP 1",
+                  stepLabel: "最初のビルド",
+                  desc: "パターンルールで .o を 2 つ作り、リンクして hello を作る",
+                  openFile: "Makefile",
+                  output: ["cc -Wall -O2 -c main.c", "cc -Wall -O2 -c greet.c", "cc -o hello main.o greet.o"],
+                  mutate: (files) => {
+                    files.set("main.o", "（オブジェクトファイル）");
+                    files.set("greet.o", "（オブジェクトファイル）");
+                    files.set("hello", "（実行ファイル）");
+                  }
+                },
+                {
+                  cmd: "make run",
+                  step: "STEP 2",
+                  stepLabel: "実行",
+                  desc: "run は .PHONY なので毎回実行される。hello は最新なので作り直さない",
+                  output: ["./hello", "Hello, make!"]
+                },
+                {
+                  cmd: "touch greet.c && make",
+                  step: "STEP 3",
+                  stepLabel: "1 つ編集",
+                  desc: "greet.c を新しくすると、greet.o と hello だけ作り直される（直前のビルドと同じ秒に touch すると、古い make では時刻の精度の関係で変化に気付かないことがある）",
+                  output: ["cc -Wall -O2 -c greet.c", "cc -o hello main.o greet.o"]
+                },
+                {
+                  cmd: "make",
+                  step: "STEP 4",
+                  stepLabel: "もう一度",
+                  desc: "何も変わっていなければ何もしない",
+                  output: ["make: `hello' is up to date."]
+                },
+                {
+                  cmd: "make nothing",
+                  step: "STEP 5",
+                  stepLabel: "無い目標",
+                  desc: "ルールもファイルも無い目標を指定するとエラーで止まる",
+                  output: [`<span style="color:#f87171;">make: *** No rule to make target \`nothing'.  Stop.</span>`]
+                },
+                {
+                  cmd: "make clean",
+                  step: "STEP 6",
+                  stepLabel: "片付け",
+                  desc: "成果物を消す",
+                  output: ["rm -f hello *.o"],
+                  mutate: (files) => { for (const f of ["main.o", "greet.o", "hello"]) files.delete(f); }
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Makefile チートシート",
+          leadHtml: "ここまでの振り返りと、Makefile を書くときの早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Make 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. make が目標を作り直すかどうかを決める基準は？",
+                  options: ["ファイルの中身のハッシュ", "目標が無いか、依存のどれかが目標より新しいか（更新時刻）", "前回の実行から 1 時間たったか", "常に全部作り直す"],
+                  ans: 1,
+                  exp: "make は更新時刻を比べるだけです。中身が同じでも、touch で時刻が新しくなれば作り直します。"
+                },
+                {
+                  q: "Q2. 「*** missing separator.  Stop.」の一番よくある原因は？",
+                  options: ["変数名の間違い", "レシピの行頭がタブではなくスペース", "目標が多すぎる", "ファイルが無い"],
+                  ans: 1,
+                  exp: "レシピはタブ文字で始める決まりです。エディタがタブをスペースに変換していないか確認します。"
+                },
+                {
+                  q: "Q3. <code>%.o: %.c</code> のルールで、<code>$&lt;</code> に入るのは？",
+                  options: ["目標の .o の名前", "最初の依存（対応する .c ファイル）", "すべての依存", "make のバージョン"],
+                  ans: 1,
+                  exp: "<code>$@</code> が目標、<code>$&lt;</code> が最初の依存、<code>$^</code> が依存すべてです。"
+                },
+                {
+                  q: "Q4. <code>test</code> というディレクトリがあるプロジェクトで <code>make test</code> が何もしなかった。直し方は？",
+                  options: ["ディレクトリを消す", "<code>.PHONY: test</code> を書く", "make -j を付ける", "Makefile の名前を変える"],
+                  ans: 1,
+                  exp: ".PHONY に書いた目標は、同名のファイルの有無に関係なく毎回実行されます。"
+                },
+                {
+                  q: "Q5. ヘッダ greet.h を依存に書いていない Makefile で、greet.h だけ変更して make すると？",
+                  options: ["全部作り直される", "何も作り直されず、古いオブジェクトのままになる", "エラーになる", "greet.h だけコンパイルされる"],
+                  ans: 1,
+                  exp: "make は書かれた依存しか見ません。コンパイラの <code>-MMD</code> オプションで依存関係を自動生成する方法もあります。"
+                },
+                {
+                  q: "Q6. レシピの中で <code>cd build</code> の次の行に <code>cmake ..</code> と書いた。どうなる？",
+                  options: ["build の中で cmake が動く", "各行は別のシェルなので、cmake は元のディレクトリで動く", "エラーで止まる", "make が自動で cd を引き継ぐ"],
+                  ans: 1,
+                  exp: "レシピは 1 行ごとに新しいシェルで実行されます。<code>cd build &amp;&amp; cmake ..</code> と 1 行に書きます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Makefile チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["基本のルール", "目標: 依存 / タブ + コマンド", "hello: main.o\n\tcc -o hello main.o"],
+                ["変数の定義と参照", "= と $( )", "CFLAGS = -Wall -O2"],
+                ["パターンルール", "%.o を %.c から", "%.o: %.c\n\t$(CC) $(CFLAGS) -c $<"],
+                ["タスク用の目標", ".PHONY", ".PHONY: all clean test"],
+                ["コマンドの表示を消す", "行頭に @", "@echo Building..."],
+                ["失敗しても続ける", "行頭に -", "-rm -f *.o"],
+                ["シェルの変数を使う", "$ を 2 つ", "echo $$HOME"],
+                ["ヘッダの依存を自動生成", "gcc / clang", "CFLAGS += -MMD -MP\n-include $(OBJS:.o=.d)"],
+                ["実行せずに確認", "dry run", "make -n"],
+                ["並列ビルド", "CPU 数ぶん（Linux）", "make -j$(nproc)"],
+                ["別ディレクトリの Makefile", "-C", "make -C backend test"],
+                ["変数を上書きして実行", "コマンドライン", "make CFLAGS='-O0 -g'"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
