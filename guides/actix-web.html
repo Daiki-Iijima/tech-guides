@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Actix Web 実践ガイド — 実績の長い高速 Rust Web フレームワーク</title>
+  <meta name="description" content="Rust の Web フレームワーク Actix Web を、ルートマクロ・エクストラクタ・ワーカーごとの App State の落とし穴まで体験する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Actix Web 実践ガイド",
+        badge: "Rust · actix-web 4",
+        storageKey: "tg_actix_web_v1",
+        defaultTheme: "dark",
+        accent: "#fb923c",
+        accentWarm: "#f472b6",
+        sidebarNote: "Rust のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#xg1)"/>
+          <circle cx="16" cy="16" r="6.5" stroke="#0b0d12" stroke-width="2.6"/>
+          <path d="M16 6v4M16 22v4M6 16h4M22 16h4" stroke="#0b0d12" stroke-width="2.6" stroke-linecap="round"/>
+          <defs><linearGradient id="xg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Actix Web の全体像",
+          titleHtml: "Actix Web とは — マルチワーカーで動く Rust の老舗",
+          leadHtml: "Actix Web は 2017 年から続く <strong>Rust の Web フレームワーク</strong>。<code>#[get(\"/\")]</code> のようなルートマクロで書け、起動すると <strong>CPU コア数ぶんのワーカースレッド</strong>がそれぞれアプリを持って並列にリクエストを処理します。現行は 4 系（actix-web 4.20）。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "axum・Rocket との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Actix Web 4", "axum 0.8", "Rocket 0.5"],
+              rows: [
+                ["<strong>ルート定義</strong>", "<code>#[get(\"/\")]</code> マクロ、または <code>web::get().to(h)</code>", "<code>.route(\"/\", get(h))</code>", "<code>#[get(\"/\")]</code> + <code>routes![]</code>"],
+                ["<strong>パス引数</strong>", "<code>/users/{id}</code> + <code>web::Path&lt;u32&gt;</code>", "<code>/users/{id}</code> + <code>Path&lt;u32&gt;</code>", "<code>/users/&lt;id&gt;</code>"],
+                ["<strong>共有状態</strong>", "<code>web::Data&lt;T&gt;</code>（中身は <code>Arc</code>）", "<code>State&lt;S&gt;</code>", "<code>&amp;State&lt;T&gt;</code>"],
+                ["<strong>ミドルウェア</strong>", "<code>.wrap(Logger::default())</code>", "tower の Layer", "Fairing"],
+                ["<strong>実行モデル</strong>", "ワーカースレッドごとに App を作る", "Tokio のマルチスレッド", "Tokio"],
+                ["<strong>パス解析失敗</strong>", "既定で <strong>404</strong>", "400", "次のルートへ（最後は 404）"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Actix Web の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "macro", title: "ルートマクロ", sub: "#[get] / #[post] ...",
+                  detailTitle: "関数の上にパスとメソッドを書く", badge: ".service(関数名)",
+                  descHtml: "<code>#[get(\"/users/{id}\")]</code> を付けた関数を <code>App::new().service(関数名)</code> で登録します。マクロを使わず <code>.route(\"/hey\", web::get().to(h))</code> と書くこともできます。",
+                  lang: "rust",
+                  code: `#[get("/users/{id}")]\nasync fn show(path: web::Path<u32>) -> impl Responder {\n    format!("user {}", path.into_inner())\n}`
+                },
+                {
+                  id: "extract", title: "エクストラクタ", sub: "web::Path / Query / Json / Data",
+                  detailTitle: "引数の型で受け取る", badge: "FromRequest",
+                  descHtml: "<code>web::Path&lt;T&gt;</code>, <code>web::Query&lt;T&gt;</code>, <code>web::Json&lt;T&gt;</code>, <code>web::Form&lt;T&gt;</code>, <code>web::Data&lt;T&gt;</code>, <code>HttpRequest</code> などを並べるだけ。失敗すると応答はハンドラの前で決まります。",
+                  lang: "rust",
+                  code: `#[post("/users")]\nasync fn create(\n    db: web::Data<Db>,\n    body: web::Json<NewUser>,\n) -> HttpResponse { ... }`
+                },
+                {
+                  id: "workers", title: "ワーカー", sub: "コア数ぶんの App",
+                  detailTitle: "HttpServer::new のクロージャはワーカーごとに呼ばれる", badge: "4 章で体験",
+                  descHtml: "<code>HttpServer::new(|| App::new()…)</code> のクロージャは<strong>ワーカーの数だけ実行</strong>されます。全ワーカーで共有したい状態はクロージャの外で作って <code>clone()</code> で渡します。",
+                  lang: "rust",
+                  code: `let counter = web::Data::new(AppState { n: Mutex::new(0) });\nHttpServer::new(move || {\n    App::new().app_data(counter.clone()) // 外で作って共有\n})`
+                },
+                {
+                  id: "mw", title: "ミドルウェア", sub: ".wrap()",
+                  detailTitle: "App やスコープを包む", badge: "Logger / Compress / DefaultHeaders",
+                  descHtml: "<code>actix_web::middleware</code> にログ・圧縮・既定ヘッダ・パス正規化などがあります。関数で書くなら <code>middleware::from_fn</code>。CORS は別クレート <code>actix-cors</code>。",
+                  lang: "rust",
+                  code: `App::new()\n    .wrap(middleware::Logger::default())\n    .wrap(middleware::Compress::default())`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "依存の追加",
+              tabs: [
+                { id: "min", label: "最小", cmd: "cargo add actix-web" },
+                { id: "json", label: "JSON も", cmd: "cargo add actix-web && cargo add serde --features derive" },
+                { id: "log", label: "ログ表示", cmd: "cargo add env_logger log   # RUST_LOG=info で起動ログが見える" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "最小サーバー",
+          titleHtml: "Hello world! まで",
+          leadHtml: "Actix Web は既定では<strong>何もログを出しません</strong>。ログを見るには <code>env_logger</code> を入れて <code>RUST_LOG=info</code> で起動します。<strong>出力は実際に実行した時のサンプル</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-actix",
+              runtimeLabel: "Rust + actix-web 4",
+              initialExpanded: ["src"],
+              welcomeCommand: "cargo init",
+              welcomeButtonLabel: "▶ cargo init を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "cargo init",
+                  step: "STEP 1", stepLabel: "init",
+                  desc: "バイナリクレートを作る",
+                  openFile: "Cargo.toml",
+                  output: [`    <span style="color:#34d399;">Creating</span> binary (application) package`],
+                  mutate: (f) => {
+                    f.set("Cargo.toml", `[package]\nname = "hello-actix"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\n`);
+                    f.set("src/main.rs", `fn main() {\n    println!("Hello, world!");\n}\n`);
+                  }
+                },
+                {
+                  cmd: "cargo add actix-web env_logger",
+                  step: "STEP 2", stepLabel: "cargo add",
+                  desc: "actix-web とログ出力用の env_logger を追加",
+                  openFile: "Cargo.toml",
+                  output: [`    <span style="color:#34d399;">Updating</span> crates.io index`, `      <span style="color:#34d399;">Adding</span> actix-web v4.20.0 to dependencies`, `             <span class="tok-com">Features: + compress-brotli + compress-gzip + ...（既定で有効な機能）</span>`, `      <span style="color:#34d399;">Adding</span> env_logger v0.11.12 to dependencies`],
+                  mutate: (f) => {
+                    f.set("Cargo.toml", `[package]\nname = "hello-actix"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\nactix-web = "4.20.0"\nenv_logger = "0.11.12"\n`);
+                  }
+                },
+                {
+                  cmd: "code src/main.rs",
+                  step: "STEP 3", stepLabel: "main.rs",
+                  desc: "公式の Hello world と同じ形 + Logger",
+                  openFile: "src/main.rs",
+                  output: [`<span class="tok-com">src/main.rs を書き換えました</span>`],
+                  mutate: (f) => {
+                    f.set("src/main.rs", `use actix_web::{get, middleware::Logger, web, App, HttpResponse, HttpServer, Responder};\n\n#[get("/")]\nasync fn hello() -> impl Responder {\n    HttpResponse::Ok().body("Hello world!")\n}\n\nasync fn manual_hello() -> impl Responder {\n    HttpResponse::Ok().body("Hey there!")\n}\n\n#[actix_web::main]\nasync fn main() -> std::io::Result<()> {\n    env_logger::init();\n\n    HttpServer::new(|| {\n        App::new()\n            .wrap(Logger::default())\n            .service(hello)\n            .route("/hey", web::get().to(manual_hello))\n    })\n    .bind(("127.0.0.1", 8080))?\n    .run()\n    .await\n}\n`);
+                  }
+                },
+                {
+                  cmd: "RUST_LOG=info cargo run",
+                  step: "STEP 4", stepLabel: "run",
+                  desc: "ログ付きで起動（ワーカー数が表示される）",
+                  openFile: "src/main.rs",
+                  output: [
+                    `    <span style="color:#34d399;">Finished</span> \`dev\` profile [unoptimized + debuginfo] target(s) in 31.02s`,
+                    `     <span style="color:#34d399;">Running</span> \`target/debug/hello-actix\``,
+                    `[2026-12-02T02:20:00Z INFO  actix_server::builder] starting 8 workers`,
+                    `[2026-12-02T02:20:00Z INFO  actix_server::server] Actix runtime found; starting in Actix runtime`,
+                    `<span style="color:#34d399;">[2026-12-02T02:20:00Z INFO  actix_server::server] starting service: "actix-web-service-127.0.0.1:8080", workers: 8, listening on: 127.0.0.1:8080</span>`
+                  ]
+                },
+                {
+                  cmd: "curl localhost:8080/hey",
+                  step: "STEP 5", stepLabel: "curl",
+                  desc: "別ターミナルから叩く",
+                  output: [
+                    `<span style="color:#34d399;">Hey there!</span>`,
+                    `<span class="tok-com"># サーバー側（Logger）:</span>`,
+                    `[2026-12-02T02:20:05Z INFO  actix_web::middleware::logger] 127.0.0.1 "GET /hey HTTP/1.1" 200 10 "-" "curl/8.7.1" 0.000154`
+                  ]
+                },
+                { cmd: "cat src/main.rs", desc: "src/main.rs を表示" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ルーティング",
+          titleHtml: "ルーティングとエクストラクタ",
+          leadHtml: "右のテスターで送ると、該当するハンドラが光ります。<code>web::Path&lt;u32&gt;</code> の解析に失敗した時、Actix Web は<strong>既定で 404</strong> を返す点に注目してください（axum は 400）。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "src/main.rs",
+              lang: "rust",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: "root", code: `#[get("/")]\nasync fn index() -> &'static str { "Hello world!" }` },
+                { id: "list", code: `#[get("/users")]\nasync fn list(q: web::Query<Page>) -> impl Responder {\n    web::Json(json!({ "page": q.page, "users": USERS }))\n}` },
+                { id: "show", code: `#[get("/users/{id}")]\nasync fn show(path: web::Path<u32>) -> Result<web::Json<User>, Error> {\n    let id = path.into_inner();\n    find(id).map(web::Json).ok_or_else(|| error::ErrorNotFound("user not found"))\n}` },
+                { id: "create", code: `#[post("/users")]\nasync fn create(body: web::Json<NewUser>) -> HttpResponse {\n    HttpResponse::Created().json(User { id: 3, name: body.into_inner().name })\n}` },
+                { id: "del", code: `#[delete("/users/{id}")]\nasync fn remove(path: web::Path<u32>) -> HttpResponse {\n    HttpResponse::NoContent().finish()\n}` },
+                { id: null, code: `\nApp::new().service(\n    web::scope("/api").service(list).service(show).service(create).service(remove)\n).service(index)` },
+                { id: "nf", code: `// どれにも当たらない → 404（本文なし）` }
+              ],
+              presets: [
+                { method: "GET", path: "/", label: "GET /" },
+                { method: "GET", path: "/api/users?page=1", label: "GET users?page=1" },
+                { method: "GET", path: "/api/users", label: "GET users（page 無し）" },
+                { method: "GET", path: "/api/users/2", label: "GET users/2" },
+                { method: "GET", path: "/api/users/abc", label: "GET users/abc" },
+                { method: "GET", path: "/api/users/9", label: "GET users/9" },
+                { method: "POST", path: "/api/users", label: "POST users" },
+                { method: "DELETE", path: "/api/users/1", label: "DELETE users/1" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const users = [{ id: 1, name: "Aiko" }, { id: 2, name: "Ren" }];
+                const [p, qs] = path.split("?");
+                const t = (routeId, routeLabel, status, body) => ({ routeId, routeLabel, status, contentType: "text/plain; charset=utf-8", body, isJson: false });
+                const j = (routeId, routeLabel, status, obj) => ({ routeId, routeLabel, status, contentType: "application/json", body: JSON.stringify(obj, null, 2), isJson: true });
+                if (method === "GET" && p === "/") return t("root", "index", 200, "Hello world!");
+                if (method === "GET" && p === "/api/users") {
+                  const page = new URLSearchParams(qs || "").get("page");
+                  if (page === null) return t("list", "list（Query 失敗）", 400, "Query deserialize error: missing field `page`");
+                  return j("list", "list", 200, { page: Number(page), users });
+                }
+                const m = p.match(/^\/api\/users\/([^/]+)$/);
+                if (m && method === "GET") {
+                  if (!/^\d+$/.test(m[1])) return t("show", "show（Path 失敗 → 404）", 404, `can not parse "${m[1]}" to a u32`);
+                  const u = users.find(x => x.id === Number(m[1]));
+                  return u ? j("show", "show", 200, u) : t("show", "show → ErrorNotFound", 404, "user not found");
+                }
+                if (method === "POST" && p === "/api/users") return j("create", "create", 201, { id: 3, name: "Kenji" });
+                if (method === "DELETE" && m) return t("del", "remove", 204, "(本文なし)");
+                return t("nf", "default service", 404, "");
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "App State とワーカー",
+          titleHtml: "共有状態 — クロージャの中で作るか、外で作るか",
+          leadHtml: "<code>HttpServer::new</code> に渡すクロージャは<strong>ワーカーの数だけ呼ばれます</strong>。カウンターを中で作ると、ワーカーごとに別々のカウンターになってしまいます。プリセットを切り替えて、10 回アクセスした時の結果を比べましょう（8 ワーカーの例）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "src/main.rs",
+              lang: "rust",
+              runLabel: "▶ GET /count を 10 回",
+              autoRunInitial: true,
+              presets: [
+                { id: "inside", label: "クロージャの中で作る（誤り）", code: `struct AppState { count: Mutex<u32> }\n\n#[get("/count")]\nasync fn count(data: web::Data<AppState>) -> String {\n    let mut n = data.count.lock().unwrap();\n    *n += 1;\n    format!("count = {n}")\n}\n\nHttpServer::new(|| {\n    App::new()\n        .app_data(web::Data::new(AppState { count: Mutex::new(0) }))\n        .service(count)\n})` },
+                { id: "outside", label: "外で作って clone（正しい）", code: `struct AppState { count: Mutex<u32> }\n\n#[get("/count")]\nasync fn count(data: web::Data<AppState>) -> String {\n    let mut n = data.count.lock().unwrap();\n    *n += 1;\n    format!("count = {n}")\n}\n\nlet state = web::Data::new(AppState { count: Mutex::new(0) });\nHttpServer::new(move || {\n    App::new()\n        .app_data(state.clone()) // Arc の参照カウントが増えるだけ\n        .service(count)\n})` },
+                { id: "atomic", label: "AtomicU32 で", code: `struct AppState { count: AtomicU32 }\n\n#[get("/count")]\nasync fn count(data: web::Data<AppState>) -> String {\n    let n = data.count.fetch_add(1, Ordering::Relaxed) + 1;\n    format!("count = {n}")\n}\n\nlet state = web::Data::new(AppState { count: AtomicU32::new(0) });\nHttpServer::new(move || {\n    App::new().app_data(state.clone()).service(count)\n})` },
+                { id: "wrong", label: "型を間違える", code: `#[get("/count")]\nasync fn count(data: web::Data<AppState>) -> String { ... }\n\nHttpServer::new(|| {\n    App::new()\n        .app_data(AppState { count: Mutex::new(0) }) // Data で包み忘れ\n        .service(count)\n})` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（curl で 10 回アクセス・8 ワーカー）\n";
+                if (code.includes("包み忘れ")) return h + "HTTP/1.1 500 Internal Server Error\nRequested application data is not configured correctly. View/enable debug logs for more details.\n\n→ web::Data<AppState> を取り出すには app_data(web::Data::new(...)) で登録する（コンパイルは通ってしまう）";
+                if (/HttpServer::new\(\|\|/.test(code) && code.includes("app_data(web::Data::new")) {
+                  const seq = [1, 1, 1, 2, 1, 1, 2, 1, 2, 3];
+                  return h + seq.map(n => `count = ${n}`).join("\n") + "\n\n→ どのワーカーに当たるかで値がバラバラ。\n  ワーカーごとに AppState が 1 つずつ作られている（このとき 8 個）";
+                }
+                if (code.includes("state.clone()")) return h + Array.from({ length: 10 }, (_, i) => `count = ${i + 1}`).join("\n") + "\n\n→ 全ワーカーが同じ AppState を共有している";
+                return h + "（プリセットの形に沿って書き換えると出力が変わります）";
+              }
+            },
+            {
+              type: "checklist",
+              heading: "web::Data のルール",
+              cards: [
+                {
+                  title: "覚えること",
+                  items: [
+                    "<code>web::Data&lt;T&gt;</code> は中身が <code>Arc&lt;T&gt;</code>。<code>clone()</code> は軽い",
+                    "書き換えるなら <code>Mutex</code> / <code>RwLock</code> / Atomic 型で包む",
+                    "DB プール（sqlx の <code>PgPool</code> など）は自身が共有可能なので外で作って渡す"
+                  ]
+                },
+                {
+                  title: "ワーカー数",
+                  items: [
+                    "既定はコア数ぶん（起動ログの <code>starting N workers</code>）",
+                    "<code>.workers(4)</code> で変更できる",
+                    "ハンドラ内で重い同期処理をするとそのワーカーが止まる → <code>web::block</code> で逃がす"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Json & エラー",
+          titleHtml: "<code>web::Json</code> と自作エラー型",
+          leadHtml: "Actix Web の <code>web::Json</code> は、構文エラーも型違いも<strong>既定では 400</strong> を返します。下で JSON を書き換えて送ってみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "request.json",
+              lang: "json",
+              runLabel: "▶ POST /api/users",
+              autoRunInitial: true,
+              presets: [
+                { id: "ok", label: "正しい入力", code: `{\n  "name": "Kenji"\n}` },
+                { id: "missing", label: "name 無し", code: `{\n  "nickname": "ken"\n}` },
+                { id: "type", label: "型違い", code: `{\n  "name": 42\n}` },
+                { id: "broken", label: "壊れた JSON", code: `{\n  "name": "Kenji",\n` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力\n// #[derive(Deserialize)] struct NewUser { name: String }\n\n";
+                const lines = code.split("\n");
+                let v;
+                try { v = JSON.parse(code); } catch (e) { return h + `HTTP/1.1 400 Bad Request\n\nJson deserialize error: EOF while parsing an object at line ${lines.length} column 0`; }
+                if (v.name === undefined) return h + `HTTP/1.1 400 Bad Request\n\nJson deserialize error: missing field \`name\` at line ${lines.length} column ${lines[lines.length - 1].length}`;
+                if (typeof v.name !== "string") { const i = lines.findIndex(l => l.includes('"name"')); return h + `HTTP/1.1 400 Bad Request\n\nJson deserialize error: invalid type: integer \`${v.name}\`, expected a string at line ${i + 1} column ${lines[i].replace(/,\s*$/, "").length}`; }
+                return h + "HTTP/1.1 201 Created\ncontent-type: application/json\n\n" + JSON.stringify({ id: 3, name: v.name });
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "エラー応答を自分の形にする",
+              tag: { text: "パターン", kind: "" },
+              leftTitle: "JsonConfig で Json の失敗を JSON に",
+              rightTitle: "ResponseError を実装した自作エラー",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "e", label: "2 つの方法", summary: "抽出失敗の形 / 業務エラーの形",
+                  left: [
+                    { t: "let json_cfg = web::JsonConfig::default()", d: "add" },
+                    { t: "    .limit(4096) // ボディ上限（バイト）", d: "add" },
+                    { t: "    .error_handler(|err, _req| {", d: "add" },
+                    { t: "        let body = json!({ \"error\": err.to_string() });", d: "add" },
+                    { t: "        error::InternalError::from_response(", d: "add" },
+                    { t: "            err, HttpResponse::UnprocessableEntity().json(body)", d: "add" },
+                    { t: "        ).into()", d: "add" },
+                    { t: "    });", d: "add" },
+                    { t: "App::new().app_data(json_cfg)", d: "" }
+                  ],
+                  right: [
+                    { t: "#[derive(Debug, derive_more::Display)]", d: "" },
+                    { t: "enum AppError { #[display(\"user not found\")] NotFound }", d: "" },
+                    { t: "impl error::ResponseError for AppError {", d: "add" },
+                    { t: "    fn status_code(&self) -> StatusCode {", d: "add" },
+                    { t: "        match self { AppError::NotFound => StatusCode::NOT_FOUND }", d: "add" },
+                    { t: "    }", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "async fn show(...) -> Result<web::Json<User>, AppError> {", d: "" },
+                    { t: "    find(id).map(web::Json).ok_or(AppError::NotFound)", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "ミドルウェア・テスト・本番",
+          titleHtml: "ミドルウェア・テスト・本番設定",
+          leadHtml: "<code>.wrap()</code> は<strong>後に書いたものが外側</strong>（先に動く）です。テストは <code>actix_web::test</code> でサーバーを立てずに書けます。最後に HttpServer の設定をビルダーで組み立てましょう。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "テストの書き方",
+              tag: { text: "テスト", kind: "" },
+              leftTitle: "src/main.rs",
+              rightTitle: "#[cfg(test)] mod tests",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "t", label: "init_service", summary: "cargo test で実行",
+                  left: [
+                    { t: "#[get(\"/\")]", d: "" },
+                    { t: "async fn hello() -> impl Responder {", d: "" },
+                    { t: "    HttpResponse::Ok().body(\"Hello world!\")", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "#[actix_web::test]", d: "add" },
+                    { t: "async fn hello_works() {", d: "" },
+                    { t: "    let app = test::init_service(App::new().service(hello)).await;", d: "add" },
+                    { t: "    let req = test::TestRequest::get().uri(\"/\").to_request();", d: "add" },
+                    { t: "    let body = test::call_and_read_body(&app, req).await;", d: "add" },
+                    { t: "    assert_eq!(body, \"Hello world!\");", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "flag-builder",
+              heading: "HttpServer 設定ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "bind", label: "bind", options: [{ value: "(\"127.0.0.1\", 8080)", label: "127.0.0.1:8080（ローカルのみ）" }, { value: "(\"0.0.0.0\", 8080)", label: "0.0.0.0:8080（コンテナ向け）" }] },
+                { id: "workers", label: "workers", options: [{ value: "", label: "既定（コア数）" }, { value: "2", label: "2" }, { value: "4", label: "4" }] }
+              ],
+              flags: [
+                { id: "logger", flag: ".wrap(Logger::default())", desc: "アクセスログ（RUST_LOG=info で表示）", checked: true },
+                { id: "compress", flag: ".wrap(Compress::default())", desc: "Accept-Encoding に応じて gzip / brotli 等で圧縮", checked: false },
+                { id: "norm", flag: ".wrap(NormalizePath::trim())", desc: "末尾スラッシュを取り除いてからルーティング", checked: false },
+                { id: "shutdown", flag: ".shutdown_timeout(30)", desc: "停止シグナル後、処理中のリクエストを最大 30 秒待つ", checked: false }
+              ],
+              build: (st) => {
+                const app = ["App::new()"];
+                if (st.norm) app.push("    .wrap(NormalizePath::trim())");
+                if (st.compress) app.push("    .wrap(Compress::default())");
+                if (st.logger) app.push("    .wrap(Logger::default())");
+                app.push("    .service(hello)");
+                const lines = ["HttpServer::new(|| {", ...app.map(l => "    " + l), "})"];
+                if (st.workers) lines.push(`.workers(${st.workers})`);
+                if (st.shutdown) lines.push(".shutdown_timeout(30)");
+                lines.push(`.bind(${st.bind})?`, ".run()", ".await");
+                const order = [st.logger && "Logger", st.compress && "Compress", st.norm && "NormalizePath"].filter(Boolean);
+                return {
+                  tokens: lines,
+                  plain: lines.join("\n"),
+                  previewHtml: `<strong>起動ログ:</strong> <code>starting ${st.workers || "N（コア数）"} workers</code><br><strong>リクエストが通る順:</strong> ${order.length ? order.join(" → ") + " → hello" : "hello だけ"}（後に書いた wrap が外側）`
+                };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Actix Web チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Actix Web 理解度クイズ",
+              questions: [
+                { q: "Q1. #[get(\"/\")] を付けた関数 hello を登録するには？", options: ["App::new().route(hello)", "App::new().service(hello)", "routes![hello]", "Router::new().route(\"/\", get(hello))"], ans: 1, exp: "マクロ付きの関数は <code>.service()</code>。<code>routes![]</code> は Rocket、<code>Router::route</code> は axum です。" },
+                { q: "Q2. HttpServer::new のクロージャの中で Mutex のカウンターを作ると？", options: ["全体で 1 つ共有される", "ワーカーごとに別のカウンターになる", "コンパイルエラー", "panic する"], ans: 1, exp: "クロージャはワーカーごとに実行されます。共有したいなら外で <code>web::Data::new</code> して <code>clone()</code> で渡します。" },
+                { q: "Q3. web::Path<u32> に \"abc\" が来た時の既定の応答は？", options: ["400", "404", "422", "500"], ans: 1, exp: "Actix Web はパスの解析失敗を既定で 404 にします（<code>PathConfig::error_handler</code> で変更可）。" },
+                { q: "Q4. ログが何も出ない。まず確認するのは？", options: ["ポート番号", "env_logger の初期化と RUST_LOG=info", "Cargo.lock", "ワーカー数"], ans: 1, exp: "Actix Web は log クレートに書くだけなので、<code>env_logger::init()</code> などで出力先を用意し、<code>RUST_LOG</code> でレベルを指定します。" },
+                { q: "Q5. .wrap(A).wrap(B) で先にリクエストを受け取るのは？", options: ["A", "B", "同時", "登録順は無関係"], ans: 1, exp: "後に書いた wrap が外側になるので B が先です。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Actix Web チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["依存追加", "", "cargo add actix-web"],
+                ["main", "ランタイム起動", "#[actix_web::main]"],
+                ["ルート（マクロ）", "", "#[get(\"/users/{id}\")]"],
+                ["ルート（手書き）", "", ".route(\"/hey\", web::get().to(handler))"],
+                ["スコープ", "接頭辞", "web::scope(\"/api\").service(list)"],
+                ["パス引数", "", "path: web::Path<u32> → path.into_inner()"],
+                ["クエリ", "", "q: web::Query<Page>"],
+                ["JSON", "", "body: web::Json<NewUser>"],
+                ["共有状態", "外で作って clone", ".app_data(state.clone())"],
+                ["JSON 応答", "", "HttpResponse::Created().json(user)"],
+                ["404 エラー", "", "error::ErrorNotFound(\"user not found\")"],
+                ["ログ付き起動", "", "RUST_LOG=info cargo run"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
