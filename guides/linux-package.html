@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>パッケージ管理 — apt / dnf / pacman</title>
+  <meta name="description" content="リポジトリ・依存解決・署名の仕組み、apt の基本操作、外部リポジトリと鍵の足し方、dnf と pacman の対応、Dockerfile での apt-get" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    const UBUNTU_SOURCES = `Types: deb
+URIs: http://ports.ubuntu.com/ubuntu-ports/
+Suites: noble noble-updates noble-backports
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: http://ports.ubuntu.com/ubuntu-ports/
+Suites: noble-security
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "パッケージ管理 — apt / dnf / pacman",
+        badge: "Linux 06",
+        storageKey: "tg_linux_package_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "apt と dnf の出力は Ubuntu 24.04 / Fedora 41 のコンテナ（arm64）で実際に実行した結果を元にしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxg6)"/>
+          <path d="M16 7l8 4v10l-8 4-8-4V11l8-4zM8 11l8 4 8-4M16 15v10" stroke="#0b0d12" stroke-width="2" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxg6" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "パッケージ管理とは",
+          titleHtml: "パッケージ管理 — 「ダウンロードしてインストーラーを実行」をしない世界",
+          leadHtml: "Linux ではソフトを Web サイトから落とすのではなく、ディストリが用意した <strong>リポジトリ</strong> から <strong>パッケージマネージャ</strong> で入れます。依存するライブラリも自動で入り、OS 全体を 1 コマンドで更新でき、どのファイルがどのパッケージの物かも記録されます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "パッケージ管理の 4 要素",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "pkg", title: "パッケージ", sub: ".deb / .rpm / .pkg.tar.zst",
+                  detailTitle: "ファイル一式 + メタ情報", badge: "アーカイブ",
+                  descHtml: "実行ファイルや設定ファイルの一式に、<strong>名前・バージョン・依存関係・インストール時に実行するスクリプト</strong> を付けた圧縮ファイルです。",
+                  lang: "bash",
+                  code: `dpkg -L ripgrep | grep bin   # このパッケージが置いたファイル\n# /usr/bin/rg`
+                },
+                {
+                  id: "repo", title: "リポジトリ", sub: "パッケージの配布サーバー",
+                  detailTitle: "ディストリが検証したソフトの棚", badge: "sources.list.d",
+                  descHtml: "ディストリのリポジトリには、そのディストリ向けにビルド・検証されたパッケージが並んでいます。どのリポジトリを使うかは設定ファイルで決まります。",
+                  lang: "bash",
+                  code: `ls /etc/apt/sources.list.d/\n# ubuntu.sources`
+                },
+                {
+                  id: "deps", title: "依存解決", sub: "必要なライブラリも一緒に",
+                  detailTitle: "足りない物を自動で揃える", badge: "dependency",
+                  descHtml: "htop を入れると、htop が使う <code>libnl-3-200</code> なども一緒に入ります。不要になった依存は <code>autoremove</code> で片付けます。",
+                  lang: "bash",
+                  code: `apt-get install -s htop | grep ^Inst\n# Inst libnl-3-200 ...\n# Inst libnl-genl-3-200 ...\n# Inst htop ...`
+                },
+                {
+                  id: "sign", title: "署名", sub: "改ざんされていない証明",
+                  detailTitle: "リポジトリの鍵で検証", badge: "GPG",
+                  descHtml: "リポジトリのメタデータ（やパッケージ）は配布元の鍵で署名されていて、手元の公開鍵で検証してから入れます。<code>Signed-By:</code> でリポジトリごとに鍵を指定します。",
+                  lang: "bash",
+                  code: `ls /usr/share/keyrings/ | head -n 2\n# ubuntu-archive-keyring.gpg\n# ubuntu-archive-removed-keys.gpg`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "主要な 3 系統",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["項目", "apt（Debian / Ubuntu）", "dnf（Fedora / RHEL / Rocky / Alma）", "pacman（Arch）"],
+              rows: [
+                ["<strong>パッケージ形式</strong>", ".deb", ".rpm", ".pkg.tar.zst"],
+                ["<strong>下の層のツール</strong>", "<code>dpkg</code>（1 つの .deb を入れる・調べる）", "<code>rpm</code>", "pacman 自身"],
+                ["<strong>リポジトリ設定</strong>", "<code>/etc/apt/sources.list.d/*.sources</code>", "<code>/etc/yum.repos.d/*.repo</code>", "<code>/etc/pacman.conf</code>"],
+                ["<strong>メタデータ更新</strong>", "<code>apt update</code> を明示的に", "自動（期限切れ時）", "<code>-Sy</code>（必ず <code>-Syu</code> で）"],
+                ["<strong>コミュニティの追加リポジトリ</strong>", "PPA（Ubuntu）", "COPR・EPEL", "AUR"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "apt を使う",
+          titleHtml: "統合ターミナルで apt — 探す・入れる・消す・更新する",
+          leadHtml: "Ubuntu で <code>ripgrep</code>（高速な grep）を入れてみます。<code>apt update</code> は「棚の目録を最新にする」だけで、ソフトの更新は <code>apt upgrade</code> です。※ 出力はシミュレーション（Ubuntu 24.04 arm64 での実行結果を元にしたサンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "devbox",
+              runtimeLabel: "サンプル出力 · Ubuntu 24.04 (arm64)",
+              initialFiles: {},
+              welcomeCommand: "sudo apt update",
+              welcomeButtonLabel: "▶ sudo apt update",
+              commands: [
+                {
+                  cmd: "sudo apt update", step: "STEP 1", stepLabel: "update",
+                  desc: "リポジトリの目録（パッケージ一覧）を取り直す",
+                  output: lines(`Hit:1 http://ports.ubuntu.com/ubuntu-ports noble InRelease
+Get:2 http://ports.ubuntu.com/ubuntu-ports noble-updates InRelease [126 kB]
+Get:3 http://ports.ubuntu.com/ubuntu-ports noble-security InRelease [126 kB]
+Fetched 36.7 MB in 1s (29.3 MB/s)
+Reading package lists... Done
+Building dependency tree... Done
+Reading state information... Done
+5 packages can be upgraded. Run 'apt list --upgradable' to see them.`)
+                },
+                {
+                  cmd: "apt search --names-only '^ripgrep$'", step: "STEP 2", stepLabel: "search",
+                  desc: "名前で検索（正規表現が使える）",
+                  output: lines("Sorting... Done\nFull Text Search... Done\nripgrep/noble 14.1.0-1 arm64\n  Recursively searches directories for a regex pattern")
+                },
+                {
+                  cmd: "sudo apt install ripgrep", step: "STEP 3", stepLabel: "install",
+                  desc: "インストール（依存も自動）",
+                  output: lines(`Reading package lists... Done
+Building dependency tree... Done
+Reading state information... Done
+The following NEW packages will be installed:
+  ripgrep
+0 upgraded, 1 newly installed, 0 to remove and 5 not upgraded.
+Need to get 1455 kB of archives.
+After this operation, 4995 kB of additional disk space will be used.
+Get:1 http://ports.ubuntu.com/ubuntu-ports noble/universe arm64 ripgrep arm64 14.1.0-1 [1455 kB]
+Fetched 1455 kB in 0s (7583 kB/s)
+Selecting previously unselected package ripgrep.
+Unpacking ripgrep (14.1.0-1) ...
+Setting up ripgrep (14.1.0-1) ...
+Processing triggers for man-db (2.12.0-4build2) ...`)
+                },
+                {
+                  cmd: "which rg && dpkg -S /usr/bin/rg", step: "STEP 4", stepLabel: "確認",
+                  desc: "入ったコマンドの場所と、どのパッケージの物か",
+                  output: lines("/usr/bin/rg\nripgrep: /usr/bin/rg")
+                },
+                {
+                  cmd: "apt list --upgradable", step: "STEP 5", stepLabel: "upgradable",
+                  desc: "更新できるパッケージ（新しい版 [upgradable from: 今の版]）",
+                  output: lines("Listing... Done\nlibc-bin/noble-updates,noble-security 2.39-0ubuntu8.12 arm64 [upgradable from: 2.39-0ubuntu8.9]\nlibc6/noble-updates,noble-security 2.39-0ubuntu8.12 arm64 [upgradable from: 2.39-0ubuntu8.9]")
+                },
+                {
+                  cmd: "sudo apt upgrade", step: "STEP 6", stepLabel: "upgrade",
+                  desc: "入っているパッケージをまとめて更新",
+                  output: lines("Reading package lists... Done\n...\nThe following packages will be upgraded:\n  libc-bin libc6 ...\n5 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nDo you want to continue? [Y/n] y\n...")
+                },
+                {
+                  cmd: "apt-cache policy ripgrep",
+                  desc: "入っている版・候補の版・どのリポジトリから来るか（優先度付き）",
+                  output: lines("ripgrep:\n  Installed: 14.1.0-1\n  Candidate: 14.1.0-1\n  Version table:\n *** 14.1.0-1 500\n        500 http://ports.ubuntu.com/ubuntu-ports noble/universe arm64 Packages\n        100 /var/lib/dpkg/status")
+                },
+                {
+                  cmd: "sudo apt remove ripgrep",
+                  desc: "削除（設定ファイルは残す。消すなら purge）",
+                  output: lines("0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.\nAfter this operation, 4995 kB disk space will be freed.\nRemoving ripgrep (14.1.0-1) ...")
+                },
+                { cmd: "sudo apt autoremove", desc: "どれからも必要とされなくなった依存を削除", output: lines("Reading package lists... Done\nBuilding dependency tree... Done\nReading state information... Done\n0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "リポジトリと鍵を足す",
+          titleHtml: "公式以外のリポジトリを足す — Docker の例",
+          leadHtml: "ディストリに無い・古いソフトは、開発元がリポジトリを用意していることがあります。<strong>鍵を置き、その鍵だけを信頼するリポジトリ設定を書く</strong> のが今の作法です。左は <code>/etc/apt</code> です（サンプル出力）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "apt",
+              runtimeLabel: "サンプル出力 · /etc/apt",
+              initialExpanded: ["sources.list.d"],
+              initialFiles: { "sources.list.d/ubuntu.sources": UBUNTU_SOURCES },
+              commands: [
+                {
+                  cmd: "sudo install -m 0755 -d /etc/apt/keyrings", step: "STEP 1", stepLabel: "keyrings",
+                  desc: "鍵を置くディレクトリを作る", output: []
+                },
+                {
+                  cmd: "sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc", step: "STEP 2", stepLabel: "鍵",
+                  desc: "Docker の公開鍵をダウンロード",
+                  openFile: "keyrings/docker.asc", output: [],
+                  mutate: (files) => files.set("keyrings/docker.asc", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n（Docker の公開鍵。中身は省略）\n\n-----END PGP PUBLIC KEY BLOCK-----")
+                },
+                {
+                  cmd: "sudo tee /etc/apt/sources.list.d/docker.sources", step: "STEP 3", stepLabel: "sources",
+                  desc: "リポジトリ設定を書く（Signed-By で「この鍵だけ」を信頼）",
+                  openFile: "sources.list.d/docker.sources", output: [],
+                  mutate: (files) => files.set("sources.list.d/docker.sources", "Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: noble\nComponents: stable\nArchitectures: arm64\nSigned-By: /etc/apt/keyrings/docker.asc")
+                },
+                {
+                  cmd: "sudo apt update", step: "STEP 4", stepLabel: "update",
+                  desc: "新しいリポジトリの目録も取得される",
+                  output: (files) => files.has("sources.list.d/docker.sources")
+                    ? lines("Hit:1 http://ports.ubuntu.com/ubuntu-ports noble InRelease\nGet:2 https://download.docker.com/linux/ubuntu noble InRelease [48.8 kB]\n...\nReading package lists... Done")
+                    : lines("Hit:1 http://ports.ubuntu.com/ubuntu-ports noble InRelease\nReading package lists... Done")
+                },
+                {
+                  cmd: "apt-cache policy docker-ce | head -n 3",
+                  desc: "docker-ce が Docker のリポジトリから来ることを確認",
+                  output: (files) => files.has("sources.list.d/docker.sources")
+                    ? lines("docker-ce:\n  Installed: (none)\n  Candidate: 5:27.3.1-1~ubuntu.24.04~noble\n\n（版は時期により異なります）")
+                    : lines("N: Unable to locate package docker-ce")
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "公式以外から入れる方法の比較",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["方法", "例", "更新", "注意"],
+              rows: [
+                ["<strong>ディストリ公式</strong>", "<code>apt install nginx</code>", "<code>apt upgrade</code> で一緒に", "古めだが検証済み。まずこれ"],
+                ["<strong>開発元のリポジトリ</strong>", "Docker・Node.js・PostgreSQL", "<code>apt upgrade</code> で一緒に", "鍵は Signed-By で限定する"],
+                ["<strong>PPA / COPR / AUR</strong>", "<code>add-apt-repository ppa:…</code>", "一緒に", "個人やチームが配布。信頼できるか確認"],
+                ["<strong>Snap / Flatpak</strong>", "<code>snap install code --classic</code>", "自動 / <code>flatpak update</code>", "依存を同梱した独立パッケージ。ディストリをまたいで使える"],
+                ["<strong>言語のパッケージ管理</strong>", "pip / npm / cargo", "それぞれ", "システムの Python に <code>sudo pip</code> はしない（venv / pipx を使う）"],
+                ["<strong>curl | sh</strong>", "公式インストールスクリプト", "ツール自身", "中身を読んでから。どこに何を置くか把握する"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "dnf と pacman",
+          titleHtml: "dnf（Fedora / RHEL）と pacman（Arch）",
+          leadHtml: "考え方は apt と同じで、コマンドの名前が違うだけです。Fedora 41 からは <code>dnf</code> の中身が新しい <strong>dnf5</strong> になりました（コマンド名は同じ <code>dnf</code>）。pacman の詳細は <a href=\"linux-arch.html\">Arch Linux の解説</a> も参照してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "dnfinfo", label: "dnf info", code: "dnf info htop" },
+                { id: "dnfinstall", label: "dnf install", code: "sudo dnf install htop" },
+                { id: "rpmqf", label: "rpm -qf", code: "# このファイルはどのパッケージの物？\nrpm -qf /usr/bin/ls" },
+                { id: "pacman", label: "pacman", code: "sudo pacman -Syu\nsudo pacman -S htop\npacman -Qo /usr/bin/ls" }
+              ],
+              run: sampleRun([
+                ["dnf info", "Available packages\nName           : htop\nEpoch          : 0\nVersion        : 3.3.0\nRelease        : 4.fc41\nArchitecture   : aarch64\nDownload size  : 195.2 KiB\nInstalled size : 556.4 KiB\nSource         : htop-3.3.0-4.fc41.src.rpm\nRepository     : fedora\nSummary        : Interactive process viewer"],
+                ["dnf install", "Updating and loading repositories:\nRepositories loaded.\nPackage     Arch    Version       Repository      Size\nInstalling:\n htop       aarch64 3.3.0-4.fc41  fedora     556.4 KiB\nInstalling dependencies:\n hwloc-libs aarch64 2.12.0-1.fc41 updates      2.9 MiB\n libnl3     aarch64 3.11.0-1.fc41 updates      1.3 MiB\n\nTransaction Summary:\n Installing:         3 packages\n\nTotal size of inbound packages is 3 MiB. Need to download 3 MiB.\nAfter this operation, 5 MiB extra will be used (install 5 MiB, remove 0 B).\nIs this ok [y/N]:"],
+                ["rpm -qf", "coreutils-9.5-12.fc41.aarch64"],
+                ["pacman", ":: Synchronizing package databases...\n core is up to date\n extra is up to date\n:: Starting full system upgrade...\n there is nothing to do\nresolving dependencies...\nlooking for conflicting packages...\n\nPackages (1) htop-3.3.0-3\n\n:: Proceed with installation? [Y/n] y\n(1/1) installing htop\n/usr/bin/ls is owned by coreutils 9.5-2\n\n（Arch Linux の例。バージョンは例です）"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "code-compare",
+              heading: "同じ操作を 3 系統で",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "apt（Debian / Ubuntu）",
+              rightTitle: "dnf（Fedora / RHEL） / pacman（Arch）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "install", label: "入れる・消す",
+                  summary: "考え方は同じ",
+                  left: [
+                    { t: "sudo apt install htop", d: "" },
+                    { t: "sudo apt remove htop", d: "" },
+                    { t: "sudo apt purge htop        # 設定も", d: "" },
+                    { t: "sudo apt autoremove", d: "" }
+                  ],
+                  right: [
+                    { t: "sudo dnf install htop      |  sudo pacman -S htop", d: "add" },
+                    { t: "sudo dnf remove htop       |  sudo pacman -R htop", d: "add" },
+                    { t: "（rpm は設定を .rpmsave に退避）|  sudo pacman -Rns htop", d: "add" },
+                    { t: "sudo dnf autoremove        |  sudo pacman -Rns $(pacman -Qdtq)", d: "add" }
+                  ]
+                },
+                {
+                  id: "update", label: "更新",
+                  summary: "apt だけ目録更新が別コマンド",
+                  left: [
+                    { t: "sudo apt update", d: "" },
+                    { t: "sudo apt upgrade", d: "" },
+                    { t: "sudo apt full-upgrade      # 削除を伴う更新も", d: "" }
+                  ],
+                  right: [
+                    { t: "sudo dnf upgrade           |  sudo pacman -Syu", d: "add" },
+                    { t: "dnf check-update           |  checkupdates（pacman-contrib）", d: "add" }
+                  ]
+                },
+                {
+                  id: "query", label: "調べる",
+                  summary: "下の層（dpkg / rpm）でも調べられる",
+                  left: [
+                    { t: "apt search ripgrep", d: "" },
+                    { t: "apt show ripgrep", d: "" },
+                    { t: "dpkg -S /usr/bin/ls", d: "" },
+                    { t: "dpkg -L ripgrep", d: "" }
+                  ],
+                  right: [
+                    { t: "dnf search ripgrep         |  pacman -Ss ripgrep", d: "add" },
+                    { t: "dnf info ripgrep           |  pacman -Si ripgrep", d: "add" },
+                    { t: "rpm -qf /usr/bin/ls        |  pacman -Qo /usr/bin/ls", d: "add" },
+                    { t: "rpm -ql ripgrep            |  pacman -Ql ripgrep", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "Dockerfile での apt",
+          titleHtml: "Dockerfile での <code>apt-get</code> — 対話しない・小さく作る",
+          leadHtml: "コンテナのビルドでは誰も <code>[Y/n]</code> に答えられません。また目録やキャッシュを残すとイメージが大きくなります。定番の書き方をオプションを付け外しして確かめます。スクリプトでは画面向けの <code>apt</code> ではなく、出力形式が安定した <code>apt-get</code> を使います。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "RUN apt-get ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              flags: [
+                { id: "y", flag: "-y", desc: "確認に自動で Yes（無いとビルドが止まる）", checked: true },
+                { id: "norec", flag: "--no-install-recommends", desc: "推奨パッケージを入れない（イメージが小さくなる）", checked: true },
+                { id: "nonint", flag: "DEBIAN_FRONTEND=noninteractive", desc: "tzdata などの対話的な質問を出さない", checked: true },
+                { id: "clean", flag: "rm -rf /var/lib/apt/lists/*", desc: "同じ RUN の中で目録を消してレイヤーを小さく", checked: true }
+              ],
+              build: (st) => {
+                const env = st.nonint ? "DEBIAN_FRONTEND=noninteractive " : "";
+                const inst = ["apt-get install", st.y ? "-y" : "", st.norec ? "--no-install-recommends" : "", "curl ca-certificates"].filter(Boolean).join(" ");
+                const parts = ["apt-get update", env + inst];
+                if (st.clean) parts.push("rm -rf /var/lib/apt/lists/*");
+                const text = "RUN " + parts.join(" \\\n && ");
+                const notes = [];
+                if (!st.y) notes.push("確認待ちでビルドが失敗します（Abort.）");
+                if (!st.norec) notes.push("推奨パッケージも入りイメージが大きくなります");
+                if (!st.clean) notes.push("目録（数十 MB になることも）がレイヤーに残ります");
+                return {
+                  tokens: ["RUN", "apt-get"],
+                  plain: text,
+                  previewHtml: `<pre style="margin:0; font-family:var(--mono); font-size:0.8rem; white-space:pre-wrap;">${escH(text)}</pre>${notes.length ? `<div style="color:#f87171; font-size:0.8rem; margin-top:6px;">⚠ ${notes.join(" / ")}</div>` : `<div style="color:var(--accent-green); font-size:0.8rem; margin-top:6px;">定番の書き方です。update と install を同じ RUN に書くのは、古い目録のキャッシュを使わないためです。</div>`}`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; apt / dnf 対応表",
+          leadHtml: "パッケージ管理の考え方を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "パッケージ管理クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>sudo apt update</code> がすることは？",
+                  options: ["全パッケージを最新にする", "リポジトリの目録（パッケージ一覧）を取り直す", "apt 自体を更新する", "OS のバージョンを上げる"],
+                  ans: 1,
+                  exp: "目録の更新だけです。実際の更新は <code>apt upgrade</code>。"
+                },
+                {
+                  q: "Q2. <code>/usr/bin/rg</code> がどのパッケージの物か調べる（Ubuntu）コマンドは？",
+                  options: ["<code>which rg</code>", "<code>dpkg -S /usr/bin/rg</code>", "<code>apt show rg</code>", "<code>rpm -qf /usr/bin/rg</code>"],
+                  ans: 1,
+                  exp: "<code>dpkg -S</code> です。Fedora なら <code>rpm -qf</code>、Arch なら <code>pacman -Qo</code>。"
+                },
+                {
+                  q: "Q3. 外部のリポジトリを足す時、鍵の扱いとして良いのは？",
+                  options: ["鍵の検証を無効にする", "鍵を keyrings に置き、Signed-By でそのリポジトリだけに使う", "鍵は要らない", "全リポジトリで信頼する鍵として登録する"],
+                  ans: 1,
+                  exp: "Signed-By で限定すると、その鍵で他のリポジトリを偽装されることを防げます。"
+                },
+                {
+                  q: "Q4. Fedora で apt install に当たるのは？",
+                  options: ["<code>dnf install</code>", "<code>pacman -S</code>", "<code>yum get</code>", "<code>rpm install</code>"],
+                  ans: 0,
+                  exp: "<code>dnf install</code> です（古い RHEL では yum）。"
+                },
+                {
+                  q: "Q5. Dockerfile の apt-get で <code>rm -rf /var/lib/apt/lists/*</code> を同じ RUN に書く理由は？",
+                  options: ["セキュリティのため", "目録をレイヤーに残さずイメージを小さくするため", "apt が動かなくなるのを防ぐため", "必須の文法だから"],
+                  ans: 1,
+                  exp: "別の RUN で消しても前のレイヤーには残るので、同じ RUN の中で消します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "apt / dnf 対応表",
+              leftHeader: "apt（Debian / Ubuntu）",
+              rightHeader: "dnf（Fedora / RHEL）クリックでコピー",
+              rows: [
+                ["目録の更新", "sudo apt update", "dnf makecache"],
+                ["全体更新", "sudo apt upgrade", "sudo dnf upgrade"],
+                ["インストール", "sudo apt install htop", "sudo dnf install htop"],
+                ["削除", "sudo apt remove htop", "sudo dnf remove htop"],
+                ["不要な依存", "sudo apt autoremove", "sudo dnf autoremove"],
+                ["検索", "apt search htop", "dnf search htop"],
+                ["詳細", "apt show htop", "dnf info htop"],
+                ["入っている物", "apt list --installed", "dnf list --installed"],
+                ["ファイルの持ち主", "dpkg -S /usr/bin/ls", "rpm -qf /usr/bin/ls"],
+                ["パッケージの中身", "dpkg -L htop", "rpm -ql htop"],
+                ["ファイル名から探す", "apt-file search bin/rg", "dnf provides '*/bin/rg'"],
+                ["ローカルファイル", "sudo apt install ./foo.deb", "sudo dnf install ./foo.rpm"],
+                ["履歴", "less /var/log/apt/history.log", "dnf history list"],
+                ["キャッシュ削除", "sudo apt clean", "sudo dnf clean all"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
