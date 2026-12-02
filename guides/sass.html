@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sass (SCSS) 実践ガイド</title>
+  <meta name="description" content="CSS に変数・入れ子・mixin・モジュールを足す Sass を、ページ内で SCSS を CSS に変換しながら、@use への移行や素の CSS との使い分けまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- ページ内の小さな SCSS コンパイラ（変数・入れ子・&・引数なし mixin・簡単な掛け算/足し算のみ） ----
+    function miniSass(source) {
+      const src = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+      let i = 0;
+      function parse() {
+        const nodes = [];
+        while (i < src.length) {
+          while (/\s/.test(src[i])) i++;
+          if (i >= src.length) break;
+          if (src[i] === "}") { i++; break; }
+          let j = i;
+          while (j < src.length && !";{}".includes(src[j])) j++;
+          const text = src.slice(i, j).trim();
+          if (src[j] === "{") {
+            i = j + 1;
+            const body = parse();
+            const mm = text.match(/^@mixin\s+([\w-]+)/);
+            nodes.push(mm ? { type: "mixin", name: mm[1], body } : { type: "rule", sel: text, body });
+          } else {
+            i = j + (src[j] === ";" ? 1 : 0);
+            if (!text) continue;
+            const inc = text.match(/^@include\s+([\w-]+)/);
+            if (inc) { nodes.push({ type: "include", name: inc[1] }); continue; }
+            const v = text.match(/^\$([\w-]+)\s*:\s*([\s\S]+)$/);
+            if (v) { nodes.push({ type: "var", name: v[1], value: v[2].trim() }); continue; }
+            const d = text.match(/^([\w-]+)\s*:\s*([\s\S]+)$/);
+            if (d) nodes.push({ type: "decl", prop: d[1], value: d[2].trim() });
+            else nodes.push({ type: "error", text });
+          }
+        }
+        return nodes;
+      }
+      const tree = parse();
+      const out = [], errors = [];
+      const mixins = {};
+      function evalValue(value, vars) {
+        let v = value.replace(/\$([\w-]+)/g, (m, n) => (n in vars ? vars[n] : (errors.push(`Undefined variable: $${n}`), m)));
+        const num = /(-?\d*\.?\d+)(px|rem|em|%)?\s+([*+])\s+(-?\d*\.?\d+)(px|rem|em|%)?/;
+        let guard = 0;
+        while (num.test(v) && guard++ < 10) {
+          v = v.replace(num, (m, a, ua, op, b, ub) => {
+            const r = op === "*" ? Number(a) * Number(b) : Number(a) + Number(b);
+            return String(Math.round(r * 1000) / 1000) + (ua || ub || "");
+          });
+        }
+        return v;
+      }
+      const combine = (parents, sel) => {
+        const kids = sel.split(",").map((s) => s.trim());
+        if (!parents.length) return kids;
+        return parents.flatMap((p) => kids.map((k) => (k.includes("&") ? k.replace(/&/g, p) : `${p} ${k}`)));
+      };
+      function emit(nodes, parents, scope) {
+        const vars = Object.create(scope);
+        const decls = [], children = [];
+        const walk = (list) => {
+          for (const n of list) {
+            if (n.type === "var") vars[n.name] = evalValue(n.value, vars);
+            else if (n.type === "mixin") mixins[n.name] = n.body;
+            else if (n.type === "include") { if (mixins[n.name]) walk(mixins[n.name]); else errors.push(`Undefined mixin: ${n.name}`); }
+            else if (n.type === "decl") decls.push(`  ${n.prop}: ${evalValue(n.value, vars)};`);
+            else if (n.type === "rule") children.push(n);
+            else if (n.type === "error") errors.push(`expected ":" → "${n.text}"`);
+          }
+        };
+        walk(nodes);
+        if (decls.length && parents.length) out.push(`${parents.join(", ")} {\n${decls.join("\n")}\n}`);
+        for (const c of children) emit(c.body, combine(parents, c.sel), vars);
+      }
+      emit(tree, [], {});
+      if (errors.length) return "Error: " + errors[0] + "\n（ページ内の簡易コンパイラ）";
+      return out.join("\n\n") + "\n\n/* ページ内の簡易コンパイラの出力（本物の Dart Sass はもっと多くの機能に対応） */";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Sass (SCSS) 実践ガイド",
+        badge: "Dart Sass",
+        storageKey: "tg_sass_v1",
+        defaultTheme: "dark",
+        accent: "#cd6799",
+        accentWarm: "#f472b6",
+        sidebarNote: "CSS に変数・入れ子・mixin・モジュールを足すプリプロセッサ Sass を、ページ内で SCSS を CSS に変換しながら学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="14" fill="#cd6799"/>
+          <path d="M20.5 9.5c-2-1-6.5-.6-8.6 1.8-1.4 1.6-.4 3 1.5 3.9 2.2 1.1 3.4 1.7 2.8 3.2-.7 1.7-3.6 2.3-5 1.4-1-.7-.6-2.3.8-3" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・他との違い",
+          titleHtml: "Sass とは — CSS を書きやすくする言語",
+          leadHtml: "Sass は CSS に<strong>変数・入れ子（ネスト）・mixin・関数・モジュール</strong>を足した言語で、ビルド時に普通の CSS に変換（コンパイル）されます。中かっこを使う <strong>SCSS 記法</strong>（拡張子 <code>.scss</code>）は CSS の上位互換なので、既存の CSS をそのまま貼っても動きます。現在の公式実装は <strong>Dart Sass</strong>（npm の <code>sass</code> パッケージ）です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "CSS の書き方の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "素の CSS（今のブラウザ）", "Sass", "Tailwind CSS"],
+              rows: [
+                ["<strong>変数</strong>", "カスタムプロパティ <code>--color</code>（実行時に変更可）", "<code>$color</code>（ビルド時に展開）", "テーマのトークン"],
+                ["<strong>入れ子</strong>", "CSS Nesting（新しめのブラウザ）", "標準機能", "-"],
+                ["<strong>再利用</strong>", "クラスを分ける", "<code>@mixin</code> / <code>@extend</code> / 関数", "ユーティリティの組み合わせ"],
+                ["<strong>ファイル分割</strong>", "<code>@import</code>（通信が増える）", "<code>@use</code> でビルド時に 1 つへ", "-"],
+                ["<strong>ビルド</strong>", "不要", "必要（Vite なら設定ほぼ不要）", "必要"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Sass の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "var", title: "変数", sub: "$name", detailTitle: "値に名前を付ける", badge: "ビルド時に展開", descHtml: "色やサイズを 1 か所で決めておき、計算にも使えます。", lang: "css", code: `$brand: #cd6799;\n$space: 8px;\n\n.button {\n  color: $brand;\n  padding: $space * 2;\n}` },
+                { id: "nest", title: "入れ子", sub: "& で親を参照", detailTitle: "HTML の構造どおりに書く", badge: "& が便利", descHtml: "子のセレクタを中に書けます。<code>&amp;</code> は親のセレクタそのもの（<code>&amp;:hover</code> や <code>&amp;--active</code>）。", lang: "css", code: `.card {\n  padding: 16px;\n  &:hover { box-shadow: 0 4px 12px #0003; }\n  .title { font-weight: bold; }\n}` },
+                { id: "mixin", title: "mixin", sub: "@mixin / @include", detailTitle: "宣言のまとまりを使い回す", badge: "引数も取れる", descHtml: "よく使う宣言の組を名前で呼び出します。", lang: "css", code: `@mixin center {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n.hero { @include center; }` },
+                { id: "module", title: "モジュール", sub: "@use / @forward", detailTitle: "名前空間付きでファイルを読み込む", badge: "@import は非推奨", descHtml: "<code>@use</code> は読み込んだファイルの変数や mixin を名前空間付きで使います。組み込みモジュール（<code>sass:math</code> など）も同じ方法で。", lang: "css", code: `@use 'tokens';\n@use 'sass:math';\n\n.box { width: math.div(100%, 3); color: tokens.$brand; }` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install -D sass" },
+                { id: "vite", label: "Vite で", cmd: "npm install -D sass   # .scss を import するだけで動く" },
+                { id: "cli", label: "CLI で変換", cmd: "npx sass src/styles.scss dist/styles.css --watch" },
+                { id: "brew", label: "Homebrew", cmd: "brew install sass/sass/sass" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "変数と入れ子",
+          titleHtml: "SCSS を書いて CSS に変換する",
+          leadHtml: "下のエディタの SCSS は、このページ内の小さなコンパイラ（変数・入れ子・<code>&amp;</code>・引数なし mixin・簡単な計算だけに対応）で CSS に変換されます。書き換えて結果を見てみましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "styles.scss",
+              lang: "css",
+              runLabel: "▶ sass styles.scss",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "nest",
+                  label: "変数と入れ子",
+                  code: `$brand: #cd6799;
+    $space: 8px;
+
+    .card {
+      padding: $space * 2;
+      border: 1px solid #ddd;
+
+      .title {
+        color: $brand;
+        margin-bottom: $space;
+      }
+
+      &:hover {
+        border-color: $brand;
+      }
+
+      &--featured {
+        border-width: 2px;
+      }
+    }`
+                },
+                {
+                  id: "multi",
+                  label: "複数セレクタ",
+                  code: `$gap: 12px;
+
+    .nav {
+      display: flex;
+      gap: $gap;
+
+      a, button {
+        padding: 4px $gap;
+
+        &:focus-visible {
+          outline: 2px solid currentColor;
+        }
+      }
+    }`
+                },
+                {
+                  id: "error",
+                  label: "未定義の変数",
+                  code: `.alert {
+      color: $danger;   // $danger をどこにも定義していない
+    }`
+                }
+              ],
+              run: (code) => miniSass(code)
+            },
+            {
+              type: "checklist",
+              heading: "入れ子のコツ",
+              cards: [
+                {
+                  title: "おすすめ",
+                  items: [
+                    "<code>&amp;:hover</code> / <code>&amp;::before</code> / <code>&amp;.is-active</code> など、同じ要素の状態をまとめる",
+                    "BEM の <code>&amp;__title</code> / <code>&amp;--large</code> でクラス名を短く書く",
+                    "メディアクエリも入れ子にでき、要素ごとにまとまる",
+                    "<code>.dark &amp;</code> のように &amp; を後ろに置くと「親側の条件」を書ける"
+                  ]
+                },
+                {
+                  title: "避けたいこと",
+                  items: [
+                    "深すぎる入れ子（3 段以上）は、出力のセレクタが長く詳細度も高くなる",
+                    "HTML の構造を丸写しすると、構造の変更で CSS が壊れやすい",
+                    "<code>@extend</code> の多用は予想外のセレクタの組み合わせを生む",
+                    "変数で済む所に mixin を使わない"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "mixin と関数",
+          titleHtml: "mixin・関数・制御構文",
+          leadHtml: "mixin は宣言のまとまりを、関数は値を返します。<code>@if</code> / <code>@each</code> / <code>@for</code> などの制御構文で、繰り返しのクラスもまとめて生成できます（下の 2 つ目以降のタブは Dart Sass の機能で、ページ内の簡易コンパイラは対応していません）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "mixins.scss",
+              lang: "css",
+              runLabel: "▶ sass mixins.scss",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "mixin",
+                  label: "@mixin / @include",
+                  code: `@mixin center {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    @mixin card-base {
+      border-radius: 12px;
+      padding: 16px;
+    }
+
+    .hero {
+      @include center;
+      min-height: 60vh;
+    }
+
+    .modal {
+      @include center;
+      @include card-base;
+    }`
+                }
+              ],
+              run: (code) => miniSass(code)
+            },
+            {
+              type: "code-compare",
+              heading: "Dart Sass の機能（SCSS → 出力 CSS）",
+              tag: { text: "例", kind: "" },
+              leftTitle: "SCSS",
+              rightTitle: "出力される CSS",
+              lang: "css",
+              tabs: [
+                {
+                  id: "args", label: "引数付き mixin", summary: "既定値も持てる",
+                  left: [
+                    { t: "@mixin button($bg, $fg: white) {", d: "add" },
+                    { t: "  background: $bg;", d: "" },
+                    { t: "  color: $fg;", d: "" },
+                    { t: "}", d: "" },
+                    { t: ".primary { @include button(#cd6799); }", d: "add" },
+                    { t: ".ghost { @include button(transparent, #cd6799); }", d: "add" }
+                  ],
+                  right: [
+                    { t: ".primary {", d: "" },
+                    { t: "  background: #cd6799;", d: "" },
+                    { t: "  color: white;", d: "" },
+                    { t: "}", d: "" },
+                    { t: ".ghost {", d: "" },
+                    { t: "  background: transparent;", d: "" },
+                    { t: "  color: #cd6799;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "each", label: "@each", summary: "一覧からクラスを生成",
+                  left: [
+                    { t: "$colors: (success: #34d399, danger: #f87171);", d: "" },
+                    { t: "@each $name, $color in $colors {", d: "add" },
+                    { t: "  .text-#{$name} { color: $color; }", d: "add" },
+                    { t: "}", d: "add" }
+                  ],
+                  right: [
+                    { t: ".text-success {", d: "" },
+                    { t: "  color: #34d399;", d: "" },
+                    { t: "}", d: "" },
+                    { t: ".text-danger {", d: "" },
+                    { t: "  color: #f87171;", d: "" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "func", label: "@function", summary: "値を返す",
+                  left: [
+                    { t: "@use 'sass:math';", d: "" },
+                    { t: "@function rem($px) {", d: "add" },
+                    { t: "  @return math.div($px, 16px) * 1rem;", d: "add" },
+                    { t: "}", d: "add" },
+                    { t: "h1 { font-size: rem(32px); }", d: "add" }
+                  ],
+                  right: [
+                    { t: "h1 {", d: "" },
+                    { t: "  font-size: 2rem;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "/* 割り算の / は math.div を使う（/ 演算子は非推奨） */", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "@use とモジュール",
+          titleHtml: "@use / @forward — @import からの移行",
+          leadHtml: "昔の <code>@import</code> はすべての変数をグローバルに混ぜてしまい、同じファイルを何度も読み込むこともありました。現在の Dart Sass では <code>@import</code> は<strong>非推奨</strong>で、名前空間付きの <code>@use</code> を使います。<code>@forward</code> は複数のファイルを 1 つの入口にまとめて公開します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "@import → @use",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "@import（非推奨）",
+              rightTitle: "@use / @forward",
+              lang: "css",
+              tabs: [
+                {
+                  id: "use", label: "変数の共有", summary: "名前空間付きで",
+                  left: [
+                    { t: "// _tokens.scss", d: "" },
+                    { t: "$brand: #cd6799;", d: "" },
+                    { t: "", d: "" },
+                    { t: "// button.scss", d: "" },
+                    { t: "@import 'tokens';", d: "del" },
+                    { t: ".btn { color: $brand; }   // どこから来た変数か分からない", d: "del" }
+                  ],
+                  right: [
+                    { t: "// _tokens.scss", d: "" },
+                    { t: "$brand: #cd6799;", d: "" },
+                    { t: "", d: "" },
+                    { t: "// button.scss", d: "" },
+                    { t: "@use 'tokens';", d: "add" },
+                    { t: ".btn { color: tokens.$brand; }   // 出どころが明確", d: "add" }
+                  ]
+                },
+                {
+                  id: "forward", label: "@forward", summary: "入口ファイルにまとめる",
+                  left: [
+                    { t: "// 各ファイルで必要なものを個別に import", d: "del" },
+                    { t: "@import 'tokens';", d: "del" },
+                    { t: "@import 'mixins';", d: "del" }
+                  ],
+                  right: [
+                    { t: "// abstracts/_index.scss", d: "" },
+                    { t: "@forward 'tokens';", d: "add" },
+                    { t: "@forward 'mixins';", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// 使う側", d: "" },
+                    { t: "@use 'abstracts' as a;", d: "add" },
+                    { t: ".card { @include a.card-base; color: a.$brand; }", d: "add" }
+                  ]
+                },
+                {
+                  id: "config", label: "設定を渡す", summary: "with(...)",
+                  left: [
+                    { t: "// ライブラリの既定値を上書きするために先に変数を定義していた", d: "del" },
+                    { t: "$brand: red;", d: "del" },
+                    { t: "@import 'library';", d: "del" }
+                  ],
+                  right: [
+                    { t: "// library 側: $brand: blue !default;", d: "" },
+                    { t: "@use 'library' with ($brand: red);", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "移行と実装の注意",
+              cards: [
+                {
+                  title: "非推奨になったもの",
+                  items: [
+                    "<code>@import</code> → <code>@use</code> / <code>@forward</code>（Dart Sass 3.0 で削除予定）",
+                    "<code>/</code> による割り算 → <code>math.div()</code>",
+                    "<code>darken()</code> / <code>lighten()</code> などのグローバル色関数 → <code>color.adjust()</code> / <code>color.scale()</code>",
+                    "自動移行ツール: <code>npx sass-migrator module --migrate-deps styles.scss</code>"
+                  ]
+                },
+                {
+                  title: "実装について",
+                  items: [
+                    "公式実装は Dart Sass（npm の <code>sass</code> / 高速版の <code>sass-embedded</code>）",
+                    "<code>node-sass</code>（LibSass）は開発終了。新しい構文に対応しないので移行する",
+                    "ファイル名の先頭の <code>_</code>（パーシャル）は単体では CSS を出力しない部品の印",
+                    "ソースマップを出せば、ブラウザの開発者ツールで .scss の行を確認できる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "素の CSS との関係",
+          titleHtml: "今の CSS でできること・Sass が便利なこと",
+          leadHtml: "最近のブラウザは CSS だけで<strong>カスタムプロパティ（変数）</strong>や<strong>入れ子（CSS Nesting）</strong>を扱えます。Sass の変数はビルド時に消える定数、CSS 変数は実行時に変えられる値、という違いを押さえて使い分けましょう。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "Sass の変数 vs CSS カスタムプロパティ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Sass 変数（ビルド時）",
+              rightTitle: "CSS 変数（実行時）",
+              lang: "css",
+              tabs: [
+                {
+                  id: "theme", label: "ダークモード", summary: "切り替えるなら CSS 変数",
+                  left: [
+                    { t: "$bg: white;", d: "" },
+                    { t: "body { background: $bg; }", d: "" },
+                    { t: "// 出力: body { background: white; }", d: "" },
+                    { t: "// → 実行時にテーマを切り替えられない", d: "del" }
+                  ],
+                  right: [
+                    { t: ":root { --bg: white; }", d: "add" },
+                    { t: "[data-theme=dark] { --bg: #0b0d12; }", d: "add" },
+                    { t: "body { background: var(--bg); }", d: "add" },
+                    { t: "// → 属性を変えるだけでテーマが切り替わる", d: "" }
+                  ]
+                },
+                {
+                  id: "both", label: "組み合わせ", summary: "Sass で CSS 変数を生成",
+                  left: [
+                    { t: "$palette: (brand: #cd6799, accent: #60a5fa);", d: "" },
+                    { t: ":root {", d: "" },
+                    { t: "  @each $name, $value in $palette {", d: "add" },
+                    { t: "    --color-#{$name}: #{$value};", d: "add" },
+                    { t: "  }", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: ":root {", d: "" },
+                    { t: "  --color-brand: #cd6799;", d: "" },
+                    { t: "  --color-accent: #60a5fa;", d: "" },
+                    { t: "}", d: "" },
+                    { t: "/* 定義の生成は Sass、実行時の参照は CSS 変数 */", d: "" }
+                  ]
+                },
+                {
+                  id: "nesting", label: "入れ子", summary: "CSS Nesting も使える",
+                  left: [
+                    { t: "// Sass", d: "" },
+                    { t: ".card {", d: "" },
+                    { t: "  &__title { font-weight: bold; }   // 文字列連結は Sass だけ", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "/* 素の CSS Nesting */", d: "" },
+                    { t: ".card {", d: "" },
+                    { t: "  &:hover { box-shadow: 0 4px 12px #0003; }", d: "add" },
+                    { t: "  .title { font-weight: bold; }", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "/* &__title のような連結はできない */", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Sass 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Sass 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>.btn { &amp;:hover { … } }</code> が出力するセレクタは？",
+                  options: [".btn :hover", ".btn:hover", ".btn &:hover", ":hover .btn"],
+                  ans: 1,
+                  exp: "<code>&amp;</code> は親のセレクタに置き換わるので、すき間なしで <code>.btn:hover</code> になります。"
+                },
+                {
+                  q: "Q2. 今の Dart Sass で推奨されるファイル読み込みは？",
+                  options: ["@import", "@use / @forward", "@include", "@require"],
+                  ans: 1,
+                  exp: "<code>@import</code> は非推奨で、名前空間付きの <code>@use</code> が推奨です。"
+                },
+                {
+                  q: "Q3. 実行時にテーマを切り替えたい色は何で定義する？",
+                  options: ["Sass 変数 $color", "CSS カスタムプロパティ --color", "@mixin", "@extend"],
+                  ans: 1,
+                  exp: "Sass 変数はビルド時に値へ置き換わって消えます。実行時に変えるなら CSS 変数です。"
+                },
+                {
+                  q: "Q4. 割り算の推奨される書き方は？",
+                  options: ["$a / $b", "math.div($a, $b)", "divide($a, $b)", "calc($a / $b) だけ"],
+                  ans: 1,
+                  exp: "<code>/</code> は CSS の区切り文字と紛らわしいため、<code>sass:math</code> の <code>math.div</code> を使います。"
+                },
+                {
+                  q: "Q5. 現在の公式の Sass 実装は？",
+                  options: ["node-sass（LibSass）", "Dart Sass（npm の sass）", "Ruby Sass", "PostCSS"],
+                  ans: 1,
+                  exp: "LibSass / node-sass は開発終了。Dart Sass が公式実装です。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Sass 早見表",
+              leftHeader: "素の CSS なら",
+              rightHeader: "SCSS（クリックでコピー）",
+              rows: [
+                ["導入", "-", "npm install -D sass"],
+                ["変換", "-", "npx sass src/styles.scss dist/styles.css"],
+                ["監視して変換", "-", "npx sass --watch src:dist"],
+                ["変数", "--brand: #cd6799", "$brand: #cd6799;"],
+                ["親の参照", "-", "&:hover { ... }"],
+                ["BEM", ".card__title", "&__title { ... }"],
+                ["mixin 定義", "-", "@mixin center { display: flex; }"],
+                ["mixin 呼び出し", "-", "@include center;"],
+                ["ファイル読込", "@import url()", "@use 'tokens';"],
+                ["まとめて公開", "-", "@forward 'tokens';"],
+                ["割り算", "calc()", "math.div(100%, 3)"],
+                ["色を暗く", "color-mix()", "color.adjust($brand, $lightness: -10%)"],
+                ["繰り返し生成", "-", "@each $name, $c in $colors { .text-#{$name} { color: $c; } }"],
+                ["移行ツール", "-", "npx sass-migrator module --migrate-deps styles.scss"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
