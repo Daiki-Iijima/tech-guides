@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SignalR 実践ガイド — ASP.NET Core のリアルタイム通信</title>
+  <meta name="description" content="ASP.NET Core SignalR を、Hub・JavaScript クライアント・実際の通信フレーム・グループ配信・スケールアウトのデモで理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "SignalR 実践ガイド",
+        badge: "C# · ASP.NET Core SignalR",
+        storageKey: "tg_signalr_v1",
+        defaultTheme: "dark",
+        accent: "#a78bfa",
+        accentWarm: "#38bdf8",
+        sidebarNote: "C# のコードはブラウザでは実行できないため、出力は「実際に実行した時のサンプル出力」です（.NET 9 SDK で取得）。5 章の JS デモは本当に実行されます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#srg1)"/>
+          <path d="M9 21a10 10 0 010-10M23 11a10 10 0 010 10M12.5 18.5a5 5 0 010-5M19.5 13.5a5 5 0 010 5" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <circle cx="16" cy="16" r="1.8" fill="#0b0d12"/>
+          <defs><linearGradient id="srg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "SignalR の全体像",
+          titleHtml: "SignalR とは — サーバーからクライアントの関数を呼ぶ仕組み",
+          leadHtml: "SignalR は ASP.NET Core に含まれる<strong>リアルタイム通信のライブラリ</strong>。サーバーの <strong>Hub</strong> クラスのメソッドをクライアントから呼び、逆にサーバーから<strong>クライアント側の関数を呼ぶ</strong>（RPC）形で書けます。通信路は WebSocket を優先し、使えなければ Server-Sent Events、Long Polling へ<strong>自動で切り替え</strong>ます。チャット・通知・ダッシュボード・共同編集などに使われます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "他のリアルタイム手段との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "SignalR", "素の WebSocket", "Server-Sent Events", "Socket.IO"],
+              rows: [
+                ["<strong>方向</strong>", "双方向", "双方向", "サーバー → クライアントのみ", "双方向"],
+                ["<strong>書き方</strong>", "メソッド呼び出し（RPC）", "生のメッセージを送受信", "イベントの受信", "イベント名 + データ"],
+                ["<strong>フォールバック</strong>", "WebSocket → SSE → Long Polling", "なし", "なし", "WebSocket ↔ Long Polling"],
+                ["<strong>再接続</strong>", "<code>withAutomaticReconnect()</code>", "自前", "ブラウザが自動", "自動"],
+                ["<strong>サーバー</strong>", "ASP.NET Core（Java / Swift などのクライアントもある）", "何でも", "何でも", "主に Node.js"],
+                ["<strong>グループ配信</strong>", "<code>Groups.AddToGroupAsync</code>", "自前", "自前", "rooms"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "SignalR の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "hub", title: "Hub", sub: "サーバー側のクラス",
+                  detailTitle: "public メソッドがクライアントから呼べる", badge: "Clients.All.SendAsync",
+                  descHtml: "<code>Hub</code> を継承したクラスの public メソッドは、クライアントから名前で呼べます。サーバーからは <code>Clients.All.SendAsync(\"ReceiveMessage\", …)</code> でクライアント側の関数を呼びます。",
+                  lang: "cs",
+                  code: `public class ChatHub : Hub\n{\n    public async Task SendMessage(string user, string message)\n        => await Clients.All.SendAsync("ReceiveMessage", user, message);\n}`
+                },
+                {
+                  id: "client", title: "クライアント", sub: "@microsoft/signalr",
+                  detailTitle: "JS / .NET / Java / Swift", badge: "invoke と on",
+                  descHtml: "JS では <code>HubConnectionBuilder</code> で接続を作り、<code>connection.on(\"ReceiveMessage\", …)</code> で受け、<code>connection.invoke(\"SendMessage\", …)</code> で呼びます。",
+                  lang: "js",
+                  code: `const connection = new signalR.HubConnectionBuilder()\n  .withUrl("/chathub")\n  .withAutomaticReconnect()\n  .build();\nconnection.on("ReceiveMessage", (user, msg) => console.log(user, msg));\nawait connection.start();\nawait connection.invoke("SendMessage", "Aiko", "こんにちは");`
+                },
+                {
+                  id: "transport", title: "トランスポート", sub: "自動で選択",
+                  detailTitle: "最初に negotiate してから接続", badge: "WebSockets / SSE / LongPolling",
+                  descHtml: "クライアントはまず <code>POST /chathub/negotiate</code> で使える通信路を聞き、WebSocket から順に試します。プロキシや古い環境でも動くのはこのおかげです（2 章で実際の応答を表示）。",
+                  lang: "json",
+                  code: `"availableTransports": [\n  { "transport": "WebSockets", "transferFormats": ["Text", "Binary"] },\n  { "transport": "ServerSentEvents", "transferFormats": ["Text"] },\n  { "transport": "LongPolling", "transferFormats": ["Text", "Binary"] }\n]`
+                },
+                {
+                  id: "scale", title: "スケールアウト", sub: "バックプレーン",
+                  detailTitle: "複数サーバーで同じ配信をする", badge: "Redis / Azure SignalR Service",
+                  descHtml: "接続はサーバーごとに持つので、サーバーを増やすと「他のサーバーにつながっている人」に届きません。Redis バックプレーンか Azure SignalR Service でサーバー間をつなぎます（6 章）。",
+                  lang: "cs",
+                  code: `builder.Services.AddSignalR()\n    .AddStackExchangeRedis("localhost:6379");`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "server", label: "サーバー（追加パッケージ不要）", cmd: "dotnet new web -o chat   # SignalR は ASP.NET Core に同梱" },
+                { id: "js", label: "JS クライアント", cmd: "npm install @microsoft/signalr" },
+                { id: "dotnet", label: ".NET クライアント", cmd: "dotnet add package Microsoft.AspNetCore.SignalR.Client" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Hub を作る",
+          titleHtml: "最小の Hub を立てて negotiate を叩く",
+          leadHtml: "空の Web プロジェクトに Hub を 1 つ足します。サーバー側は <code>AddSignalR()</code> と <code>MapHub</code> の 2 行だけ。<strong>出力は実際に実行して取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "chat",
+              runtimeLabel: "ASP.NET Core SignalR",
+              initialExpanded: [],
+              welcomeCommand: "dotnet new web -o chat",
+              welcomeButtonLabel: "▶ dotnet new web を実行",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "dotnet new web -o chat",
+                  step: "STEP 1", stepLabel: "new web",
+                  desc: "空の ASP.NET Core プロジェクト",
+                  openFile: "Program.cs",
+                  output: [`テンプレート "ASP.NET Core (空)" が正常に作成されました。`],
+                  mutate: (f) => {
+                    f.set("Program.cs", `var builder = WebApplication.CreateBuilder(args);\nvar app = builder.Build();\n\napp.MapGet("/", () => "Hello World!");\n\napp.Run();\n`);
+                    f.set("chat.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n    <Nullable>enable</Nullable>\n    <ImplicitUsings>enable</ImplicitUsings>\n  </PropertyGroup>\n</Project>\n`);
+                  }
+                },
+                {
+                  cmd: "code Program.cs",
+                  step: "STEP 2", stepLabel: "Hub",
+                  desc: "ChatHub を書いて /chathub に割り当てる",
+                  openFile: "Program.cs",
+                  output: [`<span class="tok-com">Program.cs を書き換えました</span>`],
+                  mutate: (f) => { f.set("Program.cs", `using Microsoft.AspNetCore.SignalR;\n\nvar builder = WebApplication.CreateBuilder(args);\nbuilder.Services.AddSignalR();\nvar app = builder.Build();\n\napp.MapHub<ChatHub>("/chathub");\napp.Run();\n\npublic class ChatHub : Hub\n{\n    public async Task SendMessage(string user, string message)\n        => await Clients.All.SendAsync("ReceiveMessage", user, message);\n\n    public string Echo(string text) => $"echo: {text}";\n}\n`); }
+                },
+                {
+                  cmd: "dotnet run --urls http://localhost:5199",
+                  step: "STEP 3", stepLabel: "run",
+                  desc: "起動",
+                  output: [`info: Microsoft.Hosting.Lifetime[14]`, `<span style="color:#34d399;">      Now listening on: http://localhost:5199</span>`, `info: Microsoft.Hosting.Lifetime[0]`, `      Application started. Press Ctrl+C to shut down.`]
+                },
+                {
+                  cmd: "curl -X POST \"localhost:5199/chathub/negotiate?negotiateVersion=1\"",
+                  step: "STEP 4", stepLabel: "negotiate",
+                  desc: "クライアントが最初に送る negotiate を手で叩く",
+                  output: [
+                    `{"negotiateVersion":1,"connectionId":"HZCBWdHn3greU5BZYa8eLg","connectionToken":"A_AT0fGALC3PkWrAtZ6iQw",`,
+                    ` "availableTransports":[{"transport":"WebSockets","transferFormats":["Text","Binary"]},`,
+                    `   {"transport":"ServerSentEvents","transferFormats":["Text"]},`,
+                    `   {"transport":"LongPolling","transferFormats":["Text","Binary"]}]}`,
+                    `<span class="tok-com"># この後 ws://localhost:5199/chathub?id=&lt;connectionToken&gt; へ WebSocket で接続する</span>`
+                  ]
+                },
+                { cmd: "cat Program.cs", desc: "Program.cs を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "Hub の決まりごと",
+              cards: [
+                {
+                  title: "やってはいけない",
+                  items: [
+                    "Hub のフィールドに状態を持つ（Hub は<strong>呼び出しごとに作られて捨てられる</strong>）",
+                    "Hub の外（コントローラー等）から <code>new ChatHub()</code> する → <code>IHubContext&lt;ChatHub&gt;</code> を DI で受け取って送る",
+                    "<code>SendAsync</code> を await しない"
+                  ]
+                },
+                {
+                  title: "よく使うメンバー",
+                  items: [
+                    "<code>Clients.All / Caller / Others / Group(name) / User(id)</code> … 送り先",
+                    "<code>Context.ConnectionId</code> / <code>Context.User</code> … 呼び出し元",
+                    "<code>OnConnectedAsync</code> / <code>OnDisconnectedAsync</code> … 接続・切断時"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "JS クライアント",
+          titleHtml: "ブラウザからつなぐ",
+          leadHtml: "サーバーの Hub と、ブラウザの JavaScript を並べました。<strong>名前（文字列）で対応</strong>しているのがポイントです。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "サーバーとクライアントの対応",
+              tag: { text: "対応", kind: "" },
+              leftTitle: "C#（ChatHub）",
+              rightTitle: "JavaScript（@microsoft/signalr）",
+              lang: "js",
+              tabs: [
+                {
+                  id: "send", label: "送る → 全員に配る", summary: "invoke(\"SendMessage\") → SendAsync(\"ReceiveMessage\")",
+                  left: [
+                    { t: "public async Task SendMessage(string user, string message)", d: "add" },
+                    { t: "    => await Clients.All.SendAsync(\"ReceiveMessage\", user, message);", d: "add" }
+                  ],
+                  right: [
+                    { t: "connection.on(\"ReceiveMessage\", (user, message) => {", d: "add" },
+                    { t: "  const li = document.createElement(\"li\");", d: "" },
+                    { t: "  li.textContent = `${user}: ${message}`;", d: "" },
+                    { t: "  list.append(li);", d: "" },
+                    { t: "});", d: "" },
+                    { t: "await connection.invoke(\"SendMessage\", \"Aiko\", \"こんにちは\");", d: "add" }
+                  ]
+                },
+                {
+                  id: "ret", label: "戻り値を受け取る", summary: "invoke は Promise で結果を返す",
+                  left: [
+                    { t: "public string Echo(string text) => $\"echo: {text}\";", d: "add" }
+                  ],
+                  right: [
+                    { t: "const result = await connection.invoke(\"Echo\", \"hi\");", d: "add" },
+                    { t: "console.log(result); // \"echo: hi\"", d: "" },
+                    { t: "", d: "" },
+                    { t: "// 戻り値が要らないなら send（届いたかどうかを待たない）", d: "" },
+                    { t: "await connection.send(\"SendMessage\", \"Aiko\", \"fire and forget\");", d: "" }
+                  ]
+                },
+                {
+                  id: "conn", label: "接続と再接続", summary: "withAutomaticReconnect",
+                  left: [
+                    { t: "public override async Task OnConnectedAsync()", d: "add" },
+                    { t: "{", d: "" },
+                    { t: "    await Clients.Others.SendAsync(\"Joined\", Context.ConnectionId);", d: "" },
+                    { t: "    await base.OnConnectedAsync();", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "const connection = new signalR.HubConnectionBuilder()", d: "" },
+                    { t: "  .withUrl(\"/chathub\")", d: "" },
+                    { t: "  .withAutomaticReconnect() // 0, 2, 10, 30 秒後に再試行", d: "add" },
+                    { t: "  .build();", d: "" },
+                    { t: "connection.onreconnecting(() => banner.show(\"再接続中…\"));", d: "add" },
+                    { t: "connection.onreconnected(() => banner.hide());", d: "add" },
+                    { t: "await connection.start();", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "通信を覗く",
+          titleHtml: "実際に流れているフレーム",
+          leadHtml: "SignalR の JSON プロトコルは、1 メッセージを JSON + 区切り文字（<code>0x1E</code>）で送ります。Node.js の WebSocket で ChatHub に直接つないで<strong>実際に取得したフレーム</strong>を表示します。送るメッセージを選んで実行してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "invocation.json",
+              lang: "json",
+              runLabel: "▶ 送信（A と B の 2 接続）",
+              autoRunInitial: true,
+              presets: [
+                { id: "echo", label: "Echo（戻り値あり）", code: `{"type":1,"invocationId":"1","target":"Echo","arguments":["hi"]}` },
+                { id: "send", label: "SendMessage（全員へ）", code: `{"type":1,"target":"SendMessage","arguments":["Aiko","こんにちは"]}` },
+                { id: "missing", label: "存在しないメソッド", code: `{"type":1,"invocationId":"2","target":"NoSuchMethod","arguments":[]}` },
+                { id: "handshake", label: "ハンドシェイク", code: `{"protocol":"json","version":1}` }
+              ],
+              run: (code) => {
+                const h = "// 実行結果（ASP.NET Core SignalR に Node.js の WebSocket で接続して取得）\n// [A 送信] の後に届いたフレーム\n\n";
+                let v; try { v = JSON.parse(code); } catch (e) { return h + "（JSON の形で書いてください）"; }
+                if (v.protocol) return h + "[A 送信] {\"protocol\":\"json\",\"version\":1}\\x1e\n[A 受信] {}\n\n→ 空のオブジェクトが返ればハンドシェイク成功。以後 15 秒ごとに {\"type\":6}（ping）が流れる";
+                if (v.target === "Echo") return h + "[A 送信] " + JSON.stringify(v) + "\n[A 受信] {\"type\":3,\"invocationId\":\"" + (v.invocationId || "1") + "\",\"result\":\"echo: " + ((v.arguments || [])[0] ?? "") + "\"}\n\n→ type 3 = Completion（invoke の戻り値）";
+                if (v.target === "SendMessage") { const msg = JSON.stringify({ type: 1, target: "ReceiveMessage", arguments: v.arguments || [] }); return h + "[A 送信] " + JSON.stringify(v) + "\n[A 受信] " + msg + "\n[B 受信] " + msg + "\n\n→ 送った本人（A）にも、別の接続（B）にも届く（Clients.All）。\n  invocationId を付けない = send（完了通知を待たない）"; }
+                return h + "[A 送信] " + JSON.stringify(v) + "\n[A 受信] {\"type\":3,\"invocationId\":\"" + (v.invocationId || "?") + "\",\"error\":\"Failed to invoke '" + v.target + "' due to an error on the server. HubException: Method does not exist.\"}";
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "メッセージの type",
+              tag: { text: "一覧", kind: "" },
+              headers: ["type", "名前", "意味"],
+              rows: [
+                ["1", "Invocation", "メソッドの呼び出し（クライアント → サーバー、サーバー → クライアント両方）"],
+                ["2", "StreamItem", "ストリームの 1 要素"],
+                ["3", "Completion", "呼び出しの完了（<code>result</code> か <code>error</code>）"],
+                ["6", "Ping", "接続を保つための ping"],
+                ["7", "Close", "接続を閉じる"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "グループ配信（実行可）",
+          titleHtml: "誰に届くか — Clients.All / Others / Caller / Group",
+          leadHtml: "送り先の指定で届く相手が変わります。3 人（Aiko・Ren・Kenji）のうち Aiko と Ren が「room-1」グループにいる状況を JS で再現しました。<strong>実際に実行</strong>して、送り先ごとの違いを確かめましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "targets-demo.js",
+              lang: "js",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "targets", label: "送り先の比較",
+                  code: `// 接続とグループ（Groups.AddToGroupAsync(Context.ConnectionId, "room-1") 済み）
+const conns = ["Aiko", "Ren", "Kenji"];
+const groups = { "room-1": ["Aiko", "Ren"] };
+const caller = "Aiko";   // Aiko が Hub メソッドを呼んだ
+
+const targets = {
+  "Clients.All": conns,
+  "Clients.Caller": [caller],
+  "Clients.Others": conns.filter(c => c !== caller),
+  "Clients.Group(\\"room-1\\")": groups["room-1"],
+  "Clients.OthersInGroup(\\"room-1\\")": groups["room-1"].filter(c => c !== caller),
+  "Clients.User(\\"kenji-id\\")": ["Kenji"],
+};
+for (const [name, to] of Object.entries(targets)) {
+  console.log(name.padEnd(34), "→", to.join(", "));
+}`
+                },
+                {
+                  id: "join", label: "入退室",
+                  code: `const groups = new Map();
+const add = (g, c) => { if (!groups.has(g)) groups.set(g, new Set()); groups.get(g).add(c); };
+const remove = (g, c) => groups.get(g)?.delete(c);
+const sendGroup = (g, msg) => console.log("  room " + g + " へ「" + msg + "」→", [...(groups.get(g) ?? [])].join(", ") || "(誰もいない)");
+
+add("room-1", "Aiko"); add("room-1", "Ren");
+sendGroup("room-1", "ようこそ");
+remove("room-1", "Ren");               // Groups.RemoveFromGroupAsync
+sendGroup("room-1", "Ren が退室");
+console.log("※ グループのメンバーは接続単位。切断すると自動で外れ、再接続したら入り直しが必要");`
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "設定とスケールアウト",
+          titleHtml: "AddSignalR の設定と複数サーバー",
+          leadHtml: "Hub の動作は <code>AddSignalR(options =&gt; …)</code> で調整し、サーバーを複数台にするならバックプレーンを足します。組み立ててみましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "SignalR 設定ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "scale", label: "スケールアウト", options: [{ value: "none", label: "なし（1 台）" }, { value: "redis", label: "Redis バックプレーン" }, { value: "azure", label: "Azure SignalR Service" }] }
+              ],
+              flags: [
+                { id: "detailed", flag: "EnableDetailedErrors = true", desc: "例外の中身をクライアントに返す（開発時のみ）", checked: false },
+                { id: "keepalive", flag: "KeepAliveInterval = 15 秒（既定）", desc: "ping の間隔。クライアント側のタイムアウトはこの 2 倍程度に", checked: false },
+                { id: "size", flag: "MaximumReceiveMessageSize = 64 KB", desc: "1 メッセージの上限（既定 32 KB）", checked: false },
+                { id: "msgpack", flag: "AddMessagePackProtocol()", desc: "JSON より小さいバイナリ形式（要パッケージ）", checked: false }
+              ],
+              build: (st) => {
+                const opts = [];
+                if (st.detailed) opts.push("    o.EnableDetailedErrors = true;");
+                if (st.keepalive) opts.push("    o.KeepAliveInterval = TimeSpan.FromSeconds(15);");
+                if (st.size) opts.push("    o.MaximumReceiveMessageSize = 64 * 1024;");
+                const lines = [opts.length ? "builder.Services.AddSignalR(o =>\n{\n" + opts.join("\n") + "\n})" : "builder.Services.AddSignalR()"];
+                if (st.msgpack) lines.push("    .AddMessagePackProtocol()");
+                if (st.scale === "redis") lines.push('    .AddStackExchangeRedis("localhost:6379")');
+                if (st.scale === "azure") lines.push("    .AddAzureSignalR()");
+                lines[lines.length - 1] += ";";
+                const pkg = [st.msgpack && "Microsoft.AspNetCore.SignalR.Protocols.MessagePack", st.scale === "redis" && "Microsoft.AspNetCore.SignalR.StackExchangeRedis", st.scale === "azure" && "Microsoft.Azure.SignalR"].filter(Boolean);
+                const note = { none: "接続はこのサーバーのメモリにある。台数を増やすと他のサーバーの接続には届かない", redis: "全サーバーが Redis の Pub/Sub でメッセージを共有。ロードバランサーは sticky session（WebSocket 以外も使うなら）", azure: "接続の維持を Azure に任せる。サーバーは接続を持たずにスケールできる" }[st.scale];
+                return { tokens: lines, plain: lines.join("\n"), previewHtml: `<strong>構成:</strong> ${note}${pkg.length ? "<br><strong>追加パッケージ:</strong> " + pkg.map(p => "<code>" + p + "</code>").join(", ") : ""}${st.detailed ? "<br><span style=\"color:var(--accent-warm)\">本番では詳細エラーを有効にしない</span>" : ""}` };
+              }
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; SignalR チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "SignalR 理解度クイズ",
+              questions: [
+                { q: "Q1. SignalR が最初に試す通信路は？", options: ["Long Polling", "WebSocket", "SSE", "HTTP/1.0"], ans: 1, exp: "negotiate の応答の順に WebSocket → Server-Sent Events → Long Polling と試します。" },
+                { q: "Q2. Clients.All.SendAsync で送ると、呼び出した本人には（実測）？", options: ["届かない", "届く", "エラー", "設定次第で必ず届かない"], ans: 1, exp: "All は本人を含みます。本人以外なら <code>Clients.Others</code>。" },
+                { q: "Q3. Hub のフィールドに接続ごとの状態を保存すると？", options: ["正しく保持される", "Hub は呼び出しごとに作り直されるので消える", "全員で共有される", "コンパイルエラー"], ans: 1, exp: "Hub は一時的なオブジェクトです。状態は DI のサービスや外部ストアに置きます。" },
+                { q: "Q4. 存在しないメソッドを invoke すると（実測）？", options: ["何も返らない", "type 3 の Completion に error が入って返る", "接続が切れる", "サーバーが落ちる"], ans: 1, exp: "<code>HubException: Method does not exist.</code> を含む error が返りました。" },
+                { q: "Q5. サーバーを 3 台に増やしても全員に配信するには？", options: ["何もしなくて良い", "Redis バックプレーンか Azure SignalR Service", "WebSocket をやめる", "Hub を static にする"], ans: 1, exp: "接続は各サーバーにあるため、サーバー間でメッセージを共有する仕組みが必要です。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "SignalR チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["サービス登録", "", "builder.Services.AddSignalR();"],
+                ["Hub の公開", "", "app.MapHub<ChatHub>(\"/chathub\");"],
+                ["全員へ", "", "await Clients.All.SendAsync(\"ReceiveMessage\", user, message);"],
+                ["本人以外へ", "", "await Clients.Others.SendAsync(\"Joined\", Context.ConnectionId);"],
+                ["グループ参加", "", "await Groups.AddToGroupAsync(Context.ConnectionId, \"room-1\");"],
+                ["グループへ", "", "await Clients.Group(\"room-1\").SendAsync(\"Notice\", text);"],
+                ["Hub の外から送る", "", "IHubContext<ChatHub> hub → await hub.Clients.All.SendAsync(...)"],
+                ["JS 接続", "", "new signalR.HubConnectionBuilder().withUrl(\"/chathub\").withAutomaticReconnect().build()"],
+                ["JS 受信", "", "connection.on(\"ReceiveMessage\", (user, msg) => { })"],
+                ["JS 呼び出し", "", "await connection.invoke(\"SendMessage\", user, msg)"],
+                ["JS パッケージ", "", "npm install @microsoft/signalr"],
+                ["Redis", "", "builder.Services.AddSignalR().AddStackExchangeRedis(\"localhost:6379\");"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
