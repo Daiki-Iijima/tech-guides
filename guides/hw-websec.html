@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web セキュリティ入門 — XSS・SQL インジェクション・CSRF・CORS・Cookie</title>
+  <meta name="description" content="Web アプリの代表的な脆弱性（XSS・SQL インジェクション・CSRF）と、Cookie 属性・CORS・セキュリティヘッダによる守り方を、攻撃を再現するシミュレーターで体験して学ぶ" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ---------------------------------------------------------------------
+    // SQL インジェクション体験用の、とても小さな SQL 評価器（このページの中だけで動く）
+    //   対応: SELECT * FROM users WHERE <式>    式: 値 = 値 / AND / OR / ( ) / -- コメント
+    // ---------------------------------------------------------------------
+    const USERS = [
+      { id: 1, name: "admin", password: "s3cret!", role: "admin" },
+      { id: 2, name: "alice", password: "alice2026", role: "user" },
+      { id: 3, name: "bob", password: "hunter2", role: "user" }
+    ];
+    function runSql(sql) {
+      const m = sql.match(/^SELECT \* FROM users WHERE ([\s\S]*)$/);
+      if (!m) throw new Error("この評価器は SELECT * FROM users WHERE ... だけ対応");
+      const tokens = [];
+      const re = /\s+|--[^\n]*|'((?:[^']|'')*)'|(\d+)|([A-Za-z_]\w*)|(=|\(|\))|(')|(.)/gy;
+      let t;
+      while ((t = re.exec(m[1])) !== null) {
+        if (t[1] !== undefined) tokens.push({ k: "str", v: t[1].replace(/''/g, "'") });
+        else if (t[2]) tokens.push({ k: "num", v: Number(t[2]) });
+        else if (t[3]) tokens.push({ k: /^(AND|OR)$/i.test(t[3]) ? t[3].toUpperCase() : "col", v: t[3] });
+        else if (t[4]) tokens.push({ k: t[4] });
+        else if (t[5]) throw new Error("SQLITE_ERROR: unrecognized token: \"'\"（引用符が閉じていない）");
+        else if (t[6]) throw new Error("SQLITE_ERROR: near \"" + t[6] + "\": syntax error");
+        if (re.lastIndex >= m[1].length) break;
+      }
+      let p = 0;
+      const peek = () => tokens[p] || { k: "end" };
+      const atom = () => {
+        const tk = tokens[p++] || { k: "end" };
+        if (tk.k === "(") { const e = orExpr(); if ((tokens[p++] || {}).k !== ")") throw new Error("SQLITE_ERROR: ) がありません"); return e; }
+        if (tk.k === "str" || tk.k === "num") return () => tk.v;
+        if (tk.k === "col") { if (!(tk.v in USERS[0])) throw new Error("SQLITE_ERROR: no such column: " + tk.v); return (row) => row[tk.v]; }
+        throw new Error("SQLITE_ERROR: syntax error");
+      };
+      const cmp = () => {
+        const l = atom();
+        if (peek().k !== "=") return l;
+        p++;
+        const r = atom();
+        return (row) => String(l(row)) === String(r(row));
+      };
+      const andExpr = () => { let e = cmp(); while (peek().k === "AND") { p++; const a = e, b = cmp(); e = (row) => a(row) && b(row); } return e; };
+      const orExpr = () => { let e = andExpr(); while (peek().k === "OR") { p++; const a = e, b = andExpr(); e = (row) => a(row) || b(row); } return e; };
+      const where = orExpr();
+      if (p < tokens.length) throw new Error("SQLITE_ERROR: syntax error");
+      return USERS.filter((row) => where(row));
+    }
+    function parseQuery(path) {
+      const [route, qs = ""] = path.split("?");
+      const params = {};
+      for (const part of qs.split("&")) {
+        if (!part) continue;
+        const eq = part.indexOf("=");
+        const k = eq < 0 ? part : part.slice(0, eq), v = eq < 0 ? "" : part.slice(eq + 1);
+        try { params[k] = decodeURIComponent(v.replace(/\+/g, " ")); } catch { params[k] = v; }
+      }
+      return { route, params };
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Web セキュリティ — 攻撃を知って正しく守る",
+        badge: "Computer",
+        storageKey: "tg_hw_websec_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#fb923c",
+        sidebarNote: "攻撃の再現はすべてこのページの中のシミュレーターや文字列の上だけで行っていて、外部への通信や本物のサーバーへの攻撃は一切しません。自分が管理していないサイトで試すのは違法になりえます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ws1)"/>
+          <path d="M16 7l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9v-6l8-3z" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+          <path d="M12.5 16l2.5 2.5 4.5-5" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="ws1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "全体像",
+          titleHtml: "Web セキュリティの全体像 — 「入力を信じない」と「権限を確かめる」",
+          leadHtml: "Web アプリの脆弱性の多くは、2 つの原則の破れから生まれます。①<strong>外から来たデータを、そのままコードとして解釈させない</strong>（XSS、SQL インジェクション、コマンドインジェクション）。②<strong>そのリクエストが本当にその人の意思で、その権限があるかを毎回確かめる</strong>（CSRF、アクセス制御の不備）。セキュリティ団体 OWASP が数年ごとにまとめる「OWASP Top 10」は、現場で多い脆弱性の一覧として広く参照されています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "OWASP Top 10（2021 年版）",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 1,
+              headers: ["順位", "分類", "例"],
+              rows: [
+                ["A01", "アクセス制御の不備", "URL の ID を変えると他人のデータが見える"],
+                ["A02", "暗号化の失敗", "平文の通信、弱いハッシュでのパスワード保存"],
+                ["A03", "インジェクション", "SQL インジェクション、XSS（2021 年版ではここに統合）"],
+                ["A04", "安全でない設計", "パスワード再設定の仕組みそのものに穴がある"],
+                ["A05", "セキュリティ設定のミス", "デバッグ画面の公開、既定のパスワード"],
+                ["A06", "脆弱で古いコンポーネント", "既知の脆弱性があるライブラリを使い続ける"],
+                ["A07", "識別と認証の失敗", "総当たり対策がない、セッション ID の使い回し"],
+                ["A08", "ソフトウェアとデータの整合性の不備", "検証していない更新やパッケージを取り込む"],
+                ["A09", "ログと監視の不備", "攻撃されても気付けない"],
+                ["A10", "サーバーサイドリクエストフォージェリ（SSRF）", "ユーザー指定の URL にサーバーがアクセスし、内部ネットワークに届いてしまう"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "この解説で扱う攻撃",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "xss", title: "XSS", sub: "第 2 章",
+                  detailTitle: "クロスサイトスクリプティング", badge: "出力時にエスケープ",
+                  descHtml: "ユーザーの入力が HTML としてそのまま画面に埋め込まれ、攻撃者のスクリプトが他のユーザーのブラウザで動いてしまう脆弱性です。",
+                  lang: "html",
+                  code: `<!-- 名前欄に <script>…<\/script> と入力されると -->\n<p>こんにちは、<script>/* 攻撃者のコード */<\/script> さん</p>`
+                },
+                {
+                  id: "sqli", title: "SQL インジェクション", sub: "第 3 章",
+                  detailTitle: "入力で SQL の意味が書き換わる", badge: "プレースホルダ",
+                  descHtml: "文字列連結で SQL を組み立てると、入力に含まれる <code>'</code> や <code>--</code> で SQL の構造そのものが変わります。",
+                  lang: "sql",
+                  code: `SELECT * FROM users WHERE name = 'admin'--' AND password = '…'\n-- 「--」以降がコメントになり、パスワード確認が消える`
+                },
+                {
+                  id: "csrf", title: "CSRF", sub: "第 4 章",
+                  detailTitle: "本人のブラウザに勝手にリクエストさせる", badge: "SameSite / トークン",
+                  descHtml: "ログイン中のユーザーが罠ページを開くと、そのページからユーザーの Cookie 付きで送金や設定変更のリクエストが送られてしまう攻撃です。",
+                  lang: "html",
+                  code: `<!-- 罠ページ（evil.example）に置かれたフォーム -->\n<form action="https://bank.example/transfer" method="POST">\n  <input name="to" value="attacker"><input name="amount" value="100000">\n</form>\n<script>document.forms[0].submit()<\/script>`
+                },
+                {
+                  id: "cors", title: "CORS と設定", sub: "第 5〜6 章",
+                  detailTitle: "ブラウザの守りを正しく緩める", badge: "ヘッダで制御",
+                  descHtml: "同一オリジンポリシーは「他のサイトのデータを勝手に読めない」というブラウザの基本の守りです。CORS やセキュリティヘッダは、この守りを必要な分だけ調整する仕組みです。",
+                  lang: "bash",
+                  code: `Access-Control-Allow-Origin: https://app.example.com\nContent-Security-Policy: default-src 'self'\nStrict-Transport-Security: max-age=31536000`
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "XSS とエスケープ",
+          titleHtml: "XSS — 入力を HTML として解釈させない",
+          leadHtml: "XSS は、ユーザーが入力した文字列を<strong>エスケープせずに HTML に埋め込む</strong>と起きます。<code>&lt;</code> を <code>&amp;lt;</code> に変えれば、ブラウザはそれを「文字の &lt;」として表示し、タグとしては解釈しません。スクリプトが動くと、Cookie やトークンの盗み出し、なりすまし操作、画面の書き換えが可能になります。下のラボは文字列を作って表示するだけで、ページに埋め込んで実行はしません。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "xss.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "escape",
+                  label: "エスケープの有無",
+                  code: `// ユーザーが入力した（つもりの）文字列
+const inputs = [
+  "たろう",
+  "<b>太字</b>",
+  "<img src=x onerror=alert(document.cookie)>",
+  "\\" onmouseover=\\"alert(1)"
+];
+
+const escapeHtml = (s) => s
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+for (const name of inputs) {
+  console.log("入力       :", name);
+  console.log("✗ そのまま :", "<p>こんにちは、" + name + " さん</p>");
+  console.log("○ エスケープ:", "<p>こんにちは、" + escapeHtml(name) + " さん</p>");
+  console.log("");
+}`
+                },
+                {
+                  id: "context",
+                  label: "埋め込む場所で変わる",
+                  code: `// HTML のエスケープだけでは防げない場所がある
+const userUrl = "javascript:alert(1)";
+const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+console.log("リンク先に入れる:", '<a href="' + escapeHtml(userUrl) + '">プロフィール</a>');
+console.log("→ エスケープしても javascript: URL はクリックで動く。URL はスキームを検査する");
+
+const safeUrl = (u) => { try { const url = new URL(u, "https://example.com"); return ["https:", "http:"].includes(url.protocol) ? url.href : "#"; } catch { return "#"; } };
+console.log("検査後          :", '<a href="' + escapeHtml(safeUrl(userUrl)) + '">プロフィール</a>');
+console.log("正常な URL      :", safeUrl("https://example.com/u/taro"));`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "DOM への入れ方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "危ない",
+              rightTitle: "安全",
+              lang: "js",
+              tabs: [
+                {
+                  id: "dom",
+                  label: "素の DOM",
+                  summary: "textContent を使う",
+                  left: [
+                    { t: "el.innerHTML = \"こんにちは、\" + name;", d: "del" },
+                    { t: "document.write(location.hash.slice(1));", d: "del" }
+                  ],
+                  right: [
+                    { t: "el.textContent = \"こんにちは、\" + name;   // 文字として入る", d: "add" },
+                    { t: "// HTML を入れる必要があるなら DOMPurify などでサニタイズ", d: "" }
+                  ]
+                },
+                {
+                  id: "fw",
+                  label: "フレームワーク",
+                  summary: "既定は安全。抜け道に注意",
+                  left: [
+                    { t: "<div dangerouslySetInnerHTML={{ __html: comment }} />   // React", d: "del" },
+                    { t: "<div v-html=\"comment\"></div>                          // Vue", d: "del" },
+                    { t: "{{ comment | safe }}                                    // Jinja2 / Django", d: "del" }
+                  ],
+                  right: [
+                    { t: "<div>{comment}</div>          // React は自動でエスケープ", d: "add" },
+                    { t: "<div>{{ comment }}</div>      // Vue・Jinja2 も既定でエスケープ", d: "add" },
+                    { t: "// 「生の HTML を入れる」機能を使う箇所だけを重点的にレビューする", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "SQL インジェクション",
+          titleHtml: "SQL インジェクション — 文字列連結で SQL を作らない",
+          leadHtml: "下のサーバーは、ログイン処理の SQL を<strong>文字列連結で組み立てる版</strong>（<code>/login</code>）と<strong>プレースホルダを使う版</strong>（<code>/login-safe</code>）を持っています。プリセットを順に送信して、入力によって SQL の意味が変わり、パスワードなしで管理者としてログインできてしまう様子を確かめてください。SQL の実行はこのページ内の小さな評価器が行っていて、本物のデータベースは使っていません。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "server.js",
+              lang: "js",
+              initialPresetIndex: 0,
+              codeBlocks: [
+                { id: null, code: `// ✗ 文字列連結（脆弱）` },
+                { id: "vuln", code: `app.get("/login", (req, res) => {\n  const { user, pass } = req.query;\n  const sql = "SELECT * FROM users WHERE name = '" + user +\n              "' AND password = '" + pass + "'";\n  const rows = db.all(sql);\n  res.json({ sql, login: rows.length > 0, as: rows[0]?.name });\n});` },
+                { id: null, code: `\n// ○ プレースホルダ（値は SQL の構造と別に渡される）` },
+                { id: "safe", code: `app.get("/login-safe", (req, res) => {\n  const { user, pass } = req.query;\n  const rows = db.all(\n    "SELECT * FROM users WHERE name = ? AND password = ?",\n    [user, pass]\n  );\n  res.json({ login: rows.length > 0, as: rows[0]?.name });\n});` },
+                { id: "fallback", code: `\napp.use((req, res) => res.status(404).send("Not Found"));` }
+              ],
+              presets: [
+                { method: "GET", path: "/login?user=alice&pass=alice2026", label: "正しいログイン" },
+                { method: "GET", path: "/login?user=alice&pass=wrong", label: "パスワード違い" },
+                { method: "GET", path: "/login?user=admin'--&pass=x", label: "admin'--" },
+                { method: "GET", path: "/login?user=x&pass=' OR '1'='1", label: "' OR '1'='1" },
+                { method: "GET", path: "/login?user=O'Brien&pass=x", label: "名前に ' が入る" },
+                { method: "GET", path: "/login-safe?user=admin'--&pass=x", label: "安全版に同じ攻撃" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const { route, params } = parseQuery(path);
+                const user = params.user ?? "", pass = params.pass ?? "";
+                if (method === "GET" && route === "/login") {
+                  const sql = "SELECT * FROM users WHERE name = '" + user + "' AND password = '" + pass + "'";
+                  try {
+                    const rows = runSql(sql);
+                    return { routeId: "vuln", routeLabel: 'GET "/login"（連結）', status: 200, contentType: "application/json", isJson: true,
+                      body: JSON.stringify({ sql, login: rows.length > 0, as: rows[0]?.name ?? null, matchedRows: rows.length }, null, 2) };
+                  } catch (e) {
+                    return { routeId: "vuln", routeLabel: 'GET "/login"（連結）', status: 500, contentType: "application/json", isJson: true,
+                      body: JSON.stringify({ sql, error: e.message, note: "エラー文をそのまま返すと、攻撃者に SQL の形を教えてしまう" }, null, 2) };
+                  }
+                }
+                if (method === "GET" && route === "/login-safe") {
+                  const rows = USERS.filter((r) => r.name === user && r.password === pass);
+                  return { routeId: "safe", routeLabel: 'GET "/login-safe"（プレースホルダ）', status: 200, contentType: "application/json", isJson: true,
+                    body: JSON.stringify({ sql: "SELECT * FROM users WHERE name = ? AND password = ?", params: [user, pass], login: rows.length > 0, as: rows[0]?.name ?? null }, null, 2) };
+                }
+                return { routeId: "fallback", routeLabel: "404", status: 404, contentType: "text/plain", body: "Not Found", isJson: false };
+              }
+            },
+            {
+              type: "checklist",
+              heading: "インジェクション対策の要点",
+              cards: [
+                {
+                  title: "やること",
+                  items: [
+                    "SQL は<strong>プレースホルダ（パラメータ化クエリ）</strong>か、それを内部で使う ORM / クエリビルダで組み立てる",
+                    "テーブル名や ORDER BY の列名のようにプレースホルダが使えない部分は、<strong>許可リスト</strong>から選ばせる",
+                    "DB ユーザーの権限を最小に（アプリ用ユーザーに DROP 権限は要らない）",
+                    "エラーの詳細（SQL 文やスタックトレース）は画面に返さず、ログに残す"
+                  ]
+                },
+                {
+                  title: "同じ構造の別の攻撃",
+                  items: [
+                    "<strong>コマンドインジェクション</strong>: <code>exec(\"convert \" + filename)</code> → 引数を配列で渡す API（<code>execFile</code> / <code>subprocess.run([...])</code>）を使う",
+                    "<strong>パストラバーサル</strong>: <code>../../etc/passwd</code> → パスを正規化して、許可したディレクトリの中かを確かめる",
+                    "<strong>NoSQL インジェクション</strong>: <code>{\"$ne\": null}</code> のようなオブジェクトが条件に紛れ込む → 型を検証する",
+                    "<strong>テンプレートインジェクション</strong>: ユーザー入力をテンプレートそのものとして評価しない"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "CSRF と Cookie",
+          titleHtml: "CSRF と Cookie の属性 — 本人の意思かを確かめる",
+          leadHtml: "ブラウザは、サイトの Cookie をそのサイトへのリクエストに<strong>自動で付けて</strong>送ります。これを悪用し、罠ページから銀行サイトへ送金リクエストを送らせるのが CSRF です。現在の主な対策は、①Cookie の <strong>SameSite</strong> 属性で「他サイト発のリクエストには Cookie を付けない」ようにする、②状態を変える操作に <strong>CSRF トークン</strong>を要求する、の 2 つです。Chrome などは SameSite が指定されていない Cookie を <code>Lax</code> として扱います。下のビルダーで Cookie の属性を組み立ててみましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "Set-Cookie ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "samesite",
+                  label: "SameSite",
+                  options: [
+                    { value: "Lax", label: "Lax（既定・おすすめ）" },
+                    { value: "Strict", label: "Strict（最も厳しい）" },
+                    { value: "None", label: "None（他サイトからも送る）" }
+                  ]
+                },
+                {
+                  id: "name",
+                  label: "名前",
+                  options: [
+                    { value: "session", label: "session" },
+                    { value: "__Host-session", label: "__Host-session（接頭辞付き）" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "httponly", flag: "HttpOnly", desc: "JavaScript（document.cookie）から読めなくする。XSS でのセッション盗難を防ぐ", checked: true },
+                { id: "secure", flag: "Secure", desc: "HTTPS の通信でだけ送る", checked: true },
+                { id: "path", flag: "Path=/", desc: "サイト全体で送る", checked: true },
+                { id: "domain", flag: "Domain=example.com", desc: "サブドメインにも送る（付けなければ発行したホストだけ）", checked: false },
+                { id: "maxage", flag: "Max-Age=3600", desc: "1 時間で期限切れ（付けなければブラウザを閉じるまで）", checked: false }
+              ],
+              build: (st) => {
+                const parts = [st.name + "=abc123"];
+                if (st.path) parts.push("Path=/");
+                if (st.domain) parts.push("Domain=example.com");
+                if (st.maxage) parts.push("Max-Age=3600");
+                if (st.secure) parts.push("Secure");
+                if (st.httponly) parts.push("HttpOnly");
+                parts.push("SameSite=" + st.samesite);
+                const header = "Set-Cookie: " + parts.join("; ");
+                const problems = [];
+                if (st.samesite === "None" && !st.secure) problems.push("SameSite=None には Secure が必須（付けないとブラウザが Cookie を拒否する）");
+                if (st.name.startsWith("__Host-") && (!st.secure || !st.path || st.domain)) problems.push("__Host- 接頭辞の Cookie は Secure・Path=/・Domain なしでないと拒否される");
+                if (!st.httponly) problems.push("セッション Cookie に HttpOnly が無いと、XSS で盗まれやすい");
+                const csrf = st.samesite === "Strict" ? "他サイトからのリクエストには一切付かない（リンクから来たときもログアウト状態に見える）"
+                  : st.samesite === "Lax" ? "他サイトからの POST や画像・iframe には付かず、リンクでのページ移動（GET）にだけ付く"
+                  : "他サイトからのリクエストにも付く → CSRF トークンが必須";
+                return {
+                  tokens: [header],
+                  plain: header,
+                  previewHtml: "<strong>CSRF への効き方:</strong> " + csrf + (problems.length ? '<br><span style="color:var(--accent-red);">⚠ ' + problems.join("<br>⚠ ") + "</span>" : "")
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "CSRF 対策の組み合わせ",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["対策", "仕組み", "注意点"],
+              rows: [
+                ["<strong>SameSite=Lax / Strict</strong>", "他サイト発のリクエストに Cookie を付けない", "同じ「サイト」（例: 別のサブドメイン）からの攻撃は防げない。GET で状態を変えると Lax では防げない"],
+                ["<strong>CSRF トークン</strong>", "フォームに推測できない値を埋め込み、サーバーで照合", "多くのフレームワークに標準で入っている（Rails・Django・Laravel など）"],
+                ["<strong>Origin / Sec-Fetch-Site の確認</strong>", "ブラウザが付けるヘッダでリクエスト元のサイトを確かめる", "古いブラウザやヘッダが付かない場合の扱いを決めておく"],
+                ["<strong>状態変更は POST 以上</strong>", "GET では何も変えない", "これ自体は対策ではなく、他の対策が効くための前提"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "トークンと JWT",
+          titleHtml: "認証トークン — JWT は「読める」、だから署名を検証する",
+          leadHtml: "ログイン状態の持ち方には、サーバー側に状態を持つ<strong>セッション</strong>（Cookie にはランダムな ID だけ）と、情報そのものを署名付きで渡す <strong>JWT</strong> などのトークン方式があります。JWT の中身は Base64URL で書かれているだけで<strong>誰でも読めます</strong>。安全性を支えているのは末尾の署名で、受け取ったサーバーが毎回<strong>アルゴリズムを固定して</strong>検証することが不可欠です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "jwt.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "sign",
+                  label: "作って検証する",
+                  code: `// HS256 の JWT を Web Crypto で本当に作って検証する
+const enc = new TextEncoder();
+const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+const b64urlJson = (obj) => b64url(enc.encode(JSON.stringify(obj)));
+const key = await crypto.subtle.importKey("raw", enc.encode("server-only-secret"), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+
+async function sign(payload) {
+  const data = b64urlJson({ alg: "HS256", typ: "JWT" }) + "." + b64urlJson(payload);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(data)));
+  return data + "." + b64url(sig);
+}
+async function verify(token) {
+  const [h, p, s] = token.split(".");
+  const header = JSON.parse(atob(h.replace(/-/g, "+").replace(/_/g, "/")));
+  if (header.alg !== "HS256") return "拒否: alg が " + header.alg;          // アルゴリズムは固定で検証
+  const sig = Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  return (await crypto.subtle.verify("HMAC", key, sig, enc.encode(h + "." + p))) ? "OK" : "拒否: 署名が合わない";
+}
+
+const token = await sign({ sub: "42", name: "taro", admin: false });
+console.log("トークン:", token);
+console.log("中身は誰でも読める:", atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+console.log("検証:", await verify(token));
+
+// 攻撃者が payload を書き換える（署名は作れない）
+const [h, , s] = token.split(".");
+const forged = h + "." + b64urlJson({ sub: "42", name: "taro", admin: true }) + "." + s;
+console.log("admin:true に改ざん →", await verify(forged));
+
+// alg を none にして署名を消す古典的な攻撃
+const none = b64urlJson({ alg: "none", typ: "JWT" }) + "." + b64urlJson({ sub: "1", admin: true }) + ".";
+console.log("alg:none →", await verify(none));`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "トークンの置き場所",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 0,
+              headers: ["置き場所", "XSS に対して", "CSRF に対して", "向いている場面"],
+              rows: [
+                ["<strong>HttpOnly Cookie</strong>", "JS から読めないので盗まれにくい（ただし XSS 中は本人として操作はされる）", "自動送信されるので SameSite やトークンで対策が必要", "ブラウザ向けの Web アプリ（基本はこれ）"],
+                ["<strong>localStorage</strong>", "XSS が 1 つあれば読み出されて外に送られる", "自動では送られないので影響を受けにくい", "推奨されにくい。使うなら XSS 対策と CSP を徹底"],
+                ["<strong>メモリ（変数）</strong>", "ページ内の XSS には弱いが、保存されない", "影響を受けにくい", "短命なアクセストークン + HttpOnly Cookie の更新トークン"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "同一オリジンと CORS",
+          titleHtml: "同一オリジンポリシーと CORS — 「読める」範囲をブラウザが守る",
+          leadHtml: "<strong>オリジン</strong>は「スキーム + ホスト + ポート」の組です（<code>https://app.example.com:443</code>）。ブラウザは、あるオリジンのページが<strong>別のオリジンのレスポンスを JavaScript で読む</strong>ことを原則禁止しています（同一オリジンポリシー）。API を別ドメインに置くときは、API 側が <strong>CORS</strong> のヘッダで「このオリジンには読ませてよい」と許可します。CORS はサーバーを守る仕組みではなく、ブラウザの制限を緩める仕組みである点に注意してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "origin.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "same",
+                  label: "同じオリジン？",
+                  code: `// URL のスキーム・ホスト・ポートが全部同じなら同一オリジン
+const base = new URL("https://app.example.com/dashboard");
+const others = [
+  "https://app.example.com/api/users",
+  "http://app.example.com/api/users",
+  "https://api.example.com/users",
+  "https://app.example.com:8443/api",
+  "https://app.example.com.evil.test/api"
+];
+for (const u of others) {
+  const url = new URL(u);
+  console.log(url.origin === base.origin ? "同一 " : "別   ", url.origin);
+}`
+                },
+                {
+                  id: "check",
+                  label: "Origin の許可判定",
+                  code: `// サーバー側で Origin ヘッダを許可リストと照合する。部分一致は危ない
+const allowed = ["https://app.example.com", "https://admin.example.com"];
+const badCheck = (origin) => origin.includes("example.com");          // ✗
+const goodCheck = (origin) => allowed.includes(origin);               // ○ 完全一致
+
+for (const origin of ["https://app.example.com", "https://example.com.evil.test", "https://evil-example.com"]) {
+  console.log(origin.padEnd(32), "部分一致:", badCheck(origin) ? "許可" : "拒否", " 完全一致:", goodCheck(origin) ? "許可" : "拒否");
+}`
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "CORS ヘッダの設定",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "危ない / 動かない",
+              rightTitle: "正しい",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "creds",
+                  label: "Cookie 付きの API",
+                  summary: "* と credentials は併用不可",
+                  left: [
+                    { t: "Access-Control-Allow-Origin: *", d: "del" },
+                    { t: "Access-Control-Allow-Credentials: true", d: "del" },
+                    { t: "# ブラウザはこの組み合わせを拒否する", d: "" }
+                  ],
+                  right: [
+                    { t: "Access-Control-Allow-Origin: https://app.example.com", d: "add" },
+                    { t: "Access-Control-Allow-Credentials: true", d: "" },
+                    { t: "Vary: Origin", d: "add" }
+                  ]
+                },
+                {
+                  id: "reflect",
+                  label: "Origin の反射",
+                  summary: "何でも許可と同じ",
+                  left: [
+                    { t: "# リクエストの Origin をそのまま返す実装", d: "" },
+                    { t: "Access-Control-Allow-Origin: <受け取った Origin>", d: "del" },
+                    { t: "Access-Control-Allow-Credentials: true", d: "del" }
+                  ],
+                  right: [
+                    { t: "# 許可リストに完全一致したときだけ返す", d: "" },
+                    { t: "Access-Control-Allow-Origin: https://admin.example.com", d: "add" },
+                    { t: "Vary: Origin", d: "" }
+                  ]
+                },
+                {
+                  id: "preflight",
+                  label: "プリフライト",
+                  summary: "OPTIONS で事前確認",
+                  left: [
+                    { t: "# PUT や JSON の POST、独自ヘッダ付きのリクエストは", d: "" },
+                    { t: "# ブラウザが先に OPTIONS で許可を確認する", d: "" },
+                    { t: "OPTIONS /api/items  →  404 Not Found", d: "del" }
+                  ],
+                  right: [
+                    { t: "Access-Control-Allow-Methods: GET, POST, PUT, DELETE", d: "add" },
+                    { t: "Access-Control-Allow-Headers: Content-Type, Authorization", d: "add" },
+                    { t: "Access-Control-Max-Age: 600", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "セキュリティヘッダと運用",
+          titleHtml: "セキュリティヘッダと日々の運用",
+          leadHtml: "アプリのコードを直すだけでなく、HTTP レスポンスヘッダで<strong>ブラウザに守りを追加</strong>させることができます。中でも <strong>CSP</strong>（Content-Security-Policy）は、読み込んでよいスクリプトの出どころを制限するので、XSS の穴があっても被害を大きく減らせます。そして脆弱性の多くは自分のコードではなく<strong>依存ライブラリ</strong>から来るので、更新と監視を仕組みにしておくことが大切です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "主なセキュリティヘッダ",
+              tag: { text: "表", kind: "" },
+              highlightCol: 0,
+              headers: ["ヘッダ", "例", "効果"],
+              rows: [
+                ["<code>Content-Security-Policy</code>", "<code>default-src 'self'; script-src 'self'; object-src 'none'</code>", "許可した出どころ以外のスクリプト・インラインスクリプトの実行を止める"],
+                ["<code>Strict-Transport-Security</code>", "<code>max-age=31536000; includeSubDomains</code>", "以後は HTTPS でしか接続させない（HSTS）"],
+                ["<code>X-Content-Type-Options</code>", "<code>nosniff</code>", "Content-Type を無視した中身の推測をさせない"],
+                ["<code>Content-Security-Policy: frame-ancestors</code>", "<code>frame-ancestors 'none'</code>", "他サイトの iframe に埋め込ませない（クリックジャッキング対策。古い <code>X-Frame-Options</code> の後継）"],
+                ["<code>Referrer-Policy</code>", "<code>strict-origin-when-cross-origin</code>", "他サイトへ送る Referer から URL のパスやクエリを落とす"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "運用のチェックリスト",
+              cards: [
+                {
+                  title: "依存関係と秘密情報",
+                  items: [
+                    "<code>npm audit</code> / <code>pip-audit</code> / <code>bundle audit</code> などで既知の脆弱性を検査し、Dependabot や Renovate で更新を自動化",
+                    "API キーやパスワードをリポジトリに入れない（入れてしまったら履歴から消すより先に<strong>キーを無効化</strong>）",
+                    "本番の秘密情報は環境変数やシークレット管理サービスで渡す",
+                    "ロックファイルをコミットして、ビルドごとに依存が変わらないようにする"
+                  ]
+                },
+                {
+                  title: "アクセス制御とログ",
+                  items: [
+                    "URL やフォームの ID を書き換えられても、<strong>サーバー側で毎回</strong>「この人のデータか」を確かめる（画面で隠すのは対策ではない）",
+                    "ログイン・権限エラー・管理操作をログに残し、異常を検知できるようにする",
+                    "ログインには試行回数の制限と多要素認証を",
+                    "エラー画面にスタックトレースや SQL を出さない"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Web セキュリティチートシート",
+          leadHtml: "ここまでの振り返りと、対策の書き方の早見表です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Web セキュリティ 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. XSS の基本的な対策は？",
+                  options: ["入力をすべて大文字にする", "HTML に出力するときにエスケープする（textContent やテンプレートの自動エスケープを使う）", "HTTPS にする", "パスワードを長くする"],
+                  ans: 1,
+                  exp: "出力先の文脈に合わせたエスケープが基本です。さらに CSP で、穴があったときの被害を抑えます。"
+                },
+                {
+                  q: "Q2. ユーザー名に <code>admin'--</code> と入れるとログインできてしまう原因は？",
+                  options: ["パスワードが短い", "SQL を文字列連結で組み立てていて、' と -- で SQL の構造が変わるから", "Cookie に SameSite が無い", "CORS の設定ミス"],
+                  ans: 1,
+                  exp: "<code>--</code> 以降がコメントになり、パスワードの条件が消えます。プレースホルダを使えば値は値としてしか扱われません。"
+                },
+                {
+                  q: "Q3. CSRF への対策として正しい組み合わせは？",
+                  options: ["Cookie の SameSite 属性と CSRF トークン", "パスワードのハッシュ化と HTTPS", "CORS で * を許可する", "エラーメッセージを詳しくする"],
+                  ans: 0,
+                  exp: "他サイト発のリクエストに Cookie を付けない（SameSite）ことと、本人の画面から来たことを確かめるトークンが基本です。"
+                },
+                {
+                  q: "Q4. JWT について正しいものは？",
+                  options: ["中身は暗号化されていて読めない", "中身は誰でも読めるので秘密を入れない。サーバーは署名をアルゴリズム固定で検証する", "署名は省略できる", "localStorage に入れれば XSS でも安全"],
+                  ans: 1,
+                  exp: "JWT の payload は Base64URL なだけです。<code>alg: none</code> のような改ざんを受け入れないよう、検証側でアルゴリズムを固定します。"
+                },
+                {
+                  q: "Q5. Cookie を使う API で、CORS の設定として正しいのは？",
+                  options: ["Allow-Origin: * と Allow-Credentials: true", "許可するオリジンを完全一致で返し、Vary: Origin を付ける", "受け取った Origin をそのまま返す", "CORS ヘッダを付けない"],
+                  ans: 1,
+                  exp: "<code>*</code> と credentials は併用できず、Origin の反射は全許可と同じです。許可リストとの完全一致で返します。"
+                },
+                {
+                  q: "Q6. セッション Cookie に HttpOnly を付ける目的は？",
+                  options: ["通信を暗号化する", "JavaScript から読めなくして、XSS でセッション ID を盗まれにくくする", "CSRF を完全に防ぐ", "有効期限を延ばす"],
+                  ans: 1,
+                  exp: "HttpOnly は document.cookie からの読み出しを防ぎます。HTTPS 限定は Secure、CSRF 対策は SameSite です。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Web セキュリティ対策チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "書き方（クリックでコピー）",
+              rows: [
+                ["文字として DOM に入れる（JS）", "XSS 対策", "el.textContent = userInput"],
+                ["SQL を安全に（Node + pg）", "プレースホルダ", "await pool.query('SELECT * FROM users WHERE id = $1', [id])"],
+                ["SQL を安全に（Python sqlite3）", "プレースホルダ", "cur.execute('SELECT * FROM users WHERE id = ?', (user_id,))"],
+                ["コマンドを安全に（Node）", "シェルを通さない", "execFile('convert', [input, output])"],
+                ["コマンドを安全に（Python）", "引数リスト", "subprocess.run(['convert', src, dst], check=True)"],
+                ["セッション Cookie", "推奨の属性", "Set-Cookie: __Host-session=…; Path=/; Secure; HttpOnly; SameSite=Lax"],
+                ["CSP の出発点", "ヘッダ", "Content-Security-Policy: default-src 'self'; object-src 'none'; frame-ancestors 'none'"],
+                ["HSTS", "ヘッダ", "Strict-Transport-Security: max-age=31536000; includeSubDomains"],
+                ["MIME の推測を止める", "ヘッダ", "X-Content-Type-Options: nosniff"],
+                ["依存の脆弱性検査（npm）", "コマンド", "npm audit --omit=dev"],
+                ["依存の脆弱性検査（Python）", "コマンド", "pip-audit"],
+                ["レスポンスヘッダを確認", "curl", "curl -sI https://example.com"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
