@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>バックアップ — 3-2-1 ルールと restic</title>
+  <meta name="description" content="3-2-1 ルールとバックアップではない物、restic での backup・restore、保持ルールの計算ツール、サーバーで取るべき物、戻す練習" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- restic forget の保持ルールを restic と同じ手順で計算する ----
+    // 新しい順に見て、各ルールで「前に残した物と違う日・週・月」なら残してそのルールの残数を 1 減らす
+    const isoWeek = (d) => {
+      const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+      const day = t.getUTCDay() || 7;
+      t.setUTCDate(t.getUTCDate() + 4 - day);
+      const y = t.getUTCFullYear();
+      return `${y}-W${Math.ceil(((t - Date.UTC(y, 0, 1)) / 86400000 + 1) / 7)}`;
+    };
+    const ymd = (d) => d.toISOString().slice(0, 10);
+    const forgetRun = (code) => {
+      const opt = {};
+      for (const m of code.matchAll(/--(keep-(?:last|hourly|daily|weekly|monthly|yearly)|days|end)[ =](\S+)/g)) opt[m[1]] = m[2];
+      const days = Math.min(Number(opt.days || 120), 800);
+      const end = new Date((opt.end || "2026-12-02") + "T03:00:00Z");
+      const snaps = Array.from({ length: days }, (_, i) => new Date(end - i * 86400000)); // 新しい順・毎日 1 回
+      const rules = [
+        ["keep-last", () => Symbol()], ["keep-daily", ymd], ["keep-weekly", isoWeek],
+        ["keep-monthly", (d) => ymd(d).slice(0, 7)], ["keep-yearly", (d) => ymd(d).slice(0, 4)]
+      ].filter(([k]) => Number(opt[k]) > 0).map(([k, key]) => ({ k, key, left: Number(opt[k]), last: null }));
+      if (!rules.length) return "--keep-daily 7 などのルールを 1 つ以上書いてください（何も書かないと restic は何も消しません）";
+      const kept = [];
+      for (const s of snaps) {
+        const why = [];
+        for (const r of rules) {
+          if (r.left <= 0) continue;
+          const k = r.key(s);
+          if (k !== r.last) { why.push(r.k.replace("keep-", "")); r.last = k; r.left--; }
+        }
+        if (why.length) kept.push(`  ${ymd(s)}  ${why.join(", ")}`);
+      }
+      return [`毎日 1 回のスナップショット ${days} 個（${ymd(snaps[days - 1])} 〜 ${ymd(end)}）に適用:`, "", `残る: ${kept.length} 個   消える: ${days - kept.length} 個`, "", "  日付        残る理由", ...kept].join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "バックアップ — 3-2-1 ルールと restic",
+        badge: "Linux · Backup",
+        storageKey: "tg_linux_backup_v1",
+        defaultTheme: "dark",
+        accent: "#22c55e",
+        accentWarm: "#facc15",
+        sidebarNote: "restic の出力は restic 0.16.4（Ubuntu 24.04 のパッケージ）で実際に実行した結果を元にしています。保持ルールの計算は restic と同じ手順でブラウザ内で行っています（240 日分のスナップショットで実際の restic forget --dry-run と結果が一致することを確認済み）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgbk)"/>
+          <path d="M10 18a6 6 0 1 0 2-7.5" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M9 7v5h5" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxgbk" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#22c55e"/><stop offset="1" stop-color="#facc15"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "考え方",
+          titleHtml: "バックアップの考え方 — 3-2-1 ルール",
+          leadHtml: "バックアップは「取ること」ではなく <strong>「戻せること」</strong> が目的です。よく使われる目安が <strong>3-2-1 ルール</strong>: データを <strong>3 つ</strong>（元 ＋ コピー 2 つ）、<strong>2 種類</strong> の媒体に、そのうち <strong>1 つは別の場所</strong> に置きます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "バックアップではない物",
+              tag: { text: "注意", kind: "diff" },
+              headers: ["仕組み", "守れること", "守れないこと"],
+              rows: [
+                ["<strong>RAID</strong>", "ディスク 1 台の故障", "消してしまった・ランサムウェア・火事（全部が同時に壊れる）"],
+                ["<strong>同期（rsync --delete・クラウドの同期）</strong>", "別の場所への複製", "消した・壊したことも同期される"],
+                ["<strong>同じディスクのスナップショット</strong>", "直前の状態への巻き戻し", "そのディスクやマシンごと失った時"],
+                ["<strong>本当のバックアップ</strong>", "過去の複数の時点に、別の場所から戻せる", "—（戻せるか定期的に試すこと）"]
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "決めておくこと",
+              cards: [
+                {
+                  title: "何を・どれだけ",
+                  items: [
+                    "何を守るか（/etc・/home・データベース・アップロードされたファイル）",
+                    "どれだけ前まで戻れる必要があるか（保持期間）",
+                    "どれだけの作業が失われてよいか（1 日 1 回なら最大 1 日分）",
+                    "戻すのにかかってよい時間"
+                  ]
+                },
+                {
+                  title: "守り方",
+                  items: [
+                    "暗号化して別の場所へ（クラウドのストレージ・別の建物）",
+                    "サーバーから消せない場所を 1 つ（追記だけ・オブジェクトロック）",
+                    "データベースはファイルのコピーではなくダンプ（pg_dump など）",
+                    "<strong>戻す練習を定期的に</strong>"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "restic を使う",
+          titleHtml: "restic — 暗号化・重複排除つきのバックアップ",
+          leadHtml: "restic はリポジトリ（保存先）にデータを <strong>暗号化</strong> し、<strong>前回と同じ部分は保存しない（重複排除）</strong> ので、毎回の「フルバックアップ」が少ない容量で済みます。保存先はローカルのディレクトリ・SFTP・S3 互換のストレージなどです。※ 出力は restic 0.16.4 で実際に実行した結果です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "server",
+              runtimeLabel: "実行結果 · restic 0.16.4",
+              initialFiles: {},
+              welcomeCommand: "restic version",
+              welcomeButtonLabel: "▶ バージョン",
+              commands: [
+                { cmd: "restic version", step: "STEP 1", stepLabel: "version", desc: "sudo apt install restic で入る", output: lines("restic 0.16.4 compiled with go1.22.2 on linux/arm64") },
+                { cmd: "export RESTIC_REPOSITORY=/backup RESTIC_PASSWORD_FILE=~/.restic-pass && restic init", step: "STEP 2", stepLabel: "init", desc: "リポジトリを作る。パスワードを無くすと二度と戻せない", output: lines("created restic repository 592b96e6db at /backup\n\nPlease note that knowledge of your password is required to access\nthe repository. Losing your password means that your data is\nirrecoverably lost.") },
+                { cmd: "restic backup /data", step: "STEP 3", stepLabel: "backup", desc: "初回: 576 KiB が圧縮されて 47 KiB に", output: lines("no parent snapshot found, will read all files\n\nFiles:           2 new,     0 changed,     0 unmodified\nDirs:            1 new,     0 changed,     0 unmodified\nAdded to the repository: 576.116 KiB (47.252 KiB stored)\n\nprocessed 2 files, 575.096 KiB in 0:00\nsnapshot 24561079 saved") },
+                { cmd: "echo x >> /data/b.txt && restic backup /data", step: "STEP 4", stepLabel: "2 回目", desc: "変わった所だけが増える（741 B）。それでも完全なスナップショットとして戻せる", output: lines("Files:           0 new,     1 changed,     1 unmodified\nDirs:            0 new,     1 changed,     0 unmodified\nAdded to the repository: 1.025 KiB (741 B stored)\n\nprocessed 2 files, 575.098 KiB in 0:00\nsnapshot 84015b00 saved") },
+                { cmd: "restic snapshots", step: "STEP 5", stepLabel: "snapshots", desc: "取った時点の一覧", output: lines("ID        Time                 Host          Tags        Paths\n--------------------------------------------------------------\n24561079  2026-12-02 03:45:48  web01                     /data\n84015b00  2026-12-02 03:45:50  web01                     /data\n--------------------------------------------------------------\n2 snapshots") },
+                { cmd: "rm /data/b.txt && restic restore latest --target /restore --include /data/b.txt && cat /restore/data/b.txt", step: "STEP 6", stepLabel: "restore", desc: "消したファイルを別の場所に戻す（元の場所に上書きしない）", output: lines("restoring <Snapshot 84015b00 of [/data] at 2026-12-02 03:45:50.259813709 +0000 UTC by root@web01> to /restore\nSummary: Restored 2 / 1 files/dirs (5 B / 5 B) in 0:00\nhi\nx") },
+                { cmd: "restic forget --keep-last 1 --prune", desc: "古いスナップショットを消して、使われなくなったデータも削除", output: lines("Applying Policy: keep 1 latest snapshots\nkeep 1 snapshots:\nID        Time                 Host          Tags        Reasons        Paths\n-----------------------------------------------------------------------------\n84015b00  2026-12-02 03:45:50  web01                     last snapshot  /data\n-----------------------------------------------------------------------------\n1 snapshots\n\nremove 1 snapshots:\n…\n1 snapshots have been removed, running prune") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "保持ルール",
+          titleHtml: "どれを残すか — forget の保持ルール",
+          leadHtml: "毎日取ると、スナップショットはどんどん増えます。<code>restic forget</code> の <code>--keep-daily 7 --keep-weekly 4 --keep-monthly 6</code> は「最近 7 日は毎日・その前 4 週は週 1 つ・その前 6 か月は月 1 つ」を残す、という指定です。下を書き換えて実行すると、<strong>毎日 1 回取った場合にどの日が残るか</strong> を restic と同じ手順で計算します（<code>--days</code> は期間、<code>--end</code> は最終日）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "forget.sh",
+              lang: "bash",
+              runLabel: "▶ 計算する",
+              autoRunInitial: true,
+              presets: [
+                { id: "std", label: "よくある設定", code: "restic forget --keep-daily 7 --keep-weekly 4 --keep-monthly 6\n# 計算の条件\n--days 240 --end 2026-12-02" },
+                { id: "short", label: "直近だけ", code: "restic forget --keep-last 3 --keep-daily 3\n--days 30 --end 2026-12-02" },
+                { id: "year", label: "年単位も", code: "restic forget --keep-daily 14 --keep-monthly 12 --keep-yearly 3\n--days 800 --end 2026-12-02" }
+              ],
+              run: forgetRun
+            },
+            {
+              type: "checklist",
+              heading: "forget と prune",
+              cards: [
+                {
+                  title: "動き",
+                  items: [
+                    "forget は「スナップショットの一覧」から消すだけ。容量は減らない",
+                    "<code>--prune</code>（または <code>restic prune</code>）で、どのスナップショットにも使われていないデータを消す",
+                    "まずは <code>--dry-run</code> で何が消えるかを見る",
+                    "週はISO 週（月曜始まり）、日・月はスナップショットの時刻で数える"
+                  ]
+                },
+                {
+                  title: "定期実行",
+                  items: [
+                    "backup → forget --prune → check を systemd timer（または cron）で",
+                    "失敗したら通知が届くようにする（成功し続けているかの監視）",
+                    "パスワードはファイルに置き、<code>chmod 600</code>",
+                    "パスワードのコピーをサーバー以外の安全な場所にも"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "何を取るか",
+          titleHtml: "サーバーで取るべき物",
+          leadHtml: "OS とアプリは作り直せますが、<strong>設定とデータ</strong> は作り直せません。動いているデータベースのファイルをそのままコピーすると壊れた状態で取れることがあるので、<strong>ダンプしてから</strong> バックアップします。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "対象ごとの取り方",
+              tag: { text: "例", kind: "diff" },
+              leftTitle: "やりがち",
+              rightTitle: "おすすめ",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "db", label: "PostgreSQL",
+                  summary: "動いている DB のファイルを直接コピーしない",
+                  left: [
+                    { t: "restic backup /var/lib/postgresql   # 書き込み中のファイル", d: "del" }
+                  ],
+                  right: [
+                    { t: "sudo -u postgres pg_dump -Fc mydb > /var/backups/mydb.dump", d: "add" },
+                    { t: "restic backup /var/backups/mydb.dump", d: "add" },
+                    { t: "# または標準入力から: pg_dump … | restic backup --stdin --stdin-filename mydb.dump", d: "" }
+                  ]
+                },
+                {
+                  id: "sys", label: "サーバー全体",
+                  summary: "作り直せない物を選ぶ",
+                  left: [
+                    { t: "restic backup /                     # /proc や /sys まで", d: "del" }
+                  ],
+                  right: [
+                    { t: "restic backup /etc /home /srv /var/www /var/backups \\", d: "add" },
+                    { t: "  --exclude-caches --exclude '/home/*/.cache'", d: "add" },
+                    { t: "dpkg --get-selections > /var/backups/packages.txt   # 入れたパッケージの一覧", d: "add" }
+                  ]
+                },
+                {
+                  id: "offsite", label: "別の場所へ",
+                  summary: "S3 互換・SFTP のリポジトリ",
+                  left: [
+                    { t: "restic -r /mnt/usb backup /data     # 同じ建物の USB ディスクだけ", d: "del" }
+                  ],
+                  right: [
+                    { t: "restic -r sftp:backup@nas.example.com:/restic backup /data", d: "add" },
+                    { t: "restic -r s3:https://s3.example.com/bucket backup /data", d: "add" },
+                    { t: "restic copy …                       # リポジトリ間でスナップショットを複製", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "道具の比較",
+              tag: { text: "比較", kind: "" },
+              headers: ["道具", "特徴", "向いている場合"],
+              rows: [
+                ["<strong>restic</strong>", "暗号化・重複排除・多くの保存先。1 ファイルの実行形式", "サーバー・個人の PC。この解説の例"],
+                ["<strong>BorgBackup</strong>", "暗号化・重複排除・圧縮。SSH 先に borg が必要", "SSH で届くバックアップ用サーバーがある"],
+                ["<strong>rsync ＋ 日付ディレクトリ</strong>", "仕組みが単純。<code>--link-dest</code> で変わらないファイルは共有", "暗号化が要らない社内の NAS"],
+                ["<strong>tar ＋ 圧縮</strong>", "どこでも戻せる 1 ファイル", "小さな設定ファイルの控え"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "戻す練習",
+          titleHtml: "戻せることを確かめる",
+          leadHtml: "「バックアップはあったが戻せなかった」が最悪の事態です。<strong>リポジトリの検査</strong> と <strong>実際に戻す練習</strong> を定期的に行います。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "server",
+              runtimeLabel: "サンプル出力 · restic 0.16.4",
+              initialFiles: {},
+              welcomeCommand: "restic check",
+              welcomeButtonLabel: "▶ check",
+              commands: [
+                { cmd: "restic check", step: "STEP 1", stepLabel: "check", desc: "リポジトリの構造の検査", output: lines("using temporary cache in /tmp/restic-check-cache-123456\ncreate exclusive lock for repository\nload indexes\ncheck all packs\ncheck snapshots, trees and blobs\n[0:00] 100.00%  1 / 1 snapshots\n\nno errors were found") },
+                { cmd: "restic check --read-data-subset=5%", step: "STEP 2", stepLabel: "データも", desc: "保存されたデータの一部を実際に読んで確かめる（毎回違う部分）", output: lines("…\nread 5.0% of data packs\n…\nno errors were found") },
+                { cmd: "restic ls latest /etc/nginx", step: "STEP 3", stepLabel: "ls", desc: "スナップショットの中身を見る", output: lines("snapshot 84015b00 of [/etc /srv] at 2026-12-02 03:45:50 by root@web01:\n/etc/nginx\n/etc/nginx/nginx.conf\n/etc/nginx/sites-available\n…") },
+                { cmd: "restic diff 24561079 84015b00", step: "STEP 4", stepLabel: "diff", desc: "2 つの時点の違い", output: lines("comparing snapshot 24561079 to 84015b00:\n\nM    /data/b.txt\n\nFiles:           0 new,     0 removed,     1 changed\n…") },
+                { cmd: "mkdir /tmp/mnt && restic mount /tmp/mnt", desc: "スナップショットをディレクトリとしてマウント（FUSE）。必要なファイルを探して cp で取り出す", output: lines("Now serving the repository at /tmp/mnt\nUse another terminal or tool to browse the contents of this folder.\nWhen finished, quit with Ctrl-c here or umount the mountpoint.") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; バックアップチートシート",
+          leadHtml: "バックアップの考え方と restic を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "バックアップクイズ",
+              questions: [
+                {
+                  q: "Q1. 3-2-1 ルールの「1」は？",
+                  options: ["1 日 1 回", "1 つは別の場所に置く", "1 台のディスク", "1 年保存"],
+                  ans: 1,
+                  exp: "火事や盗難で全部を同時に失わないように、1 つは離れた場所に。"
+                },
+                {
+                  q: "Q2. RAID 1 があればバックアップは要らない？",
+                  options: ["要らない", "要る（消した・壊したことも即座に両方に反映される）", "RAID 5 なら要らない", "SSD なら要らない"],
+                  ans: 1,
+                  exp: "RAID はディスクの故障に備える物で、過去の時点には戻れません。"
+                },
+                {
+                  q: "Q3. restic forget だけを実行した直後、リポジトリの容量は？",
+                  options: ["すぐ減る", "減らない（prune で使われないデータを消す）", "増える", "0 になる"],
+                  ans: 1,
+                  exp: "forget はスナップショットの一覧から外すだけです。"
+                },
+                {
+                  q: "Q4. 動いている PostgreSQL のバックアップは？",
+                  options: ["/var/lib/postgresql をそのままコピー", "pg_dump でダンプしてからバックアップ", "取らない", "スクリーンショット"],
+                  ans: 1,
+                  exp: "書き込み中のファイルのコピーは整合しないことがあります。"
+                },
+                {
+                  q: "Q5. restic のリポジトリのパスワードを無くすと？",
+                  options: ["サポートに頼めば戻る", "二度と戻せない", "root なら読める", "再設定できる"],
+                  ans: 1,
+                  exp: "暗号化されているので、パスワードが無いと誰も読めません。別の場所に控えを。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "restic チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["リポジトリを作る", "", "restic -r /backup init"],
+                ["バックアップ", "", "restic -r /backup backup /etc /home /srv"],
+                ["スナップショット一覧", "", "restic -r /backup snapshots"],
+                ["中身を見る", "", "restic -r /backup ls latest"],
+                ["戻す", "別の場所へ", "restic -r /backup restore latest --target /restore"],
+                ["1 ファイルだけ", "", "restic -r /backup restore latest --target /restore --include /etc/nginx/nginx.conf"],
+                ["保持ルールの確認", "", "restic -r /backup forget --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --dry-run"],
+                ["古い物を消す", "", "restic -r /backup forget --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune"],
+                ["検査", "", "restic -r /backup check --read-data-subset=5%"],
+                ["マウント", "", "restic -r /backup mount /tmp/mnt"],
+                ["DB のダンプ", "PostgreSQL", "sudo -u postgres pg_dump -Fc mydb > /var/backups/mydb.dump"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
