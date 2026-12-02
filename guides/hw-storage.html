@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ストレージの仕組み（HDD・SSD・NAND・ファイルシステム）</title>
+  <meta name="description" content="HDD のシークとスケジューリング・NAND と FTL・fsync・inode とリンク・ジャーナリングとコピーオンライトを、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "ストレージの仕組み 実践ガイド",
+    badge: "Computer · Storage",
+    storageKey: "tg_hw_storage_v1",
+    defaultTheme: "dark",
+    accent: "#fb923c",
+    accentWarm: "#f59e0b",
+    sidebarNote: "ディスクスケジューリング・SSD の FTL・inode はページ内の JavaScript シミュレータで動きます。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gs)"/>
+      <circle cx="16" cy="16" r="8" stroke="#0b0d12" stroke-width="2.2"/>
+      <circle cx="16" cy="16" r="2" fill="#0b0d12"/>
+      <path d="M16 16l7 7" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+      <defs><linearGradient id="gs" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fb923c"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "HDD・SSD・NVMe",
+      titleHtml: "ストレージの全体像 — 電源を切っても消えない記憶",
+      leadHtml: "メモリ (DRAM) は電源を切ると消えますが、ストレージは残ります。その代わりメモリより桁違いに遅いので、OS は <strong>ページキャッシュ</strong>で読み書きを吸収します。いま主流の記憶媒体は、円盤を回して磁気で記録する <strong>HDD</strong> と、半導体（NAND フラッシュ）に記録する <strong>SSD</strong>。SSD には SATA でつなぐ物と、PCIe 上の <strong>NVMe</strong> プロトコルでつなぐ物があります。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "HDD と SSD の違い",
+          tag: { text: "比較", kind: "diff" },
+          highlightCol: 3,
+          headers: ["項目", "HDD", "SATA SSD", "NVMe SSD"],
+          rows: [
+            ["<strong>記録方式</strong>", "回転する磁気ディスク＋ヘッド", "NAND フラッシュ", "NAND フラッシュ"],
+            ["<strong>接続</strong>", "SATA / SAS", "SATA（AHCI。最大 6 Gbit/s）", "PCIe（NVMe。多数のキューを並列に扱える）"],
+            ["<strong>ランダムアクセス</strong>", "遅い（シーク＋回転待ちで数 ms）", "速い（数十〜百 µs 程度）", "さらに速く、並列に多く捌ける"],
+            ["<strong>順次アクセス</strong>", "まずまず", "SATA の上限で頭打ち", "非常に速い"],
+            ["<strong>容量単価</strong>", "安い（大容量のバックアップ・アーカイブ向き）", "中", "中〜高"],
+            ["<strong>弱点</strong>", "衝撃・機械的な故障", "書き込み回数に寿命がある", "同左・発熱"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "HDD の 1 回の読み出しにかかる時間",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "hdd-time.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "hdd",
+              label: "シーク＋回転待ち",
+              code: `// HDD のアクセス時間 = シーク時間 + 回転待ち + 転送時間
+const RPM = 7200;               // 回転数
+const AVG_SEEK_MS = 8.5;        // 平均シーク時間（仮定。製品の仕様書に載っている）
+const TRANSFER_MBps = 200;      // 順次転送速度（仮定）
+
+const rotationMs = 60_000 / RPM;          // 1 回転にかかる時間
+const avgRotLatency = rotationMs / 2;     // 平均で半回転待つ
+const transfer4k = 4096 / (TRANSFER_MBps * 1e6) * 1000;
+
+const random = AVG_SEEK_MS + avgRotLatency + transfer4k;
+console.log(\`1 回転 \${rotationMs.toFixed(2)} ms → 平均回転待ち \${avgRotLatency.toFixed(2)} ms\`);
+console.log(\`4 KiB をランダムに読む: \${random.toFixed(2)} ms → 1 秒に約 \${Math.floor(1000 / random)} 回 (IOPS)\`);
+console.log(\`同じ 4 KiB を順次読む : \${(transfer4k * 1000).toFixed(1)} µs（シークも回転待ちも無い）\`);
+console.log("→ HDD ではアクセスを「順番に並べる」ことが何より効く");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ディスクスケジューリング",
+      titleHtml: "ディスクスケジューリング — ヘッドの移動を減らす順番",
+      leadHtml: "HDD ではヘッドを動かす（シーク）距離がそのまま時間になります。OS の I/O スケジューラは、溜まった要求を <strong>ヘッドの移動が少ない順に並べ替えて</strong>出します。代表的なのが「近い順 (SSTF)」と「エレベーター方式 (SCAN)」です。SSD はシークが無いので、Linux では NVMe に対して並べ替えをしない <code>none</code> が使われることが多いです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ヘッド移動距離のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "disk-sched.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "compare",
+              label: "3 方式を比べる",
+              code: `// シリンダ番号の要求列（教科書でおなじみの例）。ヘッドは 53 から開始
+const requests = [98, 183, 37, 122, 14, 124, 65, 67];
+const START = 53, MAX = 199;
+
+function fcfs(reqs, head) {            // 来た順
+  return [...reqs];
+}
+function sstf(reqs, head) {            // いまの位置から一番近いもの
+  const rest = [...reqs], order = [];
+  while (rest.length) {
+    let best = 0;
+    rest.forEach((r, i) => { if (Math.abs(r - head) < Math.abs(rest[best] - head)) best = i; });
+    head = rest.splice(best, 1)[0];
+    order.push(head);
+  }
+  return order;
+}
+function scan(reqs, head) {            // 片側の端まで進んでから折り返す（エレベーター）
+  const down = reqs.filter((r) => r < head).sort((a, b) => b - a);
+  const up = reqs.filter((r) => r >= head).sort((a, b) => a - b);
+  return [...down, 0, ...up];          // まず 0 の方向へ
+}
+for (const [name, f] of [["FCFS（来た順）", fcfs], ["SSTF（近い順）", sstf], ["SCAN（エレベーター）", scan]]) {
+  const order = f(requests, START);
+  let head = START, dist = 0;
+  for (const r of order) { dist += Math.abs(r - head); head = r; }
+  console.log(\`\${name}\\n  順番: \${[START, ...order].join(" → ")}\\n  移動距離: \${dist} シリンダ\`);
+}
+console.log("\\nSSTF は速いが、遠い要求がいつまでも後回しになる（飢餓）ことがある");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "SSD と NAND フラッシュ",
+      titleHtml: "SSD と NAND — 上書きできないメモリをどう使うか",
+      leadHtml: "NAND フラッシュは <strong>ページ（数 KiB〜十数 KiB）単位で読み書き</strong>しますが、<strong>消去はブロック（数百ページ）単位</strong>でしかできず、<strong>書いたページの上書きはできません</strong>。しかも消去できる回数に上限があります。そこで SSD のコントローラは <strong>FTL（Flash Translation Layer）</strong>で「論理アドレス → 物理ページ」を付け替え、更新のたびに空きページへ書き、古いページはまとめて掃除（<strong>ガベージコレクション</strong>）します。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "1 セルに何ビット記録するか",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["種類", "ビット / セル", "速さ・書き換え寿命", "主な用途"],
+          rows: [
+            ["<strong>SLC</strong>", "1", "最も速く、寿命も長い", "産業用・SSD 内部のキャッシュ領域"],
+            ["<strong>MLC</strong>", "2", "↓", "以前の一般向け・業務用"],
+            ["<strong>TLC</strong>", "3", "↓", "現在の一般向け SSD の主流"],
+            ["<strong>QLC</strong>", "4", "最も遅く、寿命も短いが大容量・安価", "大容量・読み出し中心の用途"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "FTL とガベージコレクションのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "ftl-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "gc",
+              label: "上書きを繰り返す",
+              code: `// 4 ブロック × 4 ページの小さな SSD。論理ページ 0〜5 を何度も上書きする
+const BLOCKS = 4, PAGES = 4;
+const flash = Array.from({ length: BLOCKS }, () => new Array(PAGES).fill("free")); // free / 論理番号 / "old"
+const map = new Map();          // 論理ページ → [block, page]
+let hostWrites = 0, nandWrites = 0, erases = 0;
+
+function findFree(exceptBlock) {
+  for (let b = 0; b < BLOCKS; b++) {
+    if (b === exceptBlock) continue;
+    const p = flash[b].indexOf("free");
+    if (p >= 0) return [b, p];
+  }
+  return null;
+}
+function program(lpn, exceptBlock) {
+  const loc = findFree(exceptBlock);
+  if (map.has(lpn)) { const [ob, op] = map.get(lpn); flash[ob][op] = "old"; }  // 古い版は無効に
+  flash[loc[0]][loc[1]] = lpn; map.set(lpn, loc); nandWrites++;
+}
+function gc() {
+  // 無効ページが一番多いブロックを選び、有効なページだけ他へ移してから消去
+  let victim = 0, most = -1;
+  flash.forEach((blk, b) => { const n = blk.filter((x) => x === "old").length; if (n > most) { most = n; victim = b; } });
+  for (const x of flash[victim]) if (typeof x === "number") program(x, victim);
+  flash[victim].fill("free"); erases++;
+  console.log(\`  GC: ブロック \${victim} を掃除（無効 \${most} ページ）\`);
+}
+function write(lpn) {
+  hostWrites++;
+  const freePages = flash.flat().filter((x) => x === "free").length;
+  if (freePages <= PAGES) gc();     // 空きが 1 ブロック分を切ったら掃除
+  program(lpn);
+}
+const show = () => flash.map((blk) => "[" + blk.map((x) => (x === "free" ? "." : x === "old" ? "x" : x)).join("") + "]").join(" ");
+
+const seq = [0, 1, 2, 3, 4, 5, 0, 1, 2, 0, 1, 0, 3, 4, 0, 1, 5, 0];
+for (const lpn of seq) { write(lpn); console.log(\`write L\${lpn} \${show()}\`); }
+console.log(\`\\nホストの書き込み \${hostWrites} 回 → NAND への書き込み \${nandWrites} 回、消去 \${erases} 回\`);
+console.log(\`書き込み増幅 (WAF) = \${(nandWrites / hostWrites).toFixed(2)}   . = 空き  x = 無効  数字 = 有効な論理ページ\`);`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "SSD を長持ち・高速に保つ仕組み",
+          cards: [
+            { title: "コントローラがやっていること", items: [
+              "<strong>ウェアレベリング:</strong> 同じブロックばかり消去しないよう、書き込み先を散らす",
+              "<strong>ガベージコレクション:</strong> 無効ページの多いブロックから有効ページを逃がして消去",
+              "<strong>オーバープロビジョニング:</strong> 利用者に見せない予備領域を持ち、GC の余裕にする",
+              "<strong>SLC キャッシュ:</strong> TLC/QLC の一部を 1 ビット/セルで使って書き込みを速く受ける"
+            ] },
+            { title: "OS 側でできること", items: [
+              "<strong>TRIM（NVMe では Deallocate）:</strong> 削除したファイルの場所を SSD に知らせ、GC で無駄に移さないようにする",
+              "Linux では <code>fstrim</code> を定期実行（多くのディストリで <code>fstrim.timer</code> がある）",
+              "空き容量に余裕を持たせる（ほぼ満杯だと GC の負担が増え、書き込みが遅くなる）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ブロック I/O と性能測定",
+      titleHtml: "ブロック I/O — セクタ・ページキャッシュ・fsync",
+      leadHtml: "OS から見たストレージは、固定サイズ（512 バイトや 4 KiB）の <strong>ブロック</strong>を番号で読み書きする <strong>ブロックデバイス</strong>です。普通の <code>write()</code> はメモリ上の <strong>ページキャッシュ</strong>に書いた時点で戻り、実際の書き込みは後でまとめて行われます。停電で消えては困るデータは <code>fsync()</code> でデバイスへの書き込み完了まで待ちます。",
+      blocks: [
+        {
+          type: "code-compare",
+          heading: "書いたつもりが消える書き方",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "危ない",
+          rightTitle: "確実に残す",
+          lang: "py",
+          tabs: [
+            {
+              id: "fsync", label: "fsync", summary: "write はキャッシュに置くだけ",
+              left: [
+                { t: "with open(\"data.json\", \"w\") as f:", d: "" },
+                { t: "    f.write(payload)", d: "" },
+                { t: "# 閉じてもページキャッシュにあるだけ。直後の停電で消えうる", d: "del" }
+              ],
+              right: [
+                { t: "import os", d: "add" },
+                { t: "with open(\"data.json\", \"w\") as f:", d: "" },
+                { t: "    f.write(payload)", d: "" },
+                { t: "    f.flush()              # Python のバッファ → OS", d: "add" },
+                { t: "    os.fsync(f.fileno())   # OS → デバイス（完了まで待つ）", d: "add" }
+              ]
+            },
+            {
+              id: "atomic", label: "原子的な置き換え", summary: "書きかけのファイルを見せない",
+              left: [
+                { t: "with open(\"config.json\", \"w\") as f:   # 開いた瞬間に中身が空になる", d: "del" },
+                { t: "    f.write(new_config)                 # 途中で落ちると壊れたまま", d: "del" }
+              ],
+              right: [
+                { t: "with open(\"config.json.tmp\", \"w\") as f:", d: "add" },
+                { t: "    f.write(new_config)", d: "" },
+                { t: "    f.flush(); os.fsync(f.fileno())", d: "add" },
+                { t: "os.replace(\"config.json.tmp\", \"config.json\")  # rename は原子的", d: "add" }
+              ]
+            }
+          ]
+        },
+        {
+          type: "flag-builder",
+          heading: "fio（ストレージ性能測定ツール）のコマンドを組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "rw", label: "パターン", options: [
+              { value: "randread", label: "randread（ランダム読み）" }, { value: "read", label: "read（順次読み）" }, { value: "randwrite", label: "randwrite（ランダム書き）" }, { value: "write", label: "write（順次書き）" }, { value: "randrw", label: "randrw（ランダム読み書き混在）" }
+            ] },
+            { id: "bs", label: "ブロックサイズ", options: [
+              { value: "4k", label: "4k" }, { value: "128k", label: "128k" }, { value: "1m", label: "1m" }
+            ] },
+            { id: "iodepth", label: "キュー深さ", options: [
+              { value: "1", label: "1" }, { value: "32", label: "32" }, { value: "128", label: "128" }
+            ] },
+            { id: "engine", label: "ioengine", options: [
+              { value: "io_uring", label: "io_uring（Linux 5.1+）" }, { value: "libaio", label: "libaio（Linux）" }, { value: "posixaio", label: "posixaio（macOS など）" }
+            ] }
+          ],
+          flags: [
+            { id: "direct", flag: "--direct=1", desc: "ページキャッシュを通さず、デバイスの速さを測る", checked: true },
+            { id: "time", flag: "--runtime=30 --time_based", desc: "30 秒間測り続ける", checked: true },
+            { id: "jobs", flag: "--numjobs=4", desc: "4 プロセスで同時に負荷をかける", checked: false },
+            { id: "group", flag: "--group_reporting", desc: "複数ジョブの結果を合算して表示", checked: false }
+          ],
+          build: (st) => {
+            const tokens = ["fio", "--name=test", "--filename=./fio.bin", "--size=1G", `--rw=${st.rw}`, `--bs=${st.bs}`, `--iodepth=${st.iodepth}`, `--ioengine=${st.engine}`];
+            if (st.direct) tokens.push("--direct=1");
+            if (st.time) tokens.push("--runtime=30", "--time_based");
+            if (st.jobs) tokens.push("--numjobs=4");
+            if (st.group) tokens.push("--group_reporting");
+            const what = st.rw.startsWith("rand")
+              ? (st.bs === "4k" ? "<strong>IOPS</strong>（1 秒あたりの操作数）と遅延が主な指標。DB やランダムアクセスの多い用途の目安" : "大きめのランダム I/O。IOPS と帯域の両方を見る")
+              : "<strong>帯域（MB/s）</strong>が主な指標。動画や大きなファイルのコピーの目安";
+            const notes = [];
+            if (st.iodepth === "1") notes.push("キュー深さ 1 は 1 件ずつ待つので遅延そのものが見える。NVMe の並列性能は深いキューで出る");
+            if (!st.direct) notes.push("ページキャッシュに当たると、メモリの速さを測ってしまう");
+            if (st.rw.includes("write")) notes.push('<span style="color:#f87171;">書き込みテストは --filename のファイルを上書きする。デバイス名（/dev/…）を指定するとデータが消える</span>');
+            return {
+              tokens,
+              plain: tokens.join(" "),
+              previewHtml: `${what}<br><span style="color:var(--text-muted); font-size:0.8rem;">${notes.join("<br>")}</span>`
+            };
+          }
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ファイルシステムと inode",
+      titleHtml: "ファイルシステム — 名前・中身・メタデータを分けて持つ",
+      leadHtml: "ファイルシステムはブロックの集まりの上に「ファイル」と「ディレクトリ」を作ります。Unix 系では、ファイルの実体は <strong>inode</strong>（サイズ・所有者・権限・時刻・データブロックの場所を持つ）で、<strong>ファイル名はディレクトリの中の「名前 → inode 番号」の対応</strong>にすぎません。だから 1 つの inode に複数の名前（<strong>ハードリンク</strong>）を付けられ、名前が全部消えて誰も開いていないときに初めて中身が解放されます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "inode とディレクトリのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "inode-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "links",
+              label: "ハードリンクとシンボリックリンク",
+              code: `// inode テーブル・データブロック・ディレクトリ（名前 → inode 番号）
+const inodes = new Map();   // 番号 → { type, links, blocks, target }
+const blocks = [];          // データブロック
+const dir = new Map();      // ファイル名 → inode 番号
+let nextIno = 100;
+
+function create(name, text) {
+  const ino = nextIno++;
+  blocks.push(text);
+  inodes.set(ino, { type: "file", links: 1, blocks: [blocks.length - 1] });
+  dir.set(name, ino);
+}
+function link(src, name) { const ino = dir.get(src); dir.set(name, ino); inodes.get(ino).links++; }   // ln
+function symlink(target, name) {                                                                   // ln -s
+  const ino = nextIno++;
+  inodes.set(ino, { type: "symlink", links: 1, target, blocks: [] });
+  dir.set(name, ino);
+}
+function unlink(name) {                                                                            // rm
+  const ino = dir.get(name); dir.delete(name);
+  const node = inodes.get(ino);
+  if (--node.links === 0) { inodes.delete(ino); console.log(\`  inode \${ino} の参照が 0 → データを解放\`); }
+}
+function cat(name) {
+  let ino = dir.get(name);
+  if (ino === undefined) return \`cat: \${name}: No such file or directory\`;
+  const node = inodes.get(ino);
+  if (node.type === "symlink") return cat(node.target);                // 名前を辿り直す
+  return blocks[node.blocks[0]];
+}
+const ls = () => [...dir].map(([n, i]) => \`\${i} \${n}\${inodes.get(i).type === "symlink" ? " -> " + inodes.get(i).target : ""} (links=\${inodes.get(i).links})\`).join("\\n  ");
+
+create("memo.txt", "hello");
+link("memo.txt", "hard.txt");        // ln memo.txt hard.txt
+symlink("memo.txt", "soft.txt");     // ln -s memo.txt soft.txt
+console.log("ls -li\\n  " + ls());
+unlink("memo.txt");                  // rm memo.txt
+console.log("rm memo.txt 後\\n  " + ls());
+console.log("cat hard.txt →", cat("hard.txt"), "  （同じ inode を指すので読める）");
+console.log("cat soft.txt →", cat("soft.txt"), "  （名前 memo.txt が消えたので切れる）");`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "fs-lab",
+          runtimeLabel: "サンプル出力",
+          initialExpanded: [],
+          welcomeCommand: "ls -li memo.txt",
+          welcomeButtonLabel: "▶ inode 番号を見る",
+          initialFiles: { "memo.txt": "hello\n" },
+          commands: [
+            {
+              cmd: "ls -li memo.txt", step: "STEP 1", stepLabel: "ls -i", desc: "先頭の数字が inode 番号、権限の次がリンク数（macOS の実出力）",
+              output: ["212648816 -rw-r--r-- 1 daiki wheel 6 Dec  2 11:16 memo.txt"]
+            },
+            {
+              cmd: "ln memo.txt hard.txt", step: "STEP 2", stepLabel: "ln", desc: "ハードリンクを作る（同じ inode に 2 つ目の名前）",
+              output: [],
+              mutate: (files) => files.set("hard.txt", files.get("memo.txt") || "hello\n")
+            },
+            {
+              cmd: "ls -li memo.txt hard.txt", step: "STEP 3", stepLabel: "比べる", desc: "同じ inode 番号・リンク数 2 になる",
+              output: ["212648816 -rw-r--r-- 2 daiki wheel 6 Dec  2 11:16 hard.txt", "212648816 -rw-r--r-- 2 daiki wheel 6 Dec  2 11:16 memo.txt"]
+            },
+            {
+              cmd: "stat memo.txt", desc: "Linux の stat（GNU coreutils）で inode の中身を見る（出力は例）",
+              output: [
+                "  File: memo.txt",
+                "  Size: 6         \tBlocks: 8          IO Block: 4096   regular file",
+                "Device: 8,1\tInode: 1835412     Links: 2",
+                "Access: (0644/-rw-r--r--)  Uid: ( 1000/   daiki)   Gid: ( 1000/   daiki)",
+                "Access: 2026-12-02 11:16:40.123456789 +0900",
+                "Modify: 2026-12-02 11:16:40.123456789 +0900",
+                "Change: 2026-12-02 11:17:02.987654321 +0900",
+                " Birth: 2026-12-02 11:16:40.123456789 +0900",
+                `<span class="tok-com"># 6 バイトのファイルでも 4 KiB ブロック 1 個（512 B 単位で Blocks: 8）を使う</span>`
+              ]
+            },
+            {
+              cmd: "df -h /", desc: "マウントされたファイルシステムの容量（macOS の実出力。GNU 版 df）",
+              output: ["Filesystem      Size  Used Avail Use% Mounted on", "/dev/disk3s1s1  927G  296G  632G  32% /"]
+            },
+            {
+              cmd: "df -i /", desc: "Linux: inode の使用数（出力は例）。小さいファイルが大量だと容量より先に inode が尽きる",
+              output: ["Filesystem      Inodes  IUsed   IFree IUse% Mounted on", "/dev/sda1      6553600 412377 6141223    7% /"]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ファイルシステムの種類",
+      titleHtml: "ファイルシステムの種類 — ジャーナリングとコピーオンライト",
+      leadHtml: "書き込みの途中で電源が落ちても壊れないように、ファイルシステムは 2 つの方式を使います。<strong>ジャーナリング</strong>は「これから何を書くか」を先にログ（ジャーナル）へ書いておき、落ちたら再生します。<strong>コピーオンライト (CoW)</strong> は既存のブロックを上書きせず新しい場所に書いて、最後に参照を一気に切り替えます。CoW はスナップショットが安く作れるのも利点です。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "主なファイルシステム",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["名前", "方式", "特徴", "よく使われる場所"],
+          rows: [
+            ["<strong>ext4</strong>", "ジャーナリング", "枯れていて安定", "Debian / Ubuntu の既定"],
+            ["<strong>XFS</strong>", "ジャーナリング", "大きなファイル・並列 I/O に強い", "RHEL 系の既定"],
+            ["<strong>Btrfs</strong>", "CoW", "スナップショット・チェックサム・圧縮", "Fedora・openSUSE の既定"],
+            ["<strong>ZFS</strong>", "CoW", "チェックサム・スナップショット・RAID 機能（RAID-Z）内蔵", "ストレージサーバー・FreeBSD"],
+            ["<strong>APFS</strong>", "CoW", "スナップショット・クローン・暗号化", "macOS / iOS の既定"],
+            ["<strong>NTFS</strong>", "ジャーナリング", "権限・圧縮・暗号化", "Windows の既定"],
+            ["<strong>exFAT / FAT32</strong>", "どちらも無し", "どの OS でも読める。FAT32 は 1 ファイル 4 GiB 未満", "USB メモリ・SD カード"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "コピーオンライトとスナップショット",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "cow-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "cow",
+              label: "スナップショット",
+              code: `// CoW: ブロックを上書きせず、新しいブロックに書いて参照を付け替える
+const disk = ["A0", "B0", "C0"];    // 物理ブロック
+let live = [0, 1, 2];               // ファイルの中身 = ブロック番号の並び
+const snapshots = {};
+
+function snapshot(name) { snapshots[name] = [...live]; }      // 参照をコピーするだけ（一瞬）
+function writeBlock(i, data) {
+  disk.push(data);                  // 新しい場所に書く
+  live = live.map((b, k) => (k === i ? disk.length - 1 : b)); // 最後に参照を切り替え（原子的）
+}
+const read = (refs) => refs.map((b) => disk[b]).join(" ");
+
+snapshot("before-update");
+writeBlock(1, "B1");
+writeBlock(2, "C1");
+console.log("現在のファイル    :", read(live));
+console.log("スナップショット  :", read(snapshots["before-update"]));
+console.log("物理ブロック      :", disk.join(" "), \`（\${disk.length} 個。共有している A0 は 1 つだけ）\`);
+console.log("\\n書き込み中に落ちても、参照の切り替え前なら古い版がそのまま残る");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "HDD/SSD・NAND・ファイルシステムの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "ストレージ理解度クイズ",
+          questions: [
+            { q: "Q1. 7200 rpm の HDD の平均回転待ち時間は？", options: ["約 0.4 ms", "約 4.2 ms", "約 8.3 ms", "約 42 ms"], ans: 1, exp: "1 回転は 60000 / 7200 ≒ 8.33 ms。平均で半回転待つので約 4.17 ms です。" },
+            { q: "Q2. NAND フラッシュの消去の単位は？", options: ["バイト", "ページ", "ブロック（多数のページ）", "ファイル"], ans: 2, exp: "読み書きはページ単位、消去はブロック単位です。だから SSD は更新を別ページに書き、後でブロックごと掃除します。" },
+            { q: "Q3. TRIM の役割は？", options: ["SSD を初期化する", "削除済みの場所を SSD に知らせ、GC で無駄に移動させない", "書き込みを速くするキャッシュ", "不良セクタを修復する"], ans: 1, exp: "SSD はファイルの削除を知らないので、TRIM で「もう要らない論理アドレス」を伝えます。" },
+            { q: "Q4. ハードリンクを 1 つ削除したとき、データはいつ消える？", options: ["すぐ消える", "リンク数が 0 になり、どのプロセスも開いていないとき", "シンボリックリンクを消したとき", "再起動したとき"], ans: 1, exp: "名前はディレクトリ内の対応にすぎず、inode のリンク数が 0 かつ誰も開いていない時点で解放されます。" },
+            { q: "Q5. write() から戻った直後に停電した。データは？", options: ["必ず残る", "ページキャッシュにしか無ければ消えうる", "必ず消える", "SSD なら必ず残る"], ans: 1, exp: "確実に残すには fsync() でデバイスへの書き込み完了を待ちます。" },
+            { q: "Q6. スナップショットを一瞬で作れる方式は？", options: ["ジャーナリング", "コピーオンライト", "FAT", "RAID 0"], ans: 1, exp: "CoW は既存ブロックを上書きしないので、スナップショットは参照のコピーだけで作れます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["論理 → 物理ページの付け替え", "SSD コントローラ", "FTL"],
+            ["実際の書き込み ÷ 頼んだ書き込み", "1 に近いほど良い", "書き込み増幅 (WAF)"],
+            ["消去回数を平均化", "SSD の寿命対策", "ウェアレベリング"],
+            ["ファイルの実体", "サイズ・権限・ブロックの場所", "inode"],
+            ["inode 番号を表示", "Linux / macOS", "ls -li"],
+            ["inode の詳細", "Linux / macOS（書式は違う）", "stat memo.txt"],
+            ["ハードリンク / シンボリックリンク", "ln", "ln -s target linkname"],
+            ["容量 / inode の使用量", "df", "df -h && df -i"],
+            ["ブロックデバイス一覧", "Linux", "lsblk -f"],
+            ["TRIM を実行", "Linux", "sudo fstrim -av"],
+            ["I/O の負荷を見る", "Linux（sysstat）", "iostat -x 1"],
+            ["性能測定", "fio", "fio --name=t --rw=randread --bs=4k --iodepth=32 --direct=1 --size=1G"],
+            ["ディスク情報", "macOS", "diskutil info /"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
