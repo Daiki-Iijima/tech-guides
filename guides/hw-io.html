@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>I/O の仕組み（MMIO・割り込み・DMA・PCIe・デバイスドライバ）</title>
+  <meta name="description" content="メモリマップド I/O・ポーリングと割り込み・DMA とリングバッファ・PCIe と USB の帯域・デバイスドライバを、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "I/O の仕組み 実践ガイド",
+    badge: "Computer · I/O",
+    storageKey: "tg_hw_io_v1",
+    defaultTheme: "dark",
+    accent: "#34d399",
+    accentWarm: "#fbbf24",
+    sidebarNote: "MMIO・ポーリングと割り込み・DMA・PCIe の帯域はページ内のシミュレータで計算します。Linux のコマンド出力は代表的な例です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gio)"/>
+      <rect x="10" y="10" width="12" height="12" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+      <path d="M13 6v4M19 6v4M13 22v4M19 22v4M6 13h4M6 19h4M22 13h4M22 19h4" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <defs><linearGradient id="gio" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "CPU とデバイス",
+      titleHtml: "CPU はデバイスとどう話すか — メモリマップド I/O",
+      leadHtml: "キーボード・SSD・ネットワークカード・GPU などのデバイスには、命令やデータを受け渡すための <strong>レジスタ</strong>があります。今の多くのコンピュータでは、これらのレジスタが <strong>メモリと同じアドレス空間の一部</strong>に割り当てられていて、CPU は普通のメモリの読み書きと同じ命令でデバイスを操作します。これが <strong>メモリマップド I/O（MMIO）</strong>です（x86 には専用の in / out 命令を使う「ポート I/O」もあります）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "MMIO でデバイスを動かす",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "mmio.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "uart",
+              label: "シリアルポートに 1 文字ずつ送る",
+              code: `// 単純化したシリアルポート（UART）。アドレス 0x1000_0000 からの 2 つのレジスタ
+//   +0: DATA   … 書き込むと 1 文字送信する
+//   +4: STATUS … bit0 = 1 なら送信の準備ができている
+const UART_BASE = 0x10000000;
+const device = { busyCycles: 0, sent: "" };
+function memWrite(addr, value) {                       // CPU から見ればただのメモリ書き込み
+  if (addr === UART_BASE) { device.sent += String.fromCharCode(value); device.busyCycles = 3; return; }
+  throw new Error("RAM への書き込み（このデモでは省略）");
+}
+function memRead(addr) {
+  if (addr === UART_BASE + 4) { if (device.busyCycles > 0) device.busyCycles--; return device.busyCycles === 0 ? 1 : 0; }
+  return 0;
+}
+let polls = 0;
+for (const ch of "Hello") {
+  while ((memRead(UART_BASE + 4) & 1) === 0) polls++;  // 準備ができるまで STATUS を読み続ける
+  memWrite(UART_BASE, ch.charCodeAt(0));
+}
+console.log(\`送信された文字: \${device.sent}\`);
+console.log(\`準備待ちで STATUS を読んだ回数: \${polls}\`);
+console.log("\\nデバイスのアドレスはキャッシュされると困るので、ページテーブルで「キャッシュしない」設定にする。C では volatile を付けて読み書きを省略させない");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "CPU とデバイスをつなぐもの",
+          tag: { text: "整理", kind: "" },
+          headers: ["用語", "役割"],
+          rows: [
+            ["<strong>デバイスのレジスタ</strong>", "命令・状態・データの受け渡し口。MMIO なら決まったアドレスに見える"],
+            ["<strong>割り込み</strong>", "デバイスから CPU に「終わった・届いた」と知らせる信号"],
+            ["<strong>DMA</strong>", "CPU を使わずに、デバイスがメモリと直接データをやり取りする仕組み"],
+            ["<strong>バス（PCIe・USB など）</strong>", "CPU・メモリとデバイスの間でデータを運ぶ道"],
+            ["<strong>デバイスドライバ</strong>", "OS の中で、特定のデバイスのレジスタの使い方を知っているプログラム"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ポーリングと割り込み",
+      titleHtml: "ポーリングと割り込み — 見に行くか、知らせてもらうか",
+      leadHtml: "デバイスの処理が終わったことを知る方法は 2 つです。<strong>ポーリング</strong>は CPU が状態レジスタを繰り返し見に行く方法で、反応は速いものの、何も起きていない間も CPU を使い続けます。<strong>割り込み</strong>はデバイスが信号を送り、CPU が今の処理を中断して <strong>割り込みハンドラ</strong>を実行する方法で、待つ間は他の仕事ができますが、1 回ごとに切り替えのコストがかかります。だから、たまにしか来ないときは割り込み、大量に来るときはポーリングが有利です（Linux のネットワークは負荷に応じて切り替える NAPI という仕組みを使います）。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "到着の頻度と CPU の使い方",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "poll-vs-irq.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "compare",
+              label: "少ないとき・多いとき",
+              code: `// 1 秒間（1,000,000 µs）で、到着したデータを処理するのに CPU を何 % 使うか（値は説明用の単純なモデル）
+const PROCESS_US = 1;       // 1 個のデータの処理そのもの
+const IRQ_COST_US = 5;      // 割り込み 1 回あたりの切り替えコスト（中断・ハンドラ起動・復帰）
+const POLL_LOOP = true;     // ポーリングは常に CPU 1 コアを回し続ける
+
+for (const perSecond of [10, 1000, 100000, 300000]) {
+  const irq = (perSecond * (PROCESS_US + IRQ_COST_US)) / 1e6;
+  const poll = POLL_LOOP ? 1 : 0;                       // 何も来なくても 100%
+  const better = irq < poll ? "割り込み" : "ポーリング";
+  console.log(\`毎秒 \${String(perSecond).padStart(6)} 個: 割り込み \${(Math.min(irq, 1) * 100).toFixed(1).padStart(5)}%  ポーリング 100%（処理に使えるのは \${((perSecond * PROCESS_US) / 1e4).toFixed(1)}%） → \${better}\`);
+}
+console.log("\\n割り込みの切り替えコストが積み重なると、それだけで CPU が埋まる（割り込みの嵐）。");
+console.log("対策: 割り込みをまとめる（interrupt coalescing）・負荷が高いときだけポーリングに切り替える（NAPI）・高速 SSD 向けのポーリング I/O");`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "linux-host",
+          runtimeLabel: "サンプル出力（Linux の例）",
+          initialExpanded: [],
+          welcomeCommand: "cat /proc/interrupts | head -5",
+          welcomeButtonLabel: "▶ 割り込みの回数を見る",
+          initialFiles: { "README.md": "# /proc/interrupts\n\nCPU ごと・割り込み番号ごとの回数です。出力は代表的な例で、環境によって大きく異なります。" },
+          commands: [
+            {
+              cmd: "cat /proc/interrupts | head -5", step: "STEP 1", stepLabel: "回数", desc: "左から割り込み番号・CPU ごとの回数・種類・デバイス",
+              output: [
+                "           CPU0       CPU1       CPU2       CPU3",
+                "  1:          0          0          9          0  IR-IO-APIC    1-edge      i8042",
+                "128:     184211          0          0          0  IR-PCI-MSI 1048576-edge      nvme0q0",
+                "131:          0    1203345          0          0  IR-PCI-MSI 524288-edge      enp3s0-rx-0",
+                `<span class="tok-com"># PCIe のデバイスは MSI（メモリへの書き込みで割り込みを伝える方式）を使い、キューごとに別の割り込みを持てる</span>`
+              ]
+            },
+            {
+              cmd: "watch -n1 -d 'grep enp3s0 /proc/interrupts'", step: "STEP 2", stepLabel: "観察", desc: "1 秒ごとに表示し、変わった所を強調する",
+              output: [`<span class="tok-com"># 通信すると enp3s0-rx-0 の数字が増えていく</span>`]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "DMA",
+      titleHtml: "DMA — データ運びを CPU にやらせない",
+      leadHtml: "SSD から 1 GB 読むとき、CPU が 1 語ずつデバイスのレジスタから読んでメモリに書いていたら、CPU はそれだけで手一杯です。<strong>DMA（Direct Memory Access）</strong>では、CPU は「このメモリの場所に、これだけ読み込んで」という <strong>ディスクリプタ</strong>をデバイスに渡すだけで、データの移動はデバイス（DMA エンジン）が行い、終わったら割り込みで知らせます。NVMe SSD・NIC・GPU は、メモリ上の <strong>リングバッファ</strong>（キュー）にディスクリプタを並べて大量の要求をまとめて処理します。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "CPU でコピーと DMA の比較",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "dma.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "dma",
+              label: "1 MB を読み込む",
+              code: `// 1 MB をデバイスからメモリへ。CPU のコストを「操作の回数」で数える（単純化したモデル）
+const SIZE = 1 << 20, WORD = 8;
+
+// 1) PIO（Programmed I/O）: CPU が 1 語ずつデバイスから読んでメモリへ書く
+const pioCpuOps = (SIZE / WORD) * 2;                    // 読み 1 回 + 書き 1 回
+
+// 2) DMA: CPU はディスクリプタを書いて、デバイスに「始めて」と知らせ、完了割り込みを 1 回受けるだけ
+const ring = [];                                        // メモリ上のリングバッファ
+function submit(addr, len) { ring.push({ addr, len, done: false }); return 3; }   // ディスクリプタ書き込み・ドアベル（MMIO）
+function deviceRunsDma() { for (const d of ring) d.done = true; return 1; }      // 終わったら割り込み 1 回
+let dmaCpuOps = submit(0x80000000, SIZE);
+dmaCpuOps += deviceRunsDma();
+
+console.log(\`PIO の CPU 操作: \${pioCpuOps.toLocaleString()} 回\`);
+console.log(\`DMA の CPU 操作: \${dmaCpuOps} 回（データはデバイスが運ぶ）\`);
+console.log(\`ディスクリプタ: \${JSON.stringify(ring)}\`);
+console.log("\\nデバイスが勝手にメモリへ書けるのは危険でもあるので、IOMMU がデバイスから見えるメモリの範囲を制限する（仮想マシンへのデバイス割り当てにも使う）");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "DMA で気をつけること",
+          cards: [
+            { title: "ドライバを書く側", items: [
+              "DMA で使うメモリは、物理的に固定（スワップされない・移動しない）されている必要がある",
+              "CPU のキャッシュとメモリの内容がずれないよう、キャッシュの書き戻し・無効化が必要な CPU がある（Linux の DMA API が面倒を見る）",
+              "デバイスから見えるアドレス（バスアドレス）と CPU の物理アドレスは同じとは限らない"
+            ] },
+            { title: "安全性", items: [
+              "悪意のある周辺機器（Thunderbolt 経由など）が DMA でメモリを読む攻撃がある",
+              "IOMMU（Intel VT-d・AMD-Vi など）で、デバイスごとにアクセスできる範囲を決める",
+              "OS は外付け機器の DMA を IOMMU で制限する機能を持つ（Kernel DMA Protection など）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "PCIe と USB",
+      titleHtml: "PCIe と USB — デバイスをつなぐ道の太さ",
+      leadHtml: "<strong>PCIe</strong> は GPU・NVMe SSD・NIC などをつなぐ高速なバスで、<strong>レーン</strong>（送受信の線の組）を束ねて使います（x1・x4・x16）。世代が上がるごとに 1 レーンの速度がほぼ倍になります。表示される「GT/s」は線の上の転送回数で、符号化のオーバーヘッド（8b/10b や 128b/130b）を引いたものが実際に使える帯域です。<strong>USB</strong> は外付け機器向けで、規格名と速度の対応がややこしいので注意が必要です。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "PCIe の帯域を計算する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "pcie.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "pcie",
+              label: "世代とレーン数",
+              code: `// 1 レーン・片方向の帯域 = 転送速度 (GT/s) × 符号化の効率 ÷ 8 ビット
+const gens = [
+  ["Gen1", 2.5, 8 / 10],      // 8b/10b: 8 ビット送るのに 10 ビット使う
+  ["Gen2", 5, 8 / 10],
+  ["Gen3", 8, 128 / 130],     // 128b/130b
+  ["Gen4", 16, 128 / 130],
+  ["Gen5", 32, 128 / 130],
+  ["Gen6", 64, 242 / 256],    // PAM4 + FLIT モード（誤り訂正などを含めた効率の概算）
+];
+console.log("世代   GT/s   x1        x4        x16（片方向）");
+for (const [name, gts, eff] of gens) {
+  const lane = (gts * eff) / 8;   // GB/s
+  console.log(\`\${name}  \${String(gts).padStart(5)}  \${lane.toFixed(2).padStart(5)} GB/s \${(lane * 4).toFixed(1).padStart(5)} GB/s \${(lane * 16).toFixed(1).padStart(6)} GB/s\`);
+}
+console.log("\\nNVMe SSD は普通 x4。Gen4 x4 ≒ 7.9 GB/s が、Gen4 SSD の「最大 7 GB/s 台」という速度の上限になっている");
+console.log("Gen4 の GPU を Gen3 のスロットに挿しても動く（遅い方の世代に合わせる）");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "USB の名前と速度",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["規格名", "最大速度", "備考"],
+          rows: [
+            ["<strong>USB 2.0（High Speed）</strong>", "480 Mbps", "キーボード・マウスなどは今もこれで十分"],
+            ["<strong>USB 3.2 Gen 1</strong>（旧 USB 3.0）", "5 Gbps", "SuperSpeed USB 5Gbps"],
+            ["<strong>USB 3.2 Gen 2</strong>", "10 Gbps", "SuperSpeed USB 10Gbps"],
+            ["<strong>USB 3.2 Gen 2x2</strong>", "20 Gbps", "USB-C のみ。対応機器は少ない"],
+            ["<strong>USB4（v1）</strong>", "40 Gbps", "Thunderbolt 3 と互換の仕組みを取り込み、PCIe や DisplayPort を通せる"],
+            ["<strong>USB4 v2</strong>", "80 Gbps", "Thunderbolt 5 と同じ世代"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "ドライバと OS",
+      titleHtml: "デバイスドライバと OS — アプリはデバイスを直接触らない",
+      leadHtml: "アプリは <code>read()</code> や <code>write()</code> などのシステムコールを呼ぶだけで、どの SSD かどのネットワークカードかを気にしません。カーネルの中の <strong>デバイスドライバ</strong>が、そのデバイスのレジスタの使い方を知っていて、共通の形（ブロックデバイス・ネットワークインターフェース・文字デバイスなど）に見せています。PCIe や USB のデバイスは起動時や接続時に自分の <strong>ベンダー ID・デバイス ID</strong>を名乗るので、OS はそれを見て合うドライバを読み込みます。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "linux-host",
+          runtimeLabel: "サンプル出力（Linux の例）",
+          initialExpanded: [],
+          welcomeCommand: "lspci -nn | head -3",
+          welcomeButtonLabel: "▶ PCIe デバイスを見る",
+          initialFiles: { "README.md": "# デバイスとドライバ\n\nlspci の [xxxx:yyyy] がベンダー ID とデバイス ID です（8086 = Intel、10de = NVIDIA、144d = Samsung など）。出力は代表的な例です。" },
+          commands: [
+            {
+              cmd: "lspci -nn | head -3", step: "STEP 1", stepLabel: "lspci", desc: "PCIe デバイスの一覧と ID",
+              output: [
+                "00:00.0 Host bridge [0600]: Intel Corporation Device [8086:a700] (rev 01)",
+                "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation AD104 [GeForce RTX 4070] [10de:2786] (rev a1)",
+                "02:00.0 Non-Volatile memory controller [0108]: Samsung Electronics Co Ltd NVMe SSD Controller [144d:a80c]"
+              ]
+            },
+            {
+              cmd: "lspci -k -s 02:00.0", step: "STEP 2", stepLabel: "ドライバ", desc: "そのデバイスに使われているカーネルのドライバ",
+              output: ["02:00.0 Non-Volatile memory controller: Samsung Electronics Co Ltd NVMe SSD Controller", "\tKernel driver in use: nvme", "\tKernel modules: nvme"]
+            },
+            {
+              cmd: "lsusb", step: "STEP 3", stepLabel: "USB", desc: "USB デバイスの ID（ベンダー:製品）",
+              output: ["Bus 001 Device 003: ID 046d:c52b Logitech, Inc. Unifying Receiver"]
+            },
+            {
+              cmd: "sudo dmesg | grep -i nvme | head -2", step: "STEP 4", stepLabel: "dmesg", desc: "起動時にドライバがデバイスを見つけたときのメッセージ",
+              output: ["[    1.234567] nvme nvme0: pci function 0000:02:00.0", "[    1.245678] nvme nvme0: 8/0/0 default/read/poll queues"]
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "OS から見たデバイスの種類",
+          tag: { text: "整理", kind: "" },
+          headers: ["種類", "特徴", "例"],
+          rows: [
+            ["<strong>ブロックデバイス</strong>", "決まった大きさのブロック単位で、好きな位置を読み書き", "/dev/nvme0n1・/dev/sda"],
+            ["<strong>文字デバイス</strong>", "バイトの流れとして読み書き", "/dev/tty・/dev/null・/dev/random"],
+            ["<strong>ネットワークインターフェース</strong>", "パケットの送受信。/dev には現れず、ソケット経由で使う", "eth0・enp3s0・wlan0"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "MMIO・ポーリングと割り込み・DMA・PCIe・ドライバの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "I/O 理解度クイズ",
+          questions: [
+            { q: "Q1. メモリマップド I/O とは？", options: ["デバイスのレジスタをメモリのアドレスとして読み書きする方式", "メモリをディスクに書き出すこと", "USB の規格", "仮想メモリのこと"], ans: 0, exp: "CPU は普通の読み書き命令でデバイスを操作します。キャッシュしない設定にしておく必要があります。" },
+            { q: "Q2. 大量のパケットが届き続けるとき、割り込みよりポーリングが有利になる理由は？", options: ["ポーリングの方が省電力だから", "割り込み 1 回ごとの切り替えコストが積み重なって CPU を食うから", "割り込みは遅いネットワークでしか使えないから", "理由は無い"], ans: 1, exp: "Linux の NAPI は、負荷が高いと割り込みを止めてポーリングに切り替えます。" },
+            { q: "Q3. DMA の利点は？", options: ["CPU がデータを 1 語ずつコピーせずに済み、他の仕事ができる", "データが暗号化される", "メモリが増える", "デバイスが不要になる"], ans: 0, exp: "CPU はディスクリプタを渡し、完了の割り込みを受けるだけです。" },
+            { q: "Q4. PCIe Gen4 x4 の片方向の帯域はおよそ？", options: ["約 1 GB/s", "約 7.9 GB/s", "約 32 GB/s", "約 480 Mbps"], ans: 1, exp: "16 GT/s × 128/130 ÷ 8 ≒ 1.97 GB/s を 4 レーン分。Gen4 の NVMe SSD の速度の上限の目安です。" },
+            { q: "Q5. IOMMU の役割は？", options: ["CPU の周波数を上げる", "デバイスが DMA でアクセスできるメモリの範囲を制限・変換する", "USB の電力を管理する", "ファイルを圧縮する"], ans: 1, exp: "悪意あるデバイスからの DMA 攻撃を防ぎ、仮想マシンへのデバイス割り当てにも使われます。" },
+            { q: "Q6. OS が PCIe デバイスに合うドライバを選ぶ手がかりは？", options: ["デバイスの色", "デバイスが名乗るベンダー ID・デバイス ID", "差したスロットの位置だけ", "ユーザーの入力"], ans: 1, exp: "lspci -nn の [8086:a700] のような値です。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド チートシート（Linux）",
+          leftHeader: "意味",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["PCIe デバイスと ID", "", "lspci -nn"],
+            ["使われているドライバ", "", "lspci -k"],
+            ["PCIe のリンク速度と幅", "LnkSta を見る", "sudo lspci -vv | grep -E 'LnkCap|LnkSta'"],
+            ["USB デバイス", "", "lsusb -t"],
+            ["割り込みの回数", "", "cat /proc/interrupts"],
+            ["カーネルのメッセージ", "", "sudo dmesg -w"],
+            ["読み込まれたドライバ", "", "lsmod"],
+            ["ブロックデバイス", "", "lsblk"],
+            ["macOS の USB / PCI", "macOS", "system_profiler SPUSBDataType SPPCIDataType"],
+            ["Windows のデバイス", "PowerShell", "Get-PnpDevice -PresentOnly"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
