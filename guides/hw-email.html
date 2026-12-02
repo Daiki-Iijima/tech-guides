@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>メールの仕組み（SMTP・MX・MIME・SPF / DKIM / DMARC）</title>
+  <meta name="description" content="SMTP の会話・MX の優先度と再送・件名のエンコードと MIME・SPF / DKIM / DMARC によるなりすまし対策を、動くシミュレータと dig の実出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "メールの仕組み 実践ガイド",
+    badge: "Computer · Email",
+    storageKey: "tg_hw_email_v1",
+    defaultTheme: "dark",
+    accent: "#60a5fa",
+    accentWarm: "#f472b6",
+    sidebarNote: "SMTP の会話・MX の選び方・件名のエンコード・SPF / DKIM / DMARC の判定はページ内で実際に動きます。dig の出力は実出力です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gem)"/>
+      <rect x="6" y="9" width="20" height="14" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+      <path d="M7 10l9 7 9-7" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+      <defs><linearGradient id="gem" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "届くまでの流れ",
+      titleHtml: "メールが届くまで — バケツリレーの配送",
+      leadHtml: "メールは、送信者のメールソフトから相手の受信箱まで、何台ものサーバーが <strong>SMTP</strong> というプロトコルで手渡ししていきます。送信サーバーは宛先のドメイン（<code>@</code> の右側）の <strong>MX レコード</strong>を DNS で引いて相手の受信サーバーを見つけ、受信サーバーは受信箱に入れます。受け取る側は <strong>IMAP</strong>（サーバー上の受信箱を見る）や POP3 で読みます。Gmail などの Web メールでは、この一部が画面の裏で行われています。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "登場する役割とポート",
+          tag: { text: "整理", kind: "" },
+          headers: ["役割", "やること", "プロトコル / ポート"],
+          rows: [
+            ["<strong>MUA（メールソフト）</strong>", "書いて送る・受信箱を読む", "—"],
+            ["<strong>MSA（投稿サーバー）</strong>", "利用者を認証して送信を受け付ける", "SMTP 587（STARTTLS）または 465（最初から TLS）"],
+            ["<strong>MTA（配送サーバー）</strong>", "MX を引いて相手のサーバーへ転送", "SMTP 25（サーバー同士）"],
+            ["<strong>MDA（配達）</strong>", "受信箱に格納・振り分け", "—"],
+            ["<strong>受信箱を読む</strong>", "サーバー上の受信箱を同期 / ダウンロード", "IMAP 993（TLS）・POP3 995（TLS）"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "SMTP の会話",
+      titleHtml: "SMTP — テキストで交わす会話",
+      leadHtml: "SMTP は、1 行ずつのコマンドと 3 桁の応答コードでやり取りする、とても素朴なテキストのプロトコルです。<code>EHLO</code> で挨拶し、<code>MAIL FROM</code>（送信者）、<code>RCPT TO</code>（宛先）、<code>DATA</code> の後に本文を送り、行頭の <code>.</code> だけの行で終わりを示します。ここで渡す送信者・宛先は <strong>封筒（エンベロープ）</strong>にあたり、本文中の <code>From:</code> ヘッダ（便箋に書いた差出人）とは別物です。この違いがなりすましの原因にもなります。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "SMTP サーバーとの会話を再現する",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "smtp-session.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "session",
+              label: "1 通送る",
+              code: `// ページ内の模擬 SMTP サーバー。応答コードは RFC 5321 のとおり
+function createServer(domain, mailboxes) {
+  let state = "init", from = null, rcpt = [], data = [];
+  return (line) => {
+    if (state === "data") {
+      if (line === ".") { state = "ready"; return \`250 2.0.0 OK: queued (\${data.length} 行)\`; }
+      data.push(line); return null;                       // 本文中は応答しない
+    }
+    const [cmd, ...rest] = line.split(" ");
+    const arg = rest.join(" ");
+    switch (cmd.toUpperCase()) {
+      case "EHLO": state = "ready"; return \`250-\${domain} Hello\\n250-SIZE 35882577\\n250 STARTTLS\`;
+      case "MAIL": from = arg; return "250 2.1.0 OK";
+      case "RCPT": {
+        const addr = arg.match(/<(.+)>/)?.[1];
+        if (!mailboxes.includes(addr)) return \`550 5.1.1 <\${addr}>: user unknown\`;
+        rcpt.push(addr); return "250 2.1.5 OK";
+      }
+      case "DATA": if (!rcpt.length) return "503 5.5.1 need RCPT"; state = "data"; return "354 End data with <CR><LF>.<CR><LF>";
+      case "QUIT": return "221 2.0.0 Bye";
+      default: return "500 5.5.2 unknown command";
+    }
+  };
+}
+const server = createServer("mx.example.net", ["bob@example.net"]);
+console.log("S: 220 mx.example.net ESMTP");
+const client = [
+  "EHLO mail.example.com",
+  "MAIL FROM:<alice@example.com>",
+  "RCPT TO:<nobody@example.net>",
+  "RCPT TO:<bob@example.net>",
+  "DATA",
+  "From: Alice <alice@example.com>",
+  "To: Bob <bob@example.net>",
+  "Subject: Hello",
+  "",
+  "Hi Bob!",
+  ".",
+  "QUIT",
+];
+for (const line of client) {
+  console.log("C: " + line);
+  const res = server(line);
+  if (res) res.split("\\n").forEach((r) => console.log("S: " + r));
+}
+console.log("\\n2xx = 成功、3xx = 続きを送れ、4xx = 一時的な失敗（後で再送）、5xx = 恒久的な失敗（差し戻し）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "MX と配送",
+      titleHtml: "MX レコード — 宛先のサーバーを探す",
+      leadHtml: "送信サーバーは、宛先ドメインの <strong>MX レコード</strong>を引きます。MX には <strong>優先度（数字が小さいほど優先）</strong>付きでサーバーが並んでいて、一番優先度の高いサーバーから順に接続を試し、ダメなら次へ進みます。相手が一時的に受け取れない（4xx）ときは、送信側のキューに入れて数分〜数日にわたって <strong>再送</strong>します。メールが「遅れて届く」ことがあるのはこのためです。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "mail-lab",
+          runtimeLabel: "dig（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "dig gmail.com MX +noall +answer",
+          welcomeButtonLabel: "▶ gmail.com の MX を引く",
+          initialFiles: { "README.md": "# mail-lab\n\nmacOS の dig 9.10.6 で実際に引いた出力です（TTL は取得時点の値）。" },
+          commands: [
+            {
+              cmd: "dig gmail.com MX +noall +answer", step: "STEP 1", stepLabel: "MX", desc: "gmail.com 宛てのメールを受け取るサーバー（優先度順に並べ替え）",
+              output: [
+                "gmail.com.\t\t3166\tIN\tMX\t5 gmail-smtp-in.l.google.com.",
+                "gmail.com.\t\t3166\tIN\tMX\t10 alt1.gmail-smtp-in.l.google.com.",
+                "gmail.com.\t\t3166\tIN\tMX\t20 alt2.gmail-smtp-in.l.google.com.",
+                "gmail.com.\t\t3166\tIN\tMX\t30 alt3.gmail-smtp-in.l.google.com.",
+                "gmail.com.\t\t3166\tIN\tMX\t40 alt4.gmail-smtp-in.l.google.com.",
+                `<span class="tok-com"># 優先度 5 のサーバーに最初に接続し、つながらなければ 10 → 20 … の順に試す</span>`
+              ]
+            },
+            {
+              cmd: "dig +short TXT gmail.com | grep spf", step: "STEP 2", stepLabel: "SPF", desc: "gmail.com の SPF レコード（送信を許すサーバーの宣言）",
+              output: ["\"v=spf1 redirect=_spf.google.com\""]
+            },
+            {
+              cmd: "dig +short TXT _spf.google.com", step: "STEP 3", stepLabel: "SPF の中身", desc: "実際に許可されている IP アドレスの範囲",
+              output: ["\"v=spf1 ip4:74.125.0.0/16 ip4:192.178.47.0/24 ip4:192.179.92.0/22 ip4:209.85.128.0/17 ip6:2001:4860:4864::/56 … ~all\"", `<span class="tok-com"># ~all = 一覧に無い IP からの送信は「疑わしい（softfail）」として扱ってほしい</span>`]
+            },
+            {
+              cmd: "dig +short TXT _dmarc.gmail.com", step: "STEP 4", stepLabel: "DMARC", desc: "gmail.com の DMARC ポリシー",
+              output: ["\"v=DMARC1; p=none; sp=quarantine; rua=mailto:mailauth-reports@google.com\"", `<span class="tok-com"># p=none は「認証に失敗しても特別な処置は求めない、報告だけ送って」。sp はサブドメイン向けの方針</span>`]
+            }
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "MX の優先度と再送のシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "mx-delivery.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "mx",
+              label: "つながらないときは",
+              code: `const mx = [[10, "alt1.mx.example.net"], [5, "mx.example.net"], [20, "alt2.mx.example.net"]];
+const down = new Set(["mx.example.net"]);              // 優先度 5 のサーバーが落ちている
+const busyUntil = { "alt1.mx.example.net": 2, "alt2.mx.example.net": 1 };   // 試行の何回目まで混雑（421）しているか
+
+const sorted = [...mx].sort((a, b) => a[0] - b[0]);     // 数字が小さいほど優先
+const retryMinutes = [0, 5, 15, 60];                     // 再送の間隔（送信サーバーの設定による）
+for (let attempt = 0; attempt < retryMinutes.length; attempt++) {
+  console.log(\`--- 試行 \${attempt + 1}（\${retryMinutes[attempt]} 分後）\`);
+  let delivered = false;
+  for (const [pref, host] of sorted) {
+    if (down.has(host)) { console.log(\`  \${pref} \${host}: 接続できない → 次の MX へ\`); continue; }
+    if ((busyUntil[host] ?? 0) > attempt) { console.log(\`  \${pref} \${host}: 421 混雑中（一時的な失敗）→ 次の MX へ\`); continue; }
+    console.log(\`  \${pref} \${host}: 250 受理\`); delivered = true; break;
+  }
+  if (delivered) break;
+  console.log("  全部ダメ → キューに残して後で再送");
+}`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "メールの中身",
+      titleHtml: "メールの中身 — ヘッダ・MIME・文字のエンコード",
+      leadHtml: "メールの本文は、<code>From:</code> <code>Subject:</code> などの <strong>ヘッダ</strong>、空行、<strong>ボディ</strong>という形のテキストです。もともと英数字しか通せない前提で作られているため、日本語の件名は <code>=?UTF-8?B?…?=</code>（<strong>encoded-word</strong>）という形に Base64 で包み、添付ファイルや HTML メールは <strong>MIME</strong> の multipart で複数の部品に分けて入れます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "日本語の件名と MIME を組み立てる",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "mime.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "mime",
+              label: "encoded-word と multipart",
+              code: `// UTF-8 のバイト列を Base64 にする
+const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+const encodeWord = (s) => \`=?UTF-8?B?\${b64(s)}?=\`;
+const decodeWord = (w) => {
+  const m = w.match(/^=\\?UTF-8\\?B\\?(.+)\\?=$/i);
+  return new TextDecoder().decode(Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0)));
+};
+const subject = "会議の資料をお送りします";
+const encoded = encodeWord(subject);
+console.log("Subject:", encoded);
+console.log("戻すと  :", decodeWord(encoded));
+
+const boundary = "b1_7f3a9c";
+const mail = [
+  "From: Alice <alice@example.com>",
+  "To: Bob <bob@example.net>",
+  "Subject: " + encoded,
+  "Date: Wed, 02 Dec 2026 10:00:00 +0900",
+  "Message-ID: <20261202100000.1234@example.com>",
+  "MIME-Version: 1.0",
+  \`Content-Type: multipart/alternative; boundary="\${boundary}"\`,
+  "",
+  "--" + boundary,
+  "Content-Type: text/plain; charset=UTF-8",
+  "Content-Transfer-Encoding: base64",
+  "",
+  b64("資料を添付しました。"),
+  "--" + boundary,
+  "Content-Type: text/html; charset=UTF-8",
+  "Content-Transfer-Encoding: base64",
+  "",
+  b64("<p>資料を<b>添付</b>しました。</p>"),
+  "--" + boundary + "--",
+];
+console.log("\\n" + mail.join("\\n"));
+console.log("\\nテキスト版と HTML 版を両方入れ、メールソフトが表示できる方を選ぶ（multipart/alternative）");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "SPF・DKIM・DMARC",
+      titleHtml: "なりすまし対策 — SPF・DKIM・DMARC",
+      leadHtml: "SMTP 自体には送信者を確かめる仕組みが無く、誰でも <code>From: ceo@your-company.com</code> と書けてしまいます。そこで DNS を使った 3 つの仕組みを組み合わせます。<strong>SPF</strong>: そのドメインのメールを送ってよいサーバーの IP を宣言する。<strong>DKIM</strong>: 送信サーバーがメールに電子署名を付け、受信側が DNS の公開鍵で検証する。<strong>DMARC</strong>: 利用者に見える <code>From:</code> のドメインと、SPF / DKIM で確かめたドメインが <strong>一致（アライン）</strong>しているかを求め、失敗したときの扱い（none / quarantine / reject）を宣言する。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "SPF・DKIM・DMARC の判定シミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "dmarc.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "check",
+              label: "3 通のメールを判定",
+              code: `// 受信サーバーが参照する DNS（説明用の値）
+const dns = {
+  "example.com": { spfIps: ["203.0.113.10"], dkimKey: "key-example", dmarc: "reject" },
+  "newsletter-tool.example": { spfIps: ["198.51.100.20"], dkimKey: "key-tool" },
+};
+const mails = [
+  { label: "本物（自社サーバーから）", ip: "203.0.113.10", envelopeFrom: "example.com", headerFrom: "example.com", dkim: { d: "example.com", key: "key-example" } },
+  { label: "配信ツール経由（DKIM 署名を自社ドメインで）", ip: "198.51.100.20", envelopeFrom: "newsletter-tool.example", headerFrom: "example.com", dkim: { d: "example.com", key: "key-example" } },
+  { label: "なりすまし", ip: "192.0.2.66", envelopeFrom: "attacker.example", headerFrom: "example.com", dkim: null },
+];
+for (const m of mails) {
+  const spfPass = dns[m.envelopeFrom]?.spfIps.includes(m.ip) ?? false;          // SPF は封筒の送信者ドメインで見る
+  const dkimPass = !!m.dkim && dns[m.dkim.d]?.dkimKey === m.dkim.key;            // 署名を d= のドメインの公開鍵で検証
+  const spfAligned = spfPass && m.envelopeFrom === m.headerFrom;                  // DMARC: From: と同じドメインか
+  const dkimAligned = dkimPass && m.dkim.d === m.headerFrom;
+  const dmarcPass = spfAligned || dkimAligned;
+  const policy = dns[m.headerFrom]?.dmarc ?? "none";
+  console.log(\`■ \${m.label}\`);
+  console.log(\`  SPF \${spfPass ? "pass" : "fail"}\${spfPass && !spfAligned ? "（ただし From: と別ドメイン）" : ""} / DKIM \${dkimPass ? "pass" : "none"} → DMARC \${dmarcPass ? "pass" : \`fail → ポリシー \${policy} に従い\${policy === "reject" ? "受け取り拒否" : policy === "quarantine" ? "迷惑メールへ" : "通常どおり（報告のみ）"}\`}\`);
+}
+console.log("\\nDMARC は SPF と DKIM のどちらか一方が From: のドメインと一致して pass すればよい");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "DNS に置くレコード",
+          tag: { text: "整理", kind: "" },
+          headers: ["仕組み", "置く場所", "例"],
+          rows: [
+            ["<strong>SPF</strong>", "<code>example.com</code> の TXT", "<code>v=spf1 ip4:203.0.113.10 include:_spf.google.com -all</code>"],
+            ["<strong>DKIM</strong>", "<code>セレクタ._domainkey.example.com</code> の TXT", "<code>v=DKIM1; k=rsa; p=MIIBIjANBgkq…</code>（公開鍵）"],
+            ["<strong>DMARC</strong>", "<code>_dmarc.example.com</code> の TXT", "<code>v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com</code>"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "届かない理由",
+      titleHtml: "メールが届かない理由と、送る側の実務",
+      leadHtml: "アプリからの通知メールが迷惑メールに入る・届かない原因の多くは、送信ドメインの認証不足と、送信元の評判（レピュテーション）です。Gmail や Yahoo! は 2024 年から、大量に送る送信者に SPF・DKIM・DMARC の設定や、ワンクリックで配信停止できる仕組みなどを求めています。",
+      blocks: [
+        {
+          type: "checklist",
+          heading: "送る側のチェックリスト",
+          cards: [
+            { title: "設定", items: [
+              "送信ドメインに SPF・DKIM・DMARC を設定する（DMARC は p=none で始めて、レポートを見てから強める）",
+              "メール配信サービス（SendGrid・Amazon SES など）を使うなら、DKIM の署名を自社ドメインで行う設定にする",
+              "送信サーバーの IP に逆引き（PTR）を設定し、正引きと一致させる",
+              "マーケティングメールには List-Unsubscribe ヘッダ（ワンクリック配信停止は RFC 8058）を付ける"
+            ] },
+            { title: "運用", items: [
+              "存在しない宛先への送信（ハードバウンス）を続けると評判が下がる → バウンスしたアドレスは止める",
+              "4xx（一時的な失敗）は再送、5xx（恒久的な失敗）は再送しない",
+              "通知メールと宣伝メールは送信ドメインやサブドメインを分けると、片方の評判がもう片方に響きにくい",
+              "受け取ったメールの Authentication-Results ヘッダで、SPF / DKIM / DMARC の判定結果を確認できる"
+            ] }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "よく見るエラー応答",
+          tag: { text: "整理", kind: "" },
+          headers: ["応答", "意味", "送る側の対応"],
+          rows: [
+            ["<code>421</code> / <code>451</code>", "一時的に受け取れない（混雑・グレイリスティング）", "時間を置いて自動で再送"],
+            ["<code>450</code> / <code>452</code>", "受信箱が一時的に使えない・容量不足", "再送"],
+            ["<code>550 5.1.1</code>", "宛先が存在しない", "再送しない。アドレスを無効にする"],
+            ["<code>550 5.7.x</code>", "ポリシーで拒否（認証の失敗・迷惑メール判定など）", "SPF / DKIM / DMARC と送信元の評判を確認"],
+            ["<code>552</code>", "メールが大きすぎる", "添付を小さく・リンクで渡す"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "SMTP・MX・MIME・SPF / DKIM / DMARC の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "メールの仕組み 理解度クイズ",
+          questions: [
+            { q: "Q1. 送信サーバーが相手の受信サーバーを見つけるために引く DNS レコードは？", options: ["A", "CNAME", "MX", "PTR"], ans: 2, exp: "宛先ドメインの MX レコードに、優先度付きで受信サーバーが並んでいます。" },
+            { q: "Q2. MX レコードの優先度について正しいのは？", options: ["数字が大きいほど優先", "数字が小さいほど優先", "ランダム", "最後に書いたもの"], ans: 1, exp: "小さい数字のサーバーから順に試し、つながらなければ次へ進みます。" },
+            { q: "Q3. SMTP の応答が 4xx のとき送信側は？", options: ["すぐ差し戻す", "時間を置いて再送する", "別のアドレスに送る", "無視する"], ans: 1, exp: "4xx は一時的な失敗なので再送、5xx は恒久的な失敗なので差し戻します。" },
+            { q: "Q4. 日本語の件名 =?UTF-8?B?…?= の B は何を表す？", options: ["Binary", "Base64 で符号化している", "Big5", "Body"], ans: 1, exp: "B は Base64、Q なら Quoted-Printable です。" },
+            { q: "Q5. DMARC が確かめる「アライン」とは？", options: ["IP アドレスが同じ", "利用者に見える From: のドメインと、SPF / DKIM で認証されたドメインが一致している", "件名が同じ", "DNS の TTL が同じ"], ans: 1, exp: "SPF や DKIM が pass でも、From: と別のドメインでの pass ならなりすましを防げないためです。" },
+            { q: "Q6. DKIM の公開鍵が置かれている場所は？", options: ["メール本文", "セレクタ._domainkey.ドメイン の TXT レコード", "MX レコード", "送信サーバーのファイル"], ans: 1, exp: "署名の d=（ドメイン）と s=（セレクタ）から DNS の名前を組み立てて公開鍵を引きます。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド & 用語 チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド / 用語（クリックでコピー）",
+          rows: [
+            ["受信サーバーを調べる", "dig", "dig example.com MX +short"],
+            ["SPF を調べる", "dig", "dig +short TXT example.com"],
+            ["DMARC を調べる", "dig", "dig +short TXT _dmarc.example.com"],
+            ["DKIM の公開鍵", "dig", "dig +short TXT selector1._domainkey.example.com"],
+            ["SMTP サーバーに TLS で接続", "OpenSSL", "openssl s_client -starttls smtp -connect mx.example.net:25"],
+            ["投稿用のポート", "認証して送る", "587（STARTTLS）/ 465（TLS）"],
+            ["サーバー間の配送", "", "SMTP 25"],
+            ["受信箱を読む", "", "IMAP 993"],
+            ["送信を許すサーバーの宣言", "", "SPF"],
+            ["メールへの電子署名", "", "DKIM"],
+            ["From: との一致と失敗時の方針", "", "DMARC"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
