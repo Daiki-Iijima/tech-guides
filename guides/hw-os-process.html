@@ -7,6 +7,7 @@
   <meta name="description" content="プロセスの状態・fork と exec と wait・データ競合とロック・スケジューラと nice・システムコールとバッファリング・シグナルとパイプを、動くシミュレータで体験する" />
   <meta name="guide-category" content="computer" />
   <link rel="stylesheet" href="../assets/guide.css" />
+  <meta name="guide-rewrite" content="2" />
 </head>
 </head>
 <body>
@@ -62,23 +63,12 @@
     {
       navTitle: "プロセスとスレッド",
       titleHtml: "プロセスとスレッド — 「実行中のプログラム」の単位",
-      leadHtml: "ディスク上のプログラムを実行すると、OS は <strong>プロセス</strong>を作ります。プロセスは <strong>自分専用の仮想アドレス空間</strong>・開いているファイル（ファイルディスクリプタ）・PID などを持つ「入れ物」です。その中で実際に命令を実行する流れが <strong>スレッド</strong>で、1 つのプロセスに複数のスレッドを持てます。スレッド同士はメモリを共有するので速くやり取りできる反面、同じデータを同時に書き換える危険があります。",
+      leadHtml: "プログラムを実行すると、OS は<strong>プロセス</strong>という入れ物を作ります。その中で命令を実行する流れが<strong>スレッド</strong>です。",
       blocks: [
+        {"type":"callout","variant":"warn","title":"持ち物と、メモリ共有の危険","html":"プロセスは <strong>自分専用の仮想アドレス空間</strong>・開いているファイル（ファイルディスクリプタ）・PID などを持ちます。1 つのプロセスに複数のスレッドを持てます。スレッド同士はメモリを共有するので速くやり取りできる反面、同じデータを同時に書き換える危険があります。"},
+        {"type":"diagram","nested":{"label":"プロセス","sub":"仮想アドレス空間・FD・PID","children":[{"label":"スレッド 1","sub":""},{"label":"スレッド 2","sub":""}]},"caption":"スレッドはプロセスのメモリを共有する"},
         {
-          type: "comparison-table",
-          heading: "プロセスとスレッドの違い",
-          tag: { text: "比較", kind: "diff" },
-          headers: ["項目", "プロセス", "スレッド"],
-          rows: [
-            ["<strong>メモリ</strong>", "それぞれ独立（他のプロセスは見えない）", "同じプロセス内で共有（スタックだけは別々）"],
-            ["<strong>作る重さ</strong>", "重い（アドレス空間などを用意）", "軽い"],
-            ["<strong>切り替え</strong>", "アドレス空間の切り替え（TLB の入れ替え）も伴う", "同じアドレス空間なので軽め"],
-            ["<strong>1 つが落ちると</strong>", "他のプロセスは無事", "プロセス全体が落ちる"],
-            ["<strong>やり取り</strong>", "パイプ・ソケット・共有メモリなど (IPC)", "変数を直接読み書き（要ロック）"],
-            ["<strong>使いどころ</strong>", "隔離したい（ブラウザのタブ、ワーカープロセス）", "共有データを並列に処理したい"]
-          ]
-        },
-        {
+          guideSteps: ["「状態の移り変わり」を実行する","実行中・待ち・実行可能の間を移る理由を見る"],
           type: "code-playground",
           heading: "プロセスの状態遷移",
           tag: { text: "ライブ", kind: "live" },
@@ -111,6 +101,20 @@ for (const ev of events) {
 console.log("\\nLinux の ps では R = 実行中/実行可能、S = 待ち（割り込み可）、D = 待ち（I/O、割り込み不可）、Z = ゾンビ");`
             }
           ]
+        },
+        {
+          type: "comparison-table",
+          heading: "プロセスとスレッドの違い",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "プロセス", "スレッド"],
+          rows: [
+            ["<strong>メモリ</strong>", "それぞれ独立（他のプロセスは見えない）", "同じプロセス内で共有（スタックだけは別々）"],
+            ["<strong>作る重さ</strong>", "重い（アドレス空間などを用意）", "軽い"],
+            ["<strong>切り替え</strong>", "アドレス空間の切り替え（TLB の入れ替え）も伴う", "同じアドレス空間なので軽め"],
+            ["<strong>1 つが落ちると</strong>", "他のプロセスは無事", "プロセス全体が落ちる"],
+            ["<strong>やり取り</strong>", "パイプ・ソケット・共有メモリなど (IPC)", "変数を直接読み書き（要ロック）"],
+            ["<strong>使いどころ</strong>", "隔離したい（ブラウザのタブ、ワーカープロセス）", "共有データを並列に処理したい"]
+          ]
         }
       ]
     },
@@ -119,9 +123,13 @@ console.log("\\nLinux の ps では R = 実行中/実行可能、S = 待ち（�
     {
       navTitle: "fork・exec・wait",
       titleHtml: "fork・exec・wait — Unix のプロセスの作り方",
-      leadHtml: "Unix 系 OS では、新しいプロセスは <strong><code>fork()</code> で自分を複製</strong>して作ります。子は親のメモリのコピー（実際は Copy-on-Write で共有し、書いたページだけコピー）を持ち、<code>fork()</code> の戻り値だけが違います（子には 0、親には子の PID）。別のプログラムを動かすときは子が <strong><code>exec</code> 系で中身を差し替え</strong>、親は <strong><code>wait</code> で子の終了を受け取ります</strong>。シェルがコマンドを実行するたびに、これが起きています。",
+      leadHtml: "Unix 系 OS では、新しいプロセスは <code>fork()</code> で自分を複製して作ります。子は <code>exec</code> で中身を差し替え、親は <code>wait</code> で終了を受け取ります。",
       blocks: [
+        {"type":"callout","variant":"tldr","title":"fork の戻り値と Copy-on-Write","html":"子は親のメモリのコピー（実際は Copy-on-Write で共有し、書いたページだけコピー）を持ち、<code>fork()</code> の戻り値だけが違います（子には 0、親には子の PID）。シェルがコマンドを実行するたびに、これが起きています。"},
+        {"type":"diagram","steps":[{"label":"fork()","sub":"自分を複製"},{"label":"exec","sub":"子の中身を差し替え"},{"label":"wait","sub":"親が終了を受け取る"}],"arrows":["",""],"caption":"シェルがコマンドを 1 つ実行する流れ"},
         {
+          guideSteps: ["プリセット「fork と waitpid」の出力を読む","親と子で fork の戻り値が違う行を探す"],
+          readOnly: true,
           type: "code-playground",
           heading: "fork の動き（C）",
           tag: { text: "サンプル出力", kind: "" },
@@ -162,6 +170,7 @@ int main(void) {
           }
         },
         {
+          guideSteps: ["「シェルがコマンドを実行」を実行する","wait されるまで子がゾンビとして残るのを見る"],
           type: "code-playground",
           heading: "プロセス表のシミュレータ（ゾンビと孤児）",
           tag: { text: "ライブ", kind: "live" },
@@ -209,9 +218,11 @@ exit(p); wait(100);        ps("server が先に終了 → worker は孤児にな
     {
       navTitle: "スレッドとデータ競合",
       titleHtml: "スレッドとデータ競合 — counter++ は 1 命令ではない",
-      leadHtml: "<code>counter++</code> は CPU から見ると <strong>読む → 足す → 書く</strong> の 3 段階です。2 つのスレッドがこれを同時にやると、片方の結果が上書きされて消えることがあります（<strong>データ競合</strong>）。いつ切り替わるかはスケジューラ次第なので、<strong>毎回結果が変わり、再現しにくい</strong>のが厄介な点です。<strong>ミューテックス（ロック）</strong>やアトミック命令で「読む〜書く」を割り込まれない 1 まとまりにします。",
+      leadHtml: "<code>counter++</code> は<strong>読む → 足す → 書く</strong>の 3 段階なので、2 つのスレッドが同時にやると結果が消えることがあります。ロックで 1 まとまりにします。",
       blocks: [
+        {"type":"callout","variant":"warn","title":"データ競合が厄介な理由","html":"片方の結果が上書きされて消える現象を <strong>データ競合</strong>と呼びます。いつ切り替わるかはスケジューラ次第なので、<strong>毎回結果が変わり、再現しにくい</strong>のが厄介です。<strong>ミューテックス（ロック）</strong>やアトミック命令で「読む〜書く」を割り込まれない 1 まとまりにします。"},
         {
+          guideSteps: ["「ロック無し」を何度か実行し、結果が毎回変わるのを見る","「消える瞬間」で上書きが起きる順番を追う"],
           type: "code-playground",
           heading: "データ競合のシミュレータ",
           tag: { text: "ライブ", kind: "live" },
@@ -321,9 +332,11 @@ console.log(\`\\n2 回 ++ したのに counter = \${counter}\`);`
     {
       navTitle: "スケジューラ",
       titleHtml: "スケジューラ — 誰にどれだけ CPU を使わせるか",
-      leadHtml: "実行可能なスレッドが CPU コアより多いとき、OS の <strong>スケジューラ</strong>が順番を決めます。短い <strong>タイムスライス</strong>ごとにタイマー割り込みで切り替える（<strong>プリエンプティブ</strong>）ので、1 つのプログラムが CPU を独占できません。Linux は長く CFS（Completely Fair Scheduler）を使い、カーネル 6.6 から <strong>EEVDF</strong> に置き換えました。どちらも「重み（nice 値）に応じて CPU 時間を公平に分ける」考え方です。",
+      leadHtml: "実行可能なスレッドがコアより多いとき、OS の<strong>スケジューラ</strong>が順番を決めます。タイマー割り込みで切り替えるので独占できません。",
       blocks: [
+        {"type":"callout","variant":"tldr","title":"プリエンプティブと Linux の方式","html":"短い <strong>タイムスライス</strong>ごとに切り替える方式を <strong>プリエンプティブ</strong>と呼びます。Linux は長く CFS（Completely Fair Scheduler）を使い、カーネル 6.6 から <strong>EEVDF</strong> に置き換えました。どちらも「重み（nice 値）に応じて CPU 時間を公平に分ける」考え方です。"},
         {
+          guideSteps: ["「FCFS / SJF / SRTF / RR」で方式ごとの待ち時間を比べる","「nice 値と CPU の取り分」で nice を変えて取り分を見る"],
           type: "code-playground",
           heading: "スケジューリング方式のシミュレータ",
           tag: { text: "ライブ", kind: "live" },
@@ -410,9 +423,11 @@ console.log("下げる: nice -n 10 ./batch.sh / 変える: renice -n 5 -p <PID>�
     {
       navTitle: "システムコール",
       titleHtml: "システムコール — アプリが OS に頼みごとをする窓口",
-      leadHtml: "アプリは <strong>ユーザーモード</strong>で動いていて、ファイル・ネットワーク・メモリ確保・プロセス作成のような操作は直接できません。<strong>システムコール</strong>（x86-64 では <code>syscall</code> 命令、ARM64 では <code>svc</code> 命令）で <strong>カーネルモード</strong>に切り替えて OS に頼みます。<code>printf</code> や <code>fs.readFile</code> も、最後は <code>write</code> や <code>read</code> などのシステムコールになります。切り替えにはコストがあるので、<strong>呼ぶ回数を減らす（バッファリング）</strong>のが基本です。",
+      leadHtml: "アプリはファイルやネットワークを直接触れず、<strong>システムコール</strong>で OS に頼みます。切り替えにはコストがあるので、回数を減らすのが基本です。",
       blocks: [
+        {"type":"callout","variant":"tip","title":"ユーザーモードとカーネルモード","html":"アプリは <strong>ユーザーモード</strong>で動き、ファイル・ネットワーク・メモリ確保・プロセス作成はできません。システムコール（x86-64 では <code>syscall</code> 命令、ARM64 では <code>svc</code> 命令）で <strong>カーネルモード</strong>に切り替えます。<code>printf</code> や <code>fs.readFile</code> も、最後は <code>write</code> や <code>read</code> になります。回数を減らす方法が<strong>バッファリング</strong>です。"},
         {
+          guideSteps: ["「1 バイトずつ vs まとめて」を実行する","システムコールの回数と時間の差を見る"],
           type: "code-playground",
           heading: "バッファリングでシステムコールの回数を減らす",
           tag: { text: "ライブ", kind: "live" },
@@ -461,6 +476,7 @@ console.log("端末への出力は行ごと、ファイルやパイプへはま�
           ]
         },
         {
+          guideSteps: ["コマンド候補をクリックする","出力に出るシステムコールの名前を下の表と照らす"],
           type: "vsc-workbench",
           workspaceName: "proc-lab",
           runtimeLabel: "サンプル出力",
@@ -532,8 +548,9 @@ console.log("端末への出力は行ごと、ファイルやパイプへはま�
     {
       navTitle: "シグナルとパイプ",
       titleHtml: "シグナルとパイプ — プロセス同士の合図とデータの流れ",
-      leadHtml: "<strong>シグナル</strong>は OS からプロセスへの短い通知です。Ctrl+C で SIGINT、<code>kill</code> コマンドの既定は SIGTERM（終了のお願い。後片付けして終われる）、SIGKILL は強制終了で捕まえられません。<strong>パイプ</strong>（<code>ls | grep txt</code> の <code>|</code>）はカーネル内のバッファを介して、前のプロセスの標準出力を次のプロセスの標準入力につなぎます。バッファが一杯なら書く側が、空なら読む側が待たされます。",
+      leadHtml: "<strong>シグナル</strong>は OS からプロセスへの短い通知です。<strong>パイプ</strong>はカーネル内のバッファで、前の標準出力を次の標準入力につなぎます。",
       blocks: [
+        {"type":"callout","variant":"warn","title":"SIGTERM と SIGKILL、パイプの待ち","html":"Ctrl+C で SIGINT、<code>kill</code> コマンドの既定は SIGTERM（終了のお願い。後片付けして終われる）、SIGKILL は強制終了で捕まえられません。パイプは <code>ls | grep txt</code> の <code>|</code> です。バッファが一杯なら書く側が、空なら読む側が待たされます。"},
         {
           type: "comparison-table",
           heading: "よく使うシグナル",
@@ -550,6 +567,7 @@ console.log("端末への出力は行ごと、ファイルやパイプへはま�
           ]
         },
         {
+          guideSteps: ["「速い書き手と遅い読み手」を実行する","バッファが一杯になって書き手が待つ瞬間を見る"],
           type: "code-playground",
           heading: "パイプのバッファのシミュレータ",
           tag: { text: "ライブ", kind: "live" },
