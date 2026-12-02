@@ -1,0 +1,21 @@
+# tech-guides
+
+インタラクティブな技術解説（日本語）の集まり。ビルド不要の静的サイトで、GitHub Pages で公開する。
+
+## 形
+
+- `assets/guide.css` / `assets/guide-engine.js` … 全ページ共通のエンジン（元は `interactive-guide-template.html` の CSS と GUIDE_ENGINE）。
+- `guides/<slug>.html` … 1 解説 = 1 ファイル。中身は `guides/_template.html` を複製して `GUIDE_CONFIG` と head の meta だけ書き換えたもの。
+- `guides/bun.html` … 最初の見本（エンジン内蔵の旧形式。このままで良い）。
+- 使えるブロックの説明: `docs-TEMPLATE_README.md`。見本の書きぶりは `guides/bun.html`。
+
+## 1 ページの決まり
+
+- ファイル名は小文字ケバブ: `guides/<slug>.html`（例 `nextjs.html`, `lang-rust.html`, `hw-gpu.html`, `linux-permissions.html`）。
+- head に必ず:
+  - `<title>` … 一覧に出る名前
+  - `<meta name="description" content="…">` … 一覧に出る 1 行
+  - `<meta name="guide-category" content="web-framework|language|computer|linux">`
+- `meta.storageKey` はページごとに一意（例 `tg_nextjs_v1`）。
+- 外部 CDN・外部ライブラリは使わない。1 ファイルで完結。
+- `../assets/` 以外の共有ファイルは触らない（一覧ページは CI が `guides/*.html` から自動で作る）。
