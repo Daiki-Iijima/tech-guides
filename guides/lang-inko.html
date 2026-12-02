@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inko 入門 — 所有権とアクター（プロセス）で安全な並行処理を書く言語</title>
+  <meta name="description" content="GC を持たず、単一所有権とプロセス（アクター）で並行処理を安全に書ける Inko を、inko run と build、移動とランタイムの借用検査、uni 型によるプロセス間の受け渡し、Result による エラー処理のデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Inko を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Inko を実行できません。Inko 0.21.1（macOS arm64）でプリセットを実際にコンパイル・実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+    const SRC = {"hello": "import std.stdio (Stdout)\n\ntype async Main {\n  fn async main {\n    Stdout.new.print('Hello, Inko!')\n  }\n}", "counter": "import std.stdio (Stdout)\nimport std.sync (Future, Promise)\n\n# プロセス（アクター）: 自分の状態を持ち、メッセージを 1 つずつ処理する\ntype async Counter {\n  let mut @value: Int\n\n  fn async mut increment {\n    @value += 1\n  }\n\n  fn async value(output: uni Promise[Int]) {\n    output.set(@value)\n  }\n}\n\ntype async Main {\n  fn async main {\n    let counter = Counter(value: 0)\n\n    # 10000 回メッセージを送る（ロック不要: Counter は 1 度に 1 つずつ処理）\n    let mut i = 0\n    while i < 10_000 {\n      counter.increment\n      i += 1\n    }\n\n    let (future, promise) = Future.new\n    counter.value(promise)\n    Stdout.new.print('counter = ${future.get}')\n  }\n}", "moved": "import std.stdio (Stdout)\n\ntype async Main {\n  fn async main {\n    let a = [1, 2, 3]\n    let b = a              # 所有権が b に移動する\n    Stdout.new.print(a.size.to_string)   # 移動済みの a を使う\n  }\n}", "owner": "import std.drop (Drop)\nimport std.stdio (Stdout)\n\ntype Resource {\n  let @name: String\n}\n\n# 値が破棄されるとき（所有者がいなくなったとき）に呼ばれる\nimpl Drop for Resource {\n  fn mut drop {\n    Stdout.new.print('drop ${@name}')\n  }\n}\n\nfn consume(r: Resource) {\n  Stdout.new.print('consume ${r.name}')\n}  # r の所有者はこの関数。ここで破棄される\n\ntype async Main {\n  fn async main {\n    let a = Resource(name: 'a')\n    let b = ref a          # 借用（参照）: 所有権は移らない\n    Stdout.new.print('borrow ${b.name}')\n    consume(a)             # 所有権を渡す\n    Stdout.new.print('after consume')\n  }\n}", "owner_ok": "import std.drop (Drop)\nimport std.stdio (Stdout)\n\ntype Resource {\n  let @name: String\n}\n\n# 値が破棄されるとき（所有者がいなくなったとき）に呼ばれる\nimpl Drop for Resource {\n  fn mut drop {\n    Stdout.new.print('drop ${@name}')\n  }\n}\n\nfn consume(r: Resource) {\n  Stdout.new.print('consume ${r.name}')\n}  # r の所有者はこの関数。ここで破棄される\n\ntype async Main {\n  fn async main {\n    let a = Resource(name: 'a')\n    {\n      let b = ref a        # 借用（参照）: 所有権は移らない\n      Stdout.new.print('borrow ${b.name}')\n    }                      # b はここで消える\n    consume(a)             # 所有権を渡す\n    Stdout.new.print('after consume')\n  }\n}", "send": "type async Worker {\n  fn async take(items: Array[Int]) {}\n}\n\ntype async Main {\n  fn async main {\n    let items = [1, 2, 3]\n    let w = Worker()\n    w.take(items)          # 普通の（uni でない）値を別のプロセスに送る\n  }\n}", "errors": "import std.stdio (Stdout)\n\n# 失敗しうる関数は Result（Ok か Error）を返す\nfn safe_div(a: Int, b: Int) -> Result[Int, String] {\n  if b == 0 { return Result.Error('division by zero') }\n  Result.Ok(a / b)\n}\n\ntype async Main {\n  fn async main {\n    let out = Stdout.new\n    match safe_div(10, 2) {\n      case Ok(v) -> out.print('ok: ${v}')\n      case Error(e) -> out.print('error: ${e}')\n    }\n    match safe_div(10, 0) {\n      case Ok(v) -> out.print('ok: ${v}')\n      case Error(e) -> out.print('error: ${e}')\n    }\n  }\n}"};
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Inko 入門ガイド",
+        badge: "Inko 0.21",
+        storageKey: "tg_lang_inko_v1",
+        defaultTheme: "dark",
+        accent: "#fda4af",
+        accentWarm: "#93c5fd",
+        sidebarNote: "Inko の実行結果はすべて Inko 0.21.1（macOS arm64）で実際にコンパイル・実行したサンプル出力です。1.0 の前の言語で、文法が変わることがあります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#ginko)"/>
+          <circle cx="11" cy="16" r="4" fill="#0b0d12"/><circle cx="22" cy="10" r="3" fill="#0b0d12"/><circle cx="22" cy="22" r="3" fill="#0b0d12"/>
+          <path d="M14.5 14.5l5-3M14.5 17.5l5 3" stroke="#0b0d12" stroke-width="2"/>
+          <defs><linearGradient id="ginko" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#fda4af"/><stop offset="1" stop-color="#93c5fd"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Inko とは・位置づけ",
+          titleHtml: "Inko とは — GC なし・データ競合なしの並行処理",
+          leadHtml: "Inko は Yorick Peterse が開発している、<strong>並行処理を安全に書くための</strong>静的型付き言語です。<strong>GC を持たず</strong>、Rust のような<strong>単一所有権と移動</strong>でメモリを管理しますが、借用のルールはずっとゆるく、<strong>借用中の値を破棄しようとすると実行時に検出</strong>する方式です。並行処理は Erlang のような<strong>プロセス（アクター）</strong>で書き、プロセス間で送れるのは「他から参照されていない」ことが型で保証された値（<code>uni</code>）だけなので、<strong>データ競合が起きません</strong>。LLVM でネイティブコードを生成します。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Rust・Pony・Erlang との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Inko", "Rust", "Pony", "Erlang / Elixir"],
+              rows: [
+                ["<strong>メモリ</strong>", "単一所有権（GC なし）", "所有権と借用（GC なし）", "GC（アクターごと）", "GC（プロセスごと）"],
+                ["<strong>借用の検査</strong>", "ゆるい規則 + 実行時の参照数検査", "コンパイル時に厳密", "参照ケイパビリティ", "—（値はコピー）"],
+                ["<strong>並行処理</strong>", "プロセス（アクター）", "スレッド・async", "アクター", "プロセス"],
+                ["<strong>データ競合</strong>", "起きない（uni 値だけ送れる）", "起きない（Send / Sync）", "起きない", "起きない"],
+                ["<strong>学習コスト</strong>", "中", "高", "高", "中"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Inko の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "own", title: "単一所有権", sub: "移動と ref", detailTitle: "GC なしで解放", badge: "第 3 章", descHtml: "値の所有者は 1 つ。代入や引数で移動し、所有者がいなくなると破棄されます。", lang: "rust", code: `let b = a   # 所有権が移動` },
+                { id: "borrow", title: "実行時の借用検査", sub: "参照数を数える", detailTitle: "ゆるい規則と安全の両立", badge: "第 3 章", descHtml: "借用（<code>ref</code>）が残ったまま値を破棄しようとすると、プロセスが panic します。", lang: "rust", code: `can't drop a value ... as it still has 1 reference(s)` },
+                { id: "proc", title: "プロセス", sub: "type async", detailTitle: "メッセージで動くアクター", badge: "第 4 章", descHtml: "<code>type async</code> で定義した型はプロセスになり、<code>fn async</code> の呼び出しはメッセージとして送られます。", lang: "rust", code: `type async Counter {\n  fn async mut increment { @value += 1 }\n}` },
+                { id: "uni", title: "uni 値", sub: "送れる値を型で制限", detailTitle: "データ競合を型で防ぐ", badge: "第 4 章", descHtml: "プロセスに送れるのは、他から参照されていない <code>uni</code> 値か、整数のような不変の値だけです。", lang: "rust", code: `fn async value(output: uni Promise[Int])` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "brew", label: "macOS", cmd: "brew install inko" },
+                { id: "ivm", label: "ivm（バージョン管理）", cmd: "cargo install ivm && ivm install latest" },
+                { id: "ver", label: "確認", cmd: "inko --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "inko run と build",
+          titleHtml: "ビルドの流れ — inko run と inko build --release",
+          leadHtml: "<code>inko run ファイル.inko</code> でコンパイルしてすぐ実行し、<code>inko build --release</code> で最適化した実行ファイルを <code>build/release/</code> に作ります。プログラムの入口は <code>Main</code> という<strong>プロセス</strong>の <code>main</code> メソッドです（出力は Inko 0.21.1 / macOS arm64 で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "inko-demo",
+              runtimeLabel: "Inko 0.21.1 · サンプル出力",
+              initialExpanded: [],
+              welcomeCommand: "inko run hello.inko",
+              welcomeButtonLabel: "▶ inko run",
+              initialFiles: { "hello.inko": SRC.hello, "counter.inko": SRC.counter },
+              commands: [
+                { cmd: "inko run hello.inko", step: "STEP 1", stepLabel: "run", desc: "コンパイルしてすぐ実行", output: [`<span style="color:#fde047;">Hello, Inko!</span>`] },
+                { cmd: "inko build --release counter.inko", step: "STEP 2", stepLabel: "build", desc: "最適化した実行ファイルを作る", openFile: "counter.inko", output: [`<span class="tok-com"># 出力なし。build/release/counter（約 2.1 MB）ができた</span>`], mutate: (f) => f.set("build/release/counter", "(バイナリ: 実行ファイル)") },
+                { cmd: "./build/release/counter", step: "STEP 3", stepLabel: "exec", desc: "プロセスに 10000 回メッセージを送って値を受け取る", output: [`counter = 10000`] },
+                { cmd: "inko --version", desc: "バージョン確認", output: [`inko 0.21.1`] },
+                { cmd: "cat counter.inko", desc: "ソースを表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "文法の特徴",
+              cards: [
+                { title: "書き方", items: ["<code>type</code> で型、<code>type async</code> でプロセス", "<code>@value</code> はフィールド", "文字列への埋め込みは <code>'${式}'</code>", "引数のないメソッドは括弧を省略して呼ぶ（<code>Stdout.new</code>）"] },
+                { title: "ツール", items: ["<code>inko run</code> / <code>inko build</code> / <code>inko test</code>", "<code>inko fmt</code>: 整形", "<code>inko pkg</code>: 依存パッケージ（Git のリポジトリを指定）", "コンパイラは Rust で書かれ、LLVM でコードを生成"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "所有権と借用",
+          titleHtml: "メモリ — 単一所有権と、実行時に検査される借用",
+          leadHtml: "Inko の値には<strong>所有者が 1 つ</strong>だけいて、代入や引数で<strong>移動</strong>します。移動済みの変数を使うと<strong>コンパイルエラー</strong>です。<code>ref</code> で<strong>借用</strong>できますが、Rust と違って借用の寿命はコンパイル時に厳密には検査されず、<strong>借用が残っている値を破棄しようとすると実行時に panic</strong> します（各値が借用の数を数えている）。そのため、ブロックで借用の範囲を区切るのが大切です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "owner.inko",
+              lang: "rust",
+              runLabel: "▶ inko run（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "owner", label: "借用を残したまま渡す", code: SRC.owner },
+                { id: "ok", label: "借用をブロックで区切る", code: SRC.owner_ok },
+                { id: "moved", label: "移動後に使う", code: SRC.moved }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => /Stdout\.new\.print\(a\.size/.test(c), "moved.inko:7:22 error(moved): 'a' can't be used as it has been moved\nmoved.inko:6:9 warning(unused-symbol): the symbol 'b' is unused\n\n※ 移動はコンパイル時に検査される"],
+                [(c) => c.includes("# b はここで消える"), "borrow a\nconsume a\ndrop a\nafter consume\n\n※ 借用 b はブロックの終わりで消えているので、consume の中で a を破棄できた"],
+                [(c) => c.includes("let b = ref a"), "borrow a\nconsume a\ndrop a\nStack trace (the most recent call comes last):\n  owner.inko:24 in main.Main.main\n  owner.inko:16 in main.consume\n  owner.inko:4 in main.Resource.$dropper\nProcess 'Main' (0x104b1e560) panicked: can't drop a value of type 'Resource' as it still has 1 reference(s)\n\n※ main の b がまだ a を借用しているのに、consume の終わりで a を破棄しようとした。コンパイルは通るが実行時に検出される"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Rust と Inko の借用",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Rust（コンパイル時に拒否）",
+              rightTitle: "Inko（実行時に検出）",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "borrow", label: "借用中に移動", summary: "検査のタイミング",
+                  left: [
+                    { t: "let a = Resource::new(\"a\");", d: "" },
+                    { t: "let b = &a;", d: "" },
+                    { t: "consume(a);   // error[E0505]: cannot move out of `a` because it is borrowed", d: "del" },
+                    { t: "println!(\"{}\", b.name);", d: "" }
+                  ],
+                  right: [
+                    { t: "let a = Resource(name: 'a')", d: "" },
+                    { t: "let b = ref a", d: "" },
+                    { t: "consume(a)    # コンパイルは通る", d: "" },
+                    { t: "# a の破棄時に panic: still has 1 reference(s)", d: "del" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "プロセスと uni",
+          titleHtml: "並行処理 — プロセスと uni 値",
+          leadHtml: "<code>type async</code> で定義した型は<strong>プロセス</strong>（軽量なアクター）になり、<code>fn async</code> メソッドの呼び出しは<strong>メッセージ</strong>として送られて、受け手が 1 つずつ処理します。だから <code>Counter</code> の状態にロックは要りません。結果を受け取るには <code>Future</code> / <code>Promise</code> を使います。プロセスに送れる値は <strong><code>uni</code>（他から参照されていない）か不変の値</strong>だけで、普通の配列をそのまま送ると<strong>コンパイルエラー</strong>です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "counter.inko",
+              lang: "rust",
+              runLabel: "▶ inko run（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "counter", label: "Counter プロセス", code: SRC.counter },
+                { id: "send", label: "普通の配列を送る", code: SRC.send }
+              ],
+              run: (code) => sampleRun(code, [
+                [(c) => c.includes("type async Worker"), "send.inko:2:17 error(invalid-type): values of type 'Array[Int]' can't be sent between processes\n\n※ 引数を uni Array[Int] にし、送る側で recover [1, 2, 3] のように uni 値を作れば送れる"],
+                ["type async Counter", "counter = 10000\n\n※ increment は 10000 回とも Counter のメールボックスに入り、順に処理された"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "プロセスの要点",
+              cards: [
+                { title: "仕組み", items: ["プロセスは軽量（OS スレッドではない）。ランタイムが少数のスレッドで動かす", "<code>fn async</code> の呼び出しは送るだけで、戻り値は無い", "結果は <code>Future</code> / <code>Promise</code> で受け取る", "プロセスの状態（フィールド）は、そのプロセスだけが触れる"] },
+                { title: "uni と recover", items: ["<code>uni T</code>: 外から参照されていない T", "<code>recover 式</code>: 式の結果を uni 値にする（中で外の変数を使えない）", "Int・Float・String などは不変なのでそのまま送れる", "これによりデータ競合がコンパイル時に排除される"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "エラー処理",
+          titleHtml: "エラー処理 — Result と match",
+          leadHtml: "失敗しうる関数は <code>Result[T, E]</code>（<code>Ok</code> か <code>Error</code>）を返し、呼び出し側は <code>match</code> で分岐します。<code>try</code> で「Error ならそのまま返す」こともできます。プログラムの誤り（範囲外アクセスなど）は<strong>例外ではなく panic</strong> で、そのプロセス（とプログラム）が止まります。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "errors.inko",
+              lang: "rust",
+              runLabel: "▶ inko run（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "errors", label: "Result と match", code: SRC.errors }
+              ],
+              run: (code) => sampleRun(code, [
+                ["safe_div", "ok: 5\nerror: division by zero"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "失敗の種類",
+              tag: { text: "エラー", kind: "" },
+              headers: ["種類", "書き方", "意味"],
+              rows: [
+                ["想定内の失敗", "<code>Result[T, E]</code>", "呼び出し側が処理する"],
+                ["値が無いかも", "<code>Option[T]</code>", "<code>Some</code> / <code>None</code>"],
+                ["伝播", "<code>try 式</code>", "Error / None ならそのまま返す"],
+                ["プログラムの誤り", "panic", "範囲外・借用中の破棄など。止まる"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Inko を選ぶ場面",
+          leadHtml: "Inko は「Rust ほど厳しくなく、Erlang のように安全に並行処理を書きたい」という狙いの言語です。まだ利用者は少なく、1.0 の前なので、学習や小さなツールで試すのに向いています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Inko の評価"],
+              rows: [
+                ["並行処理の多いサーバ・ツール", "<strong>向く</strong>: プロセスと uni でデータ競合なし"],
+                ["GC の停止を避けたい", "<strong>向く</strong>: GC なし"],
+                ["所有権の考え方を、ゆるい規則で学ぶ", "<strong>向く</strong>"],
+                ["本番の大規模システム", "<strong>要検討</strong>: 1.0 の前で、ライブラリが少ない"],
+                ["他の選択肢", "Rust（厳密な所有権）、Pony（アクター + 型）、Elixir（BEAM）"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Elixir と Inko のアクター",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Elixir（Agent）",
+              rightTitle: "Inko（プロセス）",
+              lang: "rust",
+              tabs: [
+                {
+                  id: "counter", label: "カウンタ", summary: "動的 vs 静的な型",
+                  left: [
+                    { t: "{:ok, c} = Agent.start_link(fn -> 0 end)", d: "" },
+                    { t: "Agent.update(c, &(&1 + 1))", d: "" },
+                    { t: "Agent.get(c, & &1)", d: "" }
+                  ],
+                  right: [
+                    { t: "let counter = Counter(value: 0)", d: "" },
+                    { t: "counter.increment", d: "" },
+                    { t: "counter.value(promise)   # Future で受け取る", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Inko チートシート",
+          leadHtml: "所有権・借用・プロセス・uni の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Inko 理解度クイズ",
+              questions: [
+                { q: "Q1. Inko のメモリ管理は？", options: ["トレーシング GC", "単一所有権（GC なし）", "手動 free", "参照カウントのみ"], ans: 1, exp: "所有者がいなくなると破棄されます。" },
+                { q: "Q2. 借用が残っている値を破棄しようとすると？", options: ["コンパイルエラー", "実行時に panic", "何も起きない", "借用が自動で消える"], ans: 1, exp: "still has 1 reference(s) で止まりました。" },
+                { q: "Q3. <code>type async</code> で定義した型は？", options: ["非同期関数", "プロセス（アクター）", "スレッド", "コルーチン"], ans: 1, exp: "fn async の呼び出しはメッセージになります。" },
+                { q: "Q4. 普通の <code>Array[Int]</code> を別のプロセスに送ると？", options: ["コピーされる", "コンパイルエラー（uni でない）", "共有される", "実行時エラー"], ans: 1, exp: "uni 値か不変の値だけが送れます。" },
+                { q: "Q5. Counter に 10000 回 increment を送った結果は？", options: ["毎回違う", "10000（1 つずつ処理されるのでロック不要）", "0", "エラー"], ans: 1, exp: "プロセスはメッセージを 1 つずつ処理します。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Inko チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Inko の書き方（クリックでコピー）",
+              rows: [
+                ["実行", "inko run", "inko run main.inko"],
+                ["リリースビルド", "--release", "inko build --release main.inko"],
+                ["型", "type", "type Point { let @x: Int }"],
+                ["プロセス", "type async", "type async Worker { fn async run {} }"],
+                ["入口", "Main", "type async Main { fn async main {} }"],
+                ["出力", "Stdout", "Stdout.new.print('hello')"],
+                ["借用", "ref", "let b = ref a"],
+                ["一意な値を作る", "recover", "let xs = recover [1, 2, 3]"],
+                ["結果を受け取る", "Future", "let (future, promise) = Future.new"],
+                ["分岐", "match", "match r { case Ok(v) -> v case Error(_) -> 0 }"],
+                ["文字列埋め込み", "${ }", "'n = ${n}'"],
+                ["インポート", "import", "import std.stdio (Stdout)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
