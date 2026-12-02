@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RxJS 実践ガイド</title>
+  <meta name="description" content="時間とともに届く値を Observable として扱う RxJS を、仮想時間で動く模型で流しながら、オペレーター・switchMap などの使い分け・Subject・後片付けまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- RxJS の API 名を真似た小さな Observable 実装（仮想時間で動くページ内の模型） ----
+    function runRx(code) {
+      let now = 0, seq = 0;
+      let queue = [];
+      const schedule = (delay, fn) => { const job = { t: now + delay, id: seq++, fn, dead: false }; queue.push(job); return () => { job.dead = true; }; };
+      const logs = [];
+      const stamp = () => `[${String(now).padStart(4)}ms]`;
+      class Observable {
+        constructor(sub) { this._sub = sub; }
+        subscribe(o = {}) {
+          if (typeof o === "function") o = { next: o };
+          let closed = false, teardown = null;
+          const safe = {
+            next: (v) => { if (!closed && o.next) o.next(v); },
+            error: (e) => { if (closed) return; closed = true; if (o.error) o.error(e); cleanup(); },
+            complete: () => { if (closed) return; closed = true; if (o.complete) o.complete(); cleanup(); },
+            get closed() { return closed; }
+          };
+          const cleanup = () => { if (teardown) { const t = teardown; teardown = null; t(); } };
+          const td = this._sub(safe);
+          teardown = typeof td === "function" ? td : td && td.unsubscribe ? () => td.unsubscribe() : null;
+          if (closed) cleanup();
+          return { unsubscribe: () => { closed = true; cleanup(); } };
+        }
+        pipe(...ops) { return ops.reduce((src, op) => op(src), this); }
+      }
+      const of = (...vs) => new Observable((s) => { for (const v of vs) s.next(v); s.complete(); });
+      const from = (arr) => of(...arr);
+      const timer = (ms, v = 0) => new Observable((s) => schedule(ms, () => { s.next(v); s.complete(); }));
+      const interval = (p) => new Observable((s) => { let i = 0, cancel; const tick = () => { cancel = schedule(p, () => { s.next(i++); if (!s.closed) tick(); }); }; tick(); return () => cancel(); });
+      const events = (list) => new Observable((s) => { const cs = list.map(([t, v]) => schedule(t, () => s.next(v))); const last = Math.max(...list.map(([t]) => t)); cs.push(schedule(last + 500, () => s.complete())); return () => cs.forEach((c) => c()); });
+      const fakeHttp = (q, ms) => new Observable((s) => { let done = false; logs.push(`${stamp()}   → HTTP 開始: "${q}"`); const c = schedule(ms, () => { done = true; s.next(`結果(${q})`); s.complete(); }); return () => { if (!done) logs.push(`${stamp()}   ✕ HTTP キャンセル: "${q}"`); c(); }; });
+      const op = (fn) => (src) => new Observable((s) => fn(src, s));
+      const map = (f) => op((src, s) => src.subscribe({ next: (v) => s.next(f(v)), error: s.error, complete: s.complete }));
+      const filter = (f) => op((src, s) => src.subscribe({ next: (v) => f(v) && s.next(v), error: s.error, complete: s.complete }));
+      const scan = (f, seed) => op((src, s) => { let acc = seed; return src.subscribe({ next: (v) => s.next((acc = f(acc, v))), error: s.error, complete: s.complete }); });
+      const tap = (f) => op((src, s) => src.subscribe({ next: (v) => { f(v); s.next(v); }, error: s.error, complete: s.complete }));
+      const take = (n) => op((src, s) => { let i = 0; let sub = null; let done = false; if (n <= 0) { s.complete(); return; } sub = src.subscribe({ next: (v) => { if (done) return; s.next(v); if (++i >= n) { done = true; s.complete(); if (sub) sub.unsubscribe(); } }, error: s.error, complete: s.complete }); if (done) sub.unsubscribe(); return sub; });
+      const takeUntil = (notifier) => op((src, s) => { const n = notifier.subscribe(() => s.complete()); const sub = src.subscribe(s); return () => { n.unsubscribe(); sub.unsubscribe(); }; });
+      const debounceTime = (ms) => op((src, s) => { let cancel = null, last, has = false; const sub = src.subscribe({ next: (v) => { last = v; has = true; if (cancel) cancel(); cancel = schedule(ms, () => { has = false; s.next(last); }); }, error: s.error, complete: () => { if (cancel) cancel(); if (has) s.next(last); s.complete(); } }); return () => { if (cancel) cancel(); sub.unsubscribe(); }; });
+      const distinctUntilChanged = () => op((src, s) => { let first = true, prev; return src.subscribe({ next: (v) => { if (first || v !== prev) { first = false; prev = v; s.next(v); } }, error: s.error, complete: s.complete }); });
+      const flat = (mode) => (f) => op((src, s) => {
+        const inner = new Set(); const buffer = []; let outerDone = false; let active = null;
+        const check = () => { if (outerDone && inner.size === 0 && buffer.length === 0) s.complete(); };
+        const start = (v) => { let sub; const h = { sub: null }; inner.add(h); sub = f(v).subscribe({ next: (x) => s.next(x), error: s.error, complete: () => { inner.delete(h); if (mode === "concat" && buffer.length) start(buffer.shift()); check(); } }); h.sub = sub; active = h; };
+        const outer = src.subscribe({ next: (v) => {
+          if (mode === "switch") { for (const h of inner) h.sub && h.sub.unsubscribe(); inner.clear(); start(v); }
+          else if (mode === "concat" && inner.size) buffer.push(v);
+          else if (mode === "exhaust" && inner.size) logs.push(`${stamp()}   （実行中なので "${v}" は無視）`);
+          else start(v);
+        }, error: s.error, complete: () => { outerDone = true; check(); } });
+        return () => { outer.unsubscribe(); for (const h of inner) h.sub && h.sub.unsubscribe(); };
+      });
+      const switchMap = flat("switch"), mergeMap = flat("merge"), concatMap = flat("concat"), exhaustMap = flat("exhaust");
+      class Subject extends Observable {
+        constructor() { super((s) => { this._obs.add(s); return () => this._obs.delete(s); }); this._obs = new Set(); }
+        next(v) { for (const s of [...this._obs]) s.next(v); }
+        complete() { for (const s of [...this._obs]) s.complete(); }
+      }
+      class BehaviorSubject extends Subject {
+        constructor(v) { super(); this._v = v; const base = this._sub; this._sub = (s) => { s.next(this._v); return base(s); }; }
+        get value() { return this._v; }
+        next(v) { this._v = v; super.next(v); }
+      }
+      const fmt = (x) => (typeof x === "object" ? JSON.stringify(x) : String(x));
+      const con = { log: (...a) => logs.push(`${stamp()} ${a.map(fmt).join(" ")}`) };
+      const at = (ms, fn) => schedule(ms, fn);
+      const lib = { Observable, of, from, timer, interval, events, fakeHttp, map, filter, scan, tap, take, takeUntil, debounceTime, distinctUntilChanged, switchMap, mergeMap, concatMap, exhaustMap, Subject, BehaviorSubject, at, console: con };
+      try {
+        new Function(...Object.keys(lib), code)(...Object.values(lib));
+        let guard = 0;
+        while (queue.some((j) => !j.dead) && guard++ < 2000) {
+          queue = queue.filter((j) => !j.dead).sort((a, b) => a.t - b.t || a.id - b.id);
+          const j = queue.shift();
+          if (j.t > 10000) { logs.push("（10 秒を超えたので打ち切り — unsubscribe か take を忘れていない？）"); break; }
+          now = j.t; j.fn();
+        }
+      } catch (e) { logs.push("エラー: " + e.message); }
+      return logs.join("\n") + "\n\n（RxJS の API 名を真似たページ内の模型。時間は仮想時間で、実際には待たずに計算）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "RxJS 実践ガイド",
+        badge: "RxJS 7",
+        storageKey: "tg_rxjs_v1",
+        defaultTheme: "dark",
+        accent: "#f472b6",
+        accentWarm: "#b7178c",
+        sidebarNote: "時間とともに流れてくる値を「流れ（Observable）」として扱う RxJS を、仮想時間で動く模型で実際に流しながら学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="13" fill="#b7178c"/>
+          <path d="M7 19c4-8 8-8 11-3s6 4 7-2" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+          <circle cx="10" cy="15" r="2" fill="#fff"/><circle cx="22" cy="18" r="2" fill="#fff"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・Promise との違い",
+          titleHtml: "RxJS とは — 時間に沿って届く値を「流れ」として扱う",
+          leadHtml: "RxJS は、クリック・入力・WebSocket・タイマーのように<strong>時間とともに何度も届く値</strong>を <strong>Observable（観測できる流れ）</strong>として表し、<code>map</code>・<code>filter</code>・<code>debounceTime</code>・<code>switchMap</code> などの<strong>オペレーター</strong>で加工するライブラリです。Angular の HTTP やフォームの基盤にもなっています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Promise と Observable",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 2,
+              headers: ["項目", "Promise", "Observable"],
+              rows: [
+                ["<strong>値の数</strong>", "1 回だけ", "0 回〜何回でも（完了しないものも）"],
+                ["<strong>開始</strong>", "作った時点で実行が始まる", "<code>subscribe</code> されるまで始まらない（cold の場合）"],
+                ["<strong>キャンセル</strong>", "標準ではできない（AbortController を別途）", "<code>unsubscribe()</code> で止まる"],
+                ["<strong>加工</strong>", "<code>then</code> の連鎖", "100 を超えるオペレーター"],
+                ["<strong>向いている</strong>", "1 回の非同期処理", "イベント・連続した入力・リアルタイムの値"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "RxJS の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "observable", title: "Observable", sub: "値の流れ", detailTitle: "next・error・complete を流す", badge: "subscribe で開始", descHtml: "値を次々に届け（next）、最後に完了（complete）かエラー（error）で終わります。", lang: "ts", code: `import { interval } from 'rxjs';\n\nconst tick$ = interval(1000);   // 1 秒ごとに 0, 1, 2...` },
+                { id: "subscribe", title: "subscribe", sub: "受け取る側", detailTitle: "購読と解除", badge: "解除を忘れない", descHtml: "<code>subscribe</code> で受け取りを開始し、戻り値の <code>Subscription</code> で解除します。", lang: "ts", code: `const sub = tick$.subscribe((n) => console.log(n));\n// 不要になったら\nsub.unsubscribe();` },
+                { id: "operators", title: "オペレーター", sub: "pipe で加工", detailTitle: "流れを変換する関数", badge: "組み合わせ", descHtml: "<code>pipe</code> の中に並べた順に適用されます。", lang: "ts", code: `tick$.pipe(\n  filter((n) => n % 2 === 0),\n  map((n) => n * 10),\n  take(3),\n).subscribe(console.log);   // 0, 20, 40` },
+                { id: "subject", title: "Subject", sub: "自分で流す", detailTitle: "複数の購読者に配る", badge: "BehaviorSubject", descHtml: "<code>next()</code> で値を流せる Observable。状態の共有によく使います。", lang: "ts", code: `const user$ = new BehaviorSubject<User | null>(null);\nuser$.next(loggedInUser);` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install rxjs" },
+                { id: "import", label: "import", cmd: "import { fromEvent, map, debounceTime, switchMap } from 'rxjs';" },
+                { id: "angular", label: "Angular", cmd: "（Angular プロジェクトには最初から入っている）" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Observable の基本",
+          titleHtml: "流して、受け取って、止める",
+          leadHtml: "下のコードは、このページ内の小さな RxJS 風の実装で<strong>仮想時間</strong>を使って動きます（左の数字が経過時間）。<code>interval</code> のように終わらない流れは、<code>take</code> や <code>unsubscribe</code> で止めないと動き続けます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "basics.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "basic",
+                  label: "next / complete",
+                  code: `of("a", "b", "c").subscribe({
+      next: (v) => console.log("next:", v),
+      complete: () => console.log("complete"),
+    });
+
+    interval(500).pipe(take(3)).subscribe({
+      next: (n) => console.log("tick:", n),
+      complete: () => console.log("interval 完了"),
+    });`
+                },
+                {
+                  id: "unsub",
+                  label: "unsubscribe",
+                  code: `const sub = interval(300).subscribe((n) => console.log("tick:", n));
+
+    // 1 秒後に購読をやめる（Angular なら画面を離れる時など）
+    at(1000, () => {
+      console.log("unsubscribe!");
+      sub.unsubscribe();
+    });`
+                },
+                {
+                  id: "lazy",
+                  label: "subscribe まで始まらない",
+                  code: `const req$ = fakeHttp("users", 200);   // まだ何も起きない
+    console.log("Observable を作った");
+
+    at(500, () => {
+      console.log("subscribe する");
+      req$.subscribe((r) => console.log("受信:", r));
+    });`
+                }
+              ],
+              run: (code) => runRx(code)
+            }
+          ]
+        },
+
+        {
+          navTitle: "オペレーター",
+          titleHtml: "オペレーター — map・filter・scan・debounceTime",
+          leadHtml: "オペレーターは「流れを受け取って新しい流れを返す関数」です。<code>pipe</code> に並べた順に値が通っていきます。検索ボックスの入力（仮想のキー入力）を間引く例も試しましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "operators.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "map",
+                  label: "map / filter / scan",
+                  code: `from([1, 2, 3, 4, 5, 6]).pipe(
+      filter((n) => n % 2 === 0),     // 偶数だけ
+      map((n) => n * 10),             // 10 倍
+      scan((sum, n) => sum + n, 0),   // 累計（reduce の途中経過版）
+    ).subscribe((v) => console.log("値:", v));`
+                },
+                {
+                  id: "debounce",
+                  label: "debounceTime",
+                  code: `// [時刻, 入力欄の値] — 素早く打って、止まって、また打つ
+    const input$ = events([[0, "r"], [100, "rx"], [200, "rxj"], [300, "rxjs"], [900, "rxjs!"], [1000, "rxjs"]]);
+
+    input$.pipe(
+      tap((v) => console.log("入力:", v)),
+      debounceTime(300),            // 300ms 止まったら最後の値だけ
+      distinctUntilChanged(),       // 前回と同じなら流さない
+      // 1300ms の "rxjs" は前回の検索と同じなので流れない
+    ).subscribe((q) => console.log("★ 検索:", q));`
+                }
+              ],
+              run: (code) => runRx(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使うオペレーター",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["分類", "オペレーター", "役割"],
+              rows: [
+                ["変換", "<code>map</code> / <code>scan</code>", "値を変える / 累積する"],
+                ["絞り込み", "<code>filter</code> / <code>take</code> / <code>first</code> / <code>distinctUntilChanged</code>", "通す値を選ぶ"],
+                ["時間", "<code>debounceTime</code> / <code>throttleTime</code> / <code>delay</code>", "流れる間隔を調整"],
+                ["結合", "<code>combineLatest</code> / <code>merge</code> / <code>withLatestFrom</code>", "複数の流れを合わせる"],
+                ["入れ子", "<code>switchMap</code> / <code>mergeMap</code> / <code>concatMap</code> / <code>exhaustMap</code>", "値ごとに別の流れ（HTTP など）を始める"],
+                ["エラー", "<code>catchError</code> / <code>retry</code>", "失敗からの回復"],
+                ["その他", "<code>tap</code> / <code>takeUntil</code> / <code>shareReplay</code>", "副作用・停止条件・共有"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "switchMap と仲間",
+          titleHtml: "switchMap・mergeMap・concatMap・exhaustMap",
+          leadHtml: "「値が来るたびに HTTP を投げる」ような時、<strong>前の処理が終わる前に次の値が来たらどうするか</strong>で 4 つを使い分けます。同じ入力に対して結果がどう変わるか比べましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "flatten.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "switch",
+                  label: "switchMap",
+                  code: `// 検索語が 0ms・150ms・500ms に来る。HTTP は 300ms かかる
+    const query$ = events([[0, "a"], [150, "ab"], [500, "abc"]]);
+
+    query$.pipe(
+      switchMap((q) => fakeHttp(q, 300)),   // 新しい値が来たら前の HTTP をキャンセル
+    ).subscribe((r) => console.log("★", r));`
+                },
+                {
+                  id: "merge",
+                  label: "mergeMap",
+                  code: `const query$ = events([[0, "a"], [150, "ab"], [500, "abc"]]);
+
+    query$.pipe(
+      mergeMap((q) => fakeHttp(q, 300)),    // 全部並行に走らせる（順番は完了順）
+    ).subscribe((r) => console.log("★", r));`
+                },
+                {
+                  id: "concat",
+                  label: "concatMap",
+                  code: `const query$ = events([[0, "a"], [150, "ab"], [500, "abc"]]);
+
+    query$.pipe(
+      concatMap((q) => fakeHttp(q, 300)),   // 1 つずつ順番に（前が終わるまで待つ）
+    ).subscribe((r) => console.log("★", r));`
+                },
+                {
+                  id: "exhaust",
+                  label: "exhaustMap",
+                  code: `// 保存ボタンの連打: 0ms・100ms・200ms・700ms にクリック
+    const click$ = events([[0, "保存1"], [100, "保存2"], [200, "保存3"], [700, "保存4"]]);
+
+    click$.pipe(
+      exhaustMap((c) => fakeHttp(c, 400)),  // 実行中に来た値は無視
+    ).subscribe((r) => console.log("★", r));`
+                }
+              ],
+              run: (code) => runRx(code)
+            },
+            {
+              type: "comparison-table",
+              heading: "使い分け",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["オペレーター", "実行中に次の値が来たら", "向いている場面"],
+              rows: [
+                ["<code>switchMap</code>", "前をキャンセルして新しい方へ", "検索の候補・画面遷移に応じた読み込み（最新だけ必要）"],
+                ["<code>mergeMap</code>", "並行して両方走らせる", "互いに独立した処理（ファイルの一括アップロードなど）"],
+                ["<code>concatMap</code>", "前が終わるまで待って順番に", "順序が大事な保存・キュー処理"],
+                ["<code>exhaustMap</code>", "無視する", "ボタンの連打防止・ログイン送信"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Subject と実務",
+          titleHtml: "Subject・購読の後片付け・フレームワークとの連携",
+          leadHtml: "<code>Subject</code> は自分で <code>next()</code> を呼んで値を流せる Observable です。<code>BehaviorSubject</code> は最新の値を持ち、後から購読した人にもすぐ届けるので、状態の共有に使われます。購読したら<strong>解除を忘れない</strong>のが実務での最大の注意点です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "subject.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "behavior",
+                  label: "BehaviorSubject",
+                  code: `const cart$ = new BehaviorSubject([]);
+
+    cart$.subscribe((items) => console.log("A が見た件数:", items.length));
+
+    at(100, () => cart$.next([...cart$.value, "りんご"]));
+    at(200, () => {
+      // 後から購読しても、最新の値がすぐ届く
+      cart$.subscribe((items) => console.log("B が見た件数:", items.length));
+    });
+    at(300, () => cart$.next([...cart$.value, "みかん"]));`
+                },
+                {
+                  id: "takeuntil",
+                  label: "takeUntil で後片付け",
+                  code: `const destroy$ = new Subject();   // 画面が閉じる合図
+
+    interval(250).pipe(
+      takeUntil(destroy$),            // 合図が来たら購読をやめる
+    ).subscribe({
+      next: (n) => console.log("polling", n),
+      complete: () => console.log("停止しました"),
+    });
+
+    at(800, () => { console.log("画面を閉じる"); destroy$.next(); });`
+                }
+              ],
+              run: (code) => runRx(code)
+            },
+            {
+              type: "code-compare",
+              heading: "フレームワークでの後片付け",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "手動で unsubscribe",
+              rightTitle: "仕組みに任せる",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "angular", label: "Angular", summary: "takeUntilDestroyed / toSignal",
+                  left: [
+                    { t: "private sub?: Subscription;", d: "del" },
+                    { t: "ngOnInit() {", d: "del" },
+                    { t: "  this.sub = this.api.user$.subscribe((u) => (this.user = u));", d: "del" },
+                    { t: "}", d: "del" },
+                    { t: "ngOnDestroy() { this.sub?.unsubscribe(); }", d: "del" }
+                  ],
+                  right: [
+                    { t: "// コンポーネントが破棄されたら自動で解除", d: "" },
+                    { t: "this.api.user$.pipe(takeUntilDestroyed()).subscribe(...);", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// あるいは Signal に変換（購読管理も任せる）", d: "" },
+                    { t: "user = toSignal(this.api.user$);", d: "add" },
+                    { t: "// テンプレートで | async パイプを使うのも定番", d: "" }
+                  ]
+                },
+                {
+                  id: "react", label: "React", summary: "useEffect の cleanup",
+                  left: [
+                    { t: "useEffect(() => {", d: "" },
+                    { t: "  price$.subscribe(setPrice);   // 解除しないとリーク", d: "del" },
+                    { t: "}, []);", d: "" }
+                  ],
+                  right: [
+                    { t: "useEffect(() => {", d: "" },
+                    { t: "  const sub = price$.subscribe(setPrice);", d: "add" },
+                    { t: "  return () => sub.unsubscribe();", d: "add" },
+                    { t: "}, []);", d: "" }
+                  ]
+                },
+                {
+                  id: "promise", label: "Promise と相互変換", summary: "firstValueFrom / from",
+                  left: [
+                    { t: "// Observable → Promise", d: "" },
+                    { t: "const user = await obs$.toPromise();   // v7 で非推奨（v8 で削除予定）", d: "del" }
+                  ],
+                  right: [
+                    { t: "import { firstValueFrom, lastValueFrom, from } from 'rxjs';", d: "add" },
+                    { t: "const user = await firstValueFrom(user$);   // 最初の値で解決", d: "add" },
+                    { t: "const all = await lastValueFrom(list$);     // 完了時の最後の値", d: "add" },
+                    { t: "const obs$ = from(fetch('/api'));          // Promise → Observable", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; RxJS 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "RxJS 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. Observable と Promise の大きな違いは？",
+                  options: ["Observable は 1 回しか値を返さない", "Observable は何度も値を流せ、unsubscribe で止められる", "Promise はキャンセルが標準でできる", "違いはない"],
+                  ans: 1,
+                  exp: "Observable は 0〜複数の値を時間に沿って流し、購読解除で止められます。"
+                },
+                {
+                  q: "Q2. 検索入力で「打ち終わって 300ms 経ったら」検索したい時に使うのは？",
+                  options: ["take(300)", "debounceTime(300)", "delay(300)", "interval(300)"],
+                  ans: 1,
+                  exp: "値が来るたびにタイマーをやり直し、止まったら最後の値だけを流します。"
+                },
+                {
+                  q: "Q3. 新しい検索語が来たら前の HTTP をキャンセルしたい。使うのは？",
+                  options: ["mergeMap", "concatMap", "switchMap", "exhaustMap"],
+                  ans: 2,
+                  exp: "switchMap は新しい値で前の内側の Observable を解除します。"
+                },
+                {
+                  q: "Q4. 保存ボタンの連打で、処理中のクリックを無視したい。使うのは？",
+                  options: ["switchMap", "exhaustMap", "mergeMap", "scan"],
+                  ans: 1,
+                  exp: "exhaustMap は内側の処理が終わるまで新しい値を無視します。"
+                },
+                {
+                  q: "Q5. 後から購読した人にも最新の値をすぐ届けるのは？",
+                  options: ["Subject", "BehaviorSubject", "of", "interval"],
+                  ans: 1,
+                  exp: "BehaviorSubject は現在値を持ち、購読された時点でそれを流します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "RxJS 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["値から作る", "-", "of(1, 2, 3)"],
+                ["配列・Promise から", "-", "from([1, 2, 3])"],
+                ["DOM イベント", "-", "fromEvent(button, 'click')"],
+                ["一定間隔", "-", "interval(1000)"],
+                ["購読", "-", "obs$.subscribe({ next, error, complete })"],
+                ["解除", "-", "sub.unsubscribe()"],
+                ["加工", "-", "obs$.pipe(filter(f), map(g))"],
+                ["n 個で終える", "-", "take(n)"],
+                ["入力を間引く", "検索", "debounceTime(300)"],
+                ["最新だけ HTTP", "検索", "switchMap((q) => http.get(url, { params: { q } }))"],
+                ["連打を無視", "送信", "exhaustMap(() => save())"],
+                ["エラーから回復", "-", "catchError(() => of([]))"],
+                ["合図で止める", "-", "takeUntil(destroy$)"],
+                ["状態を共有", "-", "new BehaviorSubject(initial)"],
+                ["Promise に", "-", "await firstValueFrom(obs$)"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
