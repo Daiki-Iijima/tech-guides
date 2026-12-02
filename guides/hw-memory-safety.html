@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>メモリ安全性の仕組み（バッファオーバーフロー・use-after-free・ASan・Rust）</title>
+  <meta name="description" content="範囲外アクセスと戻りアドレスの上書き・解放後の使用・AddressSanitizer とスタックカナリア・範囲検査と GC と Rust の所有権を、シミュレータと clang / rustc / Go の実出力で体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "メモリ安全性の仕組み 実践ガイド",
+    badge: "Computer · Memory Safety",
+    storageKey: "tg_hw_memory_safety_v1",
+    defaultTheme: "dark",
+    accent: "#ef4444",
+    accentWarm: "#f59e0b",
+    sidebarNote: "スタックの上書き・解放後の使用はページ内のシミュレータで再現します。clang / AddressSanitizer / rustc / Go の出力は macOS で実際に実行したものです。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gms)"/>
+      <path d="M16 6l9 3.5v6.5c0 5.5-4 9-9 10.5-5-1.5-9-5-9-10.5V9.5z" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M12 14h8M12 18h8" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <defs><linearGradient id="gms" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#ef4444"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "メモリ安全性とは",
+      titleHtml: "メモリ安全性 — 「自分のものではないメモリ」に触らないこと",
+      leadHtml: "C や C++ では、プログラムがメモリのどこでも読み書きできてしまいます。配列の範囲外に書き込む、解放済みのメモリを使う、といった誤りは、すぐに落ちるとは限らず、<strong>別のデータを静かに壊したり、攻撃者に任意のコードを実行されたり</strong>します。Microsoft や Chromium プロジェクトは、自分たちの深刻な脆弱性の約 7 割がこの種の誤りだったと報告しています。<strong>メモリ安全</strong>な言語（Rust・Go・Java・Python など）は、言語の仕組みでこれを防ぎます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "メモリ安全性の誤りの種類",
+          tag: { text: "整理", kind: "" },
+          headers: ["種類", "何が起きるか", "例"],
+          rows: [
+            ["<strong>範囲外アクセス（空間的）</strong>", "配列やバッファの外側を読み書き", "バッファオーバーフロー・Heartbleed（範囲外の読み出し）"],
+            ["<strong>解放後の使用（時間的）</strong>", "free した後のメモリを使う。そこには別のデータが入っているかもしれない", "use-after-free・二重解放"],
+            ["<strong>未初期化メモリの読み出し</strong>", "前に使われていたゴミ（他人の秘密かもしれない）を読む", "初期化忘れの変数・構造体のすき間"],
+            ["<strong>データ競合</strong>", "複数のスレッドが同時に同じメモリを書き換える", "ロック忘れ"],
+            ["<strong>型の取り違え</strong>", "あるデータを別の型として解釈する", "誤ったキャスト（type confusion）"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "メモリはただのバイトの並び",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "flat-memory.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "flat",
+              label: "隣の変数を壊す",
+              code: `// C の構造体を単純化: 名前 8 バイトのすぐ後ろに「管理者フラグ」が並んでいる
+const mem = new Uint8Array(12);
+const NAME = 0, IS_ADMIN = 8;                     // オフセット
+const view = () => [...mem].map((b) => b.toString(16).padStart(2, "0")).join(" ");
+
+// 長さを確かめずにコピーする関数（C の strcpy と同じ）
+function unsafeCopy(dst, offset, text) {
+  for (let i = 0; i < text.length; i++) mem[offset + i] = text.charCodeAt(i);
+}
+unsafeCopy(mem, NAME, "alice");
+console.log("名前 'alice':          ", view(), " is_admin =", mem[IS_ADMIN]);
+unsafeCopy(mem, NAME, "mallory!\\x01");           // 9 バイト: 最後の 1 バイトが is_admin に入る
+console.log("名前 'mallory!\\\\x01':  ", view(), " is_admin =", mem[IS_ADMIN], "← 管理者になってしまった");
+console.log("\\nメモリ安全な言語では名前は長さを持った独立の配列なので、はみ出す書き込みはエラーになり（Rust・Go・Java）、隣の変数は壊れない");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "バッファオーバーフロー",
+      titleHtml: "スタックのバッファオーバーフロー",
+      leadHtml: "関数のローカル変数は <strong>スタック</strong>に置かれ、その近くには「関数が終わったらどこに戻るか」という <strong>戻りアドレス</strong>も保存されています。ローカルの配列に長すぎる入力をコピーすると、あふれた分が戻りアドレスを上書きし、関数が終わるときに <strong>攻撃者が指定した場所へジャンプ</strong>してしまいます。これが古典的なスタックバッファオーバーフロー攻撃です。今のコンパイラと OS は何重もの防御を持っていますが、根本は「長さを確かめずにコピーする」コードです。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "戻りアドレスが書き換わる様子",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "stack-smash.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "smash",
+              label: "カナリアあり / なし",
+              code: `// スタックフレームを単純化: [buf 8 バイト][カナリア 4 バイト][戻りアドレス 4 バイト]
+function call(input, withCanary) {
+  const frame = new Uint8Array(16);
+  const dv = new DataView(frame.buffer);
+  const CANARY = 0x7a3c91e5;                       // 起動時に決まるランダムな値
+  if (withCanary) dv.setUint32(8, CANARY);
+  dv.setUint32(12, 0x00401200);                    // 正しい戻り先
+  for (let i = 0; i < input.length; i++) frame[i] = input[i];   // 長さを確かめないコピー
+  if (withCanary && dv.getUint32(8) !== CANARY) return "*** stack smashing detected ***: 強制終了（攻撃を止めた）";
+  const ret = dv.getUint32(12);
+  return ret === 0x00401200 ? "正常に戻る" : \`0x\${ret.toString(16).padStart(8, "0")} にジャンプ ← 攻撃者が選んだ場所\`;
+}
+const normal = [...new TextEncoder().encode("hello")];
+const attack = [...new Array(12).fill(0x41), 0x00, 0x40, 0x66, 0x6c];   // 'A' × 12 の後に偽の戻り先
+console.log("普通の入力              :", call(normal, false));
+console.log("長い入力（カナリアなし）:", call(attack, false));
+console.log("長い入力（カナリアあり）:", call(attack, true));`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "memsafety-lab",
+          runtimeLabel: "Apple clang 21（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "cc -O0 -o overflow overflow.c && ./overflow hello",
+          welcomeButtonLabel: "▶ ビルドして実行",
+          initialFiles: {
+            "overflow.c": "#include <stdio.h>\n#include <string.h>\nint main(int argc, char **argv) {\n    char buf[8];\n    strcpy(buf, argv[1]);   // 長さを確かめていない\n    printf(\"%s\\n\", buf);\n    return 0;\n}\n"
+          },
+          commands: [
+            {
+              cmd: "cc -O0 -o overflow overflow.c && ./overflow hello", step: "STEP 1", stepLabel: "普通", desc: "8 バイトに収まる入力",
+              output: ["hello"],
+              mutate: (f) => f.set("overflow", "（実行ファイル）")
+            },
+            {
+              cmd: "./overflow AAAAAAAAAAAAAAAAAAAA; echo \"exit=$?\"", step: "STEP 2", stepLabel: "あふれる", desc: "20 文字。macOS の SDK は strcpy を長さを検査する版（_FORTIFY_SOURCE）に置き換えるので、書き込む前に止まる",
+              output: ["exit=133", `<span class="tok-com"># 133 = 128 + 5（SIGTRAP）。検査に引っかかって強制終了した。検査が効かない書き方だと、静かにスタックが壊れる</span>`]
+            },
+            {
+              cmd: "cc -O0 -g -fsanitize=address -D_FORTIFY_SOURCE=0 -o overflow_asan overflow.c && ./overflow_asan AAAAAAAAAAAAAAAAAAAA", step: "STEP 3", stepLabel: "ASan", desc: "AddressSanitizer でビルドすると、どこで何バイトあふれたかを教えてくれる",
+              output: ["=================================================================", "==49854==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x00016ae788a8 at pc 0x000105842af4 bp 0x00016ae78870 sp 0x00016ae78020", "WRITE of size 21 at 0x00016ae788a8 thread T0", "    #0 0x000105842af0 in strcpy+0x458 (libclang_rt.asan_osx_dynamic.dylib:arm64e+0x3aaf0)", "    #1 0x000104f84964 in main overflow.c:5", "…", `<span class="tok-com"># 21 バイト = 20 文字 + 終端の NUL。overflow.c の 5 行目と分かる</span>`]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "解放後の使用",
+      titleHtml: "use-after-free — 解放したメモリは、もう他人のもの",
+      leadHtml: "<code>free()</code> したメモリは、メモリ管理の仕組み（アロケータ）に返され、<strong>次の <code>malloc()</code> で別の用途に再利用</strong>されます。それなのに古いポインタ（<strong>ダングリングポインタ</strong>）を使い続けると、別のオブジェクトのデータを読み書きしてしまいます。攻撃者が再利用されるタイミングを制御できると、関数ポインタなどを好きな値に差し替えられるため、ブラウザの脆弱性の代表的な原因になっています。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "アロケータの再利用で何が起きるか",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "uaf.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "uaf",
+              label: "解放 → 再利用 → 古いポインタ",
+              code: `// とても単純なアロケータ: 同じ大きさの領域を、解放されたものから先に再利用する
+const heap = [];
+const freeList = [];
+const malloc = () => (freeList.length ? freeList.pop() : (heap.push({}), heap.length - 1));
+const free = (p) => freeList.push(p);
+
+// 1) セッションのオブジェクトを作る
+const session = malloc();
+heap[session] = { kind: "session", user: "alice", onLogout: "logoutHandler" };
+// 2) ログアウトで解放したが、ポインタ session を消し忘れた
+free(session);
+// 3) 攻撃者が送ったデータのために、同じ大きさの領域が確保される → さっきの場所が再利用される
+const attackerData = malloc();
+heap[attackerData] = { kind: "message", user: "mallory", onLogout: "evilCode" };
+console.log(\`session = \${session}, attackerData = \${attackerData} ← 同じ場所\`);
+// 4) 古いポインタで「ログアウト処理」を呼ぶ
+console.log(\`heap[session].onLogout を呼ぶ → \${heap[session].onLogout} が実行される\`);
+console.log("\\n対策: 解放後にポインタを NULL にする・所有者を 1 人に決める（C++ の unique_ptr、Rust の所有権）・GC のある言語を使う");`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "memsafety-lab",
+          runtimeLabel: "Apple clang 21 + ASan（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "cc -O0 -g -fsanitize=address -o uaf uaf.c && ./uaf",
+          welcomeButtonLabel: "▶ ASan で実行",
+          initialFiles: {
+            "uaf.c": "#include <stdio.h>\n#include <stdlib.h>\nint main(void) {\n    int *p = malloc(sizeof(int));\n    *p = 42;\n    free(p);\n    printf(\"%d\\n\", *p);   // 解放後の使用\n    return 0;\n}\n"
+          },
+          commands: [
+            {
+              cmd: "cc -O0 -g -fsanitize=address -o uaf uaf.c && ./uaf", step: "STEP 1", stepLabel: "検出", desc: "どこで確保し、どこで解放し、どこで使ったかの 3 か所が分かる",
+              output: [
+                "==48820==ERROR: AddressSanitizer: heap-use-after-free on address 0x6020000000f0 at pc 0x0001002b48ec bp 0x00016fb48940 sp 0x00016fb48938",
+                "READ of size 4 at 0x6020000000f0 thread T0",
+                "    #0 0x0001002b48e8 in main uaf.c:7",
+                "",
+                "0x6020000000f0 is located 0 bytes inside of 4-byte region [0x6020000000f0,0x6020000000f4)",
+                "freed by thread T0 here:",
+                "    #0 0x000100ded368 in free+0x7c (libclang_rt.asan_osx_dynamic.dylib:arm64e+0x41368)",
+                "    #1 0x0001002b4898 in main uaf.c:6",
+                "",
+                "previously allocated by thread T0 here:",
+                "    #0 0x000100ded274 in malloc+0x78 (libclang_rt.asan_osx_dynamic.dylib:arm64e+0x41274)",
+                "    #1 0x0001002b482c in main uaf.c:4",
+                "",
+                "SUMMARY: AddressSanitizer: heap-use-after-free uaf.c:7 in main",
+                `<span class="tok-com"># ASan なしでビルドすると、たまたま 42 が表示されて「動いているように見える」ことが多い。それが怖い所</span>`
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "検出と緩和",
+      titleHtml: "見つける道具と、悪用しにくくする仕組み",
+      leadHtml: "C / C++ のコードを守る対策は 2 種類あります。<strong>見つける道具</strong>（AddressSanitizer・Valgrind・ファジング）は開発やテストのときに誤りを見つけます。<strong>緩和策</strong>（スタックカナリア・ASLR・実行禁止メモリ・CFI など）は、誤りが残っていても攻撃を成功させにくくします。緩和策は破られることもあるので、誤りそのものを減らすことが本筋です。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "主な対策",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["対策", "種類", "何をするか"],
+          rows: [
+            ["<strong>AddressSanitizer</strong>", "検出", "メモリの周りに毒の領域を置き、範囲外・解放後のアクセスをその場で報告（実行は 2 倍前後遅くなる）"],
+            ["<strong>ファジング</strong>", "検出", "ランダムに変化させた入力を大量に与えて、落ちる入力を探す（libFuzzer・AFL++）。ASan と組み合わせる"],
+            ["<strong>スタックカナリア</strong>", "緩和", "戻りアドレスの手前にランダムな値を置き、関数の終わりで変わっていたら止める（-fstack-protector）"],
+            ["<strong>ASLR</strong>", "緩和", "スタック・ヒープ・ライブラリの位置を起動ごとにランダムにし、ジャンプ先を推測しにくくする"],
+            ["<strong>NX / DEP</strong>", "緩和", "データの領域を実行禁止にし、送り込んだコードを直接実行させない"],
+            ["<strong>CFI・ポインタ認証</strong>", "緩和", "間接ジャンプや戻りアドレスが正しい行き先かを検査（Apple Silicon の PAC など）"],
+            ["<strong>_FORTIFY_SOURCE</strong>", "緩和", "長さが分かる場面で strcpy などを検査付きの版に置き換える"]
+          ]
+        },
+        {
+          type: "flag-builder",
+          heading: "C / C++ の安全寄りのビルド設定",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "mode", label: "目的", options: [
+              { value: "debug", label: "開発・テスト（誤りを見つける）" },
+              { value: "release", label: "本番（緩和策を入れる）" }
+            ] }
+          ],
+          flags: [
+            { id: "warn", flag: "-Wall -Wextra", desc: "警告を増やす", checked: true },
+            { id: "asan", flag: "-fsanitize=address,undefined", desc: "ASan と UBSan（開発時のみ）", checked: true },
+            { id: "sp", flag: "-fstack-protector-strong", desc: "スタックカナリア", checked: true },
+            { id: "fortify", flag: "-D_FORTIFY_SOURCE=2", desc: "検査付きの関数に置き換え（最適化が必要）", checked: true },
+            { id: "pie", flag: "-fPIE -pie", desc: "実行ファイル自体の位置もランダムに（ASLR を全体に効かせる）", checked: true }
+          ],
+          build: (st) => {
+            const debug = st.mode === "debug";
+            const tokens = ["cc", debug ? "-O1" : "-O2", "-g"];
+            if (st.warn) tokens.push("-Wall", "-Wextra");
+            if (debug && st.asan) tokens.push("-fsanitize=address,undefined", "-fno-omit-frame-pointer");
+            if (st.sp) tokens.push("-fstack-protector-strong");
+            if (!debug && st.fortify) tokens.push("-D_FORTIFY_SOURCE=2");
+            if (!debug && st.pie) tokens.push("-fPIE", "-pie");
+            tokens.push("-o", "app", "app.c");
+            const notes = debug
+              ? ["ASan は本番では使わない（遅く、メモリも食う）。テストや CI で走らせる", "_FORTIFY_SOURCE は省いている（同じ誤りを ASan がより詳しく検出する）"]
+              : ["ASan は本番用から外している", "macOS・多くの Linux ディストリビューションでは、PIE やスタックカナリアは既定で有効なことが多い"];
+            return { tokens, plain: tokens.join(" "), previewHtml: notes.map((n) => "・" + n).join("<br>") };
+          }
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "言語による防止",
+      titleHtml: "言語で防ぐ — 範囲検査・GC・所有権",
+      leadHtml: "メモリ安全な言語は、誤りを仕組みで防ぎます。<strong>範囲検査</strong>: 配列の範囲外へのアクセスは、メモリを壊す前にエラー（例外・パニック）にする。<strong>ガベージコレクション</strong>: まだ参照があるオブジェクトは解放しないので、解放後の使用が起きない（Java・Go・Python・JavaScript）。<strong>所有権と借用</strong>: Rust はコンパイル時に「誰がいつまでそのメモリを使えるか」を検査し、GC なしで解放後の使用やデータ競合を防ぎます。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "safe-langs",
+          runtimeLabel: "rustc 1.99 / Go 1.26（実出力）",
+          initialExpanded: [],
+          welcomeCommand: "rustc uaf.rs",
+          welcomeButtonLabel: "▶ Rust でコンパイル",
+          initialFiles: {
+            "uaf.rs": "fn main() {\n    let v = vec![1, 2, 3];\n    let first = &v[0];\n    drop(v);               // v を解放\n    println!(\"{}\", first); // 解放後に使おうとしている\n}\n",
+            "idx.rs": "fn main() {\n    let buf = [0u8; 8];\n    let i = std::env::args().count() + 9;   // 実行時に決まる添字（10）\n    println!(\"{}\", buf[i]);\n}\n",
+            "idx.go": "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tbuf := make([]byte, 8)\n\ti := 10\n\tbuf[i] = 'A'\n\tfmt.Println(buf)\n}\n"
+          },
+          commands: [
+            {
+              cmd: "rustc uaf.rs", step: "STEP 1", stepLabel: "Rust", desc: "C なら動いてしまう解放後の使用が、コンパイルの時点でエラーになる",
+              output: [
+                "error[E0505]: cannot move out of `v` because it is borrowed",
+                " --> uaf.rs:4:10",
+                "  |",
+                "2 |     let v = vec![1, 2, 3];",
+                "  |         - binding `v` declared here",
+                "3 |     let first = &v[0];",
+                "  |                  - borrow of `v` occurs here",
+                "4 |     drop(v);",
+                "  |          ^ move out of `v` occurs here",
+                "5 |     println!(\"{}\", first);",
+                "  |                    ----- borrow later used here",
+                "…"
+              ]
+            },
+            {
+              cmd: "go run idx.go", step: "STEP 2", stepLabel: "Go", desc: "範囲外への書き込みは、メモリを壊す前にパニックで止まる",
+              output: ["panic: runtime error: index out of range [10] with length 8", "", "goroutine 1 [running]:", "main.main()", "\t/tmp/…/idx.go:8 +0x30", "exit status 2"]
+            },
+            {
+              cmd: "rustc -o idx idx.rs && ./idx", step: "STEP 3", stepLabel: "Rust 実行時", desc: "コンパイル時に分からない添字は、実行時に検査される",
+              output: ["thread 'main' (2637690) panicked at idx.rs:4:20:", "index out of bounds: the len is 8 but the index is 10"]
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "C と Rust の同じ処理",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "C（誤りがそのまま動く）",
+          rightTitle: "Rust（コンパイラが止める / 安全な API）",
+          lang: "rust",
+          tabs: [
+            {
+              id: "copy", label: "コピー", summary: "長さは型が知っている",
+              left: [
+                { t: "char buf[8];", d: "" },
+                { t: "strcpy(buf, input);          // 長さを確かめない", d: "del" }
+              ],
+              right: [
+                { t: "let mut buf = [0u8; 8];", d: "" },
+                { t: "let n = input.len().min(buf.len());", d: "add" },
+                { t: "buf[..n].copy_from_slice(&input[..n]);  // 長さが違えばパニック。黙って壊さない", d: "add" }
+              ]
+            },
+            {
+              id: "unsafe", label: "unsafe", summary: "危険な所に印を付ける",
+              left: [
+                { t: "// C ではすべての行が「何でもできる」", d: "" },
+                { t: "int *p = (int *)0x1234; *p = 1;", d: "del" }
+              ],
+              right: [
+                { t: "// Rust では生ポインタの読み書きは unsafe ブロックの中だけ", d: "" },
+                { t: "unsafe { *(0x1234 as *mut i32) = 1; }", d: "add" },
+                { t: "// レビューで unsafe の箇所を重点的に見ればよい", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "範囲外アクセス・解放後の使用・検出と緩和・言語による防止の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "メモリ安全性 理解度クイズ",
+          questions: [
+            { q: "Q1. スタックバッファオーバーフローで攻撃者が狙う代表的なものは？", options: ["画面の色", "スタックに保存された戻りアドレス", "ファイル名", "CPU の周波数"], ans: 1, exp: "戻りアドレスを書き換えると、関数の終わりに好きな場所へジャンプさせられます。" },
+            { q: "Q2. use-after-free が危険な理由は？", options: ["メモリが足りなくなる", "解放した領域が別のオブジェクトに再利用され、そのデータを読み書きしてしまうから", "CPU が遅くなる", "危険ではない"], ans: 1, exp: "攻撃者が再利用されるタイミングを制御すると、関数ポインタなどを差し替えられます。" },
+            { q: "Q3. スタックカナリアの仕組みは？", options: ["スタックを暗号化する", "戻りアドレスの手前にランダムな値を置き、関数の終わりで変わっていたら止める", "スタックを大きくする", "鳥の声で知らせる"], ans: 1, exp: "あふれた書き込みは戻りアドレスに届く前にカナリアを壊すので、検知できます。" },
+            { q: "Q4. AddressSanitizer の使いどころは？", options: ["本番サーバーで常時", "開発・テスト・ファジングで誤りを見つける", "コンパイルを速くする", "ファイルを圧縮する"], ans: 1, exp: "実行が遅くメモリも多く使うので、主に開発・CI で使います。" },
+            { q: "Q5. Rust が GC なしで解放後の使用を防げる理由は？", options: ["実行時に毎回検査するから", "所有権と借用のルールを、コンパイル時に検査するから", "メモリを解放しないから", "C より遅いから"], ans: 1, exp: "借用が生きている間に元の値を解放・移動するコードはコンパイルエラーになります。" },
+            { q: "Q6. メモリ安全な言語でも注意が必要なのは？", options: ["何も無い", "unsafe ブロックや C のライブラリを呼ぶ部分（FFI）", "変数名", "コメント"], ans: 1, exp: "言語の保証の外側に出る部分は、C と同じ注意が必要です。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["ASan + UBSan でビルド", "clang / gcc", "cc -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer app.c"],
+            ["データ競合を検出", "ThreadSanitizer", "cc -g -fsanitize=thread app.c"],
+            ["メモリリークも検出", "Linux の ASan は既定で有効", "ASAN_OPTIONS=detect_leaks=1 ./app"],
+            ["Valgrind で検査", "Linux", "valgrind --leak-check=full ./app"],
+            ["ファジング", "libFuzzer", "clang -g -fsanitize=fuzzer,address fuzz.c -o fuzz && ./fuzz"],
+            ["スタックカナリア", "", "-fstack-protector-strong"],
+            ["検査付きの標準関数", "", "-D_FORTIFY_SOURCE=2 -O2"],
+            ["Rust の unsafe の未定義動作を検出", "nightly", "cargo +nightly miri test"],
+            ["Go のデータ競合を検出", "", "go test -race ./..."],
+            ["バイナリの保護設定を確認", "checksec.sh / pwntools", "checksec --file=./app"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
