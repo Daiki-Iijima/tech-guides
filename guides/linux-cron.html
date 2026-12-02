@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cron と定期実行 — crontab・systemd timer</title>
+  <meta name="description" content="cron の 5 つの欄、次の実行時刻を計算するデモ、crontab -e、PATH や % などの落とし穴、systemd timer と OnCalendar" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- cron 式の解釈（Vixie cron / cronie と同じ規則。日と曜日が両方指定されたら「どちらか」で一致） ----
+    const NOW_JST = Date.UTC(2026, 11, 2, 11, 52) ; // 2026-12-02 (水) 11:52 JST を「今」とする（JST の壁時計を UTC として扱う）
+    const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    const DOWS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+    const DOW_JA = ["日", "月", "火", "水", "木", "金", "土"];
+    const parseField = (src, min, max, names) => {
+      const set = new Set();
+      for (let part of src.toLowerCase().split(",")) {
+        if (names) names.forEach((n, i) => { part = part.replace(new RegExp(n, "g"), String(i + (names === MONTHS ? 1 : 0))); });
+        const m = part.match(/^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/);
+        if (!m) throw new Error(`読めない値: "${src}"`);
+        let a, b;
+        if (m[1] === "*") { a = min; b = max; } else { a = Number(m[1]); b = m[2] !== undefined ? Number(m[2]) : (m[3] ? max : a); }
+        const step = m[3] ? Number(m[3]) : 1;
+        if (a < min || b > max || a > b || step < 1) throw new Error(`範囲外: "${part}"（${min}〜${max}）`);
+        for (let v = a; v <= b; v += step) set.add(v);
+      }
+      return set;
+    };
+    const MACROS = { "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *", "@monthly": "0 0 1 * *", "@weekly": "0 0 * * 0", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@hourly": "0 * * * *" };
+    const parseCron = (expr) => {
+      const t = expr.trim().split(/\s+/);
+      if (t[0] === "@reboot") return { reboot: true, cmd: t.slice(1).join(" ") };
+      const f = MACROS[t[0]] ? [...MACROS[t[0]].split(" "), ...t.slice(1)] : t;
+      if (f.length < 5) throw new Error("時刻の欄が 5 つありません（分 時 日 月 曜日）");
+      const dowSet = parseField(f[4], 0, 7, DOWS);
+      if (dowSet.has(7)) { dowSet.delete(7); dowSet.add(0); }
+      return {
+        min: parseField(f[0], 0, 59), hour: parseField(f[1], 0, 23), dom: parseField(f[2], 1, 31), mon: parseField(f[3], 1, 12, MONTHS), dow: dowSet,
+        domStar: f[2].startsWith("*"), dowStar: f[4].startsWith("*"), fields: f.slice(0, 5), cmd: f.slice(5).join(" "), macro: MACROS[t[0]] ? t[0] : null
+      };
+    };
+    const nextRuns = (c, count) => {
+      const out = [];
+      let t = NOW_JST + 60000;
+      const end = NOW_JST + 5 * 366 * 86400000;
+      while (out.length < count && t < end) {
+        const d = new Date(t);
+        if (!c.mon.has(d.getUTCMonth() + 1)) { t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); continue; }
+        const domOk = c.dom.has(d.getUTCDate()), dowOk = c.dow.has(d.getUTCDay());
+        const dayOk = c.domStar && c.dowStar ? true : c.domStar ? dowOk : c.dowStar ? domOk : domOk || dowOk;
+        if (!dayOk) { t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1); continue; }
+        if (!c.hour.has(d.getUTCHours())) { t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours() + 1); continue; }
+        if (c.min.has(d.getUTCMinutes())) out.push(d);
+        t += 60000;
+      }
+      return out;
+    };
+    const fmtD = (d) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")} (${DOW_JA[d.getUTCDay()]}) ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+    const describeField = (src, unit, all) => (src === "*" ? all : src.startsWith("*/") ? `${src.slice(2)} ${unit}ごと` : `${src} ${unit}`);
+    const cronRun = (code) => {
+      const out = ["「今」= 2026-12-02 (水) 11:52 JST として計算", ""];
+      for (const raw of code.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        if (/^[A-Z_]+=/.test(line)) { out.push(`${line}\n  → 環境変数の設定（以降の行に効く）`, ""); continue; }
+        try {
+          const c = parseCron(line);
+          if (c.reboot) { out.push(`${line}\n  → 起動時に 1 回だけ実行: ${c.cmd}`, ""); continue; }
+          const [mi, h, dm, mo, dw] = c.fields;
+          out.push(line);
+          if (c.macro) out.push(`  ${c.macro} = ${MACROS[c.macro]}`);
+          out.push(`  分: ${describeField(mi, "分", "毎分")} / 時: ${describeField(h, "時", "毎時")} / 日: ${describeField(dm, "日", "毎日")} / 月: ${describeField(mo, "月", "毎月")} / 曜日: ${dw === "*" ? "毎曜日" : [...c.dow].sort().map(d => DOW_JA[d]).join("・")}`);
+          if (!c.domStar && !c.dowStar) out.push("  ⚠ 日と曜日の両方を指定 → 「どちらか」に合えば実行（両方ではない）");
+          if (/(^|[^\\])%/.test(c.cmd)) out.push("  ⚠ コマンド中の % は改行として扱われる。date +%F などは \\% と書く");
+          const runs = nextRuns(c, 5);
+          out.push("  次の実行:", ...runs.map(d => "    " + fmtD(d)), "");
+        } catch (e) { out.push(`${line}\n  ✗ ${e.message}`, ""); }
+      }
+      return out.join("\n");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "cron と定期実行 — crontab・systemd timer",
+        badge: "Linux · cron",
+        storageKey: "tg_linux_cron_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "cron 式の「次の実行」はブラウザ内で cron と同じ規則で計算しています。systemd-analyze の出力は Ubuntu 24.04 での実行結果です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgc)"/>
+          <circle cx="16" cy="16" r="9" stroke="#0b0d12" stroke-width="2.4"/>
+          <path d="M16 10v6l4 3" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgc" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "cron の形",
+          titleHtml: "cron — 決まった時刻にコマンドを動かす",
+          leadHtml: "cron は常駐プログラム（<code>cron</code> / <code>crond</code>）が毎分 <strong>crontab</strong> を見て、時刻が合った行のコマンドを実行する仕組みです。1 行は <strong>分・時・日・月・曜日</strong> の 5 つの欄とコマンドでできています。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "5 つの欄",
+              tag: { text: "形", kind: "" },
+              highlightCol: 1,
+              headers: ["欄", "範囲", "例"],
+              rows: [
+                ["<strong>分</strong>", "0〜59", "<code>*/15</code> = 15 分ごと（0・15・30・45 分）"],
+                ["<strong>時</strong>", "0〜23", "<code>9-18</code> = 9 時から 18 時"],
+                ["<strong>日</strong>", "1〜31", "<code>1</code> = 毎月 1 日"],
+                ["<strong>月</strong>", "1〜12 または jan〜dec", "<code>*/3</code> = 1・4・7・10 月"],
+                ["<strong>曜日</strong>", "0〜7（0 と 7 が日曜）または sun〜sat", "<code>1-5</code> = 月〜金"],
+                ["<strong>書き方</strong>", "<code>*</code> 全部 / <code>a-b</code> 範囲 / <code>a,b</code> 列挙 / <code>/n</code> 間隔", "<code>0 9 * * 1-5 /opt/report.sh</code> = 平日 9:00"]
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "cron の設定がある場所",
+              tag: { text: "場所", kind: "" },
+              headers: ["場所", "書き方", "使いどころ"],
+              rows: [
+                ["<code>crontab -e</code>（ユーザーごと）", "5 欄 + コマンド", "自分の定期処理"],
+                ["<code>/etc/crontab</code> / <code>/etc/cron.d/*</code>", "5 欄 + <strong>ユーザー名</strong> + コマンド", "システムやパッケージの定期処理"],
+                ["<code>/etc/cron.daily/</code> などのディレクトリ", "実行ファイルを置くだけ", "毎日・毎週・毎月の処理（時刻は /etc/crontab や anacron が決める）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "cron 式を試す",
+          titleHtml: "cron 式を書いて、次にいつ動くか確かめる",
+          leadHtml: "crontab の行を書いて実行すると、欄の意味と <strong>次の 5 回の実行時刻</strong> を計算します（ブラウザ内で cron と同じ規則で計算）。<code>@daily</code> などの省略形も使えます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "crontab",
+              lang: "bash",
+              runLabel: "▶ 次の実行を計算",
+              autoRunInitial: true,
+              presets: [
+                { id: "basic", label: "平日 9 時", code: "# 平日（月〜金）の 9:00\n0 9 * * 1-5 /opt/scripts/report.sh" },
+                { id: "every", label: "15 分ごと", code: "*/15 * * * * /opt/scripts/healthcheck.sh" },
+                { id: "macro", label: "@daily など", code: "@daily /opt/scripts/backup.sh\n@hourly /opt/scripts/rotate.sh\n@reboot /opt/scripts/on-boot.sh" },
+                { id: "or", label: "日と曜日の罠", code: "# 「毎月 13 日の金曜日」のつもり…\n0 0 13 * 5 /opt/scripts/friday13.sh" },
+                { id: "percent", label: "% の罠", code: "# % は改行の意味になる\n0 3 * * * tar czf /backup/home-$(date +%F).tgz /home\n0 3 * * * tar czf /backup/home-$(date +\\%F).tgz /home" },
+                { id: "month", label: "月末近く", code: "# 31 日がある月だけ動く\n30 23 31 * * /opt/scripts/month-end.sh" }
+              ],
+              run: cronRun
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "crontab -e",
+          titleHtml: "統合ターミナルで crontab を登録する",
+          leadHtml: "<code>crontab -e</code> でエディタが開き、保存すると登録されます（初回は使うエディタを聞かれます）。cron から動くコマンドは <strong>ログイン時と違う最小限の環境</strong> で動くのが最大の落とし穴です。※ 出力はシミュレーション（Ubuntu 24.04 でのサンプル出力）です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "home",
+              runtimeLabel: "サンプル出力 · cron",
+              initialFiles: { "backup.sh": "#!/usr/bin/env bash\nset -euo pipefail\ntar czf \"/backup/home-$(date +%F).tgz\" /home/dev/projects\n" },
+              commands: [
+                { cmd: "crontab -l", step: "STEP 1", stepLabel: "一覧", desc: "今の登録内容", output: (files) => files.has("crontab") ? lines(files.get("crontab")) : lines("no crontab for dev") },
+                {
+                  cmd: "crontab -e", step: "STEP 2", stepLabel: "編集", desc: "エディタで 1 行足して保存",
+                  openFile: "crontab", output: lines("crontab: installing new crontab"),
+                  mutate: (files) => files.set("crontab", "# m h  dom mon dow   command\nMAILTO=\"\"\nPATH=/usr/local/bin:/usr/bin:/bin\n30 2 * * * /home/dev/backup.sh >> /home/dev/backup.log 2>&1\n")
+                },
+                { cmd: "crontab -l", step: "STEP 3", stepLabel: "確認", desc: "登録された", output: (files) => files.has("crontab") ? lines(files.get("crontab")) : lines("no crontab for dev") },
+                {
+                  cmd: "journalctl -u cron --since today --no-pager | tail -n 2", step: "STEP 4", stepLabel: "動いたか", desc: "cron が実行した記録（Ubuntu のサービス名は cron、RHEL 系は crond）",
+                  output: lines("Dec 03 02:30:01 devbox CRON[8812]: pam_unix(cron:session): session opened for user dev(uid=1000) by dev(uid=0)\nDec 03 02:30:01 devbox CRON[8813]: (dev) CMD (/home/dev/backup.sh >> /home/dev/backup.log 2>&1)")
+                },
+                {
+                  cmd: "tail -n 3 backup.log", step: "STEP 5", stepLabel: "結果", desc: "出力をファイルに残しておかないと、失敗しても分からない",
+                  output: lines("tar: Removing leading `/' from member names\n/home/dev/backup.sh: line 3: /backup/home-2026-12-03.tgz: Permission denied"),
+                  mutate: (files) => files.set("backup.log", "tar: Removing leading `/' from member names\n/home/dev/backup.sh: line 3: /backup/home-2026-12-03.tgz: Permission denied\n")
+                },
+                { cmd: "env -i /bin/sh -c 'echo $PATH'", desc: "cron に近い最小の環境で PATH を見る", output: lines("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n\n（cron の既定は PATH=/usr/bin:/bin。~/.bashrc の設定は読まれない）") },
+                { cmd: "crontab -r", desc: "全部消す（-e と打ち間違えやすいので注意）", output: [], mutate: (files) => files.delete("crontab") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "よくある落とし穴",
+          titleHtml: "「手で打つと動くのに cron だと動かない」",
+          leadHtml: "原因のほとんどは <strong>環境の違い</strong> です。cron はログインシェルではないので、<code>~/.bashrc</code> の PATH や alias、カレントディレクトリが手元と違います。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "直し方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "動かない",
+              rightTitle: "動く",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "path", label: "PATH",
+                  summary: "cron の PATH は /usr/bin:/bin だけ",
+                  left: [
+                    { t: "0 * * * * node sync.js", d: "del" },
+                    { t: "# node: not found（nvm で入れた node は PATH に無い）", d: "" }
+                  ],
+                  right: [
+                    { t: "0 * * * * /home/dev/.nvm/versions/node/v22.11.0/bin/node /home/dev/app/sync.js", d: "add" },
+                    { t: "# フルパスで書く（または crontab の先頭で PATH= を設定）", d: "" }
+                  ]
+                },
+                {
+                  id: "cwd", label: "カレントディレクトリ",
+                  summary: "cron はホームディレクトリから動く",
+                  left: [
+                    { t: "0 * * * * ./scripts/sync.sh", d: "del" }
+                  ],
+                  right: [
+                    { t: "0 * * * * cd /home/dev/app && ./scripts/sync.sh", d: "add" }
+                  ]
+                },
+                {
+                  id: "log", label: "出力",
+                  summary: "出力は既定ではメールに送られる（設定が無ければ消える）",
+                  left: [
+                    { t: "30 2 * * * /home/dev/backup.sh", d: "del" }
+                  ],
+                  right: [
+                    { t: "30 2 * * * /home/dev/backup.sh >> /home/dev/backup.log 2>&1", d: "add" }
+                  ]
+                },
+                {
+                  id: "overlap", label: "重複実行",
+                  summary: "前回が終わらないうちに次が始まる",
+                  left: [
+                    { t: "*/5 * * * * /opt/scripts/import.sh", d: "del" }
+                  ],
+                  right: [
+                    { t: "*/5 * * * * flock -n /tmp/import.lock /opt/scripts/import.sh", d: "add" },
+                    { t: "# flock -n: ロックが取れなければ何もせず終了", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "systemd timer",
+          titleHtml: "systemd timer — cron の代わりの選択肢",
+          leadHtml: "systemd の <code>.timer</code> でも定期実行できます。書く量は増えますが、<strong>ログが journal に残る・失敗が <code>systemctl --failed</code> に出る・電源が切れていた間の分を起動後に実行できる（<code>Persistent=true</code>）</strong> のが利点です。時刻は <code>OnCalendar=</code> に書き、<code>systemd-analyze calendar</code> で確かめられます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（実行結果を表示）",
+              autoRunInitial: true,
+              presets: [
+                { id: "weekday", label: "平日 9 時", code: "systemd-analyze calendar --iterations=3 'Mon..Fri *-*-* 09:00:00'" },
+                { id: "daily", label: "daily", code: "systemd-analyze calendar daily" },
+                { id: "q", label: "15 分ごと", code: "systemd-analyze calendar --iterations=2 '*:0/15'" }
+              ],
+              run: (code) => {
+                const OUT = {
+                  "Mon..Fri": "Normalized form: Mon..Fri *-*-* 09:00:00\n    Next elapse: Thu 2026-12-03 09:00:00 JST\n       (in UTC): Thu 2026-12-03 00:00:00 UTC\n       From now: 21h left\n   Iteration #2: Fri 2026-12-04 09:00:00 JST\n       (in UTC): Fri 2026-12-04 00:00:00 UTC\n       From now: 1 day 21h left\n   Iteration #3: Mon 2026-12-07 09:00:00 JST\n       (in UTC): Mon 2026-12-07 00:00:00 UTC\n       From now: 4 days left",
+                  "daily": "  Original form: daily\nNormalized form: *-*-* 00:00:00\n    Next elapse: Thu 2026-12-03 00:00:00 JST\n       (in UTC): Wed 2026-12-02 15:00:00 UTC\n       From now: 12h left",
+                  "0/15": "  Original form: *:0/15\nNormalized form: *-*-* *:00/15:00\n    Next elapse: Wed 2026-12-02 12:00:00 JST\n       (in UTC): Wed 2026-12-02 03:00:00 UTC\n       From now: 7min left\n   Iteration #2: Wed 2026-12-02 12:15:00 JST\n       (in UTC): Wed 2026-12-02 03:15:00 UTC\n       From now: 22min left"
+                };
+                const key = Object.keys(OUT).find(k => code.includes(k));
+                return key ? "（Ubuntu 24.04 で 2026-12-02 11:52 JST に実際に実行した結果）\n\n" + OUT[key] : "（プリセットの式だけ実行結果を持っています）";
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "同じ処理を cron と timer で",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "crontab",
+              rightTitle: "backup.service + backup.timer",
+              lang: "ini",
+              tabs: [
+                {
+                  id: "backup", label: "毎日 2:30 にバックアップ",
+                  summary: "cron は 1 行、timer は 2 ファイル",
+                  left: [
+                    { t: "30 2 * * * /home/dev/backup.sh >> /home/dev/backup.log 2>&1", d: "del" }
+                  ],
+                  right: [
+                    { t: "# /etc/systemd/system/backup.service", d: "" },
+                    { t: "[Service]", d: "add" },
+                    { t: "Type=oneshot", d: "add" },
+                    { t: "User=dev", d: "add" },
+                    { t: "ExecStart=/home/dev/backup.sh", d: "add" },
+                    { t: "# /etc/systemd/system/backup.timer", d: "" },
+                    { t: "[Timer]", d: "add" },
+                    { t: "OnCalendar=*-*-* 02:30:00", d: "add" },
+                    { t: "Persistent=true", d: "add" },
+                    { t: "[Install]", d: "add" },
+                    { t: "WantedBy=timers.target", d: "add" },
+                    { t: "# sudo systemctl enable --now backup.timer", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "cron と OnCalendar の対応",
+              tag: { text: "対応", kind: "" },
+              headers: ["意味", "cron", "OnCalendar"],
+              rows: [
+                ["毎日 0:00", "<code>0 0 * * *</code> / <code>@daily</code>", "<code>daily</code> = <code>*-*-* 00:00:00</code>"],
+                ["毎時 0 分", "<code>0 * * * *</code>", "<code>hourly</code>"],
+                ["15 分ごと", "<code>*/15 * * * *</code>", "<code>*:0/15</code>"],
+                ["平日 9:00", "<code>0 9 * * 1-5</code>", "<code>Mon..Fri *-*-* 09:00:00</code>"],
+                ["毎月 1 日 3:00", "<code>0 3 1 * *</code>", "<code>*-*-01 03:00:00</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; cron チートシート",
+          leadHtml: "cron 式と落とし穴を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "cron クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>0 9 * * 1-5</code> はいつ動く？",
+                  options: ["毎日 9:00", "平日（月〜金）の 9:00", "毎月 1〜5 日の 9:00", "9 分ごと"],
+                  ans: 1,
+                  exp: "欄は 分 時 日 月 曜日 の順。曜日 1-5 は月〜金です。"
+                },
+                {
+                  q: "Q2. <code>0 0 13 * 5</code> はいつ動く？",
+                  options: ["13 日の金曜日だけ", "毎月 13 日と、毎週金曜日", "毎週金曜の 13 時", "動かない"],
+                  ans: 1,
+                  exp: "日と曜日の両方を指定すると「どちらか」に合えば実行されます。"
+                },
+                {
+                  q: "Q3. 手で打つと動くのに cron だと <code>node: not found</code>。原因は？",
+                  options: ["cron が壊れている", "cron の PATH が最小限で、node の場所が入っていない", "node が遅い", "時刻の書き間違い"],
+                  ans: 1,
+                  exp: "フルパスで書くか、crontab の先頭で PATH を設定します。"
+                },
+                {
+                  q: "Q4. crontab のコマンドに <code>date +%F</code> をそのまま書くと？",
+                  options: ["そのまま動く", "% が改行扱いになり、コマンドが途中で切れる", "エラーで登録できない", "日付が英語になる"],
+                  ans: 1,
+                  exp: "crontab では % は特別な意味を持つので <code>\\%</code> と書きます。"
+                },
+                {
+                  q: "Q5. PC の電源が切れていた間の実行を、起動後に取り戻したい。向いているのは？",
+                  options: ["cron の @reboot", "systemd timer の Persistent=true", "sleep", "at コマンド"],
+                  ans: 1,
+                  exp: "Persistent=true は、前回の実行時刻を覚えていて、逃した分を起動後に実行します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "cron チートシート",
+              leftHeader: "説明",
+              rightHeader: "書き方 / コマンド（クリックでコピー）",
+              rows: [
+                ["編集", "", "crontab -e"],
+                ["一覧", "", "crontab -l"],
+                ["他のユーザーの", "root で", "sudo crontab -u www-data -l"],
+                ["毎日 2:30", "", "30 2 * * * /path/to/job.sh"],
+                ["15 分ごと", "", "*/15 * * * * /path/to/job.sh"],
+                ["平日 9:00", "", "0 9 * * 1-5 /path/to/job.sh"],
+                ["毎月 1 日", "", "0 3 1 * * /path/to/job.sh"],
+                ["起動時", "", "@reboot /path/to/job.sh"],
+                ["ログを残す", "", "... >> /var/log/job.log 2>&1"],
+                ["重複を防ぐ", "", "flock -n /tmp/job.lock /path/to/job.sh"],
+                ["% を書く", "", "\\%"],
+                ["cron のログ", "Ubuntu", "journalctl -u cron"],
+                ["timer の一覧", "", "systemctl list-timers"],
+                ["OnCalendar を試す", "", "systemd-analyze calendar 'Mon..Fri 09:00'"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
