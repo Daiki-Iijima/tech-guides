@@ -174,7 +174,8 @@ const page = `<!DOCTYPE html>
   <footer><div class="wrap">ソース: <a href="https://github.com/Daiki-Iijima/tech-guides">github.com/Daiki-Iijima/tech-guides</a></div></footer>
   <script>
     const q = document.getElementById("q"), countEl = document.getElementById("count"), emptyEl = document.getElementById("empty");
-    const chips = [...document.querySelectorAll(".chip")];
+    // オフライン欄のボタンも .chip なので、絞り込みの列（.chips）の中だけを拾う
+    const chips = [...document.querySelectorAll(".chips .chip")];
     let cat = "";
     function apply() {
       const words = q.value.toLowerCase().split(/\\s+/).filter(Boolean);
