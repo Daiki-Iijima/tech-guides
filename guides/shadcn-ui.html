@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>shadcn/ui 実践ガイド</title>
+  <meta name="description" content="コンポーネントをコードとしてコピーして使う shadcn/ui を、CLI の init と add・cn() によるクラスの結合と上書きの模型・CSS 変数のテーマ・フォームやダイアログとの組み合わせまで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ---- cn() = clsx + tailwind-merge の考え方を再現する模型（主なクラスのグループだけ） ----
+    function runCn(code) {
+      const logs = [];
+      const clsx = (...args) => {
+        const out = [];
+        const walk = (a) => { if (!a) return; if (typeof a === "string" || typeof a === "number") out.push(String(a)); else if (Array.isArray(a)) a.forEach(walk); else if (typeof a === "object") for (const [k, v] of Object.entries(a)) if (v) out.push(k); };
+        args.forEach(walk);
+        return out.join(" ");
+      };
+      const sizes = /^(xs|sm|base|lg|xl|[2-9]xl)$/;
+      const group = (c) => {
+        const base = c.replace(/^((?:hover|focus|md|lg|sm|dark|disabled):)+/, "");
+        const variant = c.slice(0, c.length - base.length);
+        let m;
+        if ((m = base.match(/^(p|m)([xytrbl]?)-/))) return { v: variant, g: `${m[1]}${m[2]}`, kind: m[1] };
+        if ((m = base.match(/^text-(.+)$/))) return { v: variant, g: sizes.test(m[1]) ? "text-size" : /^(left|center|right|justify)$/.test(m[1]) ? "text-align" : "text-color" };
+        if (/^bg-/.test(base)) return { v: variant, g: "bg-color" };
+        if (/^rounded(-|$)/.test(base)) return { v: variant, g: "rounded" };
+        if (/^font-(thin|light|normal|medium|semibold|bold|extrabold|black)$/.test(base)) return { v: variant, g: "font-weight" };
+        if (/^w-/.test(base)) return { v: variant, g: "w" };
+        if (/^h-/.test(base)) return { v: variant, g: "h" };
+        if (/^shadow(-|$)/.test(base)) return { v: variant, g: "shadow" };
+        if (/^(block|inline|inline-block|flex|inline-flex|grid|hidden)$/.test(base)) return { v: variant, g: "display" };
+        return null;
+      };
+      // p は px/py/pt… を、px は pl/pr を上書きする（後に書いたものが勝つ）
+      const covers = { p: ["px", "py", "pt", "pr", "pb", "pl"], px: ["pl", "pr"], py: ["pt", "pb"], m: ["mx", "my", "mt", "mr", "mb", "ml"], mx: ["ml", "mr"], my: ["mt", "mb"] };
+      const twMerge = (s) => {
+        const list = s.split(/\s+/).filter(Boolean);
+        const keep = new Array(list.length).fill(true);
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (!keep[i]) continue;
+          const gi = group(list[i]);
+          if (!gi) continue;
+          for (let j = i - 1; j >= 0; j--) {
+            const gj = group(list[j]);
+            if (!gj || gj.v !== gi.v) continue;
+            if (gj.g === gi.g || (covers[gi.g] || []).includes(gj.g)) keep[j] = false;
+          }
+        }
+        return list.filter((_, i) => keep[i]).join(" ");
+      };
+      const cn = (...a) => twMerge(clsx(...a));
+      const fmt = (x) => (typeof x === "string" ? `"${x}"` : JSON.stringify(x));
+      const con = { log: (...a) => { logs.push(a.map((x) => (typeof x === "string" ? x : fmt(x))).join(" ")); } };
+      try { new Function("cn", "clsx", "twMerge", "console", code)(cn, clsx, twMerge, con); }
+      catch (e) { logs.push("エラー: " + e.message); }
+      return logs.join("\n") + "\n\n（clsx + tailwind-merge の考え方を、主なクラスのグループだけで再現したページ内の模型）";
+    }
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "shadcn/ui 実践ガイド",
+        badge: "shadcn CLI",
+        storageKey: "tg_shadcn-ui_v1",
+        defaultTheme: "dark",
+        accent: "#e5e7eb",
+        accentWarm: "#71717a",
+        sidebarNote: "コンポーネントを「インストール」ではなく「コードとしてコピー」して使う shadcn/ui を、CLI・cn() とクラスの上書き・テーマの CSS 変数・カスタマイズの考え方まで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="7" fill="#09090b" stroke="#3f3f46"/>
+          <path d="M21 9 9 21M23 15l-8 8" stroke="#fafafa" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・考え方",
+          titleHtml: "shadcn/ui とは — コンポーネントのコードを自分のものにする",
+          leadHtml: "shadcn/ui は、ボタン・ダイアログ・フォームなどの UI 部品を <strong>npm の依存として入れるのではなく、CLI でソースコードを自分のプロジェクトにコピーする</strong>方式のコンポーネント集です。中身は <strong>Tailwind CSS</strong> と、アクセシビリティ対応済みの部品（Radix UI など）で作られていて、コピーした後は<strong>自由に書き換えられます</strong>。「ライブラリ」ではなく「自分のデザインシステムを作るための土台」という位置付けです。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "UI 部品の入れ方の比較",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "shadcn/ui", "MUI などの部品ライブラリ", "自作"],
+              rows: [
+                ["<strong>コードの場所</strong>", "自分のリポジトリ（<code>components/ui</code>）", "node_modules", "自分のリポジトリ"],
+                ["<strong>カスタマイズ</strong>", "コードを直接書き換え", "テーマ・props・上書きの API の範囲", "自由"],
+                ["<strong>更新</strong>", "自分で取り込む（差分を確認）", "npm の更新", "自分で"],
+                ["<strong>アクセシビリティ</strong>", "Radix などの土台が担当", "ライブラリが担当", "自分で実装"],
+                ["<strong>前提</strong>", "React + Tailwind CSS", "React（CSS-in-JS など）", "-"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "shadcn/ui の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "cli", title: "CLI", sub: "shadcn init / add", detailTitle: "コードをコピーする", badge: "依存も自動で追加", descHtml: "<code>add</code> すると部品のファイルが <code>components/ui</code> に作られ、必要なパッケージも入ります。", lang: "bash", code: `npx shadcn@latest init\nnpx shadcn@latest add button dialog` },
+                { id: "cn", title: "cn()", sub: "lib/utils.ts", detailTitle: "クラスを賢く結合", badge: "clsx + tailwind-merge", descHtml: "条件付きのクラスを組み立て、Tailwind のクラスの衝突は後勝ちで解決します。", lang: "ts", code: `export function cn(...inputs: ClassValue[]) {\n  return twMerge(clsx(inputs));\n}` },
+                { id: "variants", title: "バリアント", sub: "cva", detailTitle: "見た目の種類を定義", badge: "variant / size", descHtml: "class-variance-authority（cva）で、<code>variant=\"outline\"</code> のような種類ごとのクラスを定義します。", lang: "ts", code: `const buttonVariants = cva('inline-flex items-center rounded-md', {\n  variants: {\n    variant: { default: 'bg-primary text-primary-foreground', outline: 'border' },\n    size: { sm: 'h-8 px-3', lg: 'h-10 px-6' },\n  },\n});` },
+                { id: "theme", title: "テーマ", sub: "CSS 変数", detailTitle: "色を変数で", badge: "ダークモード", descHtml: "<code>--primary</code> などの CSS 変数で色を定義し、<code>.dark</code> で切り替えます。", lang: "css", code: `:root { --primary: oklch(0.21 0.006 285.88); }\n.dark { --primary: oklch(0.92 0.004 286.32); }` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "init", label: "初期化", cmd: "npx shadcn@latest init" },
+                { id: "add", label: "部品を追加", cmd: "npx shadcn@latest add button" },
+                { id: "pnpm", label: "pnpm", cmd: "pnpm dlx shadcn@latest add card" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "部品を追加する",
+          titleHtml: "init と add — 何が作られるか",
+          leadHtml: "<code>init</code> で設定ファイル <code>components.json</code>・<code>cn()</code> の入った <code>lib/utils.ts</code>・テーマの CSS 変数が用意され、<code>add</code> で部品のコードが追加されます。（出力はサンプルです）",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "my-app",
+              runtimeLabel: "Vite + React + Tailwind",
+              initialExpanded: ["src"],
+              welcomeCommand: "npx shadcn@latest init",
+              welcomeButtonLabel: "▶ shadcn を初期化",
+              initialFiles: {
+                "package.json": JSON.stringify({ name: "my-app", type: "module", dependencies: { react: "^x.y.z", "react-dom": "^x.y.z" }, devDependencies: { tailwindcss: "^x.y.z", "@tailwindcss/vite": "^x.y.z" } }, null, 2),
+                "src/index.css": "@import \"tailwindcss\";",
+                "src/App.tsx": "export default function App() {\n  return <h1>Hello</h1>;\n}"
+              },
+              commands: [
+                {
+                  cmd: "npx shadcn@latest init",
+                  step: "STEP 1", stepLabel: "init",
+                  desc: "設定とテーマ・ユーティリティを作る",
+                  openFile: "components.json",
+                  output: [`✔ Preflight checks.`, `✔ Verifying framework. Found Vite.`, `✔ Validating Tailwind CSS.`, `✔ Writing components.json.`, `✔ Updating CSS variables in src/index.css`, `✔ Installing dependencies.`, `✔ Created 1 file: src/lib/utils.ts`],
+                  mutate: (files) => {
+                    files.set("components.json", JSON.stringify({ $schema: "https://ui.shadcn.com/schema.json", style: "new-york", tsx: true, tailwind: { css: "src/index.css", baseColor: "neutral", cssVariables: true }, aliases: { components: "@/components", utils: "@/lib/utils", ui: "@/components/ui" } }, null, 2));
+                    files.set("src/lib/utils.ts", "import { clsx, type ClassValue } from 'clsx';\nimport { twMerge } from 'tailwind-merge';\n\nexport function cn(...inputs: ClassValue[]) {\n  return twMerge(clsx(inputs));\n}");
+                    files.set("src/index.css", "@import \"tailwindcss\";\n\n:root {\n  --background: oklch(1 0 0);\n  --foreground: oklch(0.145 0 0);\n  --primary: oklch(0.205 0 0);\n  --primary-foreground: oklch(0.985 0 0);\n  /* …ほかの色… */\n}\n\n.dark {\n  --background: oklch(0.145 0 0);\n  --primary: oklch(0.922 0 0);\n  /* … */\n}");
+                  }
+                },
+                {
+                  cmd: "npx shadcn@latest add button",
+                  step: "STEP 2", stepLabel: "add",
+                  desc: "ボタンのコードがプロジェクトにコピーされる",
+                  openFile: "src/components/ui/button.tsx",
+                  output: [`✔ Checking registry.`, `✔ Installing dependencies.`, `✔ Created 1 file:`, `  - src/components/ui/button.tsx`],
+                  mutate: (files) => files.set("src/components/ui/button.tsx", "import { cva, type VariantProps } from 'class-variance-authority';\nimport { cn } from '@/lib/utils';\n\nconst buttonVariants = cva(\n  'inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors disabled:opacity-50',\n  {\n    variants: {\n      variant: {\n        default: 'bg-primary text-primary-foreground hover:bg-primary/90',\n        outline: 'border bg-background hover:bg-accent',\n        ghost: 'hover:bg-accent',\n      },\n      size: { default: 'h-9 px-4', sm: 'h-8 px-3', lg: 'h-10 px-6' },\n    },\n    defaultVariants: { variant: 'default', size: 'default' },\n  },\n);\n\nexport function Button({ className, variant, size, ...props }: React.ComponentProps<'button'> & VariantProps<typeof buttonVariants>) {\n  return <button className={cn(buttonVariants({ variant, size }), className)} {...props} />;\n}\n\n// 実際のファイルは版により細部が異なる（asChild など）")
+                },
+                {
+                  cmd: "（App.tsx で使う）",
+                  step: "STEP 3", stepLabel: "use",
+                  desc: "import して使う。中身は自由に書き換えてよい",
+                  openFile: "src/App.tsx",
+                  output: [`<span class="tok-com"># 普通のコンポーネントとして import するだけ</span>`],
+                  mutate: (files) => files.set("src/App.tsx", "import { Button } from '@/components/ui/button';\n\nexport default function App() {\n  return (\n    <div className=\"flex gap-2 p-6\">\n      <Button>保存</Button>\n      <Button variant=\"outline\" size=\"sm\">キャンセル</Button>\n      <Button className=\"bg-red-600\">削除</Button>\n    </div>\n  );\n}")
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "cn() とクラスの上書き",
+          titleHtml: "cn() — 条件付きのクラスと衝突の解決",
+          leadHtml: "<code>cn()</code> は <strong>clsx</strong>（条件付きでクラスを並べる）と <strong>tailwind-merge</strong>（衝突する Tailwind のクラスは後に書いた方を残す）の組み合わせです。部品の既定のクラスの後に <code>className</code> を渡すので、<strong>使う側が見た目を上書きできる</strong>のがポイントです。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "cn.ts",
+              lang: "ts",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "merge",
+                  label: "衝突の解決",
+                  code: `const base = "rounded-md bg-primary px-4 py-2 text-sm text-white";
+
+    console.log(cn(base, "bg-red-600"));          // 背景色は後勝ち
+    console.log(cn(base, "p-6"));                 // p は px / py もまとめて上書き
+    console.log(cn("p-6", "px-2"));               // 後の px が横だけ上書き（両方残る）
+    console.log(cn(base, "text-lg"));             // 文字サイズと文字色は別グループ
+    console.log(cn(base, "hover:bg-blue-600"));   // hover: 付きは別扱い
+
+    console.log("\\n比較: 普通に連結すると両方残る");
+    console.log(clsx(base, "bg-red-600"));`
+                },
+                {
+                  id: "conditional",
+                  label: "条件付き",
+                  code: `const isActive = true;
+    const isDisabled = false;
+    const size = "lg";
+
+    console.log(cn(
+      "rounded-md px-3",
+      isActive && "bg-primary text-white",
+      isDisabled && "opacity-50",
+      { "h-10 px-6": size === "lg", "h-8": size === "sm" },
+      undefined,
+      null,
+    ));`
+                }
+              ],
+              run: (code) => runCn(code)
+            },
+            {
+              type: "code-compare",
+              heading: "部品の書き方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "上書きできない",
+              rightTitle: "上書きできる",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "classname", label: "className の受け取り", summary: "最後に cn で結合",
+                  left: [
+                    { t: "function Card({ children }) {", d: "" },
+                    { t: "  return <div className=\"rounded-lg border p-6\">{children}</div>;", d: "del" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "function Card({ className, ...props }: React.ComponentProps<'div'>) {", d: "add" },
+                    { t: "  return <div className={cn('rounded-lg border p-6', className)} {...props} />;", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "", d: "" },
+                    { t: "<Card className=\"p-2\">…</Card>   // p-6 が p-2 に置き換わる", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "テーマとダークモード",
+          titleHtml: "テーマ — CSS 変数で色を決める",
+          leadHtml: "部品は <code>bg-primary</code> や <code>text-muted-foreground</code> のような<strong>意味の名前</strong>で色を指定し、実際の色は CSS 変数で決めます。変数を変えるだけで全体のテーマが変わり、<code>.dark</code> クラスでダークモードに切り替わります。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "テーマの仕組み",
+              tag: { text: "例", kind: "" },
+              leftTitle: "CSS",
+              rightTitle: "使い方",
+              lang: "css",
+              tabs: [
+                {
+                  id: "vars", label: "色の変数", summary: "背景と文字の組",
+                  left: [
+                    { t: ":root {", d: "" },
+                    { t: "  --primary: oklch(0.205 0 0);", d: "add" },
+                    { t: "  --primary-foreground: oklch(0.985 0 0);   /* primary の上に載せる文字色 */", d: "add" },
+                    { t: "  --muted-foreground: oklch(0.556 0 0);", d: "" },
+                    { t: "  --radius: 0.625rem;", d: "" },
+                    { t: "}", d: "" },
+                    { t: ".dark {", d: "" },
+                    { t: "  --primary: oklch(0.922 0 0);", d: "add" },
+                    { t: "  --primary-foreground: oklch(0.205 0 0);", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "@theme inline {", d: "" },
+                    { t: "  --color-primary: var(--primary);   /* Tailwind v4 で bg-primary などを作る */", d: "add" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "<button class=\"bg-primary text-primary-foreground\">", d: "" },
+                    { t: "", d: "" },
+                    { t: "背景色と、その上の文字色が組になっている", d: "" },
+                    { t: "ブランド色にするなら --primary を変えるだけ", d: "" },
+                    { t: "公式サイトのテーマ作成画面で CSS 変数を生成できる", d: "" }
+                  ]
+                },
+                {
+                  id: "dark", label: "ダークモード", summary: ".dark クラス",
+                  left: [
+                    { t: "// html 要素に dark クラスを付け外しする", d: "" },
+                    { t: "document.documentElement.classList.toggle('dark', isDark);", d: "add" }
+                  ],
+                  right: [
+                    { t: "Next.js では next-themes を使う例が公式にある", d: "" },
+                    { t: "Vite なら自前の ThemeProvider（公式の手順あり）", d: "" },
+                    { t: "OS の設定に合わせる「system」も用意するのが一般的", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "使う時の考え方",
+              cards: [
+                {
+                  title: "よい使い方",
+                  items: [
+                    "コピーした部品はチームのデザインに合わせて遠慮なく直す",
+                    "見た目の調整はまず CSS 変数（テーマ）で、次に className、最後に部品のコード",
+                    "アクセシビリティを担う土台（Radix など）の props や構造は崩さない",
+                    "自分たちの部品も同じ形（cn・cva・className の受け取り）で作る"
+                  ]
+                },
+                {
+                  title: "注意",
+                  items: [
+                    "npm の更新では部品は変わらない → 公式の変更は差分を見て自分で取り込む",
+                    "部品ごとに必要なパッケージ（Radix など）が入るので、依存は増える",
+                    "React と Tailwind CSS が前提（Vue 版などは別プロジェクト）",
+                    "style（new-york など）は初期化後に変えられない"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "フォームと組み合わせ",
+          titleHtml: "よく使う組み合わせ — フォーム・ダイアログ・通知",
+          leadHtml: "shadcn/ui の部品は、React Hook Form や Zod など定番のライブラリと組み合わせる前提で作られています。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "組み合わせの例",
+              tag: { text: "例", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "ポイント",
+              lang: "tsx",
+              tabs: [
+                {
+                  id: "dialog", label: "ダイアログ", summary: "Dialog",
+                  left: [
+                    { t: "<Dialog>", d: "add" },
+                    { t: "  <DialogTrigger asChild><Button variant=\"outline\">編集</Button></DialogTrigger>", d: "add" },
+                    { t: "  <DialogContent>", d: "add" },
+                    { t: "    <DialogHeader>", d: "" },
+                    { t: "      <DialogTitle>プロフィールを編集</DialogTitle>", d: "" },
+                    { t: "      <DialogDescription>変更は保存すると反映されます。</DialogDescription>", d: "" },
+                    { t: "    </DialogHeader>", d: "" },
+                    { t: "    …フォーム…", d: "" },
+                    { t: "  </DialogContent>", d: "" },
+                    { t: "</Dialog>", d: "" }
+                  ],
+                  right: [
+                    { t: "フォーカスの閉じ込め・Esc で閉じる・aria 属性は土台の部品が担当", d: "" },
+                    { t: "asChild: 自分の Button をそのまま開くボタンとして使う", d: "" },
+                    { t: "DialogTitle は読み上げのためにも必須", d: "" }
+                  ]
+                },
+                {
+                  id: "form", label: "フォーム", summary: "React Hook Form + Zod",
+                  left: [
+                    { t: "const form = useForm({ resolver: zodResolver(schema) });", d: "" },
+                    { t: "", d: "" },
+                    { t: "<form onSubmit={form.handleSubmit(onSubmit)}>", d: "" },
+                    { t: "  <Label htmlFor=\"email\">メール</Label>", d: "add" },
+                    { t: "  <Input id=\"email\" {...form.register('email')} aria-invalid={!!form.formState.errors.email} />", d: "add" },
+                    { t: "  <p className=\"text-sm text-destructive\">{form.formState.errors.email?.message}</p>", d: "" },
+                    { t: "  <Button type=\"submit\">送信</Button>", d: "" },
+                    { t: "</form>", d: "" }
+                  ],
+                  right: [
+                    { t: "Input・Label は普通の input / label を包んだ部品", d: "" },
+                    { t: "aria-invalid に応じてエラーの見た目になるスタイルが用意されている", d: "" },
+                    { t: "公式ドキュメントにフォームの組み立て方の例がある", d: "" }
+                  ]
+                },
+                {
+                  id: "toast", label: "通知", summary: "Sonner",
+                  left: [
+                    { t: "// npx shadcn@latest add sonner", d: "" },
+                    { t: "<Toaster />   // ルートに 1 つ置く", d: "add" },
+                    { t: "", d: "" },
+                    { t: "toast.success('保存しました');", d: "add" },
+                    { t: "toast.error('保存に失敗しました', { description: '時間をおいて再度お試しください' });", d: "add" }
+                  ],
+                  right: [
+                    { t: "通知は Sonner をもとにした部品", d: "" },
+                    { t: "どこからでも toast() を呼べる", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; shadcn/ui 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "shadcn/ui 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>npx shadcn@latest add button</code> で起きることは？",
+                  options: ["node_modules にボタンが入る", "ボタンのソースコードが自分のプロジェクトにコピーされる", "CDN から読み込まれる", "何も起きない"],
+                  ans: 1,
+                  exp: "部品は components/ui にコードとして追加され、自由に編集できます。"
+                },
+                {
+                  q: "Q2. <code>cn('px-4 bg-primary', 'bg-red-600')</code> の結果は？",
+                  options: ["px-4 bg-primary bg-red-600", "px-4 bg-red-600", "bg-primary", "エラー"],
+                  ans: 1,
+                  exp: "tailwind-merge が同じグループ（背景色）の衝突を後勝ちで解決します。"
+                },
+                {
+                  q: "Q3. ブランドの色に合わせるのに最初に変えるべきものは？",
+                  options: ["各部品のコード", "テーマの CSS 変数（--primary など）", "Tailwind のソース", "node_modules"],
+                  ans: 1,
+                  exp: "部品は意味の名前の色を使っているので、変数を変えるだけで全体に反映されます。"
+                },
+                {
+                  q: "Q4. 公式の部品が更新された時は？",
+                  options: ["npm update で自動反映", "差分を確認して自分で取り込む", "更新されない", "再インストールが必須"],
+                  ans: 1,
+                  exp: "コードは自分のものなので、更新も自分の判断で取り込みます。"
+                },
+                {
+                  q: "Q5. 使う側から見た目を上書きできるようにするには？",
+                  options: ["!important を使う", "className を受け取り、既定のクラスの後に cn で結合", "style 属性だけ使う", "上書きできない"],
+                  ans: 1,
+                  exp: "後に結合したクラスが tailwind-merge によって優先されます。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "shadcn/ui 早見表",
+              leftHeader: "やりたいこと",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["初期化", "-", "npx shadcn@latest init"],
+                ["部品を追加", "-", "npx shadcn@latest add button dialog"],
+                ["使う", "-", "import { Button } from '@/components/ui/button'"],
+                ["種類", "-", "<Button variant=\"outline\" size=\"sm\">"],
+                ["見た目を上書き", "-", "<Button className=\"bg-red-600\">"],
+                ["クラスの結合", "-", "cn('px-4', isActive && 'bg-primary', className)"],
+                ["バリアント定義", "cva", "cva('base', { variants: { size: { sm: 'h-8' } } })"],
+                ["自分のボタンを開く役に", "-", "<DialogTrigger asChild><Button /></DialogTrigger>"],
+                ["色", "CSS", ":root { --primary: oklch(...) }"],
+                ["ダークモード", "-", "document.documentElement.classList.toggle('dark', on)"],
+                ["通知", "-", "toast.success('保存しました')"],
+                ["設定ファイル", "-", "components.json"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
