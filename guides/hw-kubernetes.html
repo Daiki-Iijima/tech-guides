@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kubernetes の仕組み（調整ループ・スケジューラ・ローリングアップデート）</title>
+  <meta name="description" content="望ましい状態と調整ループ・コントロールプレーン・スケジューラと requests・ローリングアップデート・Service・HPA を、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const GUIDE_CONFIG = {
+  meta: {
+    title: "Kubernetes の仕組み 実践ガイド",
+    badge: "Computer · Orchestration",
+    storageKey: "tg_hw_kubernetes_v1",
+    defaultTheme: "dark",
+    accent: "#60a5fa",
+    accentWarm: "#818cf8",
+    sidebarNote: "調整ループ・スケジューラ・ローリングアップデート・Service の振り分けはページ内のシミュレータで動きます。kubectl の出力は典型的な例です。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gk8)"/>
+      <path d="M16 6l8.5 4.5v11L16 26l-8.5-4.5v-11L16 6z" stroke="#0b0d12" stroke-width="2.2" stroke-linejoin="round"/>
+      <circle cx="16" cy="16" r="3" fill="#0b0d12"/>
+      <defs><linearGradient id="gk8" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#60a5fa"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "望ましい状態",
+      titleHtml: "Kubernetes — 「こうあってほしい」を書くと、そうし続けてくれる",
+      leadHtml: "Kubernetes は、たくさんのコンテナを複数のサーバー（<strong>ノード</strong>）の上で動かし続けるための仕組みです。最大の特徴は <strong>宣言的</strong>なこと。「nginx を 3 つ動かして」と <strong>望ましい状態</strong>を YAML で書いて渡すと、Kubernetes が今の状態と見比べて、足りなければ起動し、多ければ止め、死んだら作り直す、という <strong>調整ループ（リコンシリエーション）</strong>を回し続けます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "主なオブジェクト",
+          tag: { text: "整理", kind: "" },
+          headers: ["オブジェクト", "役割"],
+          rows: [
+            ["<strong>Pod</strong>", "コンテナ（1 つ以上）を動かす最小の単位。IP アドレスを 1 つ持つ。使い捨てで、死んだら別の Pod に置き換わる"],
+            ["<strong>Deployment</strong>", "「この Pod を n 個」という望ましい状態と、更新の方法（ローリングアップデート）を管理"],
+            ["<strong>ReplicaSet</strong>", "指定した数の Pod を保つ（Deployment が裏で作る）"],
+            ["<strong>Service</strong>", "変わり続ける Pod の集まりに、固定の名前と IP を付けて振り分ける"],
+            ["<strong>Ingress / Gateway</strong>", "外からの HTTP をパスやホスト名で Service に振り分ける"],
+            ["<strong>ConfigMap / Secret</strong>", "設定値・秘密情報を Pod に渡す"],
+            ["<strong>Namespace</strong>", "クラスタの中を区切る（チーム・環境ごと）"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "調整ループのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "reconcile.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "loop",
+              label: "望ましい状態に近づける",
+              code: `// コントローラーは「望ましい状態」と「今の状態」の差を見て、差を埋める操作をするだけ
+const desired = { replicas: 3 };
+let pods = [];
+let nextId = 1;
+
+function reconcile(t) {
+  const running = pods.filter((p) => p.status === "Running");
+  const diff = desired.replicas - running.length;
+  if (diff > 0) for (let i = 0; i < diff; i++) pods.push({ name: \`web-\${nextId++}\`, status: "Running" });
+  if (diff < 0) running.slice(diff).forEach((p) => (p.status = "Terminating"));
+  pods = pods.filter((p) => p.status !== "Terminating" && p.status !== "Failed");
+  console.log(\`t=\${t} 望ましい \${desired.replicas} / 実際 \${running.length} → \${diff > 0 ? \`\${diff} 個起動\` : diff < 0 ? \`\${-diff} 個停止\` : "何もしない"}  [\${pods.map((p) => p.name).join(", ")}]\`);
+}
+reconcile(0);
+reconcile(1);
+pods[1].status = "Failed"; console.log("    （ノードの故障で web-2 が死んだ）");
+reconcile(2);
+desired.replicas = 5; console.log("    （kubectl scale --replicas=5）");
+reconcile(3);
+desired.replicas = 2; console.log("    （kubectl scale --replicas=2）");
+reconcile(4);
+console.log("\\n「起動しろ」と命令するのではなく、ずれたら何度でも直す。だから故障にも、手で消した Pod にも自動で対応する");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "アーキテクチャ",
+      titleHtml: "コントロールプレーンとノード",
+      leadHtml: "Kubernetes のクラスタは、全体を管理する <strong>コントロールプレーン</strong>と、実際にコンテナが動く <strong>ワーカーノード</strong>からなります。すべての操作は <strong>API サーバー</strong>を通り、状態は <strong>etcd</strong>（Raft で複製されたキーバリューストア）に保存されます。<strong>スケジューラ</strong>が Pod をどのノードに置くかを決め、各ノードの <strong>kubelet</strong> がコンテナを起動します。各部品は API サーバーを監視（watch）して、自分の担当の差を埋めるだけです。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "部品と役割",
+          tag: { text: "整理", kind: "" },
+          headers: ["部品", "場所", "役割"],
+          rows: [
+            ["<strong>kube-apiserver</strong>", "コントロールプレーン", "唯一の入口。認証・認可・検証して etcd に書く"],
+            ["<strong>etcd</strong>", "コントロールプレーン", "クラスタの全状態を保存（Raft で 3 台・5 台に複製）"],
+            ["<strong>kube-scheduler</strong>", "コントロールプレーン", "まだノードが決まっていない Pod の置き場所を決める"],
+            ["<strong>kube-controller-manager</strong>", "コントロールプレーン", "Deployment・ReplicaSet・Node などの調整ループを回す"],
+            ["<strong>kubelet</strong>", "各ノード", "自分のノードに割り当てられた Pod を、コンテナランタイム（containerd など）で起動・監視"],
+            ["<strong>kube-proxy</strong>（または CNI の機能）", "各ノード", "Service への通信を Pod に振り分けるルールを設定"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "kubectl apply から Pod が動くまで",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "flow.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "flow",
+              label: "誰が何をするか",
+              code: `// 各部品は API サーバーを watch して、自分の担当のものが来たら動く
+const etcd = [];
+const write = (who, what) => { etcd.push(what); console.log(\`\${who.padEnd(20)} → \${what}\`); };
+
+write("kubectl apply", "Deployment web (replicas: 2) を作成");
+write("Deployment コントローラ", "ReplicaSet web-7d9f を作成");
+write("ReplicaSet コントローラ", "Pod web-7d9f-a, web-7d9f-b を作成（nodeName は空）");
+write("スケジューラ", "Pod web-7d9f-a → node-1 に割り当て");
+write("スケジューラ", "Pod web-7d9f-b → node-2 に割り当て");
+write("kubelet (node-1)", "コンテナを起動、Pod web-7d9f-a の status を Running に");
+write("kubelet (node-2)", "コンテナを起動、Pod web-7d9f-b の status を Running に");
+write("EndpointSlice コントローラ", "Service web の振り分け先に 2 つの Pod の IP を登録");
+console.log(\`\\netcd への書き込み \${etcd.length} 回。誰も「次の人を呼ぶ」ことはせず、全員が API サーバーの変化を見て動いている\`);`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "スケジューリング",
+      titleHtml: "スケジューラ — どのノードに置くか",
+      leadHtml: "スケジューラは、まず条件を満たさないノードを外し（<strong>フィルタ</strong>: CPU・メモリの空きが足りない、nodeSelector や taint に合わない など）、残りに <strong>スコア</strong>を付けて一番良いノードを選びます。判断の材料は、コンテナが宣言した <strong>requests</strong>（最低限確保したい CPU・メモリ）です。実際の使用量ではないので、requests を正しく書かないと、ノードが詰め込まれすぎたり、逆にスカスカになったりします。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "フィルタとスコアのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "scheduler.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "schedule",
+              label: "Pod を順に置く",
+              code: `// ノードの空き（requests の合計で計算）。CPU はミリコア（1000m = 1 コア）、メモリは MiB
+const nodes = [
+  { name: "node-1", cpu: 4000, mem: 8192, used: { cpu: 3000, mem: 2048 }, labels: { disk: "ssd" } },
+  { name: "node-2", cpu: 4000, mem: 8192, used: { cpu: 1000, mem: 6144 }, labels: { disk: "hdd" } },
+  { name: "node-3", cpu: 4000, mem: 8192, used: { cpu: 500, mem: 1024 }, labels: { disk: "ssd" } },
+];
+const pods = [
+  { name: "api", requests: { cpu: 1500, mem: 1024 } },
+  { name: "db", requests: { cpu: 1000, mem: 4096 }, nodeSelector: { disk: "ssd" } },
+  { name: "batch", requests: { cpu: 3000, mem: 512 } },
+  { name: "huge", requests: { cpu: 5000, mem: 1024 } },
+];
+for (const pod of pods) {
+  const fits = nodes.filter((n) =>
+    n.cpu - n.used.cpu >= pod.requests.cpu && n.mem - n.used.mem >= pod.requests.mem &&
+    Object.entries(pod.nodeSelector ?? {}).every(([k, v]) => n.labels[k] === v));
+  if (!fits.length) { console.log(\`\${pod.name.padEnd(6)}: 置けるノードが無い → Pending（ノードを足すか requests を見直す）\`); continue; }
+  // スコア: 置いた後に空きが多く残る（偏らない）ノードほど高い
+  const score = (n) => ((n.cpu - n.used.cpu - pod.requests.cpu) / n.cpu + (n.mem - n.used.mem - pod.requests.mem) / n.mem) * 50;
+  const ranked = fits.map((n) => [n, score(n)]).sort((a, b) => b[1] - a[1]);   // 置く前にスコアを計算
+  const best = ranked[0][0];
+  best.used.cpu += pod.requests.cpu; best.used.mem += pod.requests.mem;
+  console.log(\`\${pod.name.padEnd(6)}: 候補 [\${ranked.map(([n, sc]) => \`\${n.name}(\${sc.toFixed(0)})\`).join(", ")}] → \${best.name}\`);
+}
+console.log("\\n各ノードの requests の合計:");
+nodes.forEach((n) => console.log(\`  \${n.name}: CPU \${n.used.cpu}/\${n.cpu}m  メモリ \${n.used.mem}/\${n.mem}Mi\`));`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "requests と limits",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "requests", "limits"],
+          rows: [
+            ["<strong>意味</strong>", "最低限確保したい量（スケジューラが使う）", "使ってよい上限"],
+            ["<strong>CPU を超えると</strong>", "—", "それ以上は使えないよう絞られる（スロットリング）"],
+            ["<strong>メモリを超えると</strong>", "—", "コンテナが強制終了される（OOMKilled）"],
+            ["<strong>書かないと</strong>", "0 とみなされ、どこにでも詰め込まれる", "上限なし（ノードの資源を食い尽くしうる）"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Deployment と更新",
+      titleHtml: "ローリングアップデート — 止めずに入れ替える",
+      leadHtml: "Deployment のイメージを新しいバージョンに変えると、Kubernetes は古い Pod を一気に消すのではなく、<strong>新しい Pod を少し起動 → 準備できたら（readinessProbe が成功したら）古い Pod を少し止める</strong>を繰り返します。どれだけ同時に入れ替えるかは <code>maxSurge</code>（余分に起動してよい数）と <code>maxUnavailable</code>（止まっていてよい数）で決めます。問題があれば <code>kubectl rollout undo</code> で前の版に戻せます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ローリングアップデートのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "rolling-update.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "rollout",
+              label: "v1 → v2",
+              code: `const REPLICAS = 4, MAX_SURGE = 1, MAX_UNAVAILABLE = 0;   // 値を変えて試そう（例: surge 0, unavailable 1）
+let pods = Array.from({ length: REPLICAS }, () => ({ v: "v1", ready: true }));
+const show = (step) => {
+  const ready = pods.filter((p) => p.ready).length;
+  console.log(\`\${step.padEnd(10)} \${pods.map((p) => (p.ready ? p.v : p.v + "…")).join(" ").padEnd(28)} 応答できる Pod: \${ready}\`);
+};
+show("開始");
+let step = 1;
+while (pods.some((p) => p.v === "v1")) {
+  // 1) 新しい Pod を起動（全体が REPLICAS + MAX_SURGE を超えない範囲）
+  const canStart = REPLICAS + MAX_SURGE - pods.length;
+  for (let i = 0; i < canStart && pods.filter((p) => p.v === "v2").length < REPLICAS; i++) pods.push({ v: "v2", ready: false });
+  show(\`\${step}: 起動\`);
+  pods.forEach((p) => (p.ready = true));               // readinessProbe が成功した
+  // 2) 古い Pod を止める（応答できる数が REPLICAS - MAX_UNAVAILABLE を下回らない範囲）
+  let canStop = pods.filter((p) => p.ready).length - (REPLICAS - MAX_UNAVAILABLE);
+  pods = pods.filter((p) => !(p.v === "v1" && canStop-- > 0));
+  show(\`\${step}: 停止\`);
+  step++;
+}
+console.log("\\nmaxUnavailable: 0 なら、更新中も常に 4 個が応答できる（代わりに一時的に 5 個分の資源が要る）");`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "Deployment と Service の YAML",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "最小限",
+          rightTitle: "本番でよく足すもの",
+          lang: "yaml",
+          tabs: [
+            {
+              id: "deploy", label: "deployment.yaml", summary: "resources・probe・更新の方針",
+              left: [
+                { t: "apiVersion: apps/v1", d: "" },
+                { t: "kind: Deployment", d: "" },
+                { t: "metadata: { name: web }", d: "" },
+                { t: "spec:", d: "" },
+                { t: "  replicas: 3", d: "" },
+                { t: "  selector: { matchLabels: { app: web } }", d: "" },
+                { t: "  template:", d: "" },
+                { t: "    metadata: { labels: { app: web } }", d: "" },
+                { t: "    spec:", d: "" },
+                { t: "      containers:", d: "" },
+                { t: "        - name: web", d: "" },
+                { t: "          image: ghcr.io/example/web:1.4.0", d: "" }
+              ],
+              right: [
+                { t: "  strategy:", d: "add" },
+                { t: "    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }", d: "add" },
+                { t: "  template:", d: "" },
+                { t: "    spec:", d: "" },
+                { t: "      containers:", d: "" },
+                { t: "        - name: web", d: "" },
+                { t: "          image: ghcr.io/example/web:1.4.0   # latest は使わない", d: "" },
+                { t: "          resources:", d: "add" },
+                { t: "            requests: { cpu: 250m, memory: 256Mi }", d: "add" },
+                { t: "            limits: { memory: 512Mi }", d: "add" },
+                { t: "          readinessProbe:", d: "add" },
+                { t: "            httpGet: { path: /healthz/ready, port: 8080 }", d: "add" },
+                { t: "          livenessProbe:", d: "add" },
+                { t: "            httpGet: { path: /healthz/live, port: 8080 }", d: "add" }
+              ]
+            },
+            {
+              id: "svc", label: "service.yaml", summary: "ラベルで Pod を選ぶ",
+              left: [
+                { t: "# Pod の IP は作り直すたびに変わるので、直接は使わない", d: "" }
+              ],
+              right: [
+                { t: "apiVersion: v1", d: "add" },
+                { t: "kind: Service", d: "add" },
+                { t: "metadata: { name: web }", d: "add" },
+                { t: "spec:", d: "add" },
+                { t: "  selector: { app: web }      # このラベルの Pod に振り分ける", d: "add" },
+                { t: "  ports: [{ port: 80, targetPort: 8080 }]", d: "add" },
+                { t: "# クラスタ内からは http://web（別 Namespace なら web.<ns>.svc.cluster.local）", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "Service とネットワーク",
+      titleHtml: "Service — 変わり続ける Pod に固定の入口を",
+      leadHtml: "Pod は作り直されるたびに IP アドレスが変わるので、他のアプリから直接は呼べません。<strong>Service</strong> は、<strong>ラベルで選んだ Pod の集まり</strong>に固定の名前（DNS）と仮想 IP（ClusterIP）を付け、来た通信を準備のできた Pod に振り分けます。readinessProbe が失敗している Pod は振り分け先から自動で外れます。外に公開するには、LoadBalancer 型の Service や Ingress / Gateway を使います。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "ラベルセレクタと振り分けのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "service.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "svc",
+              label: "準備できた Pod だけに配る",
+              code: `const pods = [
+  { name: "web-a", ip: "10.244.1.5", labels: { app: "web", version: "v2" }, ready: true },
+  { name: "web-b", ip: "10.244.2.8", labels: { app: "web", version: "v2" }, ready: false },   // 起動中
+  { name: "web-c", ip: "10.244.3.2", labels: { app: "web", version: "v1" }, ready: true },
+  { name: "db-0",  ip: "10.244.1.9", labels: { app: "db" }, ready: true },
+];
+const service = { name: "web", clusterIP: "10.96.12.34", selector: { app: "web" } };
+
+// EndpointSlice: セレクタに合い、かつ ready な Pod の IP 一覧
+const matches = (p) => Object.entries(service.selector).every(([k, v]) => p.labels[k] === v);
+const endpoints = pods.filter((p) => matches(p) && p.ready);
+console.log(\`Service \${service.name} (\${service.clusterIP}) の振り分け先: \${endpoints.map((p) => \`\${p.name}=\${p.ip}\`).join(", ")}\`);
+console.log("web-b は readiness が未成功なので外れている、db-0 はラベルが合わないので対象外");
+
+// kube-proxy はリクエストごとに振り分け先を選ぶ（ここでは順番に）
+for (let i = 0; i < 4; i++) console.log(\`  リクエスト \${i + 1}: \${service.clusterIP}:80 → \${endpoints[i % endpoints.length].ip}:8080\`);
+
+service.selector = { app: "web", version: "v2" };
+console.log("\\nセレクタに version: v2 を足すと:", pods.filter((p) => matches(p) && p.ready).map((p) => p.name).join(", "), "← ラベルの付け替えだけで振り分け先を切り替えられる（ブルーグリーン）");`
+            }
+          ]
+        },
+        {
+          type: "vsc-workbench",
+          workspaceName: "k8s-lab",
+          runtimeLabel: "kubectl（出力は例）",
+          initialExpanded: [],
+          welcomeCommand: "kubectl get pods -o wide",
+          welcomeButtonLabel: "▶ Pod の一覧を見る",
+          initialFiles: { "README.md": "# k8s-lab\n\nkubectl の出力は典型的な例です（名前・IP・時間は環境で変わります）。" },
+          commands: [
+            {
+              cmd: "kubectl get pods -o wide", step: "STEP 1", stepLabel: "get pods", desc: "Pod の一覧と、置かれたノード・IP",
+              output: [
+                "NAME                   READY   STATUS    RESTARTS   AGE   IP            NODE",
+                "web-7d9f8c6b5-4xk2p    1/1     Running   0          12m   10.244.1.5    node-1",
+                "web-7d9f8c6b5-9qzlm    1/1     Running   0          12m   10.244.3.2    node-3",
+                "web-7d9f8c6b5-tn8vw    0/1     Running   0          8s    10.244.2.8    node-2",
+                `<span class="tok-com"># READY 0/1 は readinessProbe がまだ成功していない（Service の振り分け先に入っていない）</span>`
+              ]
+            },
+            {
+              cmd: "kubectl rollout status deployment/web", step: "STEP 2", stepLabel: "rollout", desc: "ローリングアップデートの進み具合",
+              output: ["Waiting for deployment \"web\" rollout to finish: 2 of 3 updated replicas are available...", "deployment \"web\" successfully rolled out"]
+            },
+            {
+              cmd: "kubectl describe pod web-7d9f8c6b5-tn8vw | tail -5", step: "STEP 3", stepLabel: "describe", desc: "Pod のイベント（起動しないときはまずここを見る）",
+              output: [
+                "Events:",
+                "  Type    Reason     Age   From               Message",
+                "  Normal  Scheduled  10s   default-scheduler  Successfully assigned default/web-7d9f8c6b5-tn8vw to node-2",
+                "  Normal  Pulled     9s    kubelet            Container image \"ghcr.io/example/web:1.4.0\" already present on machine",
+                "  Normal  Started    9s    kubelet            Started container web"
+              ]
+            },
+            {
+              cmd: "kubectl get pods --field-selector=status.phase=Pending", desc: "置き場所が見つからない Pod（出力は例）",
+              output: ["NAME         READY   STATUS    RESTARTS   AGE", "huge-0       0/1     Pending   0          3m", `<span class="tok-com"># describe すると「0/3 nodes are available: 3 Insufficient cpu.」のように理由が出る</span>`]
+            },
+            {
+              cmd: "kubectl rollout undo deployment/web", desc: "1 つ前の版に戻す",
+              output: ["deployment.apps/web rolled back"]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "自動スケールと障害",
+      titleHtml: "自動スケールと、よくある障害",
+      leadHtml: "<strong>HorizontalPodAutoscaler（HPA）</strong>は、CPU 使用率などを見て Deployment の replicas を自動で増減します。計算はシンプルで、<strong>必要な数 = ceil(今の数 × 今の使用率 / 目標の使用率)</strong> です。Pod を増やしてもノードが足りなければ Pending になるので、ノード自体を増やす Cluster Autoscaler（や Karpenter）と組み合わせます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "HPA の計算",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "hpa.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "hpa",
+              label: "負荷の変化に追従",
+              code: `// 目標: CPU 使用率 60%（requests に対する割合）。min 2 / max 10
+const TARGET = 60, MIN = 2, MAX = 10;
+const totalLoad = [120, 150, 300, 480, 600, 400, 200, 100];   // 全 Pod 合計で必要な CPU（requests の何 % 分か）
+let replicas = 2;
+for (const [t, load] of totalLoad.entries()) {
+  const current = load / replicas;                                      // 1 Pod あたりの使用率
+  let desired = Math.ceil(replicas * current / TARGET);
+  desired = Math.min(MAX, Math.max(MIN, desired));
+  console.log(\`t=\${t} 使用率 \${current.toFixed(0).padStart(3)}% → 必要数 ceil(\${replicas} × \${current.toFixed(0)} / \${TARGET}) = \${desired}\${desired !== replicas ? \` （\${replicas} → \${desired}）\` : ""}\`);
+  replicas = desired;
+}
+console.log("\\n実際は増やすのは速く、減らすのは様子を見てゆっくり（既定で 5 分の安定化期間）にして、揺れを防ぐ");`
+            }
+          ]
+        },
+        {
+          type: "comparison-table",
+          heading: "よく見る Pod の異常",
+          tag: { text: "整理", kind: "" },
+          headers: ["状態", "意味", "まず見るもの"],
+          rows: [
+            ["<strong>Pending</strong>", "置けるノードが無い", "<code>kubectl describe pod</code> のイベント（資源不足・nodeSelector・taint）"],
+            ["<strong>ImagePullBackOff</strong>", "イメージを取得できない", "イメージ名とタグ・レジストリの認証（imagePullSecrets）"],
+            ["<strong>CrashLoopBackOff</strong>", "起動してすぐ落ちるのを繰り返している", "<code>kubectl logs --previous</code> で落ちる直前のログ"],
+            ["<strong>OOMKilled</strong>", "メモリの limits を超えて強制終了", "メモリの使用量と limits"],
+            ["<strong>Running だが 0/1</strong>", "readinessProbe が失敗している", "probe のパス・ポート・起動にかかる時間"]
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "調整ループ・スケジューラ・ローリングアップデート・Service・HPA の要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "Kubernetes 理解度クイズ",
+          questions: [
+            { q: "Q1. Deployment の Pod を kubectl delete pod で 1 つ消すと？", options: ["そのまま減る", "ReplicaSet が望ましい数に戻すため、新しい Pod が作られる", "Deployment ごと消える", "エラーになる"], ans: 1, exp: "望ましい状態（replicas）とのずれを調整ループが埋めるので、すぐ作り直されます。" },
+            { q: "Q2. スケジューラが Pod の置き場所を決めるときに使う値は？", options: ["実際の CPU 使用量", "コンテナの requests", "limits だけ", "イメージのサイズ"], ans: 1, exp: "スケジューラは宣言された requests の合計でノードの空きを計算します。" },
+            { q: "Q3. maxSurge: 1, maxUnavailable: 0 のローリングアップデートの特徴は？", options: ["一気に全部入れ替える", "常に指定数が応答でき、一時的に 1 つ多く起動する", "更新中は停止する", "古い版を残す"], ans: 1, exp: "1 つ余分に起動し、準備できてから古いものを 1 つ止めるので、応答できる数が減りません。" },
+            { q: "Q4. Service が振り分け先の Pod を選ぶ方法は？", options: ["Pod の名前", "ラベルセレクタ（かつ ready な Pod）", "IP アドレスの範囲", "作成順"], ans: 1, exp: "selector に一致するラベルを持ち、readinessProbe が成功している Pod が振り分け先になります。" },
+            { q: "Q5. Pod が CrashLoopBackOff のとき最初に見るべきは？", options: ["kubectl get nodes", "kubectl logs --previous（落ちる直前のログ）", "DNS の設定", "Ingress"], ans: 1, exp: "起動してすぐ落ちているので、直前のコンテナのログに原因が出ていることが多いです。" },
+            { q: "Q6. 3 Pod・CPU 使用率 90%・目標 60% のとき HPA の必要数は？", options: ["3", "4", "5", "6"], ans: 2, exp: "ceil(3 × 90 / 60) = ceil(4.5) = 5 です。" }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "kubectl チートシート",
+          leftHeader: "意味",
+          rightHeader: "コマンド（クリックでコピー）",
+          rows: [
+            ["YAML を反映", "宣言的", "kubectl apply -f deployment.yaml"],
+            ["Pod の一覧（ノード・IP 付き）", "", "kubectl get pods -o wide"],
+            ["詳細とイベント", "", "kubectl describe pod <name>"],
+            ["ログ（落ちる前も）", "", "kubectl logs <pod> --previous"],
+            ["中に入る", "", "kubectl exec -it <pod> -- sh"],
+            ["手元から接続", "", "kubectl port-forward svc/web 8080:80"],
+            ["数を変える", "", "kubectl scale deployment/web --replicas=5"],
+            ["イメージを更新", "", "kubectl set image deployment/web web=ghcr.io/example/web:1.5.0"],
+            ["更新の進み具合", "", "kubectl rollout status deployment/web"],
+            ["前の版に戻す", "", "kubectl rollout undo deployment/web"],
+            ["資源の使用量", "metrics-server が必要", "kubectl top pods"],
+            ["イベントを時刻順に", "", "kubectl get events --sort-by=.lastTimestamp"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
