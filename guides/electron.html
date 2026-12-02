@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Electron 実践ガイド</title>
+  <meta name="description" content="Web 技術でデスクトップアプリを作る Electron を、メイン / レンダラー / preload の役割・IPC・安全な設定・配布まで学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Electron 実践ガイド",
+        badge: "Desktop",
+        storageKey: "tg_electron_v1",
+        defaultTheme: "dark",
+        accent: "#9feaf9",
+        accentWarm: "#47848f",
+        sidebarNote: "Web 技術でデスクトップアプリを作る Electron を、メイン / レンダラー / preload の役割と IPC、安全な設定まで学びます。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="2.4" fill="#9feaf9"/>
+          <g stroke="#9feaf9" stroke-width="1.6"><ellipse cx="16" cy="16" rx="13" ry="5"/><ellipse cx="16" cy="16" rx="13" ry="5" transform="rotate(60 16 16)"/><ellipse cx="16" cy="16" rx="13" ry="5" transform="rotate(120 16 16)"/></g>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "全体像・他との違い",
+          titleHtml: "Electron とは — Chromium と Node.js を同梱したデスクトップアプリ",
+          leadHtml: "HTML / CSS / JavaScript で Windows・macOS・Linux のデスクトップアプリを作るフレームワーク。アプリに <strong>Chromium（画面）</strong>と <strong>Node.js（OS へのアクセス）</strong>を同梱するので、どの OS でも同じブラウザエンジンで動きます。VS Code・Slack・Discord などが Electron 製です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "デスクトップアプリの作り方",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Electron", "Tauri", "PWA", "ネイティブ"],
+              rows: [
+                ["<strong>画面</strong>", "同梱の Chromium", "OS の WebView", "ブラウザ", "OS の UI 部品"],
+                ["<strong>裏側の言語</strong>", "JavaScript（Node.js）", "Rust", "なし（ブラウザ API のみ）", "Swift / C# / C++ など"],
+                ["<strong>アプリのサイズ</strong>", "大きい（ブラウザを同梱）", "小さい", "インストール不要", "小さい"],
+                ["<strong>OS 間の見た目の差</strong>", "ほぼない（同じエンジン）", "WebView ごとの差がある", "ブラウザ次第", "OS ごとに別実装"],
+                ["<strong>OS の機能</strong>", "Node.js + Electron API で広く", "Rust のプラグインで", "限定的", "すべて"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Electron の 4 つの要素",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "main", title: "メインプロセス", sub: "Node.js", detailTitle: "アプリの司令塔（1 つだけ）", badge: "OS にアクセス", descHtml: "ウィンドウを作り、メニュー・ファイル・通知など OS の機能を扱います。", lang: "ts", code: `import { app, BrowserWindow } from 'electron';\n\napp.whenReady().then(() => {\n  const win = new BrowserWindow({ width: 800, height: 600 });\n  win.loadFile('index.html');\n});` },
+                { id: "renderer", title: "レンダラー", sub: "Chromium", detailTitle: "ウィンドウ 1 枚 = 1 つの Web ページ", badge: "React 等も使える", descHtml: "普通の Web ページとして動きます。既定では Node.js の API は使えません（安全のため）。", lang: "ts", code: `// renderer.ts（ブラウザと同じ環境）\ndocument.querySelector('#title')!.textContent = 'Hello Electron';` },
+                { id: "preload", title: "preload", sub: "橋渡し", detailTitle: "レンダラーに安全な API だけ渡す", badge: "contextBridge", descHtml: "ページより先に読み込まれるスクリプト。<code>contextBridge</code> で、必要な関数だけをページの <code>window</code> に公開します。", lang: "ts", code: `import { contextBridge, ipcRenderer } from 'electron';\n\ncontextBridge.exposeInMainWorld('api', {\n  readSettings: () => ipcRenderer.invoke('settings:read'),\n});` },
+                { id: "ipc", title: "IPC", sub: "プロセス間通信", detailTitle: "invoke ↔ handle", badge: "非同期", descHtml: "レンダラーから <code>ipcRenderer.invoke</code>、メインで <code>ipcMain.handle</code> を使って、要求と応答をやり取りします。", lang: "ts", code: `// main.ts\nipcMain.handle('settings:read', async () => {\n  return JSON.parse(await fs.readFile(settingsPath, 'utf8'));\n});` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "始め方",
+              tabs: [
+                { id: "forge", label: "Electron Forge", cmd: "npx create-electron-app@latest my-app" },
+                { id: "vite", label: "Vite + TS", cmd: "npx create-electron-app@latest my-app --template=vite-typescript" },
+                { id: "manual", label: "手動", cmd: "npm install --save-dev electron" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "プロジェクト作成",
+          titleHtml: "Electron Forge でアプリを作る",
+          leadHtml: "公式のビルド・配布ツール <strong>Electron Forge</strong> の Vite + TypeScript テンプレートで作ります。<code>main.ts</code>・<code>preload.ts</code>・<code>renderer.ts</code> の 3 つが、それぞれ別のプロセスで動くことに注目してください。（出力はサンプルです）",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "my-app",
+              runtimeLabel: "Electron Forge",
+              initialExpanded: ["src"],
+              welcomeCommand: "npx create-electron-app@latest my-app --template=vite-typescript",
+              welcomeButtonLabel: "▶ プロジェクトを生成",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "npx create-electron-app@latest my-app --template=vite-typescript",
+                  step: "STEP 1", stepLabel: "create",
+                  desc: "Vite + TypeScript テンプレートで作成",
+                  openFile: "src/main.ts",
+                  output: [`<span style="color:#34d399;">✔</span> Locating custom template: "vite-typescript"`, `<span style="color:#34d399;">✔</span> Initializing directory`, `<span style="color:#34d399;">✔</span> Installing template dependencies`],
+                  mutate: (files) => {
+                    files.set("package.json", JSON.stringify({ name: "my-app", main: ".vite/build/main.js", scripts: { start: "electron-forge start", package: "electron-forge package", make: "electron-forge make", publish: "electron-forge publish" }, devDependencies: { "@electron-forge/cli": "^x.y.z", "@electron-forge/plugin-vite": "^x.y.z", electron: "^xx.y.z", vite: "^x.y.z" } }, null, 2));
+                    files.set("forge.config.ts", `import type { ForgeConfig } from '@electron-forge/shared-types';\nimport { VitePlugin } from '@electron-forge/plugin-vite';\n\nconst config: ForgeConfig = {\n  packagerConfig: { asar: true },\n  makers: [ /* Squirrel(Windows) / ZIP(macOS) / deb / rpm など */ ],\n  plugins: [\n    new VitePlugin({\n      build: [\n        { entry: 'src/main.ts', config: 'vite.main.config.ts', target: 'main' },\n        { entry: 'src/preload.ts', config: 'vite.preload.config.ts', target: 'preload' },\n      ],\n      renderer: [{ name: 'main_window', config: 'vite.renderer.config.ts' }],\n    }),\n  ],\n};\n\nexport default config;`);
+                    files.set("src/main.ts", `import { app, BrowserWindow } from 'electron';\nimport path from 'node:path';\n\nconst createWindow = () => {\n  const mainWindow = new BrowserWindow({\n    width: 800,\n    height: 600,\n    webPreferences: {\n      preload: path.join(__dirname, 'preload.js'),\n    },\n  });\n\n  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {\n    mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);\n  } else {\n    mainWindow.loadFile(path.join(__dirname, \`../renderer/\${MAIN_WINDOW_VITE_NAME}/index.html\`));\n  }\n};\n\napp.on('ready', createWindow);\n\napp.on('window-all-closed', () => {\n  if (process.platform !== 'darwin') app.quit();\n});\n\napp.on('activate', () => {\n  if (BrowserWindow.getAllWindows().length === 0) createWindow();\n});`);
+                    files.set("src/preload.ts", `// See the Electron documentation for details on how to use preload scripts:\n// https://www.electronjs.org/docs/latest/tutorial/process-model#preload-scripts`);
+                    files.set("src/renderer.ts", `import './index.css';\n\nconsole.log('👋 This message is being logged by "renderer.ts", included via Vite');`);
+                    files.set("index.html", `<!DOCTYPE html>\n<html>\n  <head>\n    <meta charset="UTF-8" />\n    <title>Hello World!</title>\n  </head>\n  <body>\n    <h1>💖 Hello World!</h1>\n    <script type="module" src="/src/renderer.ts"><\/script>\n  </body>\n</html>`);
+                    files.set("src/index.css", `body { font-family: system-ui, sans-serif; }`);
+                  }
+                },
+                {
+                  cmd: "npm start",
+                  step: "STEP 2", stepLabel: "start",
+                  desc: "開発モードでウィンドウを起動（renderer は HMR）",
+                  output: [`<span style="color:#34d399;">✔</span> Checking your system`, `<span style="color:#34d399;">✔</span> Running preStart hook`, `<span style="color:#34d399;">✔</span> Launched Electron app. Type rs in terminal to restart main process.`]
+                },
+                {
+                  cmd: "npm run make",
+                  step: "STEP 3", stepLabel: "make",
+                  desc: "配布用のインストーラー / アーカイブを out/make に作成",
+                  output: [`<span style="color:#34d399;">✔</span> Checking your system`, `<span style="color:#34d399;">✔</span> Packaging application`, `<span style="color:#34d399;">✔</span> Making distributables`, `  › Artifacts available at: out/make`],
+                  mutate: (files) => { files.set("out/make/zip/darwin/arm64/my-app-darwin-arm64-1.0.0.zip", "(バイナリ)"); }
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "プロセスモデルと IPC",
+          titleHtml: "プロセスモデル — メインとレンダラーは別世界",
+          leadHtml: "メインプロセスとレンダラープロセスはメモリを共有しません。レンダラーがファイルを読みたい時は、preload で公開した関数 → <code>ipcRenderer.invoke</code> → メインの <code>ipcMain.handle</code> → 結果を返す、という往復をします。下の模型でその流れを追いましょう。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "ipc-roundtrip.js",
+              lang: "js",
+              autoRunInitial: true,
+              presets: [
+                {
+                  id: "invoke",
+                  label: "invoke ↔ handle",
+                  code: `// プロセス間はメッセージ（構造化クローンで複製されたデータ）でだけやり取りできる
+    const handlers = new Map();
+    const ipcMain = { handle: (ch, fn) => handlers.set(ch, fn) };
+    const ipcRenderer = {
+      invoke: async (ch, ...args) => {
+        console.log(\`[renderer → main] \${ch}\`, JSON.stringify(args));
+        const payload = structuredClone(args);                // 送れるのは複製できる値だけ
+        const result = await handlers.get(ch)?.({ sender: "window#1" }, ...payload);
+        console.log(\`[main → renderer] \${ch}\`, JSON.stringify(result));
+        return structuredClone(result);
+      },
+    };
+
+    // ---- main.ts ----
+    const fakeDisk = { "settings.json": '{"theme":"dark"}' };
+    ipcMain.handle("settings:read", async () => JSON.parse(fakeDisk["settings.json"]));
+    ipcMain.handle("settings:write", async (_event, next) => {
+      if (typeof next?.theme !== "string") throw new Error("不正な値");   // メイン側で必ず検証
+      fakeDisk["settings.json"] = JSON.stringify(next);
+      return { ok: true };
+    });
+
+    // ---- preload.ts: contextBridge.exposeInMainWorld('api', {...}) の中身 ----
+    const api = {
+      readSettings: () => ipcRenderer.invoke("settings:read"),
+      writeSettings: (s) => ipcRenderer.invoke("settings:write", s),
+    };
+
+    // ---- renderer.ts: window.api だけが見える ----
+    const s = await api.readSettings();
+    await api.writeSettings({ ...s, theme: "light" });
+    console.log("ディスクの内容:", fakeDisk["settings.json"]);
+    try { structuredClone({ fn: () => {} }); } catch (e) { console.log("関数は送れない:", e.name); }`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "どこで何ができるか",
+              tag: { text: "早見", kind: "" },
+              highlightCol: -1,
+              headers: ["やりたいこと", "メイン", "preload", "レンダラー"],
+              rows: [
+                ["ウィンドウ・メニュー・トレイ", "✓", "✗", "✗"],
+                ["ファイル読み書き（<code>fs</code>）", "✓", "✗（sandbox 既定時）", "✗"],
+                ["DOM 操作", "✗", "✓（ページ読込後）", "✓"],
+                ["<code>ipcRenderer</code>", "✗", "✓", "✗（preload 経由で公開した関数のみ）"],
+                ["<code>ipcMain</code>", "✓", "✗", "✗"],
+                ["ネイティブのダイアログ", "✓（<code>dialog</code>）", "✗", "✗"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "セキュリティ設定",
+          titleHtml: "安全な設定 — レンダラーに Node.js を渡さない",
+          leadHtml: "レンダラーは Web ページなので、外部のコンテンツや XSS から攻撃される可能性があります。そこに Node.js の力（ファイル削除・コマンド実行）があると被害が OS 全体に及びます。現在の Electron は安全側が既定値です。設定を切り替えて危険度を確かめましょう。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "webPreferences チェッカー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                {
+                  id: "content",
+                  label: "読み込む内容",
+                  options: [
+                    { value: "local", label: "同梱のローカルファイルのみ" },
+                    { value: "remote", label: "外部の Web サイト" }
+                  ]
+                }
+              ],
+              flags: [
+                { id: "nodeIntegration", flag: "nodeIntegration: true", desc: "レンダラーで require / Node.js API を使える（既定 false）", checked: false },
+                { id: "noIsolation", flag: "contextIsolation: false", desc: "preload とページの JS 世界を分けない（既定 true）", checked: false },
+                { id: "noSandbox", flag: "sandbox: false", desc: "レンダラーを OS のサンドボックス外で動かす（既定 true）", checked: false },
+                { id: "noWebSec", flag: "webSecurity: false", desc: "同一オリジンポリシーを無効にする（既定 true）", checked: false },
+                { id: "csp", flag: "CSP ヘッダー / meta を設定", desc: "読み込めるスクリプトの出どころを制限", checked: true }
+              ],
+              build: (st) => {
+                const prefs = [];
+                if (st.nodeIntegration) prefs.push("nodeIntegration: true");
+                if (st.noIsolation) prefs.push("contextIsolation: false");
+                if (st.noSandbox) prefs.push("sandbox: false");
+                if (st.noWebSec) prefs.push("webSecurity: false");
+                let risk = 0;
+                const notes = [];
+                if (st.nodeIntegration) { risk += 3; notes.push("ページ内の XSS がそのまま OS 上のコード実行になる"); }
+                if (st.noIsolation) { risk += 2; notes.push("ページの JS が preload の変数や Electron API に触れられる"); }
+                if (st.noSandbox) { risk += 1; notes.push("レンダラーが乗っ取られた時の被害範囲が広がる"); }
+                if (st.noWebSec) { risk += 2; notes.push("任意のオリジンへのアクセスが可能になる"); }
+                if (!st.csp) { risk += 1; notes.push("CSP がないと注入されたスクリプトを止めにくい"); }
+                if (st.content === "remote") { risk *= 2; notes.push("外部コンテンツは信頼できない前提で扱う"); }
+                const level = risk === 0 ? ["低", "var(--accent-green)"] : risk <= 3 ? ["中", "var(--accent-warm)"] : ["高", "#f87171"];
+                const code = `new BrowserWindow({ webPreferences: { preload${prefs.length ? ", " + prefs.join(", ") : ""} } })`;
+                return {
+                  tokens: [code],
+                  plain: code,
+                  previewHtml: `<strong>危険度:</strong> <span style="color:${level[1]}; font-weight:800;">${level[0]}</span>${notes.length ? "<ul style=\"margin:6px 0 0; padding-left:18px;\">" + notes.map(n => `<li>${n}</li>`).join("") + "</ul>" : "<br>既定の安全な設定です。"}<span style="color:var(--text-muted); font-size:0.76rem;">（危険度は目安のための簡易な点数付けです）</span>`
+                };
+              }
+            },
+            {
+              type: "code-compare",
+              heading: "preload の公開の仕方",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "危ない",
+              rightTitle: "安全",
+              lang: "ts",
+              tabs: [
+                {
+                  id: "expose", label: "ipcRenderer を丸ごと", summary: "用途ごとの関数だけ渡す",
+                  left: [
+                    { t: "contextBridge.exposeInMainWorld('ipc', ipcRenderer);", d: "del" },
+                    { t: "// ページから任意のチャンネルに何でも送れてしまう", d: "del" }
+                  ],
+                  right: [
+                    { t: "contextBridge.exposeInMainWorld('api', {", d: "add" },
+                    { t: "  openFile: () => ipcRenderer.invoke('dialog:openFile'),", d: "add" },
+                    { t: "  onUpdate: (cb: (v: string) => void) =>", d: "add" },
+                    { t: "    ipcRenderer.on('update', (_e, v) => cb(v)),   // event オブジェクトは渡さない", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                },
+                {
+                  id: "validate", label: "メイン側の検証", summary: "送り元と値を確かめる",
+                  left: [
+                    { t: "ipcMain.handle('fs:delete', (_e, p) => fs.rm(p));   // 何でも消せる", d: "del" }
+                  ],
+                  right: [
+                    { t: "ipcMain.handle('notes:delete', (e, id: unknown) => {", d: "add" },
+                    { t: "  if (new URL(e.senderFrame.url).protocol !== 'file:') throw new Error('不明な送り元');", d: "add" },
+                    { t: "  if (typeof id !== 'string' || !/^[a-z0-9-]+$/.test(id)) throw new Error('不正な ID');", d: "add" },
+                    { t: "  return fs.rm(path.join(notesDir, id + '.md'));", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                },
+                {
+                  id: "links", label: "外部リンク", summary: "アプリ内で開かない",
+                  left: [
+                    { t: "// target=\"_blank\" のリンクがアプリ内の新しいウィンドウで開く", d: "del" }
+                  ],
+                  right: [
+                    { t: "win.webContents.setWindowOpenHandler(({ url }) => {", d: "add" },
+                    { t: "  if (url.startsWith('https:')) shell.openExternal(url);   // 既定ブラウザで", d: "add" },
+                    { t: "  return { action: 'deny' };", d: "add" },
+                    { t: "});", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "配布と更新",
+          titleHtml: "パッケージ・署名・自動更新",
+          leadHtml: "配布用のファイルは <code>electron-forge make</code> で OS ごとに作ります。macOS と Windows では<strong>コード署名</strong>（macOS は公証も）をしないと、警告が出たり起動できなかったりします。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "リリースの流れ",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "make", title: "make", sub: "インストーラー作成", detailTitle: "OS ごとの配布形式", badge: "Maker", descHtml: "Windows は Squirrel / MSIX、macOS は DMG / ZIP、Linux は deb / rpm などの Maker を <code>forge.config</code> に並べます。基本的にはその OS 上（または CI の各 OS）でビルドします。", lang: "bash", code: `npm run make\n# out/make/ に OS ごとの成果物` },
+                { id: "sign", title: "署名", sub: "macOS / Windows", detailTitle: "信頼できる発行元であることを示す", badge: "必須級", descHtml: "macOS は Apple Developer ID での署名と公証（notarization）、Windows はコード署名証明書が必要です。", lang: "ts", code: `packagerConfig: {\n  osxSign: {},\n  osxNotarize: { appleId: process.env.APPLE_ID!, appleIdPassword: process.env.APPLE_PASSWORD!, teamId: process.env.TEAM_ID! },\n}` },
+                { id: "publish", title: "publish", sub: "配布先へアップロード", detailTitle: "GitHub Releases などへ", badge: "Publisher", descHtml: "<code>electron-forge publish</code> で成果物を GitHub Releases などにアップロードします。", lang: "bash", code: `npm run publish` },
+                { id: "update", title: "自動更新", sub: "autoUpdater", detailTitle: "起動時に新しい版を確認", badge: "update-electron-app", descHtml: "公開リポジトリを GitHub Releases で配布するなら、<code>update-electron-app</code> モジュールで自動更新を組み込めます（署名済みであることが前提）。", lang: "ts", code: `import { updateElectronApp } from 'update-electron-app';\nupdateElectronApp();` }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "よくある悩み",
+              cards: [
+                {
+                  title: "サイズとメモリ",
+                  items: [
+                    "Chromium を同梱するため、最小構成でもインストーラーは大きめ",
+                    "ウィンドウごとにレンダラープロセスが増える",
+                    "重い処理はメインに置かず、<code>utilityProcess</code> や Worker へ（メインが止まると全ウィンドウが固まる）",
+                    "Electron 本体は Chromium に合わせて頻繁に更新されるので、定期的にバージョンを上げる"
+                  ]
+                },
+                {
+                  title: "開発のコツ",
+                  items: [
+                    "レンダラーは普通の Web 開発と同じ（React / Vue / Svelte も可）",
+                    "DevTools は <code>win.webContents.openDevTools()</code> で開ける",
+                    "IPC のチャンネル名と引数の型を 1 か所で定義して共有する",
+                    "E2E テストは Playwright の Electron サポートなどで"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Electron 早見表",
+          leadHtml: "要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Electron 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. ウィンドウを作ったりファイルを読んだりするのはどのプロセス？",
+                  options: ["レンダラー", "メイン", "GPU プロセス", "preload だけ"],
+                  ans: 1,
+                  exp: "OS の機能を扱うのはメインプロセスです。レンダラーは IPC で頼みます。"
+                },
+                {
+                  q: "Q2. レンダラーに安全に関数を公開する仕組みは？",
+                  options: ["nodeIntegration: true", "contextBridge.exposeInMainWorld", "window.require", "remote モジュール"],
+                  ans: 1,
+                  exp: "preload で <code>contextBridge</code> を使い、用途ごとの関数だけを公開します。"
+                },
+                {
+                  q: "Q3. レンダラーからメインに問い合わせて結果を受け取る組み合わせは？",
+                  options: ["ipcRenderer.invoke ↔ ipcMain.handle", "postMessage ↔ onmessage のみ", "fetch ↔ express", "require ↔ module.exports"],
+                  ans: 0,
+                  exp: "<code>invoke</code> は Promise を返し、<code>handle</code> の戻り値がそのまま届きます。"
+                },
+                {
+                  q: "Q4. 外部 Web サイトを表示するウィンドウで <code>nodeIntegration: true</code> にすると？",
+                  options: ["速くなる", "サイト側のスクリプトが Node.js の力で OS を操作できる危険がある", "何も変わらない", "表示できなくなる"],
+                  ans: 1,
+                  exp: "XSS や悪意あるコンテンツがファイル操作やコマンド実行に直結します。既定の false のままにします。"
+                },
+                {
+                  q: "Q5. 配布用のインストーラーを作る Electron Forge のコマンドは？",
+                  options: ["electron-forge start", "electron-forge make", "electron build", "npm run dev"],
+                  ans: 1,
+                  exp: "<code>make</code> が OS ごとの配布形式を作ります。<code>publish</code> でアップロード。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Electron 早見表",
+              leftHeader: "Web なら",
+              rightHeader: "Electron（クリックでコピー）",
+              rows: [
+                ["プロジェクト作成", "npm create vite@latest", "npx create-electron-app@latest my-app --template=vite-typescript"],
+                ["起動", "npm run dev", "npm start"],
+                ["配布物を作る", "npm run build", "npm run make"],
+                ["ウィンドウ", "window.open", "new BrowserWindow({ width: 800, height: 600 })"],
+                ["ページを読む", "location.href", "win.loadFile('index.html')"],
+                ["準備完了", "DOMContentLoaded", "app.whenReady().then(createWindow)"],
+                ["関数を公開", "-", "contextBridge.exposeInMainWorld('api', { ... })"],
+                ["問い合わせ", "fetch('/api')", "ipcRenderer.invoke('channel', arg)"],
+                ["応答する", "app.get('/api')", "ipcMain.handle('channel', (e, arg) => ...)"],
+                ["メイン → 画面", "WebSocket", "win.webContents.send('channel', data)"],
+                ["ファイル選択", "<input type=file>", "dialog.showOpenDialog(win)"],
+                ["外部ブラウザで開く", "<a target=_blank>", "shell.openExternal(url)"],
+                ["DevTools", "F12", "win.webContents.openDevTools()"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
