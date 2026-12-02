@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gunicorn と Uvicorn 実践ガイド（Python Web の本番運用）</title>
+  <meta name="description" content="Django・Flask・FastAPI を本番で動かすアプリケーションサーバー。ワーカーの数と種類・タイムアウト・リバースプロキシ・systemd とコンテナを触って学ぶ" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = (() => {
+  const NOTE = "※ サンプル出力: ブラウザでは Python を実行できないため、実際に実行した時の出力を表示しています。\n\n";
+  const g = (s) => `<span style="color:#34d399;">${s}</span>`;
+  const c = (s) => `<span class="tok-com">${s}</span>`;
+  return {
+    meta: {
+      title: "Gunicorn と Uvicorn 実践ガイド（Python Web の本番運用）",
+      badge: "Python App Servers",
+      storageKey: "tg_gunicorn_uvicorn_v1",
+      defaultTheme: "dark",
+      accent: "#34d399",
+      accentWarm: "#60a5fa",
+      sidebarNote: "Django・Flask・FastAPI を本番で動かすアプリケーションサーバー Gunicorn と Uvicorn を、WSGI と ASGI・ワーカーの数と種類・タイムアウト・リバースプロキシ・systemd とコンテナでの起動まで触って学びます。",
+      logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+        <rect x="2" y="2" width="28" height="28" rx="8" fill="#0f2e22"/>
+        <rect x="7" y="8" width="18" height="5" rx="1.5" stroke="#34d399" stroke-width="2"/>
+        <rect x="7" y="15" width="18" height="5" rx="1.5" stroke="#34d399" stroke-width="2"/>
+        <circle cx="21" cy="10.5" r="1" fill="#60a5fa"/><circle cx="21" cy="17.5" r="1" fill="#60a5fa"/>
+        <path d="M10 24h12" stroke="#60a5fa" stroke-width="2" stroke-linecap="round"/>
+      </svg>`
+    },
+    chapters: [
+      {
+        navTitle: "なぜ必要か",
+        titleHtml: "なぜアプリケーションサーバーが必要か",
+        leadHtml: "<code>flask run</code> や <code>manage.py runserver</code> は<strong>開発専用</strong>です。本番では、複数のプロセスでリクエストをさばき、落ちたら立ち上げ直す<strong>アプリケーションサーバー</strong>を使います。WSGI アプリ（Django・Flask）には <strong>Gunicorn</strong>、ASGI アプリ（FastAPI・Starlette・Django の async）には <strong>Uvicorn</strong> が定番です。",
+        blocks: [
+          {
+            type: "comparison-table",
+            heading: "サーバーの選び方",
+            tag: { text: "比較", kind: "diff" },
+            highlightCol: 0,
+            headers: ["サーバー", "対応", "特徴"],
+            rows: [
+              ["<strong>Gunicorn</strong>", "WSGI", "プリフォーク型のプロセス管理・設定が豊富・Unix 専用"],
+              ["<strong>Uvicorn</strong>", "ASGI", "uvloop / httptools で速い・<code>--workers</code> で複数プロセスも可"],
+              ["<strong>Gunicorn + UvicornWorker</strong>", "ASGI", "Gunicorn のプロセス管理 + Uvicorn のワーカー（従来の定番）"],
+              ["<strong>開発サーバー</strong>", "—", "1 プロセス・セキュリティや性能の考慮なし → 本番では使わない"]
+            ]
+          },
+          {
+            type: "pillars",
+            heading: "構成の全体像",
+            tag: { text: "構成", kind: "" },
+            items: [
+              { id: "proxy", title: "リバースプロキシ", sub: "Nginx / Caddy / LB", detailTitle: "前に立つ", badge: "TLS・静的ファイル・遅いクライアント", descHtml: "HTTPS の終端・静的ファイルの配信・遅いクライアントの吸収を担当します。", lang: "bash", code: `location / {\n    proxy_pass http://127.0.0.1:8000;\n    proxy_set_header Host $host;\n    proxy_set_header X-Forwarded-Proto $scheme;\n}` },
+              { id: "master", title: "マスタープロセス", sub: "Gunicorn arbiter", detailTitle: "ワーカーの管理", badge: "再起動・増減", descHtml: "ワーカーを起動・監視し、落ちたら作り直します。", lang: "bash", code: `gunicorn myproject.wsgi:application --workers 4` },
+              { id: "worker", title: "ワーカー", sub: "sync / gthread / uvicorn", detailTitle: "リクエストを処理", badge: "数と種類", descHtml: "1 ワーカー = 1 プロセス。種類によって同時に処理できる数が違います。", lang: "bash", code: `--worker-class gthread --threads 4` },
+              { id: "app", title: "アプリ", sub: "WSGI / ASGI callable", detailTitle: "Django・Flask・FastAPI", badge: "module:app", descHtml: "<code>モジュール:変数名</code> で指定します。", lang: "bash", code: `uvicorn main:app\ngunicorn app:app\ngunicorn config.wsgi` }
+            ]
+          },
+          {
+            type: "install",
+            heading: "インストール",
+            tabs: [
+              { id: "gunicorn", label: "Gunicorn", cmd: "pip install gunicorn" },
+              { id: "uvicorn", label: "Uvicorn", cmd: "pip install \"uvicorn[standard]\"" },
+              { id: "both", label: "両方", cmd: "pip install gunicorn \"uvicorn[standard]\"" }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "起動してみる",
+        titleHtml: "起動してみる — Flask と FastAPI",
+        leadHtml: "同じマシンで、Flask を Gunicorn、FastAPI を Uvicorn で起動します（出力はサンプル）。",
+        blocks: [
+          {
+            type: "vsc-workbench",
+            workspaceName: "apps",
+            runtimeLabel: "Python 3 · Gunicorn / Uvicorn",
+            initialExpanded: [],
+            initialFiles: {
+              "app.py": `from flask import Flask\n\napp = Flask(__name__)\n\n\n@app.get("/")\ndef index():\n    return {"server": "gunicorn"}\n`,
+              "main.py": `from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get("/")\nasync def index():\n    return {"server": "uvicorn"}\n`
+            },
+            commands: [
+              { cmd: "gunicorn app:app --workers 4 --bind 0.0.0.0:8000", step: "STEP 1", stepLabel: "gunicorn", desc: "Flask（WSGI）を 4 ワーカーで起動", openFile: "app.py", output: ["[2026-12-02 10:00:00 +0900] [4120] [INFO] Starting gunicorn 23.0.0", "[2026-12-02 10:00:00 +0900] [4120] [INFO] Listening at: http://0.0.0.0:8000 (4120)", "[2026-12-02 10:00:00 +0900] [4120] [INFO] Using worker: sync", "[2026-12-02 10:00:00 +0900] [4121] [INFO] Booting worker with pid: 4121", "[2026-12-02 10:00:00 +0900] [4122] [INFO] Booting worker with pid: 4122", "[2026-12-02 10:00:00 +0900] [4123] [INFO] Booting worker with pid: 4123", "[2026-12-02 10:00:00 +0900] [4124] [INFO] Booting worker with pid: 4124"] },
+              { cmd: "uvicorn main:app --host 0.0.0.0 --port 8001 --workers 4", step: "STEP 2", stepLabel: "uvicorn", desc: "FastAPI（ASGI）を 4 ワーカーで起動", openFile: "main.py", output: [`${g("INFO")}:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)`, `${g("INFO")}:     Started parent process [5200]`, `${g("INFO")}:     Started server process [5202]`, `${g("INFO")}:     Waiting for application startup.`, `${g("INFO")}:     Application startup complete.`, c("  …（4 プロセス分）")] },
+              { cmd: "gunicorn main:app -k uvicorn.workers.UvicornWorker -w 4 -b 0.0.0.0:8002", step: "STEP 3", stepLabel: "Gunicorn + Uvicorn", desc: "Gunicorn で Uvicorn ワーカーを管理（uvicorn-worker パッケージの uvicorn_worker.UvicornWorker も）", output: ["[2026-12-02 10:00:05 +0900] [6300] [INFO] Starting gunicorn 23.0.0", "[2026-12-02 10:00:05 +0900] [6300] [INFO] Using worker: uvicorn.workers.UvicornWorker", "[2026-12-02 10:00:05 +0900] [6301] [INFO] Booting worker with pid: 6301", "[2026-12-02 10:00:05 +0900] [6301] [INFO] Started server process [6301]", "[2026-12-02 10:00:05 +0900] [6301] [INFO] Application startup complete.", c("  …")] },
+              { cmd: "kill -HUP 4120", step: "STEP 4", stepLabel: "HUP", desc: "Gunicorn のマスターに HUP → 設定を読み直してワーカーを入れ替え", output: ["[2026-12-02 10:10:00 +0900] [4120] [INFO] Handling signal: hup", "[2026-12-02 10:10:00 +0900] [4120] [INFO] Hang up: Master", "[2026-12-02 10:10:00 +0900] [4130] [INFO] Booting worker with pid: 4130", c("  …（新しいワーカーが起動し、古いワーカーは処理を終えて停止）")] }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "ワーカーの設計",
+        titleHtml: "ワーカーの数と種類",
+        leadHtml: "ワーカーの数と種類は、アプリが <strong>CPU を使うのか、I/O（DB・外部 API）を待つのか</strong>で決めます。下で条件を選んで、起動コマンドを組み立てましょう。出発点の目安として、Gunicorn のドキュメントは <code>(2 × CPU コア数) + 1</code> を挙げています。",
+        blocks: [
+          {
+            type: "flag-builder",
+            heading: "起動コマンドビルダー",
+            tag: { text: "ライブ", kind: "live" },
+            selects: [
+              { id: "app", label: "アプリ", options: [{ value: "wsgi", label: "Django / Flask（WSGI）" }, { value: "asgi", label: "FastAPI / Starlette（ASGI）" }] },
+              { id: "cores", label: "CPU コア", options: [{ value: "2", label: "2" }, { value: "4", label: "4" }, { value: "8", label: "8" }] }
+            ],
+            flags: [
+              { id: "io", flag: "I/O 待ちが多い", desc: "WSGI なら gthread でスレッドを使う", checked: false },
+              { id: "timeout", flag: "--timeout 30", desc: "応答しないワーカーを 30 秒で再起動", checked: true },
+              { id: "maxreq", flag: "--max-requests 1000", desc: "一定数処理したらワーカーを入れ替え（メモリ肥大対策）", checked: false },
+              { id: "proxy", flag: "--forwarded-allow-ips", desc: "前段のプロキシの X-Forwarded-* を信頼", checked: false }
+            ],
+            build: (st) => {
+              const n = 2 * +st.cores + 1;
+              let t;
+              if (st.app === "wsgi") {
+                t = ["gunicorn", "config.wsgi", "--workers", String(n), "--bind", "0.0.0.0:8000"];
+                if (st.io) t.push("--worker-class", "gthread", "--threads", "4");
+              } else {
+                t = ["gunicorn", "main:app", "-k", "uvicorn.workers.UvicornWorker", "--workers", String(+st.cores), "--bind", "0.0.0.0:8000"];
+              }
+              if (st.timeout) t.push("--timeout", "30");
+              if (st.maxreq) t.push("--max-requests", "1000", "--max-requests-jitter", "100");
+              if (st.proxy) t.push("--forwarded-allow-ips", "'10.0.0.0/8'");
+              const note = st.app === "asgi" ? `ASGI は 1 ワーカーの中で非同期に多数のリクエストを扱うので、ワーカー数はコア数（${st.cores}）程度から。async の中でブロッキングな処理をしないこと` : st.io ? `${n} プロセス × 4 スレッド = 最大 ${n * 4} 件を同時に処理` : `${n} プロセス（sync ワーカーは 1 プロセス 1 リクエスト）`;
+              return { tokens: t, plain: t.join(" "), previewHtml: note + "<br>あくまで出発点。負荷試験とメモリ使用量を見て調整する" };
+            }
+          },
+          {
+            type: "comparison-table",
+            heading: "Gunicorn のワーカーの種類",
+            tag: { text: "比較", kind: "diff" },
+            highlightCol: 0,
+            headers: ["worker-class", "同時処理", "向いている"],
+            rows: [
+              ["<strong>sync</strong>（既定）", "1 プロセス 1 リクエスト", "CPU 中心・処理が速い"],
+              ["<strong>gthread</strong>", "スレッドで複数", "DB や外部 API を待つ WSGI アプリ"],
+              ["<strong>gevent / eventlet</strong>", "グリーンスレッドで多数", "長時間の接続（ライブラリの相性に注意）"],
+              ["<strong>UvicornWorker</strong>", "asyncio で多数", "ASGI アプリ"]
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "プロキシと設定",
+        titleHtml: "リバースプロキシと設定ファイル",
+        leadHtml: "アプリケーションサーバーは前段のプロキシの後ろに置きます。プロキシが付ける <code>X-Forwarded-*</code> ヘッダーを信頼する設定がないと、アプリは「HTTP で 127.0.0.1 から来た」と誤解します。右でリクエストの流れを確かめましょう。",
+        blocks: [
+          {
+            type: "api-tester",
+            filename: "gunicorn.conf.py",
+            lang: "py",
+            initialPresetIndex: 0,
+            codeBlocks: [
+              { id: "bind", code: `bind = "127.0.0.1:8000"     # 外には直接公開しない\nworkers = 9\nworker_class = "gthread"\nthreads = 4` },
+              { id: "timeout", code: `\ntimeout = 30                 # 30 秒応答しないワーカーは強制再起動\ngraceful_timeout = 30\nkeepalive = 5` },
+              { id: "proxy", code: `\nforwarded_allow_ips = "127.0.0.1"   # このプロキシの X-Forwarded-* を信頼` },
+              { id: "log", code: `\naccesslog = "-"              # 標準出力へ\nerrorlog = "-"` }
+            ],
+            presets: [
+              { method: "GET", path: "/", label: "通常のリクエスト" },
+              { method: "GET", path: "/report?slow=45s", label: "45 秒かかる処理" },
+              { method: "GET", path: "/whoami", label: "スキームと IP" }
+            ],
+            handleRequest: ({ path }) => {
+              const t = (routeId, routeLabel, status, body) => ({ routeId, routeLabel, status, contentType: "text/plain", body, isJson: false });
+              if (path.includes("slow")) return t("timeout", "timeout = 30 を超えた", 502, "[CRITICAL] WORKER TIMEOUT (pid:4123)\n[ERROR] Worker (pid:4123) was sent SIGKILL! Perhaps out of memory?\n[INFO] Booting worker with pid: 4140\n\nNginx → 502 Bad Gateway\n\n→ 重い処理はキュー（Celery など）に回すのが本筋。timeout を延ばすのは最後の手段");
+              if (path.includes("whoami")) return t("proxy", "forwarded_allow_ips でプロキシを信頼", 200, "X-Forwarded-Proto: https\nX-Forwarded-For: 203.0.113.5\n\nrequest.scheme → https\nrequest.remote_addr → 203.0.113.5（Flask は ProxyFix、Django は SECURE_PROXY_SSL_HEADER も確認）");
+              return t("log", "アクセスログ", 200, "127.0.0.1 - - [02/Dec/2026:10:00:00 +0900] \"GET / HTTP/1.0\" 200 22 \"-\" \"curl/8.7.1\"\n\n{\"server\": \"gunicorn\"}");
+            }
+          }
+        ]
+      },
+      {
+        navTitle: "常駐とコンテナ",
+        titleHtml: "常駐させる — systemd とコンテナ",
+        leadHtml: "本番ではサーバーの起動時に立ち上がり、落ちたら再起動されるようにします。VM なら systemd、コンテナならコンテナの基盤に任せます。",
+        blocks: [
+          {
+            type: "code-compare",
+            heading: "起動の仕方",
+            tag: { text: "比較", kind: "diff" },
+            leftTitle: "systemd（VM）",
+            rightTitle: "Dockerfile（コンテナ）",
+            lang: "bash",
+            tabs: [
+              { id: "run", label: "常駐の設定", summary: "落ちたら再起動・ログは journald / 標準出力", left: [{ t: "# /etc/systemd/system/myapp.service", d: "" }, { t: "[Unit]", d: "add" }, { t: "Description=myapp", d: "add" }, { t: "After=network.target", d: "add" }, { t: "", d: "" }, { t: "[Service]", d: "add" }, { t: "User=myapp", d: "add" }, { t: "WorkingDirectory=/srv/myapp", d: "add" }, { t: "ExecStart=/srv/myapp/.venv/bin/gunicorn -c gunicorn.conf.py config.wsgi", d: "add" }, { t: "ExecReload=/bin/kill -HUP $MAINPID", d: "add" }, { t: "Restart=on-failure", d: "add" }, { t: "", d: "" }, { t: "[Install]", d: "add" }, { t: "WantedBy=multi-user.target", d: "add" }], right: [{ t: "FROM python:3.13-slim", d: "add" }, { t: "WORKDIR /app", d: "add" }, { t: "COPY requirements.txt .", d: "add" }, { t: "RUN pip install --no-cache-dir -r requirements.txt", d: "add" }, { t: "COPY . .", d: "add" }, { t: "USER nobody", d: "add" }, { t: "EXPOSE 8000", d: "add" }, { t: "CMD [\"uvicorn\", \"main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\", \"--proxy-headers\"]", d: "add" }, { t: "", d: "" }, { t: "# Kubernetes などでは 1 コンテナ 1〜少数ワーカーにして", d: "" }, { t: "# コンテナの数で増やす考え方も多い", d: "" }] }
+            ]
+          },
+          {
+            type: "checklist",
+            heading: "本番運用のチェック",
+            cards: [
+              { title: "設定", items: ["アプリサーバーは 127.0.0.1 か内部ネットワークだけで待ち受け", "<code>DEBUG=False</code>（Django）・開発サーバーを使わない", "timeout を決め、重い処理はキューへ", "プロキシのヘッダーを信頼する範囲を限定"] },
+              { title: "運用", items: ["デプロイは HUP / ローリングで無停止に", "ログは標準出力へ出して集約", "メモリが増え続けるなら <code>--max-requests</code>", "ヘルスチェック用のエンドポイントを用意"] }
+            ]
+          }
+        ]
+      },
+      {
+        navTitle: "クイズ & チートシート",
+        titleHtml: "理解度クイズ &amp; Gunicorn / Uvicorn チートシート",
+        leadHtml: "振り返りと、よく使うコマンドの一覧です。",
+        blocks: [
+          {
+            type: "quiz",
+            title: "アプリケーションサーバー理解度クイズ",
+            questions: [
+              { q: "Q1. FastAPI（ASGI）を動かすのに使うのは？", options: ["Gunicorn の sync ワーカーだけ", "Uvicorn（または Gunicorn + UvicornWorker）", "flask run", "mod_wsgi だけ"], ans: 1, exp: "ASGI アプリには ASGI サーバーが必要です。" },
+              { q: "Q2. Gunicorn のドキュメントが挙げるワーカー数の出発点は？", options: ["CPU コア数 ÷ 2", "(2 × CPU コア数) + 1", "常に 1", "100"], ans: 1, exp: "あくまで目安で、負荷試験で調整します。" },
+              { q: "Q3. sync ワーカーで DB 待ちが多い時に検討するのは？", options: ["ワーカーを 1 に減らす", "gthread でスレッドを使う", "timeout を 0 に", "DEBUG を True に"], ans: 1, exp: "待っている間に別のリクエストを処理できます。" },
+              { q: "Q4. Gunicorn のマスターに HUP を送ると？", options: ["即座に全停止", "設定を読み直してワーカーを入れ替える", "ログを消す", "何も起きない"], ans: 1, exp: "無停止でコードを入れ替える時に使います。" },
+              { q: "Q5. プロキシの後ろで request.scheme が http になってしまう原因は？", options: ["TLS 証明書の期限切れ", "X-Forwarded-Proto を信頼する設定がない", "ワーカーが多すぎる", "ポート番号"], ans: 1, exp: "forwarded_allow_ips や --proxy-headers、フレームワーク側の設定を確認します。" }
+            ]
+          },
+          {
+            type: "cheatsheet",
+            heading: "Gunicorn / Uvicorn チートシート",
+            leftHeader: "説明",
+            rightHeader: "コマンド（クリックでコピー）",
+            rows: [
+              ["Django", "", "gunicorn config.wsgi --workers 5 --bind 127.0.0.1:8000"],
+              ["Flask", "", "gunicorn app:app -w 5 -b 127.0.0.1:8000"],
+              ["FastAPI", "", "uvicorn main:app --host 127.0.0.1 --port 8000 --workers 4"],
+              ["Gunicorn + Uvicorn", "", "gunicorn main:app -k uvicorn.workers.UvicornWorker -w 4"],
+              ["スレッド", "", "gunicorn app:app --worker-class gthread --threads 4"],
+              ["タイムアウト", "", "gunicorn app:app --timeout 30"],
+              ["メモリ肥大対策", "", "gunicorn app:app --max-requests 1000 --max-requests-jitter 100"],
+              ["設定ファイル", "", "gunicorn -c gunicorn.conf.py app:app"],
+              ["再読み込み", "", "kill -HUP <master pid>"],
+              ["開発（自動リロード）", "", "uvicorn main:app --reload"],
+              ["プロキシ", "Uvicorn", "uvicorn main:app --proxy-headers --forwarded-allow-ips='127.0.0.1'"],
+              ["設定の確認", "", "gunicorn --print-config app:app"]
+            ]
+          }
+        ]
+      }
+    ]
+  };
+})();
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
