@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>jOOQ 実践ガイド — Java で SQL をそのまま型安全に書く</title>
+  <meta name="description" content="Java の SQL ビルダー jOOQ を、DSLContext・SQL に近いメソッドチェーン・方言ごとの SQL 生成・コード生成・結果の取り出し・トランザクションを実際の出力で理解する" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "jOOQ 実践ガイド",
+        badge: "Java · jOOQ 3.21",
+        storageKey: "tg_jooq_v1",
+        defaultTheme: "dark",
+        accent: "#f59e0b",
+        accentWarm: "#38bdf8",
+        sidebarNote: "Java のコードはブラウザでは実行できないため、SQL や出力は「実際に実行した時のサンプル出力」です（jOOQ 3.21.10 + H2 2.4.240 / Java 21 で取得）。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#jqg1)"/>
+          <text x="16" y="21" text-anchor="middle" font-family="Arial, sans-serif" font-size="11" font-weight="800" fill="#0b0d12">jO</text>
+          <defs><linearGradient id="jqg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f59e0b"/><stop offset="1" stop-color="#38bdf8"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "jOOQ の全体像",
+          titleHtml: "jOOQ とは — SQL を Java のメソッドチェーンで書く",
+          leadHtml: "jOOQ（jOOQ Object Oriented Querying）は、<strong>SQL をそのまま Java の DSL として書ける</strong>ライブラリです。<code>ctx.select(…).from(…).where(…)</code> のように SQL の語順で書き、<strong>DB の方言（PostgreSQL・MySQL など）に合わせた SQL</strong>を生成します。通常は <strong>DB のスキーマから Java のクラスを生成</strong>して使うため、テーブル名・列名・型の間違いがコンパイルで見つかります。ORM と違い、SQL の表現力を隠しません。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "JPA・MyBatis との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "jOOQ", "JPA（Hibernate）", "MyBatis"],
+              rows: [
+                ["<strong>考え方</strong>", "SQL ファースト（DSL）", "オブジェクトファースト", "SQL ファースト（文字列 / XML）"],
+                ["<strong>型の検査</strong>", "生成コードでコンパイル時", "JPQL は実行時（Criteria は型付き）", "実行時"],
+                ["<strong>方言</strong>", "DSL から各 DB の SQL を生成（実測 4 章）", "Hibernate が吸収", "自分で書き分け"],
+                ["<strong>高度な SQL</strong>", "ウィンドウ関数・CTE・MERGE などを DSL で", "ネイティブクエリへ逃げる", "そのまま書ける"],
+                ["<strong>ライセンス</strong>", "OSS 版は OSS の DB 向け（商用 DB は有償版）", "OSS", "OSS"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "jOOQ の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "ctx", title: "DSLContext", sub: "入口",
+                  detailTitle: "接続 + 方言", badge: "DSL.using",
+                  descHtml: "JDBC の接続（か DataSource）と方言を渡して作ります。Spring Boot では <code>spring-boot-starter-jooq</code> を入れると DI で注入できます。",
+                  lang: "java",
+                  code: `DSLContext ctx = DSL.using(conn, SQLDialect.H2);`
+                },
+                {
+                  id: "dsl", title: "DSL", sub: "SQL の語順",
+                  detailTitle: "select → from → where", badge: "Fluent API",
+                  descHtml: "SQL を知っていれば読める書き方です。条件は <code>NAME.like(\"A%\")</code>・<code>ID.eq(2)</code> のように列オブジェクトのメソッドで書きます。",
+                  lang: "java",
+                  code: `var q = ctx.select(USERS.ID, USERS.NAME)\n           .from(USERS)\n           .where(USERS.NAME.like("A%"))\n           .orderBy(USERS.ID);`
+                },
+                {
+                  id: "codegen", title: "コード生成", sub: "スキーマ → Java",
+                  detailTitle: "USERS.NAME が生成される", badge: "jooq-codegen",
+                  descHtml: "DB（やマイグレーションの SQL）を読み、テーブルごとのクラス（<code>Tables.USERS</code>）とレコード型を生成します。Maven / Gradle のプラグインで実行するのが一般的です。",
+                  lang: "java",
+                  code: `// 生成コードを使う場合（典型）\nimport static com.example.db.Tables.USERS;\n\nUsersRecord r = ctx.selectFrom(USERS).where(USERS.ID.eq(1)).fetchOne();`
+                },
+                {
+                  id: "fetch", title: "結果の取り出し", sub: "fetch 系",
+                  detailTitle: "Result / Record / 値", badge: "fetchOne / fetchInto",
+                  descHtml: "<code>fetch()</code> は表形式の <code>Result</code>、<code>fetchOne()</code> は 1 件（なければ null）、<code>fetchInto(User.class)</code> で POJO / record に詰めます。",
+                  lang: "java",
+                  code: `Result<Record2<Integer, String>> rows = q.fetch();\nString name = ctx.select(NAME).from(USERS).where(ID.eq(1)).fetchOne(NAME);\nList<UserDto> list = q.fetchInto(UserDto.class);`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "導入",
+              tabs: [
+                { id: "gradle", label: "Gradle", cmd: "implementation(\"org.jooq:jooq:3.21.10\")" },
+                { id: "spring", label: "Spring Boot", cmd: "spring-boot-starter-jooq（DSLContext が自動設定される）" },
+                { id: "gen", label: "コード生成", cmd: "org.jooq:jooq-codegen-maven または Gradle の nu.studer.jooq / org.jooq.jooq-codegen-gradle プラグイン" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "動かしてみる",
+          titleHtml: "テーブルを作り、INSERT して、SELECT する",
+          leadHtml: "ここではコード生成なしで、<code>table(name(\"users\"))</code> と <code>field(name(…), 型)</code> で列オブジェクトを手作りします（生成コードがあれば <code>USERS.NAME</code> になるだけです）。<strong>出力は jOOQ 3.21.10 + H2 で実際に取得したもの</strong>です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-jooq",
+              runtimeLabel: "Java + jOOQ",
+              initialExpanded: ["src", "src/main", "src/main/java"],
+              welcomeCommand: "code build.gradle.kts",
+              welcomeButtonLabel: "▶ build.gradle.kts を書く",
+              initialFiles: {},
+              commands: [
+                {
+                  cmd: "code build.gradle.kts",
+                  step: "STEP 1", stepLabel: "Gradle",
+                  desc: "jOOQ と H2",
+                  openFile: "build.gradle.kts",
+                  output: [`<span class="tok-com">build.gradle.kts を作成しました</span>`],
+                  mutate: (f) => { f.set("build.gradle.kts", `plugins { application }\napplication { mainClass.set("Main") }\nrepositories { mavenCentral() }\ndependencies {\n    implementation("org.jooq:jooq:3.21.10")\n    implementation("com.h2database:h2:2.4.240")\n}\njava { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }\n`); }
+                },
+                {
+                  cmd: "code src/main/java/Main.java",
+                  step: "STEP 2", stepLabel: "Main.java",
+                  desc: "列オブジェクトと INSERT / SELECT",
+                  openFile: "src/main/java/Main.java",
+                  output: [`<span class="tok-com">Main.java を作成しました</span>`],
+                  mutate: (f) => { f.set("src/main/java/Main.java", `import static org.jooq.impl.DSL.*;\nimport static org.jooq.impl.SQLDataType.*;\n\nimport java.sql.*;\nimport org.jooq.*;\nimport org.jooq.conf.ParamType;\nimport org.jooq.impl.DSL;\n\npublic class Main {\n    // コード生成を使うなら、これらは Tables.USERS などとして生成される\n    static final Table<?> USERS = table(name("users"));\n    static final Field<Integer> ID = field(name("users", "id"), INTEGER);\n    static final Field<String> NAME = field(name("users", "name"), VARCHAR(50));\n    static final Field<String> EMAIL = field(name("users", "email"), VARCHAR(100));\n\n    public static void main(String[] args) throws Exception {\n        try (Connection conn = DriverManager.getConnection("jdbc:h2:mem:test")) {\n            DSLContext ctx = DSL.using(conn, SQLDialect.H2);\n            // （CREATE TABLE は省略。DDL も DSL で書ける）\n\n            var ins = ctx.insertInto(USERS, NAME, EMAIL)\n                         .values("Aiko", "aiko@example.com")\n                         .values("Ren", "ren@example.com");\n            System.out.println("SQL: " + ins.getSQL());\n            System.out.println("inserted = " + ins.execute());\n\n            Integer mioId = ctx.insertInto(USERS, NAME, EMAIL)\n                               .values("Mio", "mio@example.com")\n                               .returningResult(ID).fetchOne(ID);\n            System.out.println("returning id = " + mioId);\n\n            var q = ctx.select(ID, NAME).from(USERS).where(NAME.like("A%")).orderBy(ID);\n            System.out.println("SQL: " + q.getSQL());\n            System.out.println("SQL(inline): " + q.getSQL(ParamType.INLINED));\n            System.out.println(q.fetch());\n        }\n    }\n}\n`); }
+                },
+                {
+                  cmd: "gradle run",
+                  step: "STEP 3", stepLabel: "run",
+                  desc: "実行（jOOQ の起動ログは省略）",
+                  output: [
+                    `SQL: insert into "users" ("name", "email") values (?, ?), (?, ?)`,
+                    `inserted = 2`,
+                    `returning id = 3`,
+                    `SQL: select "users"."id", "users"."name" from "users" where "users"."name" like cast(? as varchar) order by "users"."id"`,
+                    `SQL(inline): select "users"."id", "users"."name" from "users" where "users"."name" like 'A%' order by "users"."id"`,
+                    `+----+----+`,
+                    `|  id|name|`,
+                    `+----+----+`,
+                    `<span style="color:#34d399;">|   1|Aiko|</span>`,
+                    `+----+----+`
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "出力から読み取れること",
+              cards: [
+                {
+                  title: "SQL の作られ方",
+                  items: [
+                    "<code>getSQL()</code> はバインド変数（<code>?</code>）付き。実行時は値を別に送る",
+                    "<code>getSQL(ParamType.INLINED)</code> は値を埋め込んだ確認用の SQL",
+                    "識別子は既定で引用符付き（<code>\"users\".\"name\"</code>）"
+                  ]
+                },
+                {
+                  title: "Result の表示",
+                  items: [
+                    "<code>Result</code> を <code>println</code> すると表形式で出る（デバッグに便利）",
+                    "<code>returningResult(ID)</code> で採番された値を受け取れた",
+                    "複数行の <code>values()</code> は 1 つの INSERT 文にまとまった"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "JOIN と集計",
+          titleHtml: "JOIN・GROUP BY・結果の取り出し",
+          leadHtml: "SQL でできることは、ほぼそのまま DSL で書けます。選ぶと<strong>実際の SQL と結果</strong>が表示されます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "Main.java",
+              lang: "java",
+              runLabel: "▶ 実行結果を見る",
+              autoRunInitial: true,
+              presets: [
+                { id: "agg", label: "LEFT JOIN + GROUP BY", code: `Field<Integer> cnt = count(TITLE).as("posts");\nvar agg = ctx.select(NAME, cnt)\n             .from(USERS).leftJoin(POSTS).on(USER_ID.eq(ID))\n             .groupBy(NAME).orderBy(cnt.desc(), NAME);\nSystem.out.println("SQL: " + agg.getSQL(ParamType.INLINED));\nfor (var r : agg.fetch()) System.out.println(r.get(NAME) + " = " + r.get(cnt));` },
+                { id: "one", label: "fetchOne（0 件）", code: `System.out.println("fetchOne none = "\n    + ctx.select(NAME).from(USERS).where(ID.eq(99)).fetchOne());` },
+                { id: "single", label: "fetchSingle（複数件）", code: `try { ctx.select(NAME).from(USERS).fetchSingle(); }\ncatch (Exception e) { System.out.println(e.getClass().getSimpleName() + ": " + e.getMessage()); }` },
+                { id: "update", label: "update", code: `int n = ctx.update(USERS).set(NAME, "Ren2").where(ID.eq(2)).execute();\nSystem.out.println("updated = " + n);` },
+                { id: "dup", label: "一意制約違反", code: `try { ctx.insertInto(USERS, NAME, EMAIL).values("A2", "aiko@example.com").execute(); }\ncatch (Exception e) { System.out.println(e.getClass().getName()); }` }
+              ],
+              run: (code) => {
+                const h = "// サンプル出力（jOOQ 3.21.10 + H2）\n\n";
+                if (code.includes("groupBy")) return h + "SQL: select \"users\".\"name\", count(\"posts\".\"title\") \"posts\" from \"users\" left outer join \"posts\" on \"posts\".\"user_id\" = \"users\".\"id\" group by \"users\".\"name\" order by \"posts\" desc, \"users\".\"name\"\nAiko = 2\nRen = 1\nMio = 0\n\n// 別名を付けた Field を変数にしておくと、ORDER BY や結果の取り出しにそのまま使える";
+                if (code.includes("ID.eq(99)")) return h + "fetchOne none = null\n\n// 0 件は null。2 件以上なら TooManyRowsException";
+                if (code.includes("fetchSingle")) return h + "TooManyRowsException: Cursor returned more than one result\n\n// fetchSingle は「ちょうど 1 件」。0 件なら NoDataFoundException";
+                if (code.includes("ctx.update")) return h + "updated = 1";
+                if (code.includes("A2")) return h + "org.jooq.exception.IntegrityConstraintViolationException\n\n// JDBC の例外は jOOQ の DataAccessException 系に包まれる\n// （Spring と一緒なら Spring の DataAccessException に変換される）";
+                return h + "（プリセットを選んでください）";
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "1 件を取るメソッドの違い",
+              tag: { text: "対応表", kind: "" },
+              headers: ["メソッド", "0 件", "2 件以上"],
+              rows: [
+                ["<code>fetchOne()</code>", "<code>null</code>（実測）", "<code>TooManyRowsException</code>"],
+                ["<code>fetchOptional()</code>", "<code>Optional.empty()</code>", "<code>TooManyRowsException</code>"],
+                ["<code>fetchSingle()</code>", "<code>NoDataFoundException</code>", "<code>TooManyRowsException</code>（実測）"],
+                ["<code>fetchAny()</code>", "<code>null</code>", "先頭を返す"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "方言とトランザクション",
+          titleHtml: "同じ DSL から DB ごとの SQL を作る",
+          leadHtml: "jOOQ は方言（<code>SQLDialect</code>）に合わせて SQL を書き分けます。同じ <code>limit(10).offset(20)</code> が DB ごとにどうなるか、<strong>実際の出力</strong>で比べます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "方言による違いとトランザクション",
+              tag: { text: "実測", kind: "" },
+              leftTitle: "コード",
+              rightTitle: "出力",
+              lang: "java",
+              tabs: [
+                {
+                  id: "dialect", label: "方言", summary: "LIMIT / OFFSET の書き方が変わる",
+                  left: [
+                    { t: "for (SQLDialect d : new SQLDialect[]{", d: "" },
+                    { t: "        SQLDialect.POSTGRES, SQLDialect.MYSQL, SQLDialect.SQLITE}) {", d: "" },
+                    { t: "    System.out.println(d + \": \" + DSL.using(d)", d: "" },
+                    { t: "        .select(NAME).from(USERS).orderBy(NAME)", d: "" },
+                    { t: "        .limit(10).offset(20)", d: "add" },
+                    { t: "        .getSQL(ParamType.INLINED));", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "POSTGRES: select \"users\".\"name\" from \"users\" order by \"users\".\"name\"", d: "" },
+                    { t: "          offset 20 rows fetch next 10 rows only", d: "add" },
+                    { t: "MYSQL: select `users`.`name` from `users` order by `users`.`name`", d: "" },
+                    { t: "       limit 10 offset 20", d: "add" },
+                    { t: "SQLITE: select `users`.`name` from `users` order by `users`.`name`", d: "" },
+                    { t: "        limit 10 offset 20", d: "add" },
+                    { t: "// 識別子の引用符も \" と ` で変わる", d: "" }
+                  ]
+                },
+                {
+                  id: "tx", label: "トランザクション", summary: "例外でロールバック",
+                  left: [
+                    { t: "try {", d: "" },
+                    { t: "    ctx.transaction(cfg -> {", d: "add" },
+                    { t: "        DSL.using(cfg).update(USERS).set(NAME, \"X\").where(ID.eq(1)).execute();", d: "add" },
+                    { t: "        throw new RuntimeException(\"boom\");", d: "del" },
+                    { t: "    });", d: "" },
+                    { t: "} catch (RuntimeException e) { System.out.println(\"tx: \" + e.getMessage()); }", d: "" },
+                    { t: "System.out.println(\"after rollback = \"", d: "" },
+                    { t: "    + ctx.select(NAME).from(USERS).where(ID.eq(1)).fetchOne(NAME));", d: "" }
+                  ],
+                  right: [
+                    { t: "tx: boom", d: "" },
+                    { t: "after rollback = Aiko", d: "add" },
+                    { t: "", d: "" },
+                    { t: "// ラムダの中では cfg から作った DSLContext を使う", d: "" },
+                    { t: "// Spring Boot なら @Transactional でもよい", d: "" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "実務でのポイント",
+              cards: [
+                {
+                  title: "コード生成",
+                  items: [
+                    "Flyway / Liquibase でスキーマを作った後にコード生成、の順が定番",
+                    "生成元は実 DB のほか、DDL ファイルや Testcontainers の DB でもよい",
+                    "列名を変えると生成コードが変わり、使っている所がコンパイルエラーになる"
+                  ]
+                },
+                {
+                  title: "書き方",
+                  items: [
+                    "<code>plain SQL</code>（<code>field(\"…\")</code> の文字列）は引用符や大文字小文字に注意（実際にハマった: <code>field(\"posts\")</code> が H2 で見つからなかった）",
+                    "<code>fetchInto(Record クラス)</code> で Java の record に詰めると扱いやすい",
+                    "MULTISET を使うと、関連を入れ子のコレクションとして 1 回のクエリで取れる"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; jOOQ チートシート",
+          leadHtml: "ここまでの確認です。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "jOOQ 理解度クイズ",
+              questions: [
+                { q: "Q1. jOOQ の考え方に近いのは？", options: ["オブジェクトファースト", "SQL ファースト（SQL を型安全な DSL で書く）", "NoSQL", "ActiveRecord"], ans: 1, exp: "SQL の語順のまま書き、SQL の表現力を隠しません。" },
+                { q: "Q2. 値を埋め込んだ確認用の SQL を得るには？", options: ["getSQL()", "getSQL(ParamType.INLINED)", "toString() 以外にない", "execute()"], ans: 1, exp: "getSQL() は ? 付き、INLINED は値を埋め込みます。" },
+                { q: "Q3. limit(10).offset(20) を POSTGRES 方言で描画すると（実測）？", options: ["limit 10 offset 20", "offset 20 rows fetch next 10 rows only", "top 10", "エラー"], ans: 1, exp: "MySQL / SQLite では limit 10 offset 20 でした。" },
+                { q: "Q4. 複数件あるのに fetchSingle() を呼ぶと（実測）？", options: ["先頭を返す", "TooManyRowsException", "null", "全件のリスト"], ans: 1, exp: "fetchSingle は「ちょうど 1 件」。0 件でも例外です。" },
+                { q: "Q5. 実務で USERS.NAME のような型付きの列を用意する方法は？", options: ["手で全部書く", "DB スキーマからコード生成", "リフレクション", "アノテーション"], ans: 1, exp: "jooq-codegen で Tables.USERS などを生成するのが一般的です。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "jOOQ チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["入口", "", "DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);"],
+                ["SELECT", "", "ctx.select(USERS.ID, USERS.NAME).from(USERS).where(USERS.NAME.like(\"A%\")).fetch()"],
+                ["全列", "", "ctx.selectFrom(USERS).where(USERS.ID.eq(1)).fetchOne()"],
+                ["INSERT", "", "ctx.insertInto(USERS, USERS.NAME, USERS.EMAIL).values(\"Aiko\", \"a@example.com\").execute()"],
+                ["採番値", "", ".returningResult(USERS.ID).fetchOne(USERS.ID)"],
+                ["UPDATE", "", "ctx.update(USERS).set(USERS.NAME, \"Ren2\").where(USERS.ID.eq(2)).execute()"],
+                ["DELETE", "", "ctx.deleteFrom(USERS).where(USERS.ID.eq(3)).execute()"],
+                ["JOIN", "", ".from(USERS).leftJoin(POSTS).on(POSTS.USER_ID.eq(USERS.ID))"],
+                ["集計", "", "count(POSTS.TITLE).as(\"posts\")"],
+                ["POJO へ", "", ".fetchInto(UserDto.class)"],
+                ["SQL を見る", "", "q.getSQL(ParamType.INLINED)"],
+                ["Tx", "", "ctx.transaction(cfg -> DSL.using(cfg).update(…).execute());"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
