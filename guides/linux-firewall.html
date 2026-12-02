@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ファイアウォール — nftables・ufw・firewalld</title>
+  <meta name="description" content="netfilter と nftables の関係、ufw の設定手順、ルールの評価順（パケットを流して試すシミュレーター付き）、firewalld、Docker との落とし穴" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- nftables の input チェーンを本当に評価する（上から順、最初の判定 accept/drop/reject で決定、どれにも当たらなければ policy） ----
+    // shortcut: 対応する式は iif/iifname・ct state・tcp/udp dport・ip saddr/daddr・icmp type・counter/log のみ
+    const PACKETS = [
+      { desc: "インターネットから SSH", iif: "eth0", src: "203.0.113.7", proto: "tcp", dport: 22, state: "new" },
+      { desc: "インターネットから HTTPS", iif: "eth0", src: "203.0.113.7", proto: "tcp", dport: 443, state: "new" },
+      { desc: "インターネットから PostgreSQL", iif: "eth0", src: "203.0.113.7", proto: "tcp", dport: 5432, state: "new" },
+      { desc: "社内 LAN から PostgreSQL", iif: "eth0", src: "192.168.1.20", proto: "tcp", dport: 5432, state: "new" },
+      { desc: "インターネットから 8080", iif: "eth0", src: "203.0.113.7", proto: "tcp", dport: 8080, state: "new" },
+      { desc: "自分が開いた接続への返事（apt update の応答など）", iif: "eth0", src: "104.20.23.154", proto: "tcp", dport: 41876, state: "established" },
+      { desc: "ping（echo-request）", iif: "eth0", src: "203.0.113.7", proto: "icmp", icmp: "echo-request", state: "new" },
+      { desc: "自分自身から Redis（ループバック）", iif: "lo", src: "127.0.0.1", proto: "tcp", dport: 6379, state: "new" }
+    ];
+    const inCidr = (ip, cidr) => {
+      const [net, bits = "32"] = cidr.split("/");
+      const toN = (a) => a.split(".").reduce((n, o) => n * 256 + Number(o), 0);
+      const mask = bits === "0" ? 0 : (0xffffffff << (32 - Number(bits))) >>> 0;
+      return ((toN(ip) & mask) >>> 0) === ((toN(net) & mask) >>> 0);
+    };
+    const nftRun = (code) => {
+      const lines0 = code.split("\n");
+      let policy = "accept"; const rules = [];
+      lines0.forEach((raw, idx) => {
+        const line = raw.replace(/#.*/, "").trim();
+        const pm = line.match(/policy\s+(accept|drop)/);
+        if (pm) { policy = pm[1]; return; }
+        if (!line || /^(table|chain|type|\})/.test(line) || line === "{") return;
+        rules.push({ no: idx + 1, text: line });
+      });
+      const parseSet = (s) => s.replace(/[{}]/g, "").split(",").map(x => x.trim()).filter(Boolean);
+      const matchRule = (text, p) => {
+        const t = text.replace(/"[^"]*"/g, '"x"').replace(/\{\s*/g, "{").replace(/\s*\}/g, "}").replace(/\s*,\s*/g, ",").split(/\s+/);
+        let verdict = null;
+        for (let i = 0; i < t.length; i++) {
+          const w = t[i];
+          if (w === "iif" || w === "iifname") { if (t[++i].replace(/"/g, "") !== p.iif) return { hit: false }; }
+          else if (w === "ct" && t[i + 1] === "state") { i += 2; if (!parseSet(t[i]).includes(p.state)) return { hit: false }; }
+          else if ((w === "tcp" || w === "udp") && t[i + 1] === "dport") {
+            i += 2; if (p.proto !== w) return { hit: false };
+            const ok = parseSet(t[i]).some(v => (v.includes("-") ? (p.dport >= Number(v.split("-")[0]) && p.dport <= Number(v.split("-")[1])) : Number(v) === p.dport));
+            if (!ok) return { hit: false };
+          }
+          else if (w === "ip" && (t[i + 1] === "saddr" || t[i + 1] === "daddr")) { i += 2; if (!parseSet(t[i]).some(c => inCidr(p.src, c))) return { hit: false }; }
+          else if (w === "icmp" && t[i + 1] === "type") { i += 2; if (p.proto !== "icmp" || !parseSet(t[i]).includes(p.icmp)) return { hit: false }; }
+          else if (w === "counter") {}
+          else if (w === "log") { if (t[i + 1] === "prefix") i += 2; }
+          else if (["accept", "drop", "reject"].includes(w)) verdict = w;
+          else return { error: `解釈できない語: ${w}` };
+        }
+        return { hit: true, verdict };
+      };
+      const out = [`policy: ${policy}（どのルールにも当たらなかった時）`, ""];
+      const errs = new Set();
+      for (const p of PACKETS) {
+        let result = null, logs = [];
+        for (const r of rules) {
+          const m = matchRule(r.text, p);
+          if (m.error) { errs.add(`${r.no} 行目: ${m.error}`); continue; }
+          if (!m.hit) continue;
+          if (m.verdict) { result = { v: m.verdict, by: `${r.no} 行目 「${r.text}」` }; break; }
+          if (r.text.includes("log")) logs.push(`${r.no} 行目で記録`);
+        }
+        if (!result) result = { v: policy, by: "policy" };
+        const mark = result.v === "accept" ? "✓ 通す " : result.v === "reject" ? "✗ 拒否 " : "✗ 捨てる";
+        const what = p.proto === "icmp" ? `icmp ${p.icmp}` : `${p.proto}/${p.dport}`;
+        out.push(`${mark}  ${p.src.padEnd(15)} → ${what.padEnd(17)} [${p.state}] ${p.desc}`, `          決めた所: ${result.by}${logs.length ? "（" + logs.join("、") + "）" : ""}`);
+      }
+      if (errs.size) out.push("", ...[...errs]);
+      return out.join("\n");
+    };
+    const RULESET = `table inet filter {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iif lo accept
+    ct state established,related accept
+    ct state invalid drop
+    tcp dport 22 accept
+    tcp dport { 80, 443 } accept
+    ip saddr 192.168.1.0/24 tcp dport 5432 accept
+    icmp type echo-request accept
+    counter log prefix "nft drop: "
+  }
+}`;
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "ファイアウォール — nftables・ufw・firewalld",
+        badge: "Linux · Firewall",
+        storageKey: "tg_linux_firewall_v1",
+        defaultTheme: "dark",
+        accent: "#f87171",
+        accentWarm: "#fb923c",
+        sidebarNote: "ルールの評価はブラウザ内で nftables と同じ順番の規則で計算しています。ufw の出力は Ubuntu 24.04 で実行した結果を元にしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgfw)"/>
+          <path d="M7 9h18M7 16h18M7 23h18M12 9v7M20 16v7M16 23v0" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxgfw" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f87171"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "仕組み",
+          titleHtml: "Linux のファイアウォールの仕組み",
+          leadHtml: "パケットを通す・捨てる判断をしているのはカーネルの <strong>netfilter</strong> です。ルールを書く道具として今は <strong>nftables（<code>nft</code>）</strong> が標準で、古い <code>iptables</code> コマンドも多くのディストリでは中身が nftables（iptables-nft）になっています。普段は簡単な入口の <strong>ufw</strong>（Ubuntu）や <strong>firewalld</strong>（Fedora / RHEL）を使います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "道具の関係",
+              tag: { text: "構成", kind: "" },
+              headers: ["層", "名前", "使い方"],
+              rows: [
+                ["<strong>入口（おすすめ）</strong>", "ufw / firewalld", "<code>ufw allow 80/tcp</code> / <code>firewall-cmd --add-service=http</code>"],
+                ["<strong>ルールの言語</strong>", "nftables（新）/ iptables（旧）", "<code>nft list ruleset</code> / <code>iptables -S</code>"],
+                ["<strong>カーネル</strong>", "netfilter", "パケットが通るたびにルールを評価する"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "ルールの考え方",
+              tag: { text: "基本", kind: "" },
+              items: [
+                { id: "chain", title: "チェーン", sub: "input / output / forward", detailTitle: "パケットの通り道ごとのルール一覧", badge: "hook", descHtml: "自分宛て（input）、自分から（output）、通過（forward）でチェーンが分かれます。サーバーを守る時に主に書くのは <strong>input</strong> です。", lang: "bash", code: `chain input {\n  type filter hook input priority 0; policy drop;\n}` },
+                { id: "order", title: "上から順", sub: "最初に当たった判定", detailTitle: "accept / drop / reject で決まる", badge: "順番が大事", descHtml: "ルールは上から評価され、<code>accept</code>・<code>drop</code>・<code>reject</code> のどれかに当たった時点で決まります。<code>counter</code> や <code>log</code> は記録だけして次へ進みます。", lang: "bash", code: `tcp dport 22 accept      # ここで決まる\ntcp dport 22 drop        # ↑ に当たった物はここまで来ない` },
+                { id: "policy", title: "policy", sub: "最後の受け皿", detailTitle: "どれにも当たらなかった時", badge: "既定は drop に", descHtml: "許可した物だけ通し、残りは捨てる（policy drop）のが基本です。", lang: "bash", code: `policy drop;` },
+                { id: "state", title: "接続の状態", sub: "ct state", detailTitle: "返事のパケットを通す", badge: "established", descHtml: "自分が始めた通信（apt update など）の <strong>返事</strong> も input から入ってきます。<code>ct state established,related accept</code> を忘れると、外への通信が全部できなくなります。", lang: "bash", code: `ct state established,related accept` }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ufw を使う",
+          titleHtml: "統合ターミナルで ufw を設定する",
+          leadHtml: "SSH で接続しているサーバーでは、<strong>有効にする前に必ず SSH を許可</strong> します（先に enable すると自分を締め出します）。※ 出力は Ubuntu 24.04 で実行した結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "server",
+              runtimeLabel: "サンプル出力 · ufw 0.36",
+              initialFiles: {},
+              welcomeCommand: "sudo ufw status",
+              welcomeButtonLabel: "▶ sudo ufw status",
+              commands: [
+                { cmd: "sudo ufw status", step: "STEP 1", stepLabel: "status", desc: "最初は無効", output: lines("Status: inactive") },
+                { cmd: "sudo ufw default deny incoming && sudo ufw default allow outgoing", step: "STEP 2", stepLabel: "既定", desc: "入ってくる物は拒否、出ていく物は許可", output: lines("Default incoming policy changed to 'deny'\n(be sure to update your rules accordingly)\nDefault outgoing policy changed to 'allow'\n(be sure to update your rules accordingly)") },
+                { cmd: "sudo ufw allow OpenSSH", step: "STEP 3", stepLabel: "SSH", desc: "SSH を許可（アプリのプロファイル名で。22/tcp と同じ）", output: lines("Rules updated\nRules updated (v6)") },
+                { cmd: "sudo ufw allow 80/tcp && sudo ufw allow 443/tcp", step: "STEP 4", stepLabel: "Web", desc: "HTTP と HTTPS", output: lines("Rules updated\nRules updated (v6)\nRules updated\nRules updated (v6)") },
+                { cmd: "sudo ufw allow from 192.168.1.0/24 to any port 5432 proto tcp", step: "STEP 5", stepLabel: "LAN だけ", desc: "DB は社内 LAN からだけ", output: lines("Rules updated") },
+                { cmd: "sudo ufw enable", step: "STEP 6", stepLabel: "enable", desc: "有効化（SSH が切れるかもしれないと確認される）", output: lines("Command may disrupt existing ssh connections. Proceed with operation (y|n)? y\nFirewall is active and enabled on system startup") },
+                { cmd: "sudo ufw status numbered", step: "STEP 7", stepLabel: "確認", desc: "番号付きの一覧（削除する時に番号を使う）", output: lines("Status: active\n\n     To                         Action      From\n     --                         ------      ----\n[ 1] OpenSSH                    ALLOW IN    Anywhere\n[ 2] 80/tcp                     ALLOW IN    Anywhere\n[ 3] 443/tcp                    ALLOW IN    Anywhere\n[ 4] 5432/tcp                   ALLOW IN    192.168.1.0/24\n[ 5] OpenSSH (v6)               ALLOW IN    Anywhere (v6)\n[ 6] 80/tcp (v6)                ALLOW IN    Anywhere (v6)\n[ 7] 443/tcp (v6)               ALLOW IN    Anywhere (v6)") },
+                { cmd: "sudo ufw limit OpenSSH", desc: "30 秒間に 6 回以上接続してくる相手を拒否（総当たり対策）", output: lines("Rule updated\nRule updated (v6)") },
+                { cmd: "sudo ufw delete 4", desc: "番号で削除", output: lines("Deleting:\n allow from 192.168.1.0/24 to any port 5432 proto tcp\nProceed with operation (y|n)? y\nRule deleted") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ルールを評価する",
+          titleHtml: "nftables のルールを書いて、パケットを流してみる",
+          leadHtml: "下のルールを書き換えて実行すると、8 種類のテスト用パケットがそれぞれ <strong>どの行で通された / 捨てられたか</strong> を計算します（ブラウザ内で nftables と同じ順番の規則で評価）。プリセットで、よくある間違いも試してください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "/etc/nftables.conf",
+              lang: "bash",
+              runLabel: "▶ パケットを流す",
+              autoRunInitial: true,
+              presets: [
+                { id: "good", label: "基本の形", code: RULESET },
+                { id: "noest", label: "established 忘れ", code: RULESET.replace("    ct state established,related accept\n", "") },
+                { id: "order", label: "順番の罠", code: RULESET.replace("    tcp dport 22 accept\n", "    tcp dport 1-1024 drop\n    tcp dport 22 accept\n") },
+                { id: "sshlan", label: "SSH を LAN だけに", code: RULESET.replace("    tcp dport 22 accept\n", "    ip saddr 192.168.1.0/24 tcp dport 22 accept\n") },
+                { id: "nolo", label: "lo 忘れ", code: RULESET.replace("    iif lo accept\n", "") }
+              ],
+              run: nftRun
+            },
+            {
+              type: "comparison-table",
+              heading: "drop と reject",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["判定", "相手から見ると", "使いどころ"],
+              rows: [
+                ["<code>accept</code>", "通る", "許可"],
+                ["<code>drop</code>", "何も返ってこない（タイムアウトまで待たされる）", "インターネットからの不要な通信"],
+                ["<code>reject</code>", "すぐに「拒否」が返る（接続できないとすぐ分かる）", "社内向け。原因の切り分けがしやすい"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "firewalld",
+          titleHtml: "firewalld — ゾーンで考える（Fedora / RHEL）",
+          leadHtml: "firewalld は、インターフェースや接続元を <strong>ゾーン</strong>（public・internal・trusted など）に割り当て、ゾーンごとに許可するサービスを決めます。<code>--permanent</code> を付けないと再起動で消える点に注意します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "ufw と firewalld の対応",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "ufw（Ubuntu）",
+              rightTitle: "firewalld（Fedora / RHEL）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "basic", label: "基本",
+                  summary: "firewalld は --permanent と --reload の 2 段階",
+                  left: [
+                    { t: "sudo ufw allow OpenSSH", d: "" },
+                    { t: "sudo ufw allow 80/tcp", d: "" },
+                    { t: "sudo ufw status verbose", d: "" }
+                  ],
+                  right: [
+                    { t: "sudo firewall-cmd --permanent --add-service=ssh", d: "add" },
+                    { t: "sudo firewall-cmd --permanent --add-port=80/tcp", d: "add" },
+                    { t: "sudo firewall-cmd --reload", d: "add" },
+                    { t: "sudo firewall-cmd --list-all", d: "add" }
+                  ]
+                },
+                {
+                  id: "source", label: "接続元で分ける",
+                  summary: "firewalld は接続元をゾーンに入れる",
+                  left: [
+                    { t: "sudo ufw allow from 192.168.1.0/24 to any port 5432 proto tcp", d: "" }
+                  ],
+                  right: [
+                    { t: "sudo firewall-cmd --permanent --zone=internal --add-source=192.168.1.0/24", d: "add" },
+                    { t: "sudo firewall-cmd --permanent --zone=internal --add-port=5432/tcp", d: "add" },
+                    { t: "sudo firewall-cmd --reload", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "締め出されないために",
+              cards: [
+                {
+                  title: "変更の前に",
+                  items: [
+                    "SSH を許可するルールを最初に入れる",
+                    "クラウドなら、OS のファイアウォールとは別に <strong>セキュリティグループ</strong> がある",
+                    "管理画面のシリアルコンソールで入れることを確認しておく",
+                    "nft なら <code>nft -c -f /etc/nftables.conf</code> で文法だけ確認"
+                  ]
+                },
+                {
+                  title: "Docker を使っているなら",
+                  items: [
+                    "<code>docker run -p 8080:80</code> で公開したポートは、<strong>ufw の許可が無くても外から届く</strong>（Docker が自分のルールを先に入れるため）",
+                    "外に出したくないポートは <code>-p 127.0.0.1:8080:80</code> とループバックに限定する",
+                    "または Docker 側の <code>DOCKER-USER</code> チェーンで絞る"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "調べる",
+          titleHtml: "今のルールを調べる・ログを見る",
+          leadHtml: "「つながらない」時に、ファイアウォールが原因かどうかを確かめる方法です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "verbose", label: "ufw status verbose", code: "sudo ufw status verbose" },
+                { id: "nft", label: "nft list ruleset", code: "# ufw が作ったルールも含めて、カーネルにある全ルール\nsudo nft list ruleset | head -n 12" },
+                { id: "log", label: "捨てたログ", code: "sudo journalctl -k --no-pager | grep -E 'UFW BLOCK' | tail -n 1" },
+                { id: "nc", label: "外から試す", code: "# 別のマシンから\nnc -zv -w 3 203.0.113.50 5432" }
+              ],
+              run: sampleRun([
+                ["status verbose", "Status: active\nLogging: on (low)\nDefault: deny (incoming), allow (outgoing), deny (routed)\nNew profiles: skip\n\nTo                         Action      From\n--                         ------      ----\n22/tcp (OpenSSH)           ALLOW IN    Anywhere\n80/tcp                     ALLOW IN    Anywhere\n443/tcp                    ALLOW IN    Anywhere\n22/tcp (OpenSSH (v6))      ALLOW IN    Anywhere (v6)\n80/tcp (v6)                ALLOW IN    Anywhere (v6)\n443/tcp (v6)               ALLOW IN    Anywhere (v6)"],
+                ["nft list", "# Warning: table ip filter is managed by iptables-nft, do not touch!\ntable ip filter {\n\tchain ufw-before-input {\n\t\tiifname \"lo\" counter packets 1520 bytes 98211 accept\n\t\tct state related,established counter packets 88231 bytes 120998312 accept\n\t\tct state invalid counter packets 12 bytes 480 jump ufw-logging-deny\n\t\tct state invalid counter packets 12 bytes 480 drop\n\t\tip protocol icmp icmp type echo-request counter packets 41 bytes 3444 accept\n\t\t…\n\n→ ufw も中では同じ形のルール（lo・established・icmp を先に許可）を作っている。"],
+                ["UFW BLOCK", "Dec 02 12:20:41 devbox kernel: [UFW BLOCK] IN=eth0 OUT= MAC=… SRC=203.0.113.7 DST=192.168.1.50 LEN=60 TOS=0x00 PREC=0x00 TTL=52 ID=40211 DF PROTO=TCP SPT=51544 DPT=5432 WINDOW=64240 RES=0x00 SYN URGP=0\n\n→ DPT（宛先ポート）5432 への SYN を捨てた記録。"],
+                ["nc -zv", "nc: connect to 203.0.113.50 port 5432 (tcp) timed out: Operation now in progress\n\n→ drop されると「timed out」、reject やポートが閉じていると「Connection refused」になる。"]
+              ], "プリセットの例だけ出力を持っています。")
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; ファイアウォール チートシート",
+          leadHtml: "ルールの評価順と運用の注意を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "ファイアウォール クイズ",
+              questions: [
+                {
+                  q: "Q1. policy drop の input チェーンで <code>ct state established,related accept</code> を忘れると？",
+                  options: ["何も変わらない", "自分から始めた通信の返事も捨てられ、apt update などができなくなる", "SSH だけ通らない", "全部通ってしまう"],
+                  ans: 1,
+                  exp: "返事のパケットも input から入ってくるので、許可が必要です。"
+                },
+                {
+                  q: "Q2. ルール <code>tcp dport 1-1024 drop</code> の後に <code>tcp dport 22 accept</code> を書いた。SSH は？",
+                  options: ["通る", "捨てられる", "reject される", "ランダム"],
+                  ans: 1,
+                  exp: "上から順に評価され、最初の判定（drop）で決まります。"
+                },
+                {
+                  q: "Q3. SSH で接続中のサーバーで ufw を有効にする前にすべきことは？",
+                  options: ["再起動", "<code>ufw allow OpenSSH</code>", "<code>ufw reset</code>", "何もしない"],
+                  ans: 1,
+                  exp: "先に enable すると今の接続や次の接続が拒否され、締め出されます。"
+                },
+                {
+                  q: "Q4. firewall-cmd で <code>--permanent</code> を付けずに追加したルールは？",
+                  options: ["永久に残る", "今だけ有効で、reload や再起動で消える", "エラーになる", "次の再起動から有効"],
+                  ans: 1,
+                  exp: "--permanent で保存し、--reload で反映するのが基本の流れです。"
+                },
+                {
+                  q: "Q5. <code>docker run -p 8080:80</code> で公開したポートが ufw で許可していないのに外から見える。なぜ？",
+                  options: ["ufw のバグ", "Docker が自分の NAT / FORWARD ルールを先に入れるため ufw の input を通らない", "8080 は特別", "IPv6 のせい"],
+                  ans: 1,
+                  exp: "<code>-p 127.0.0.1:8080:80</code> にするか、DOCKER-USER チェーンで絞ります。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "ファイアウォール チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["状態", "ufw", "sudo ufw status verbose"],
+                ["既定の方針", "", "sudo ufw default deny incoming"],
+                ["SSH を許可", "", "sudo ufw allow OpenSSH"],
+                ["ポートを許可", "", "sudo ufw allow 443/tcp"],
+                ["接続元で絞る", "", "sudo ufw allow from 192.168.1.0/24 to any port 5432 proto tcp"],
+                ["総当たり対策", "", "sudo ufw limit OpenSSH"],
+                ["番号付き一覧", "", "sudo ufw status numbered"],
+                ["削除", "", "sudo ufw delete 3"],
+                ["有効化", "", "sudo ufw enable"],
+                ["全ルール", "nft", "sudo nft list ruleset"],
+                ["文法チェック", "", "sudo nft -c -f /etc/nftables.conf"],
+                ["firewalld の一覧", "", "sudo firewall-cmd --list-all"],
+                ["firewalld で許可", "", "sudo firewall-cmd --permanent --add-service=http && sudo firewall-cmd --reload"],
+                ["Docker のポートを内側だけに", "", "docker run -p 127.0.0.1:8080:80 nginx"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
