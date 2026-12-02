@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clojure 入門 — JVM 上の Lisp を不変データ・REPL・atom で理解</title>
+  <meta name="description" content="JVM 上で動く Lisp 方言 Clojure を、永続データ構造とスレッディングマクロ、deps.edn と AOT コンパイル、atom と STM と future、Java 相互運用とマクロのデモで体験する" />
+  <meta name="guide-category" content="language" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    // ブラウザでは Clojure を実行できないため、プリセットを実際に実行した結果（サンプル出力）を返す
+    const SAMPLE_HEAD = "▶ サンプル出力（ブラウザでは Clojure を実行できません。Clojure 1.12 + JDK 21 でプリセットを実際に実行した結果です）\n\n";
+    const sampleRun = (code, rules) => {
+      for (const [key, out] of rules) if (typeof key === "function" ? key(code) : code.includes(key)) return SAMPLE_HEAD + (typeof out === "function" ? out(code) : out);
+      return SAMPLE_HEAD + "(このデモはプリセットの出力だけを表示できます。タブを選び直すと元のコードに戻ります)";
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Clojure 入門ガイド",
+        badge: "Clojure 1.12",
+        storageKey: "tg_lang_clojure_v1",
+        defaultTheme: "dark",
+        accent: "#86efac",
+        accentWarm: "#60a5fa",
+        sidebarNote: "Clojure の実行結果はすべて Clojure CLI 1.12 + JDK 21 で実際に実行したサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="16" r="13.5" fill="url(#gclj)"/>
+          <path d="M12 10c-3 2.5-3 9.5 0 12M20 10c3 2.5 3 9.5 0 12M13.5 21l5-10" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="gclj" x1="3" y1="3" x2="29" y2="29"><stop stop-color="#86efac"/><stop offset="1" stop-color="#60a5fa"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        {
+          navTitle: "Clojure とは・位置づけ",
+          titleHtml: "Clojure とは — JVM の上の現代的な Lisp",
+          leadHtml: "Clojure は Rich Hickey が設計し、2007 年に公開した <strong>Lisp 方言</strong>です。<strong>JVM バイトコードにコンパイルされて動き、Java のライブラリをそのまま使えます</strong>（JavaScript 向けの ClojureScript もあります）。<strong>すべてのデータが不変で、効率的にコピーできる永続データ構造</strong>を標準で持ち、共有状態は atom や STM で安全に扱います。動的型付けで、REPL に接続しながら動いているプログラムを少しずつ育てる開発スタイルが特徴。ブラジルのデジタル銀行 Nubank が大規模に採用していることで知られます。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "Java・Scala・Python との違い",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "Clojure", "Java", "Scala", "Python"],
+              rows: [
+                ["<strong>文法</strong>", "S 式 <code>(f x y)</code>", "C 系", "C 系 + インデント", "インデント"],
+                ["<strong>型</strong>", "動的（spec / malli で検証）", "静的", "静的（強力）", "動的（型ヒント任意）"],
+                ["<strong>データ</strong>", "不変が既定（永続データ構造）", "可変が既定", "不変コレクションが既定", "可変が既定"],
+                ["<strong>実行</strong>", "JVM バイトコード（読み込み時にコンパイル）", "JVM", "JVM", "インタプリタ"],
+                ["<strong>並行処理</strong>", "atom・ref（STM）・agent・core.async", "スレッド・仮想スレッド", "Future・ライブラリ", "GIL の制約"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Clojure の 4 本柱",
+              tag: { text: "構成", kind: "" },
+              items: [
+                { id: "data", title: "不変データ", sub: "map / vector / set / list", detailTitle: "「変更」は新しい値を作ること", badge: "第 3 章", descHtml: "<code>assoc</code> や <code>conj</code> は元を壊さず新しい値を返します。内部で構造を共有するので、毎回まるごとコピーはしません。", lang: "clj", code: `(assoc {:name "alice" :age 30} :age 31)\n;; => {:name "alice", :age 31}` },
+                { id: "repl", title: "REPL 駆動開発", sub: "動かしながら書く", detailTitle: "エディタから式を評価", badge: "第 2 章", descHtml: "起動中のプログラムに REPL で接続し、関数を 1 つずつ評価・差し替えながら開発します（CIDER・Calva など）。", lang: "clj", code: `user=> (defn sq [x] (* x x))\nuser=> (map sq [1 2 3])\n(1 4 9)` },
+                { id: "state", title: "状態の管理", sub: "atom / ref / agent", detailTitle: "共有するなら仕組みを通す", badge: "第 4 章", descHtml: "<code>swap!</code> は関数で値を更新し、競合したら自動でやり直します。複数の値をまとめて変えるなら STM（ref + dosync）。", lang: "clj", code: `(def counter (atom 0))\n(swap! counter inc)` },
+                { id: "lisp", title: "コードはデータ", sub: "マクロ", detailTitle: "言語を拡張できる", badge: "第 5 章", descHtml: "コードそのものがリストとベクタで書かれているので、マクロでコードを生成・変形できます。", lang: "clj", code: `(defmacro unless [test & body]\n  \`(if ~test nil (do ~@body)))` }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール（JDK が必要）",
+              tabs: [
+                { id: "brew", label: "macOS / Linux（Homebrew）", cmd: "brew install clojure/tools/clojure   # clojure / clj コマンド" },
+                { id: "linux", label: "Linux（公式スクリプト）", cmd: "curl -L -O https://github.com/clojure/brew-install/releases/latest/download/linux-install.sh && chmod +x linux-install.sh && sudo ./linux-install.sh" },
+                { id: "ver", label: "確認", cmd: "clojure --version" }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "deps.edn とビルド",
+          titleHtml: "ビルドの流れ — deps.edn・実行・AOT コンパイル",
+          leadHtml: "Clojure CLI では依存とソースの場所を <code>deps.edn</code> に書きます。Clojure のコードは<strong>読み込まれた瞬間に JVM バイトコードへコンパイル</strong>されて実行されます（インタプリタではありません）。事前に .class ファイルにしておく <strong>AOT コンパイル</strong>もでき、起動を速くしたり実行可能 jar にしたりできます（出力は実機で実行したもの）。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "hello-clj",
+              runtimeLabel: "Clojure CLI 1.12 · JDK 21 · サンプル出力",
+              initialExpanded: ["src", "src/hello"],
+              welcomeCommand: "clojure -M -m hello.core",
+              welcomeButtonLabel: "▶ clojure -M -m hello.core",
+              initialFiles: {
+                "deps.edn": `{:paths ["src" "classes"]\n :deps {org.clojure/clojure {:mvn/version "1.12.7"}}}`,
+                "src/hello/core.clj": `(ns hello.core\n  (:gen-class))\n\n(defn greet [name]\n  (str "Hello, " name "!"))\n\n(defn -main [& args]\n  (println (greet (or (first args) "Clojure"))))`
+              },
+              commands: [
+                { cmd: "clojure -M -m hello.core", step: "STEP 1", stepLabel: "run", desc: "名前空間 hello.core の -main を実行", openFile: "src/hello/core.clj", output: [`<span style="color:#fde047;">Hello, Clojure!</span>`] },
+                { cmd: "clojure -M -m hello.core Rich", step: "STEP 2", stepLabel: "args", desc: "引数を渡す", output: [`<span style="color:#fde047;">Hello, Rich!</span>`] },
+                {
+                  cmd: "clojure -M -e \"(compile 'hello.core)\"", step: "STEP 3", stepLabel: "AOT",
+                  desc: "事前コンパイルして classes/ に .class を出す",
+                  output: [`hello.core`, `<span class="tok-com"># classes/hello/ に core.class・core$greet.class・core$_main.class などができた</span>`],
+                  mutate: (f) => { f.set("classes/hello/core.class", "(JVM クラスファイル: :gen-class で作られた main を持つクラス)"); f.set("classes/hello/core$greet.class", "(JVM クラスファイル: 関数 greet は 1 つのクラスになる)"); f.set("classes/hello/core$_main.class", "(JVM クラスファイル: -main)"); f.set("classes/hello/core__init.class", "(JVM クラスファイル: 名前空間の初期化)"); }
+                },
+                { cmd: "java -cp \"classes:$(clojure -Spath)\" hello.core", step: "STEP 4", stepLabel: "java", desc: "普通の java コマンドで実行（Clojure も Java のクラスとして動く）", output: [`<span style="color:#fde047;">Hello, Clojure!</span>`] },
+                { cmd: "clojure --version", desc: "CLI のバージョン", output: [`Clojure CLI version 1.12.7.1681`] },
+                { cmd: "cat deps.edn", desc: "依存の定義を表示" }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "ツールの選択肢",
+              cards: [
+                { title: "ビルド", items: ["<strong>Clojure CLI + deps.edn</strong>: 公式。<code>:aliases</code> でテストやビルドの設定を追加", "<strong>tools.build</strong>: CLI 用のビルドライブラリ。uberjar（依存込みの jar）を作る", "<strong>Leiningen</strong>: <code>project.clj</code> を使う古くからのビルドツール（今も多い）", "依存は Maven Central と Clojars から取得"] },
+                { title: "開発環境", items: ["<code>clj</code>: 行編集付きの REPL", "VS Code の <strong>Calva</strong>、Emacs の <strong>CIDER</strong>、IntelliJ の <strong>Cursive</strong>", "エディタからカーソル位置の式を REPL で評価するのが基本", "<strong>Babashka</strong>: JVM 無しで即起動する Clojure スクリプト実行環境"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "不変データとシーケンス",
+          titleHtml: "データ — 不変のコレクションとスレッディングマクロ",
+          leadHtml: "Clojure のプログラムは、マップ <code>{}</code>・ベクタ <code>[]</code>・セット <code>#{}</code>・リスト <code>()</code> を関数で変換していく形で書きます。<strong>どのデータも変更できず</strong>、<code>assoc</code> などは新しい値を返します。処理の流れは <code>-&gt;</code> / <code>-&gt;&gt;</code>（スレッディングマクロ）で上から下に書けます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "data.clj",
+              lang: "clj",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "data", label: "マップ・ベクタ・->>", code: `;; データは不変。assoc / conj は「変更した新しい値」を返す\n(def alice {:name "alice" :age 30})\n(def older (assoc alice :age 31))\n(println alice)\n(println older)\n\n(def users [{:name "bob" :age 25} alice {:name "carol" :age 41}])\n(println (->> users                ; ->> でデータを流す\n              (filter #(>= (:age %) 30))\n              (map :name)))\n(println (conj [1 2 3] 4) (conj '(1 2 3) 0))   ; vector は末尾、list は先頭に追加\n(println (= {:a 1} {:a 1}))        ; 値で比較\n(println (frequencies "mississippi"))` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["frequencies", "{:name alice, :age 30}\n{:name alice, :age 31}\n(alice carol)\n[1 2 3 4] (0 1 2 3)\ntrue\n{m 1, i 4, s 4, p 2}\n\n※ alice は assoc の後も 30 のまま。キーワード :age はマップから値を取り出す関数としても使える"]
+              ])
+            },
+            {
+              type: "code-compare",
+              heading: "Java と Clojure",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Java",
+              rightTitle: "Clojure",
+              lang: "clj",
+              tabs: [
+                {
+                  id: "filter", label: "絞り込みと変換", summary: "データはただのマップ",
+                  left: [
+                    { t: "record User(String name, int age) {}", d: "del" },
+                    { t: "List<String> names = users.stream()", d: "" },
+                    { t: "    .filter(u -> u.age() >= 30)", d: "" },
+                    { t: "    .map(User::name)", d: "" },
+                    { t: "    .toList();", d: "" }
+                  ],
+                  right: [
+                    { t: ";; クラス定義は不要。データはマップのまま", d: "add" },
+                    { t: "(->> users", d: "" },
+                    { t: "     (filter #(>= (:age %) 30))", d: "" },
+                    { t: "     (map :name))", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "状態と並行処理",
+          titleHtml: "状態と並行処理 — atom・STM・future",
+          leadHtml: "データが不変なので、スレッド間で値を渡すだけなら何の心配もいりません。変わり続ける状態は<strong>参照型</strong>に入れて、決まった方法でだけ更新します。<code>atom</code>（1 つの値を CAS で更新）、<code>ref</code> + <code>dosync</code>（複数の値をトランザクションで更新する STM）、<code>future</code>（別スレッドで計算）、<code>pmap</code>（並列 map）などがあります。メモリ管理は JVM の GC です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "state.clj",
+              lang: "clj",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "atom", label: "atom・ref・pmap", code: `;; atom: 共有状態を CAS で安全に更新\n(def counter (atom 0))\n\n(def workers\n  (doall\n    (for [_ (range 4)]\n      (future (dotimes [_ 10000] (swap! counter inc))))))   ; future = 別スレッド\n\n(run! deref workers)          ; 全部の終了を待つ\n(println "counter =" @counter)\n\n;; ref + dosync: 複数の値をトランザクション (STM) で一緒に更新\n(def a (ref 100))\n(def b (ref 0))\n(dosync\n  (alter a - 30)\n  (alter b + 30))\n(println "a =" @a "b =" @b "total =" (+ @a @b))\n\n(println (time (count (pmap (fn [x] (Thread/sleep 100) x) (range 8)))))\n(shutdown-agents)   ; future のスレッドプールを止めて終了` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["swap! counter", "counter = 40000\na = 70 b = 30 total = 100\n\"Elapsed time: 109.323167 msecs\"\n8\n\n※ swap! は競合したら関数を再実行するので 40000 ちょうど。\n   pmap は 100ms 待つ処理 8 個を並列に実行したので約 110ms（直列なら約 800ms）。\n   shutdown-agents が無いと、future のスレッドが残ってプロセスがしばらく終わらない"]
+              ])
+            },
+            {
+              type: "comparison-table",
+              heading: "参照型の使い分け",
+              tag: { text: "状態", kind: "" },
+              headers: ["種類", "更新", "使いどころ"],
+              rows: [
+                ["<code>atom</code>", "<code>swap!</code> / <code>reset!</code>（同期・単独）", "1 つの値（キャッシュ・カウンタ・アプリの状態）"],
+                ["<code>ref</code>", "<code>dosync</code> 内で <code>alter</code>（同期・協調）", "複数の値を整合させて更新（送金の例）"],
+                ["<code>agent</code>", "<code>send</code>（非同期・単独）", "順番に処理したい副作用（ログ書き込みなど）"],
+                ["<code>core.async</code>", "チャネル <code>&gt;!</code> / <code>&lt;!</code>", "Go の goroutine とチャネルに近いスタイル（ライブラリ）"]
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "Java 連携とマクロ",
+          titleHtml: "Java 相互運用とマクロ",
+          leadHtml: "Clojure から Java のクラス・メソッドは <code>(.method obj)</code> や <code>(Class/static)</code> の形でそのまま呼べます。数値や文字列も Java の型そのものです。そして Lisp らしく、<strong>コードがデータ（リスト）なので、マクロでコードを組み立てて言語を拡張</strong>できます。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "interop.clj",
+              lang: "clj",
+              runLabel: "▶ 実行（サンプル）",
+              autoRunInitial: true,
+              presets: [
+                { id: "interop", label: "Java 呼び出しとマクロ", code: `;; Java のクラスをそのまま使う\n(import '(java.time LocalDate))\n(println (.plusDays (LocalDate/of 2026 12 2) 30))\n(println (Math/sqrt 2))\n(println (.toUpperCase "clojure"))\n(println (type 42) (type 42.0) (type "s") (type :k))\n\n;; マクロ: コードを受け取ってコードを返す\n(defmacro unless [test & body]\n  \`(if ~test nil (do ~@body)))\n(unless false (println "unless works"))\n(println (macroexpand '(unless false (println "x"))))` }
+              ],
+              run: (code) => sampleRun(code, [
+                ["defmacro", "#object[java.time.LocalDate 0x3e2fc448 2027-01-01]\n1.4142135623730951\nCLOJURE\njava.lang.Long java.lang.Double java.lang.String clojure.lang.Keyword\nunless works\n(if false nil (do (println x)))\n\n※ macroexpand でマクロが展開された後のコードを確認できる（0x... の部分は実行ごとに変わる）"]
+              ])
+            },
+            {
+              type: "checklist",
+              heading: "動的型付けを補う道具",
+              cards: [
+                { title: "データの検証", items: ["<strong>clojure.spec</strong>: データの形を宣言し、検証・生成テストに使う", "<strong>malli</strong>: データで書くスキーマ（Web API でよく使われる）", "型ヒント <code>^String</code> でリフレクションを避けて高速化", "<code>(set! *warn-on-reflection* true)</code> で遅い呼び出しを警告"] },
+                { title: "Lisp の読み方", items: ["<code>(f a b)</code> は「f を a と b で呼ぶ」。演算子も関数: <code>(+ 1 2)</code>", "<code>'(1 2 3)</code> のクォートは「評価せずデータとして扱う」", "<code>:keyword</code> はマップのキーによく使う識別子", "<code>#(...)</code> は無名関数の短縮形（<code>%</code> が引数）"] }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "他言語との比較",
+          titleHtml: "Clojure を選ぶ場面・選ばない場面",
+          leadHtml: "Clojure は「データ中心・不変・REPL」で、業務データを扱うシステムを小さなコードで書く場面に強い言語です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "向き不向き",
+              tag: { text: "判断", kind: "" },
+              headers: ["場面", "Clojure の評価"],
+              rows: [
+                ["データ変換が中心の業務システム・金融", "<strong>向く</strong>: Nubank などの大規模採用。データをマップのまま扱える"],
+                ["JVM 資産を使う Web バックエンド", "<strong>向く</strong>: Ring・Reitit・Pedestal など"],
+                ["フロントエンド", "<strong>可</strong>: ClojureScript + Reagent / re-frame"],
+                ["静的型で守りたい大規模チーム", "<strong>要検討</strong>: 型エラーは実行時に出る。spec / malli とテストで補う"],
+                ["起動時間が重要な CLI", "<strong>要検討</strong>: JVM 起動が重い。Babashka や GraalVM native-image で緩和"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "Python と Clojure",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "Python",
+              rightTitle: "Clojure",
+              lang: "clj",
+              tabs: [
+                {
+                  id: "update", label: "辞書の更新", summary: "元を壊すか、新しく作るか",
+                  left: [
+                    { t: "user = {\"name\": \"alice\", \"age\": 30}", d: "" },
+                    { t: "user[\"age\"] = 31      # 元の辞書を書き換える", d: "del" },
+                    { t: "# 他の場所で同じ辞書を見ていたら、そちらも変わる", d: "" }
+                  ],
+                  right: [
+                    { t: "(def user {:name \"alice\" :age 30})", d: "" },
+                    { t: "(def user2 (assoc user :age 31))   ; 新しいマップ", d: "add" },
+                    { t: ";; user は 30 のまま。誰にも影響しない", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; Clojure チートシート",
+          leadHtml: "不変データ・atom・Java 連携の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Clojure 理解度クイズ",
+              questions: [
+                { q: "Q1. <code>(assoc m :age 31)</code> の後、元の m は？", options: ["age が 31 に変わる", "変わらない（新しいマップが返る）", "削除される", "エラー"], ans: 1, exp: "すべてのデータは不変。構造を共有するので効率的です。" },
+                { q: "Q2. Clojure のコードはどう実行される？", options: ["インタプリタが 1 行ずつ解釈", "JVM バイトコードにコンパイルされて実行", "C に変換", "JavaScript のみ"], ans: 1, exp: "読み込み時にバイトコードへコンパイルされます。AOT で事前に .class にもできます。" },
+                { q: "Q3. 複数スレッドから 1 つのカウンタを安全に増やすのに使うのは？", options: ["def で再定義", "atom と swap!", "グローバル変数への代入", "println"], ans: 1, exp: "swap! は競合したら自動で再試行します。" },
+                { q: "Q4. 2 つの口座の残高を整合させて同時に更新するには？", options: ["atom を 2 つ", "ref と dosync（STM）", "agent", "future"], ans: 1, exp: "dosync の中の変更はまとめて成功するか、まとめてやり直しになります。" },
+                { q: "Q5. <code>(-&gt;&gt; xs (filter odd?) (map inc))</code> と同じ意味は？", options: ["(map inc (filter odd? xs))", "(filter odd? (map inc xs))", "(xs filter map)", "(inc (odd? xs))"], ans: 0, exp: "->> は前の結果を次の式の最後の引数に入れていきます。" }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Clojure チートシート",
+              leftHeader: "やりたいこと",
+              rightHeader: "Clojure の書き方（クリックでコピー）",
+              rows: [
+                ["REPL", "対話環境", "clj"],
+                ["main を実行", "名前空間指定", "clojure -M -m hello.core"],
+                ["式を実行", "ワンライナー", "clojure -M -e \"(+ 1 2)\""],
+                ["関数定義", "defn", "(defn greet [name] (str \"Hello, \" name))"],
+                ["無名関数", "短縮形", "#(* % 2)"],
+                ["マップの更新", "新しい値を返す", "(assoc m :age 31)"],
+                ["入れ子の更新", "update-in", "(update-in m [:user :age] inc)"],
+                ["流れで書く", "->>", "(->> xs (filter odd?) (map inc) (reduce +))"],
+                ["状態", "atom", "(def a (atom 0)) (swap! a inc) @a"],
+                ["別スレッドで計算", "future", "@(future (slow-calc))"],
+                ["Java のメソッド", "インスタンス / static", "(.toUpperCase s) (Math/sqrt 2)"],
+                ["展開を確認", "マクロ", "(macroexpand '(when x y))"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
