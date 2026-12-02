@@ -17,8 +17,9 @@
   document.querySelector(".topbar")?.insertAdjacentHTML("afterbegin", `<a class="back-link" href="../index.html">← 一覧へ</a>`);
 
   // Utilities
+  // Also escapes quotes: the result is used inside attribute values (data-step-cmd, data-copy-text, …).
   function esc(s) {
-    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   // Single-pass syntax highlighter (ts/js, json, bash, sql, py, rust, yaml/toml)
