@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>nginx 入門 — location とリバースプロキシ</title>
+  <meta name="description" content="静的配信とリバースプロキシ、sites-available と nginx -t、location の選ばれ方（ライブ判定）、proxy_pass の末尾スラッシュ、ログと 502 の調べ方" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- nginx の location 選択（本物と同じ順番: = 完全一致 → 最長の前方一致 → ^~ なら確定 → 正規表現を上から → 最長の前方一致） ----
+    const LOCS = [
+      { id: "exact", mod: "=", path: "/" },
+      { id: "root", mod: "", path: "/" },
+      { id: "api", mod: "", path: "/api/" },
+      { id: "static", mod: "^~", path: "/static/" },
+      { id: "img", mod: "~*", re: /\.(png|jpg|css|js)$/i }
+    ];
+    const EXISTING = new Set(["/about.html", "/index.html"]);
+    const pickLocation = (uri) => {
+      const steps = [];
+      const exact = LOCS.find(l => l.mod === "=" && l.path === uri);
+      if (exact) { steps.push(`= ${exact.path} に完全一致 → 即決定`); return { loc: exact, steps }; }
+      const prefixes = LOCS.filter(l => (l.mod === "" || l.mod === "^~") && uri.startsWith(l.path)).sort((a, b) => b.path.length - a.path.length);
+      const longest = prefixes[0];
+      steps.push(`前方一致の候補: ${prefixes.map(p => (p.mod ? p.mod + " " : "") + p.path).join(", ") || "なし"} → 最長は ${longest ? (longest.mod ? longest.mod + " " : "") + longest.path : "なし"}`);
+      if (longest && longest.mod === "^~") { steps.push("最長が ^~ なので正規表現は調べずに決定"); return { loc: longest, steps }; }
+      for (const l of LOCS.filter(x => x.mod === "~" || x.mod === "~*")) {
+        if (l.re.test(uri)) { steps.push(`正規表現 ${l.mod} ${l.re.source} に一致 → 前方一致より優先`); return { loc: l, steps }; }
+      }
+      steps.push("正規表現は一致なし → 最長の前方一致を使う");
+      return { loc: longest, steps };
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "nginx 入門 — location とリバースプロキシ",
+        badge: "Linux · nginx",
+        storageKey: "tg_linux_nginx_v1",
+        defaultTheme: "dark",
+        accent: "#34d399",
+        accentWarm: "#2dd4bf",
+        sidebarNote: "location の選択はブラウザ内で nginx と同じ規則で計算しています（nginx 1.24 で同じ設定を動かして結果を確認済み）。ターミナルの出力は Ubuntu 24.04 での実行結果を元にしたサンプル出力です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxgn)"/>
+          <path d="M16 5l9.5 5.5v11L16 27l-9.5-5.5v-11z" fill="#0b0d12"/>
+          <path d="M12.5 21V11l7 10V11" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs><linearGradient id="lxgn" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "nginx とは",
+          titleHtml: "nginx — 静的ファイル配信とリバースプロキシの定番",
+          leadHtml: "nginx（エンジンエックス）は、少ないプロセスで大量の接続をさばける <strong>イベント駆動</strong> の Web サーバーです。HTML や画像をそのまま返す <strong>静的ファイル配信</strong> と、後ろのアプリ（Node.js・Python・Go など）へ転送する <strong>リバースプロキシ</strong> によく使われます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "よくある役割",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "static", title: "静的ファイル", sub: "root / try_files",
+                  detailTitle: "ディスクのファイルをそのまま返す", badge: "高速",
+                  descHtml: "<code>root /var/www/html;</code> なら <code>/about.html</code> へのリクエストに <code>/var/www/html/about.html</code> を返します。",
+                  lang: "bash",
+                  code: `location / {\n    try_files $uri $uri/ =404;\n}`
+                },
+                {
+                  id: "proxy", title: "リバースプロキシ", sub: "proxy_pass",
+                  detailTitle: "後ろのアプリへ転送", badge: "アプリの前に置く",
+                  descHtml: "アプリは 127.0.0.1:3000 などで待ち、外からの 80/443 は nginx が受けて転送します。TLS・圧縮・静的ファイルは nginx に任せられます。",
+                  lang: "bash",
+                  code: `location /api/ {\n    proxy_pass http://127.0.0.1:3000/;\n}`
+                },
+                {
+                  id: "tls", title: "HTTPS 終端", sub: "listen 443 ssl",
+                  detailTitle: "証明書を持つのは nginx", badge: "certbot",
+                  descHtml: "Let's Encrypt の certbot で証明書を取り、nginx の設定に書き込めます。アプリ側は HTTP のままで済みます。",
+                  lang: "bash",
+                  code: `sudo certbot --nginx -d example.com`
+                },
+                {
+                  id: "lb", title: "負荷分散", sub: "upstream",
+                  detailTitle: "複数のアプリに振り分け", badge: "round-robin",
+                  descHtml: "<code>upstream</code> に複数のサーバーを並べると、順番に振り分けます。",
+                  lang: "bash",
+                  code: `upstream app {\n    server 10.0.0.11:3000;\n    server 10.0.0.12:3000;\n}`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "nginx と Apache",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 1,
+              headers: ["項目", "nginx", "Apache httpd"],
+              rows: [
+                ["<strong>処理モデル</strong>", "少数のワーカーがイベントループで多数の接続を処理", "MPM（prefork / worker / event）を選ぶ"],
+                ["<strong>設定</strong>", "<code>server { location { } }</code> の入れ子", "<code>&lt;VirtualHost&gt;</code> と <code>.htaccess</code>（ディレクトリごとの上書き）"],
+                ["<strong>アプリの実行</strong>", "しない（proxy_pass / FastCGI で外へ渡す）", "mod_php などで中で動かせる"],
+                ["<strong>よく見る場面</strong>", "リバースプロキシ・静的配信・コンテナの前段", "PHP の共有ホスティング・既存システム"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "インストールと設定ファイル",
+          titleHtml: "統合ターミナルで入れて、サイトを 1 つ作る",
+          leadHtml: "Ubuntu の nginx は <code>/etc/nginx/sites-available/</code> にサイトの設定を書き、<code>sites-enabled/</code> にシンボリックリンクを張って有効にします。変更したら <strong>必ず <code>nginx -t</code> で文法を確かめてから reload</strong>。※ 出力は Ubuntu 24.04 の nginx 1.24 での実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "nginx",
+              runtimeLabel: "サンプル出力 · nginx 1.24",
+              initialExpanded: ["sites-available", "sites-enabled"],
+              initialFiles: {},
+              welcomeCommand: "sudo apt install nginx",
+              welcomeButtonLabel: "▶ sudo apt install nginx",
+              commands: [
+                {
+                  cmd: "sudo apt install nginx", step: "STEP 1", stepLabel: "install", desc: "インストールすると自動で起動し、既定のサイトが有効になる",
+                  output: lines("Setting up nginx (1.24.0-2ubuntu7.21) ...\n（版の末尾は時期により異なる）"),
+                  mutate: (files) => {
+                    files.set("nginx.conf", "user www-data;\nworker_processes auto;\npid /run/nginx.pid;\n\nevents {\n\tworker_connections 768;\n}\n\nhttp {\n\t...\n\taccess_log /var/log/nginx/access.log;\n\tinclude /etc/nginx/conf.d/*.conf;\n\tinclude /etc/nginx/sites-enabled/*;\n}");
+                    files.set("sites-available/default", "server {\n\tlisten 80 default_server;\n\troot /var/www/html;\n\tindex index.html index.htm index.nginx-debian.html;\n\tserver_name _;\n\tlocation / {\n\t\ttry_files $uri $uri/ =404;\n\t}\n}");
+                    files.set("sites-enabled/default", "（→ ../sites-available/default へのシンボリックリンク）");
+                  }
+                },
+                { cmd: "curl -sI localhost | head -n 2", step: "STEP 2", stepLabel: "確認", desc: "応答ヘッダー", output: lines("HTTP/1.1 200 OK\nServer: nginx/1.24.0 (Ubuntu)") },
+                {
+                  cmd: "sudo code sites-available/myapp", step: "STEP 3", stepLabel: "サイト作成", desc: "自分のサイトの設定を書く",
+                  openFile: "sites-available/myapp", output: [],
+                  mutate: (files) => files.set("sites-available/myapp", "server {\n    listen 80;\n    server_name example.com;\n    root /var/www/myapp;\n\n    location / {\n        try_files $uri $uri/ =404;\n    }\n\n    location /api/ {\n        proxy_pass http://127.0.0.1:3000/\n    }\n}")
+                },
+                {
+                  cmd: "sudo ln -s /etc/nginx/sites-available/myapp /etc/nginx/sites-enabled/", step: "STEP 4", stepLabel: "有効化", desc: "sites-enabled にリンクを張る",
+                  output: [], mutate: (files) => files.set("sites-enabled/myapp", "（→ ../sites-available/myapp へのシンボリックリンク）")
+                },
+                {
+                  cmd: "sudo nginx -t", step: "STEP 5", stepLabel: "nginx -t", desc: "文法チェック → 失敗したら直してもう一度",
+                  output: (files) => (files.get("sites-available/myapp") || "").includes("3000/\n")
+                    ? [errL("nginx: [emerg] invalid number of arguments in \"proxy_pass\" directive in /etc/nginx/sites-enabled/myapp:12"), errL("nginx: configuration file /etc/nginx/nginx.conf test failed")]
+                    : lines("nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\nnginx: configuration file /etc/nginx/nginx.conf test is successful")
+                },
+                {
+                  cmd: "sudo sed -i 's|3000/$|3000/;|' sites-available/myapp", step: "STEP 6", stepLabel: "修正", desc: "行末のセミコロン忘れを直す（エディタに差分が出る）→ もう一度 nginx -t",
+                  openFile: "sites-available/myapp", output: [],
+                  mutate: (files) => files.set("sites-available/myapp", files.get("sites-available/myapp").replace("3000/\n", "3000/;\n"))
+                },
+                { cmd: "sudo systemctl reload nginx", step: "STEP 7", stepLabel: "reload", desc: "接続を切らずに設定を読み直す", output: [] },
+                { cmd: "sudo nginx -T | grep -n 'server_name'", desc: "include 先も含めた最終的な設定全体を表示（-T）", output: lines("…:\tserver_name _;\n…:    server_name example.com;") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "location の選ばれ方",
+          titleHtml: "location — どのブロックが選ばれるか",
+          leadHtml: "nginx はリクエストの URI に対して <strong>1 つの location だけ</strong> を選びます。順番は <strong>① <code>=</code> の完全一致 → ② 最も長い前方一致を覚える（<code>^~</code> 付きならここで決定）→ ③ 正規表現（<code>~</code> <code>~*</code>）を上から順に試す → ④ どれも合わなければ ② の前方一致</strong>。書いた順ではないのが落とし穴です。下で URI を変えて送ると、選ばれた location が光ります。",
+          blocks: [
+            {
+              type: "api-tester",
+              filename: "sites-available/myapp",
+              lang: "bash",
+              initialPresetIndex: 3,
+              codeBlocks: [
+                { id: null, code: "server {\n    listen 80;\n    server_name example.com;\n    root /var/www/html;\n" },
+                { id: "exact", code: "    location = / {\n        return 200 \"top page\\n\";\n    }" },
+                { id: "root", code: "    location / {\n        try_files $uri $uri/ =404;\n    }" },
+                { id: "api", code: "    location /api/ {\n        proxy_pass http://127.0.0.1:3000/;\n    }" },
+                { id: "static", code: "    location ^~ /static/ {\n        expires 30d;\n    }" },
+                { id: "img", code: "    location ~* \\.(png|jpg|css|js)$ {\n        expires 7d;\n    }" },
+                { id: null, code: "}" }
+              ],
+              presets: [
+                { method: "GET", path: "/", label: "GET /" },
+                { method: "GET", path: "/about.html", label: "/about.html" },
+                { method: "GET", path: "/api/users", label: "/api/users" },
+                { method: "GET", path: "/api/logo.png", label: "/api/logo.png ⚠" },
+                { method: "GET", path: "/static/app.css", label: "/static/app.css" },
+                { method: "GET", path: "/images/cat.jpg", label: "/images/cat.jpg" },
+                { method: "GET", path: "/missing", label: "/missing" }
+              ],
+              handleRequest: ({ method, path }) => {
+                const uri = (path || "/").split("?")[0] || "/";
+                const { loc, steps } = pickLocation(uri.startsWith("/") ? uri : "/" + uri);
+                const label = loc.mod === "~*" ? `location ~* ${loc.re.source}` : `location ${loc.mod ? loc.mod + " " : ""}${loc.path}`;
+                let status = 200, body;
+                if (loc.id === "exact") body = "top page";
+                else if (loc.id === "root") { if (EXISTING.has(uri)) body = `/var/www/html${uri} の中身を返す`; else { status = 404; body = "<html>\n<head><title>404 Not Found</title></head>\n…（try_files で見つからなかった）"; } }
+                else if (loc.id === "api") body = `http://127.0.0.1:3000${uri.replace(/^\/api\//, "/")} へ転送\n（proxy_pass の末尾に / があるので /api/ の部分が / に置き換わる）`;
+                else if (loc.id === "static") body = `/var/www/html${uri} を返す（Cache-Control: max-age=2592000）`;
+                else body = `/var/www/html${uri} を返す（Cache-Control: max-age=604800）${uri.startsWith("/api/") ? "\n⚠ /api/ の下なのにアプリへ転送されない！ /api/ を ^~ にすれば防げる" : ""}`;
+                return {
+                  routeId: loc.id, routeLabel: label, status, contentType: "text/plain",
+                  body: `選ばれた location: ${label}\n\n判定の手順:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join("\n")}\n\n結果: ${body}`, isJson: false
+                };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "location の書き方",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["書き方", "意味", "優先度"],
+              rows: [
+                ["<code>location = /path</code>", "完全一致", "最優先"],
+                ["<code>location ^~ /path/</code>", "前方一致。最長ならここで決定（正規表現を見ない）", "2"],
+                ["<code>location ~ 正規表現</code> / <code>~*</code>", "正規表現（~* は大文字小文字を区別しない）。書いた順に試す", "3"],
+                ["<code>location /path/</code>", "前方一致（最長のもの）", "最後"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "リバースプロキシ",
+          titleHtml: "リバースプロキシ — <code>proxy_pass</code> の書き方",
+          leadHtml: "<code>proxy_pass</code> の URL の <strong>末尾に URI（<code>/</code> など）があるかどうか</strong> で、アプリに届くパスが変わります。ヘッダーも付け直さないと、アプリからは「127.0.0.1 からのリクエスト」に見えてしまいます。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "proxy_pass の末尾スラッシュ",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "URI なし",
+              rightTitle: "URI あり（/）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "slash", label: "GET /api/users の届き方",
+                  summary: "location に一致した部分が置き換わるかどうか",
+                  left: [
+                    { t: "location /api/ {", d: "" },
+                    { t: "    proxy_pass http://127.0.0.1:3000;", d: "del" },
+                    { t: "}", d: "" },
+                    { t: "# アプリには /api/users がそのまま届く", d: "" }
+                  ],
+                  right: [
+                    { t: "location /api/ {", d: "" },
+                    { t: "    proxy_pass http://127.0.0.1:3000/;", d: "add" },
+                    { t: "}", d: "" },
+                    { t: "# /api/ が / に置き換わり、アプリには /users が届く", d: "" }
+                  ]
+                },
+                {
+                  id: "headers", label: "ヘッダー",
+                  summary: "元のホスト名と接続元 IP をアプリに伝える",
+                  left: [
+                    { t: "location / {", d: "" },
+                    { t: "    proxy_pass http://127.0.0.1:3000;", d: "" },
+                    { t: "}", d: "" }
+                  ],
+                  right: [
+                    { t: "location / {", d: "" },
+                    { t: "    proxy_pass http://127.0.0.1:3000;", d: "" },
+                    { t: "    proxy_set_header Host $host;", d: "add" },
+                    { t: "    proxy_set_header X-Real-IP $remote_addr;", d: "add" },
+                    { t: "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;", d: "add" },
+                    { t: "    proxy_set_header X-Forwarded-Proto $scheme;", d: "add" },
+                    { t: "}", d: "" }
+                  ]
+                },
+                {
+                  id: "ws", label: "WebSocket",
+                  summary: "Upgrade ヘッダーを通す",
+                  left: [
+                    { t: "proxy_pass http://127.0.0.1:3000;", d: "" },
+                    { t: "# WebSocket の接続が 400 などで失敗する", d: "" }
+                  ],
+                  right: [
+                    { t: "proxy_pass http://127.0.0.1:3000;", d: "" },
+                    { t: "proxy_http_version 1.1;", d: "add" },
+                    { t: "proxy_set_header Upgrade $http_upgrade;", d: "add" },
+                    { t: "proxy_set_header Connection \"upgrade\";", d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "HTTPS にする（Let's Encrypt / certbot）",
+              tabs: [
+                { id: "apt", label: "Ubuntu", cmd: "sudo apt install certbot python3-certbot-nginx && sudo certbot --nginx -d example.com" },
+                { id: "renew", label: "更新のテスト", cmd: "sudo certbot renew --dry-run" }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "ログとトラブル",
+          titleHtml: "ログの読み方と 502 / 504 / 403",
+          leadHtml: "アクセスは <code>/var/log/nginx/access.log</code>、問題は <code>/var/log/nginx/error.log</code> に出ます。エラーのステータスごとに、見るべき場所がだいたい決まっています。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "terminal.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（サンプル出力）",
+              autoRunInitial: true,
+              presets: [
+                { id: "access", label: "access.log", code: "tail -n 2 /var/log/nginx/access.log" },
+                { id: "502", label: "502 Bad Gateway", code: "curl -sI http://example.com/api/users | head -n 1\nsudo tail -n 1 /var/log/nginx/error.log" },
+                { id: "403", label: "403 Forbidden", code: "curl -sI http://example.com/ | head -n 1\nsudo tail -n 1 /var/log/nginx/error.log" },
+                { id: "top", label: "よく来るパス", code: "awk '{print $7}' /var/log/nginx/access.log | sort | uniq -c | sort -rn | head -n 3" }
+              ],
+              run: sampleRun([
+                ["access.log", "127.0.0.1 - - [02/Dec/2026:11:50:32 +0900] \"GET /missing HTTP/1.1\" 404 162 \"-\" \"curl/8.5.0\"\n127.0.0.1 - - [02/Dec/2026:11:50:32 +0900] \"HEAD /about.html HTTP/1.1\" 200 0 \"-\" \"curl/8.5.0\"\n\n→ 接続元 - ユーザー [時刻] \"リクエスト\" ステータス バイト数 \"Referer\" \"User-Agent\"（combined 形式）"],
+                ["/api/users", "HTTP/1.1 502 Bad Gateway\n2026/12/02 11:55:02 [error] 1962#1962: *7 connect() failed (111: Connection refused) while connecting to upstream, client: 203.0.113.7, server: example.com, request: \"GET /api/users HTTP/1.1\", upstream: \"http://127.0.0.1:3000/users\", host: \"example.com\"\n\n→ アプリ（127.0.0.1:3000）が動いていない。systemctl status / ss -tlnp で確認。"],
+                ["example.com/ |", "HTTP/1.1 403 Forbidden\n2026/12/02 11:56:40 [error] 1962#1962: *9 directory index of \"/var/www/myapp/\" is forbidden, client: 203.0.113.7, server: example.com, request: \"GET / HTTP/1.1\", host: \"example.com\"\n\n→ index.html が無いディレクトリ。または www-data がファイルを読めない権限。"],
+                ["$7", "    412 /index.html\n    208 /api/users\n     35 /favicon.ico"]
+              ], "プリセットの例だけ出力を持っています。")
+            },
+            {
+              type: "comparison-table",
+              heading: "ステータス別の原因",
+              tag: { text: "トラブル", kind: "diff" },
+              headers: ["ステータス", "よくある原因", "確かめること"],
+              rows: [
+                ["<strong>502 Bad Gateway</strong>", "後ろのアプリが落ちている・ポート違い", "<code>ss -tlnp</code>、アプリのログ、error.log の upstream"],
+                ["<strong>504 Gateway Timeout</strong>", "アプリの応答が遅い", "<code>proxy_read_timeout</code>（既定 60 秒）、アプリ側の処理時間"],
+                ["<strong>403 Forbidden</strong>", "index が無い・ファイルの権限", "<code>namei -l /var/www/myapp/index.html</code> で途中の権限まで確認"],
+                ["<strong>404 Not Found</strong>", "root / alias の指定違い・location の選ばれ方", "error.log に出る実際のファイルパス"],
+                ["<strong>413 Request Entity Too Large</strong>", "アップロードが大きい", "<code>client_max_body_size</code>（既定 1m）"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; nginx チートシート",
+          leadHtml: "location と proxy_pass を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "nginx クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>location /api/</code> と <code>location ~* \\.png$</code> がある時、<code>/api/logo.png</code> を処理するのは？",
+                  options: ["location /api/（長いから）", "location ~* \\.png$（正規表現が前方一致より優先）", "両方", "どちらでもない"],
+                  ans: 1,
+                  exp: "前方一致の最長を覚えたうえで、正規表現が一致すればそちらが選ばれます。防ぐには <code>location ^~ /api/</code>。"
+                },
+                {
+                  q: "Q2. <code>proxy_pass http://127.0.0.1:3000/;</code>（location /api/）で <code>/api/users</code> はアプリにどう届く？",
+                  options: ["/api/users", "/users", "/api/", "/"],
+                  ans: 1,
+                  exp: "proxy_pass に URI（/）があると、location に一致した /api/ がその URI に置き換わります。"
+                },
+                {
+                  q: "Q3. 設定を変えた後、reload の前にやるべきことは？",
+                  options: ["<code>sudo nginx -t</code>", "<code>sudo reboot</code>", "<code>apt upgrade</code>", "何もしない"],
+                  ans: 0,
+                  exp: "文法エラーのまま restart すると nginx が起動せずサイトが止まります。"
+                },
+                {
+                  q: "Q4. 502 Bad Gateway で最初に疑うのは？",
+                  options: ["DNS", "後ろのアプリが動いていない・ポートが違う", "ディスクの空き", "ブラウザのキャッシュ"],
+                  ans: 1,
+                  exp: "error.log に connect() failed (111: Connection refused) などが出ます。"
+                },
+                {
+                  q: "Q5. Ubuntu でサイトを有効にする方法は？",
+                  options: ["nginx.conf に直接書くしかない", "sites-available に書き、sites-enabled にリンクを張る", "systemctl enable サイト名", "/var/www に置くだけ"],
+                  ans: 1,
+                  exp: "Debian 系の作法です。無効にする時はリンクを消して reload します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "nginx チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド / 設定（クリックでコピー）",
+              rows: [
+                ["インストール", "Ubuntu", "sudo apt install nginx"],
+                ["文法チェック", "必ず先に", "sudo nginx -t"],
+                ["読み直す", "接続を切らない", "sudo systemctl reload nginx"],
+                ["最終的な設定全体", "", "sudo nginx -T"],
+                ["サイトを有効に", "", "sudo ln -s /etc/nginx/sites-available/myapp /etc/nginx/sites-enabled/"],
+                ["アクセスログを追う", "", "sudo tail -f /var/log/nginx/access.log"],
+                ["エラーログ", "", "sudo tail -n 50 /var/log/nginx/error.log"],
+                ["静的ファイル", "", "location / { try_files $uri $uri/ =404; }"],
+                ["プロキシ", "", "location /api/ { proxy_pass http://127.0.0.1:3000/; }"],
+                ["ホスト名を渡す", "", "proxy_set_header Host $host;"],
+                ["アップロード上限", "", "client_max_body_size 20m;"],
+                ["HTTPS", "certbot", "sudo certbot --nginx -d example.com"],
+                ["権限を辿る", "403 の時", "namei -l /var/www/myapp/index.html"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
