@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>メモリの仕組み（キャッシュ・仮想メモリ・スタックとヒープ）</title>
+  <meta name="description" content="キャッシュ階層・キャッシュライン・セット連想・仮想メモリと TLB・スタックとヒープを、動くシミュレータで体験する" />
+  <meta name="guide-category" content="computer" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // キャッシュシミュレータ（ch3 の flag-builder で使用）
+function hwmemSimCache(opt) {
+  const { size, ways: waysOpt, line, policy, prefetch, trace } = opt;
+  const nLines = size / line;
+  const ways = waysOpt === "full" ? nLines : Number(waysOpt);
+  const nSets = nLines / ways;
+  const sets = Array.from({ length: nSets }, () => []); // 各セット: タグの配列（先頭が古い）
+  let hits = 0, misses = 0;
+  const touch = (block, isPrefetch) => {
+    const set = sets[block % nSets];
+    const tag = Math.floor(block / nSets);
+    const i = set.indexOf(tag);
+    if (i >= 0) {
+      if (policy === "lru") { set.splice(i, 1); set.push(tag); }
+      return true;
+    }
+    if (set.length >= ways) set.shift();
+    set.push(tag);
+    return false;
+  };
+  for (const addr of trace) {
+    const block = Math.floor(addr / line);
+    if (touch(block)) hits++; else { misses++; if (prefetch) touch(block + 1, true); }
+  }
+  return { hits, misses, nSets, ways };
+}
+function hwmemTrace(kind) {
+  const t = [];
+  if (kind === "seq") { for (let p = 0; p < 2; p++) for (let i = 0; i < 4096; i++) t.push(i * 4); }
+  else if (kind === "two") { for (let p = 0; p < 4; p++) for (let i = 0; i < 256; i++) { t.push(i * 4); t.push(4096 + i * 4); } }
+  else if (kind === "col") { for (let c = 0; c < 64; c++) for (let r = 0; r < 64; r++) t.push((r * 64 + c) * 4); }
+  else if (kind === "stride") { for (let p = 0; p < 16; p++) for (let i = 0; i < 8; i++) t.push(i * 4096); }
+  else { let x = 12345; for (let i = 0; i < 8192; i++) { x = (x * 1103515245 + 12345) % 2147483648; t.push((x % 65536) & ~3); } }
+  return t;
+}
+
+const GUIDE_CONFIG = {
+  meta: {
+    title: "メモリの仕組み 実践ガイド",
+    badge: "Computer · Memory",
+    storageKey: "tg_hw_memory_v1",
+    defaultTheme: "dark",
+    accent: "#34d399",
+    accentWarm: "#2dd4bf",
+    sidebarNote: "キャッシュ・アドレス変換・ヒープはページ内のシミュレータで実際に動きます。数字を変えて試してください。",
+    logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gm)"/>
+      <rect x="8" y="10" width="16" height="12" rx="1.5" stroke="#0b0d12" stroke-width="2.2"/>
+      <path d="M11 10V7M16 10V7M21 10V7M11 25v-3M16 25v-3M21 25v-3" stroke="#0b0d12" stroke-width="2" stroke-linecap="round"/>
+      <defs><linearGradient id="gm" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#34d399"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>
+    </svg>`
+  },
+
+  chapters: [
+    // ---------------------------------------------------------------
+    {
+      navTitle: "メモリ階層の全体像",
+      titleHtml: "メモリ階層 — 速い記憶は小さく、大きい記憶は遅い",
+      leadHtml: "CPU はレジスタ → L1 → L2 → L3 キャッシュ → メインメモリ（DRAM）→ ストレージの順にデータを探します。<strong>速い記憶ほど高価で小さい</strong>ので、よく使うデータだけを上の段に置く「階層」で速さと容量を両立しています。プログラムの速さは、多くの場合 <strong>計算量より「どの段からデータを取ってきたか」</strong>で決まります。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "各段の大きさと遅さ（桁の目安）",
+          tag: { text: "比較", kind: "diff" },
+          highlightCol: 2,
+          headers: ["段", "容量の目安", "1 回の読み出し（目安）", "誰が管理するか"],
+          rows: [
+            ["<strong>レジスタ</strong>", "数十〜数百個 × 64 bit", "1 サイクル未満〜1 サイクル", "コンパイラ（どの変数を置くか）"],
+            ["<strong>L1 キャッシュ</strong>", "コアごとに数十〜百数十 KiB", "約 1 ns（数サイクル）", "ハードウェアが自動"],
+            ["<strong>L2 キャッシュ</strong>", "数百 KiB〜十数 MiB", "数 ns", "ハードウェアが自動"],
+            ["<strong>L3 キャッシュ</strong>", "数 MiB〜数十 MiB（コア間で共有）", "十数〜数十 ns", "ハードウェアが自動"],
+            ["<strong>メインメモリ (DRAM)</strong>", "数 GiB〜数百 GiB", "約 100 ns", "OS（仮想メモリ）"],
+            ["<strong>SSD (NVMe)</strong>", "数百 GiB〜数 TiB", "数十〜百 µs 程度", "OS（ファイルシステム・スワップ）"],
+            ["<strong>HDD</strong>", "数 TiB〜", "数 ms（シーク込み）", "OS"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "1 ns を 1 秒に引き伸ばすと？",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "latency.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "human",
+              label: "人間の時間に換算",
+              code: `// 遅延の目安（ns）。CPU や製品で大きく変わるので「桁」を見るためのもの
+const latency = [
+  ["L1 キャッシュ", 1],
+  ["L2 キャッシュ", 4],
+  ["L3 キャッシュ", 20],
+  ["メインメモリ", 100],
+  ["NVMe SSD のランダム読み出し", 50_000],
+  ["HDD のシーク", 5_000_000],
+];
+
+// 1 ns = 1 秒 に拡大して表示する
+const human = (sec) =>
+  sec < 60 ? sec + " 秒"
+  : sec < 3600 ? (sec / 60).toFixed(1) + " 分"
+  : sec < 86400 ? (sec / 3600).toFixed(1) + " 時間"
+  : (sec / 86400).toFixed(1) + " 日";
+
+for (const [name, ns] of latency) {
+  console.log(name + ": " + ns.toLocaleString() + " ns → " + human(ns));
+}`
+            },
+            {
+              id: "amat",
+              label: "平均アクセス時間",
+              code: `// 平均メモリアクセス時間 = ヒット時間 + ミス率 × ミスの追加コスト
+// ヒット率が 1% 変わるだけで平均がどれだけ動くかを見る
+const hitNs = 1;      // L1 にあったとき
+const missNs = 100;   // メインメモリまで行ったとき（途中の段は省略）
+
+for (const hitRate of [0.99, 0.98, 0.95, 0.90, 0.50]) {
+  const avg = hitNs + (1 - hitRate) * missNs;
+  console.log(\`ヒット率 \${(hitRate * 100).toFixed(0)}% → 平均 \${avg.toFixed(1)} ns\`);
+}
+// 99% と 98% で平均はほぼ 1.5 倍違う。数 % のミスが支配的になる`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "キャッシュラインと局所性",
+      titleHtml: "キャッシュライン &amp; 局所性 — 1 バイト欲しくても 64 バイト運ぶ",
+      leadHtml: "キャッシュはバイト単位ではなく <strong>キャッシュライン</strong>（x86 では 64 バイト、Apple M シリーズでは 128 バイト）単位でメモリと行き来します。だから <strong>近くのデータを続けて使う（空間的局所性）</strong>・<strong>同じデータを何度も使う（時間的局所性）</strong>コードは速くなります。下は最も単純な <strong>直接マップ方式</strong>のキャッシュを JavaScript で書いたシミュレータです。定数やアクセスの仕方を書き換えて実行してみてください。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "直接マップ方式キャッシュのシミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "cache-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "seq",
+              label: "配列を順に読む",
+              code: `// 直接マップ方式: アドレスごとに入れるラインが 1 つに決まっているキャッシュ
+const LINE = 64;    // キャッシュライン（バイト）
+const LINES = 8;    // ライン数 → 容量 64 × 8 = 512 バイト
+const cache = new Array(LINES).fill(null); // 各ラインに今入っているタグ
+
+function access(addr) {
+  const block = Math.floor(addr / LINE);  // メモリを 64 バイトずつ区切った何番目か
+  const index = block % LINES;            // 入れるライン
+  const tag = Math.floor(block / LINES);  // 同じラインを取り合う中での名札
+  const hit = cache[index] === tag;
+  if (!hit) cache[index] = tag;           // ミス: メモリから 64 バイト丸ごと持ってくる
+  return hit;
+}
+
+// 4 バイト整数の配列を先頭から 64 個読む（= 256 バイト）
+let hits = 0;
+for (let i = 0; i < 64; i++) {
+  const addr = 0x1000 + i * 4;
+  const hit = access(addr);
+  if (hit) hits++;
+  if (i < 18) console.log("0x" + addr.toString(16), hit ? "HIT" : "MISS  ← ライン読み込み");
+}
+console.log("...");
+console.log(\`ヒット \${hits} / 64 → ヒット率 \${(hits / 64 * 100).toFixed(1)}%\`);
+console.log("1 回のミスで後続 15 個（60 バイト）がタダで手に入る = 空間的局所性");`
+            },
+            {
+              id: "matrix",
+              label: "行列: 行順 vs 列順",
+              code: `// 32×32 の int 行列（行優先で並ぶ: a[r][c] のアドレス = (r*32 + c) * 4）
+const LINE = 64, LINES = 16;      // 容量 1 KiB のキャッシュ（行列は 4 KiB）
+function run(order) {
+  const cache = new Array(LINES).fill(null);
+  let hits = 0, total = 0;
+  for (let i = 0; i < 32; i++) {
+    for (let j = 0; j < 32; j++) {
+      const [r, c] = order === "row" ? [i, j] : [j, i];
+      const block = Math.floor(((r * 32 + c) * 4) / LINE);
+      const index = block % LINES, tag = Math.floor(block / LINES);
+      if (cache[index] === tag) hits++; else cache[index] = tag;
+      total++;
+    }
+  }
+  return (hits / total * 100).toFixed(1) + "%";
+}
+console.log("for r { for c { a[r][c] } }  行順のヒット率:", run("row"));
+console.log("for c { for r { a[r][c] } }  列順のヒット率:", run("col"));
+console.log("同じ計算量でも、列順は毎回別のラインを読み、使う前に追い出してしまう");`
+            },
+            {
+              id: "conflict",
+              label: "衝突ミス",
+              code: `// 2 つの配列 a, b がちょうどキャッシュ容量（512 バイト）離れて置かれていると…
+const LINE = 64, LINES = 8;
+const cache = new Array(LINES).fill(null);
+function access(addr) {
+  const block = Math.floor(addr / LINE);
+  const index = block % LINES, tag = Math.floor(block / LINES);
+  const hit = cache[index] === tag;
+  if (!hit) cache[index] = tag;
+  return hit;
+}
+const A = 0x0000, B = 0x0200;   // 0x200 = 512
+let hits = 0;
+for (let i = 0; i < 64; i++) {
+  const ha = access(A + i * 4);  // a[i] を読む
+  const hb = access(B + i * 4);  // b[i] を読む（a[i] と同じラインを奪い合う）
+  hits += ha + hb;
+  if (i < 6) console.log(\`i=\${i}  a[i] \${ha ? "HIT " : "MISS"}  b[i] \${hb ? "HIT " : "MISS"}\`);
+}
+console.log(\`ヒット率 \${(hits / 128 * 100).toFixed(1)}%  ← 空きラインは 6 本あるのに全部ミス\`);
+console.log("B を 0x0240 にずらすか、次の章の「セット連想」にすると解消する");`
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "連想度と置き換え",
+      titleHtml: "セット連想 &amp; 置き換え方式 — どこに入れて、誰を追い出すか",
+      leadHtml: "実際の CPU キャッシュは、1 つのアドレスが入れる場所を <strong>セット（数本のライン＝way）</strong>に絞る <strong>N-way セット連想</strong>方式です。way が多いほど衝突ミスは減りますが、比較する回路が増えて遅く・電力を食います。満杯のセットに入れるときは <strong>LRU（一番長く使われていないもの）</strong>などで追い出す相手を決めます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "3 つの配置方式",
+          tag: { text: "比較", kind: "diff" },
+          highlightCol: 2,
+          headers: ["項目", "直接マップ", "N-way セット連想", "フル連想"],
+          rows: [
+            ["<strong>入れられる場所</strong>", "1 か所に固定", "セット内の N 本のどれか", "どこでも"],
+            ["<strong>衝突ミス</strong>", "多い", "少ない", "無い"],
+            ["<strong>回路・速度</strong>", "単純で速い", "N 本を並列に比較", "全ラインと比較（大容量には不向き）"],
+            ["<strong>使われる所</strong>", "教材・一部の簡単なキャッシュ", "L1〜L3 キャッシュの主流", "TLB など小さい表"]
+          ]
+        },
+        {
+          type: "flag-builder",
+          heading: "キャッシュ設定を変えてヒット率を比べる（このページ内のシミュレータ）",
+          tag: { text: "ライブ", kind: "live" },
+          selects: [
+            { id: "pattern", label: "アクセスパターン", options: [
+              { value: "two", label: "2 配列 a[i]+b[i]（4 KiB 離れている）" },
+              { value: "seq", label: "16 KiB 配列を 2 周" },
+              { value: "col", label: "64×64 行列を列順" },
+              { value: "stride", label: "4 KiB おきに 8 か所" },
+              { value: "random", label: "64 KiB 内ランダム" }
+            ] },
+            { id: "size", label: "容量", options: [
+              { value: "4096", label: "4 KiB" }, { value: "1024", label: "1 KiB" }, { value: "16384", label: "16 KiB" }, { value: "65536", label: "64 KiB" }
+            ] },
+            { id: "ways", label: "way 数", options: [
+              { value: "1", label: "1（直接マップ）" }, { value: "2", label: "2" }, { value: "4", label: "4" }, { value: "8", label: "8" }, { value: "full", label: "フル連想" }
+            ] },
+            { id: "line", label: "ライン", options: [
+              { value: "64", label: "64 B" }, { value: "32", label: "32 B" }, { value: "128", label: "128 B" }
+            ] }
+          ],
+          flags: [
+            { id: "lru", flag: "--policy=lru", desc: "LRU で追い出す（外すと FIFO: 入った順に追い出す）", checked: true },
+            { id: "prefetch", flag: "--prefetch=next-line", desc: "ミスしたら次のラインも先読みする", checked: false }
+          ],
+          build: (st) => {
+            const size = Number(st.size), line = Number(st.line);
+            const r = hwmemSimCache({ size, ways: st.ways, line, policy: st.lru ? "lru" : "fifo", prefetch: st.prefetch, trace: hwmemTrace(st.pattern) });
+            const total = r.hits + r.misses;
+            const rate = r.hits / total * 100;
+            const avg = 1 + (r.misses / total) * 100;
+            const tokens = ["cachesim", `--size=${size / 1024}KiB`, `--ways=${st.ways}`, `--line=${line}`, `--pattern=${st.pattern}`, st.lru ? "--policy=lru" : "--policy=fifo"];
+            if (st.prefetch) tokens.push("--prefetch=next-line");
+            const color = rate > 90 ? "var(--accent-green)" : rate > 50 ? "#fbbf24" : "#f87171";
+            return {
+              tokens,
+              plain: tokens.join(" "),
+              previewHtml: `<strong>セット数:</strong> ${r.nSets} × ${r.ways} way &nbsp;|&nbsp; <strong>アクセス:</strong> ${total} 回 &nbsp;|&nbsp; <strong>ヒット:</strong> ${r.hits} &nbsp;|&nbsp; <strong>ミス:</strong> ${r.misses}<br><strong>ヒット率:</strong> <span style="color:${color}; font-family:var(--mono); font-weight:700;">${rate.toFixed(1)}%</span> &nbsp;|&nbsp; <strong>平均アクセス時間:</strong> <span style="font-family:var(--mono);">${avg.toFixed(1)} ns</span> <span style="color:var(--text-muted);">（仮定: ヒット 1 ns・ミス +100 ns）</span><br><span style="color:var(--text-muted); font-size:0.78rem;">試す順: 「2 配列」で way を 1 → 2 に（衝突ミスが消える）／「4 KiB おき」で way を 4 → 8 に／「16 KiB 配列」で容量 4 → 16 KiB や ライン 32 → 128 B（容量ミスと空間的局所性）／「16 KiB 配列」はプリフェッチ ON でも上がる／「列順」は 256 B 飛びなのでプリフェッチは効かず、容量 16 KiB で行列全体が入ると解消</span>`
+            };
+          }
+        },
+        {
+          type: "checklist",
+          heading: "ミスの 3 分類（3C）",
+          cards: [
+            { title: "ミスの種類", items: [
+              "<strong>初期ミス (Compulsory):</strong> 初めて触るデータ。容量を増やしても消えない。プリフェッチで隠す",
+              "<strong>容量ミス (Capacity):</strong> 使うデータ全体がキャッシュより大きい。ブロッキング（タイル化）で作業範囲を小さくする",
+              "<strong>衝突ミス (Conflict):</strong> 空きはあるのに同じセットを奪い合う。way を増やす・配置をずらす"
+            ] },
+            { title: "コードでできること", items: [
+              "多次元配列はメモリに並んだ順（C/Rust/JS の配列なら行順）に回す",
+              "構造体の配列 (AoS) より、使うフィールドだけ並べた配列 (SoA) の方がラインを無駄にしないことがある",
+              "マルチスレッドで別々の変数が同じラインに乗ると、書くたびにライン所有権が行き来する（<strong>フォールスシェアリング</strong>）"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "仮想メモリとアドレス変換",
+      titleHtml: "仮想メモリ — どのプロセスも「自分専用の広いメモリ」を見ている",
+      leadHtml: "プログラムが使うアドレスは <strong>仮想アドレス</strong>です。CPU の <strong>MMU</strong> が <strong>ページテーブル</strong>（OS が作る対応表）を引いて <strong>物理アドレス</strong>に変換します。変換はページ（Linux x86-64 では普通 4 KiB、Apple シリコンの macOS では 16 KiB）単位。対応が無いアドレスに触ると <strong>ページフォルト</strong>が起き、OS が物理メモリを割り当てる（またはプロセスを止める）ことになります。変換結果は <strong>TLB</strong> という小さなキャッシュに覚えておきます。",
+      blocks: [
+        {
+          type: "code-playground",
+          heading: "アドレス変換シミュレータ",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "mmu-sim.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "translate",
+              label: "ページテーブル",
+              code: `// 32 ビット仮想アドレス・4 KiB ページ（下位 12 ビットがページ内オフセット）
+const PAGE_BITS = 12;
+const pageTable = new Map([   // 仮想ページ番号 VPN → 物理フレーム番号 PFN
+  [0x00400, 0x12a],           // コード
+  [0x00401, 0x12b],
+  [0x7fffe, 0x3c0],           // スタック
+]);
+let nextFreeFrame = 0x500;
+const hex = (n) => "0x" + n.toString(16).padStart(5, "0");
+
+function load(va, mapped) {
+  const vpn = va >>> PAGE_BITS;
+  const offset = va & 0xfff;
+  if (!pageTable.has(vpn)) {
+    if (!mapped) return \`VA \${hex(va)}: VPN \${hex(vpn)} は未割り当て → ページフォルト → SIGSEGV（不正アクセス）\`;
+    // 確保済み（malloc / mmap 済み）だが、まだ物理メモリが無い → OS がここで初めて割り当てる
+    pageTable.set(vpn, nextFreeFrame++);
+    return \`VA \${hex(va)}: ページフォルト → OS がフレーム \${hex(pageTable.get(vpn))} を割り当てて再実行\\n\` + load(va, mapped);
+  }
+  const pa = (pageTable.get(vpn) << PAGE_BITS) | offset;
+  return \`VA \${hex(va)} = VPN \${hex(vpn)} + オフセット 0x\${offset.toString(16)} → PA \${hex(pa)}\`;
+}
+
+console.log(load(0x00400a10));          // コードを読む
+console.log(load(0x00401004));          // 隣のページ（物理では隣とは限らない）
+console.log(load(0x7fffeff8));          // スタック
+console.log(load(0x10000020, true));    // malloc したばかりの領域に初めて書く
+console.log(load(0x10000ff0, true));    // 同じページなら 2 回目はフォルトしない
+console.log(load(0x00000000));          // NULL ポインタ参照`
+            },
+            {
+              id: "tlb",
+              label: "TLB",
+              code: `// TLB: 最近の「VPN → PFN」を覚えておく小さなフル連想キャッシュ（ここでは 4 エントリ・LRU）
+const TLB_SIZE = 4;
+const tlb = [];               // 末尾ほど最近使った
+let hit = 0, miss = 0;
+function lookup(va) {
+  const vpn = va >>> 12;
+  const i = tlb.indexOf(vpn);
+  if (i >= 0) { tlb.splice(i, 1); tlb.push(vpn); hit++; return "TLB hit"; }
+  miss++;                     // ミス: メモリ上のページテーブルを辿る（ページウォーク）
+  if (tlb.length === TLB_SIZE) tlb.shift();
+  tlb.push(vpn);
+  return "TLB miss → ページウォーク";
+}
+
+// 4 バイトずつ 16 KiB を順に読む（4 ページ分）
+for (let a = 0; a < 16384; a += 4) lookup(0x20000000 + a);
+console.log(\`順に読む: hit \${hit} / miss \${miss}\`);
+
+// 4 KiB おきに 8 ページを何周も触る（TLB に入りきらない）
+hit = miss = 0; tlb.length = 0;
+for (let round = 0; round < 10; round++)
+  for (let p = 0; p < 8; p++) lookup(0x30000000 + p * 4096);
+console.log(\`8 ページを巡回: hit \${hit} / miss \${miss}  ← LRU だと毎回追い出される\`);
+console.log("大きいページ（Linux の Huge Page 2 MiB など）を使うと 1 エントリで広い範囲を覆える");`
+            }
+          ]
+        },
+        {
+          type: "checklist",
+          heading: "仮想メモリが解決していること",
+          cards: [
+            { title: "うれしいこと", items: [
+              "<strong>隔離:</strong> 他のプロセスのメモリは自分のページテーブルに無いので触れない",
+              "<strong>連続に見せる:</strong> 物理的にバラバラのフレームを、連続した仮想アドレスに並べられる",
+              "<strong>遅延割り当て:</strong> malloc / mmap しただけでは物理メモリは減らず、初めて触ったページだけ割り当てられる",
+              "<strong>共有:</strong> 共有ライブラリや fork 直後の親子は同じ物理ページを指す（書いた時だけコピー = Copy-on-Write）"
+            ] },
+            { title: "知っておくと役立つ数字・用語", items: [
+              "x86-64 の一般的な構成は 48 ビット仮想アドレス・4 段のページテーブル（9+9+9+9 ビット + オフセット 12 ビット）",
+              "<strong>スワップ:</strong> 物理メモリが足りないと、使われていないページをストレージへ追い出す。触ると大きく遅くなる",
+              "<strong>RSS:</strong> 実際に物理メモリに載っている量。<strong>VSZ</strong>（仮想サイズ）が大きくても実害は無いことが多い",
+              "Linux で物理メモリが尽きると <strong>OOM Killer</strong> がプロセスを止める"
+            ] }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "スタックとヒープ",
+      titleHtml: "スタック &amp; ヒープ — 自動で片付く領域と、自分で頼む領域",
+      leadHtml: "1 つのプロセスの仮想アドレス空間には、コード・グローバル変数・<strong>ヒープ</strong>・<strong>スタック</strong>などが並んでいます。関数のローカル変数はスタックに積まれ、関数から戻ると自動で消えます。サイズが実行時に決まる物・関数より長生きする物はヒープに置き、<strong>malloc/free・new/delete・GC・所有権</strong>のどれかで片付けます。",
+      blocks: [
+        {
+          type: "comparison-table",
+          heading: "スタックとヒープの違い",
+          tag: { text: "比較", kind: "diff" },
+          headers: ["項目", "スタック", "ヒープ"],
+          rows: [
+            ["<strong>確保・解放</strong>", "関数呼び出しでスタックポインタを動かすだけ（非常に速い）", "アロケータが空き領域を探す（スタックより遅い）"],
+            ["<strong>寿命</strong>", "関数から戻るまで", "解放するまで（GC 言語では参照が無くなるまで）"],
+            ["<strong>大きさ</strong>", "スレッドごとに固定の上限（Linux のメインスレッドは <code>ulimit -s</code> で既定 8 MiB が多い）", "物理メモリ＋スワップが許す限り"],
+            ["<strong>よくある失敗</strong>", "深すぎる再帰で <strong>スタックオーバーフロー</strong>", "解放忘れ（リーク）・二重解放・解放後の使用"],
+            ["<strong>キャッシュ</strong>", "直近のフレームは同じ数ラインに収まり当たりやすい", "細かい確保を繰り返すと散らばりやすい"]
+          ]
+        },
+        {
+          type: "code-playground",
+          heading: "スタックフレームとヒープアロケータを動かす",
+          tag: { text: "ライブ", kind: "live" },
+          filename: "stack-heap.js",
+          lang: "js",
+          autoRunInitial: true,
+          presets: [
+            {
+              id: "stack",
+              label: "コールスタック",
+              code: `// スタックは「積んで、戻ったら外す」だけ。SP（スタックポインタ）を上下させる
+const STACK_LIMIT = 256;   // 小さめのスタック（バイト）
+let sp = 0;
+const frames = [];
+
+function call(name, localBytes, body) {
+  if (sp + localBytes > STACK_LIMIT) throw new Error(\`Stack overflow: \${name} を積めない (SP=\${sp})\`);
+  sp += localBytes; frames.push(\`\${name}(\${localBytes}B)\`);
+  console.log("push", frames.join(" > "), " SP =", sp);
+  try { return body(); } finally {
+    frames.pop(); sp -= localBytes;   // 戻ると自動で片付く（ローカル変数は消える）
+  }
+}
+
+function fact(n) {
+  return call("fact" + n, 32, () => (n <= 1 ? 1 : n * fact(n - 1)));
+}
+
+call("main", 48, () => console.log("fact(5) =", fact(5)));
+console.log("戻った後の SP =", sp);
+try { call("main", 48, () => fact(10)); } catch (e) { console.log(e.message); }`
+            },
+            {
+              id: "heap",
+              label: "ヒープ（first-fit）",
+              code: `// 32 マスのヒープを first-fit（先頭から最初に入る隙間を使う）で管理する
+const heap = new Array(32).fill(".");
+let nextId = 0;
+const ids = "ABCDEFGHIJ";
+
+function malloc(size) {
+  for (let start = 0; start + size <= heap.length; start++) {
+    if (heap.slice(start, start + size).every((c) => c === ".")) {
+      const id = ids[nextId++];
+      heap.fill(id, start, start + size);
+      console.log(\`malloc(\${size}) → \${id} \${heap.join("")}\`);
+      return id;
+    }
+  }
+  console.log(\`malloc(\${size}) → NULL  空きは \${heap.filter((c) => c === ".").length} マスあるのに連続していない（断片化）\`);
+  return null;
+}
+function free(id) {
+  heap.forEach((c, i) => { if (c === id) heap[i] = "."; });
+  console.log(\`free(\${id})      \${heap.join("")}\`);
+}
+
+const a = malloc(6), b = malloc(4), c = malloc(6), d = malloc(4), e = malloc(6);
+free(b); free(d);
+malloc(3);      // 空いた b の跡地に入る
+malloc(8);      // 合計の空きは足りるが入らない`
+            }
+          ]
+        },
+        {
+          type: "code-compare",
+          heading: "C の書き方で見るスタックとヒープ",
+          tag: { text: "比較", kind: "diff" },
+          leftTitle: "危ない書き方",
+          rightTitle: "正しい書き方",
+          lang: "c",
+          tabs: [
+            {
+              id: "ret",
+              label: "ローカル変数を返す",
+              summary: "スタック上の配列は関数を抜けると無効",
+              left: [
+                { t: "char *greet(void) {", d: "" },
+                { t: "  char buf[32];            // スタック上", d: "del" },
+                { t: "  strcpy(buf, \"hello\");", d: "" },
+                { t: "  return buf;              // 戻った瞬間に無効なアドレス", d: "del" },
+                { t: "}", d: "" }
+              ],
+              right: [
+                { t: "char *greet(void) {", d: "" },
+                { t: "  char *buf = malloc(32);  // ヒープ上", d: "add" },
+                { t: "  if (!buf) return NULL;", d: "add" },
+                { t: "  strcpy(buf, \"hello\");", d: "" },
+                { t: "  return buf;              // 呼び出し側が free する", d: "add" },
+                { t: "}", d: "" }
+              ]
+            },
+            {
+              id: "uaf",
+              label: "解放後の使用",
+              summary: "free 後のポインタは使わない",
+              left: [
+                { t: "int *p = malloc(sizeof(int) * 4);", d: "" },
+                { t: "free(p);", d: "" },
+                { t: "p[0] = 42;               // use-after-free: 未定義動作", d: "del" },
+                { t: "free(p);                 // 二重解放", d: "del" }
+              ],
+              right: [
+                { t: "int *p = malloc(sizeof(int) * 4);", d: "" },
+                { t: "p[0] = 42;", d: "add" },
+                { t: "free(p);", d: "" },
+                { t: "p = NULL;                // 誤用をすぐ落ちる形にする", d: "add" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "手元のマシンで確かめる",
+      titleHtml: "手元のマシンでキャッシュとページを確かめる",
+      leadHtml: "キャッシュの大きさ・ライン長・ページサイズは OS のコマンドで読めます。下のターミナルの出力は <strong>サンプル出力</strong>です（macOS は Apple M4 搭載機で実際に取った値、Linux は典型的な例）。お手元で同じコマンドを打つと自分の CPU の値が出ます。",
+      blocks: [
+        {
+          type: "vsc-workbench",
+          workspaceName: "memory-lab",
+          runtimeLabel: "サンプル出力",
+          initialExpanded: [],
+          welcomeCommand: "sysctl hw.l1dcachesize hw.l2cachesize hw.cachelinesize hw.pagesize",
+          welcomeButtonLabel: "▶ macOS でキャッシュ情報を読む",
+          initialFiles: {
+            "README.md": "# memory-lab\n\nこのターミナルの出力はサンプルです。\n- macOS: Apple M4 搭載機での実測値\n- Linux: 典型的な x86-64 マシンの例\n\n自分のマシンで同じコマンドを実行すると、その CPU の値が出ます。"
+          },
+          commands: [
+            {
+              cmd: "sysctl hw.l1dcachesize hw.l2cachesize hw.cachelinesize hw.pagesize",
+              step: "STEP 1", stepLabel: "macOS cache",
+              desc: "macOS: L1 データキャッシュ・L2・ライン長・ページサイズ",
+              output: [
+                "hw.l1dcachesize: 65536",
+                "hw.l2cachesize: 4194304",
+                "hw.cachelinesize: 128",
+                "hw.pagesize: 16384",
+                `<span class="tok-com"># L1d 64 KiB・L2 4 MiB（高効率コア側の値）・ライン 128 B・ページ 16 KiB</span>`
+              ]
+            },
+            {
+              cmd: "sysctl hw.perflevel0.l1dcachesize hw.perflevel0.l2cachesize",
+              step: "STEP 2", stepLabel: "P-core",
+              desc: "macOS: 高性能コア (perflevel0) 側のキャッシュ",
+              output: [
+                "hw.perflevel0.l1dcachesize: 131072",
+                "hw.perflevel0.l2cachesize: 16777216",
+                `<span class="tok-com"># 高性能コアは L1d 128 KiB・L2 16 MiB。コアの種類で大きさが違う</span>`
+              ]
+            },
+            {
+              cmd: "vm_stat",
+              step: "STEP 3", stepLabel: "vm_stat",
+              desc: "macOS: ページ単位のメモリ統計",
+              output: [
+                "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+                "Pages free:                                    20638.",
+                "Pages active:                                 560790.",
+                "Pages inactive:                               557530.",
+                "Pages speculative:                              9987.",
+                "Pages wired down:                             169118.",
+                `<span class="tok-com"># 数字はページ数。× 16384 バイトで容量になる</span>`
+              ]
+            },
+            {
+              cmd: "getconf -a | grep CACHE",
+              step: "STEP 4", stepLabel: "Linux cache",
+              desc: "Linux: glibc の getconf でキャッシュ構成を見る（出力は例）",
+              output: [
+                "LEVEL1_ICACHE_SIZE                 32768",
+                "LEVEL1_ICACHE_ASSOC                8",
+                "LEVEL1_ICACHE_LINESIZE             64",
+                "LEVEL1_DCACHE_SIZE                 49152",
+                "LEVEL1_DCACHE_ASSOC                12",
+                "LEVEL1_DCACHE_LINESIZE             64",
+                "LEVEL2_CACHE_SIZE                  1310720",
+                "LEVEL2_CACHE_ASSOC                 10",
+                "LEVEL2_CACHE_LINESIZE              64",
+                "LEVEL3_CACHE_SIZE                  12582912",
+                "LEVEL3_CACHE_ASSOC                 12",
+                "LEVEL3_CACHE_LINESIZE              64",
+                `<span class="tok-com"># ASSOC が way 数。x86 のライン長は 64 バイト</span>`
+              ]
+            },
+            {
+              cmd: "free -h",
+              step: "STEP 5", stepLabel: "free",
+              desc: "Linux: 物理メモリとスワップの使用量（出力は例）",
+              output: [
+                "               total        used        free      shared  buff/cache   available",
+                "Mem:            15Gi       4.2Gi       6.1Gi       312Mi       5.3Gi        11Gi",
+                "Swap:          2.0Gi          0B       2.0Gi",
+                `<span class="tok-com"># buff/cache はファイルのキャッシュ。必要なら解放されるので available を見る</span>`
+              ]
+            },
+            {
+              cmd: "cat /proc/self/maps",
+              desc: "Linux: 自分（cat）の仮想アドレス空間の地図（出力は例・抜粋）",
+              output: [
+                "55d0c6a00000-55d0c6a02000 r--p 00000000 08:01 1835    /usr/bin/cat",
+                "55d0c6a02000-55d0c6a07000 r-xp 00002000 08:01 1835    /usr/bin/cat",
+                "55d0c7b1e000-55d0c7b3f000 rw-p 00000000 00:00 0       [heap]",
+                "7f3a1c600000-7f3a1c628000 r--p 00000000 08:01 2104    /usr/lib/x86_64-linux-gnu/libc.so.6",
+                "7ffd4e2f1000-7ffd4e312000 rw-p 00000000 00:00 0       [stack]",
+                `<span class="tok-com"># r-x はコード（実行可）、[heap] と [stack] が見える。アドレスは ASLR で毎回変わる</span>`
+              ]
+            },
+            {
+              cmd: "getconf PAGESIZE",
+              desc: "ページサイズ（macOS / Linux 共通）",
+              output: ["16384", `<span class="tok-com"># Apple M4 の macOS では 16 KiB。一般的な x86-64 Linux では 4096</span>`]
+            }
+          ]
+        }
+      ]
+    },
+
+    // ---------------------------------------------------------------
+    {
+      navTitle: "クイズ & チートシート",
+      titleHtml: "理解度クイズ &amp; チートシート",
+      leadHtml: "キャッシュ・仮想メモリ・スタックとヒープの要点を振り返ります。",
+      blocks: [
+        {
+          type: "quiz",
+          title: "メモリ理解度クイズ",
+          questions: [
+            {
+              q: "Q1. 4 バイト整数の配列を先頭から順に読むと、ライン 64 バイトのキャッシュでのミスはおよそ何回に 1 回？",
+              options: ["毎回", "4 回に 1 回", "16 回に 1 回", "一度もミスしない"],
+              ans: 2,
+              exp: "1 回のミスで 64 バイト = 整数 16 個分がまとめて運ばれるので、残り 15 回はヒットします（空間的局所性）。"
+            },
+            {
+              q: "Q2. 空きラインがあるのに、2 つのデータが同じ場所を奪い合って起きるミスは？",
+              options: ["初期ミス", "容量ミス", "衝突ミス", "TLB ミス"],
+              ans: 2,
+              exp: "衝突ミス (conflict miss) は way 数を増やすか、データの配置をずらすと減ります。"
+            },
+            {
+              q: "Q3. malloc で 1 GiB 確保した直後、物理メモリの使用量 (RSS) は一般にどうなる？",
+              options: ["すぐ 1 GiB 増える", "ほとんど増えず、触ったページから増える", "スワップに 1 GiB 書かれる", "確保に失敗する"],
+              ans: 1,
+              exp: "Linux などでは大きな確保は仮想アドレスを用意するだけで、初めて触ったページでページフォルトが起き、そこで物理フレームが割り当てられます（遅延割り当て）。"
+            },
+            {
+              q: "Q4. TLB が覚えているものは？",
+              options: ["最近読んだデータ本体", "仮想ページ番号から物理フレーム番号への対応", "プロセスの優先度", "ファイルの中身"],
+              ans: 1,
+              exp: "TLB はアドレス変換結果のキャッシュです。ミスするとページテーブルを辿る（ページウォーク）ので遅くなります。"
+            },
+            {
+              q: "Q5. 関数から返した後も使いたい、サイズが実行時に決まるバッファはどこに置く？",
+              options: ["スタック", "ヒープ", "レジスタ", "L1 キャッシュ"],
+              ans: 1,
+              exp: "スタック上のローカル変数は関数を抜けると無効になります。寿命が関数より長いものはヒープに置き、解放の責任を決めます。"
+            },
+            {
+              q: "Q6. 二次元配列 a[r][c]（行優先で格納）を速く合計するループ順は？",
+              options: ["外側 r・内側 c", "外側 c・内側 r", "どちらも同じ", "ランダム順"],
+              ans: 0,
+              exp: "内側で c を回すとメモリ上で連続した順に読むので、ライン内の残りを使い切れます。"
+            }
+          ]
+        },
+        {
+          type: "cheatsheet",
+          heading: "用語 & コマンド チートシート",
+          leftHeader: "意味",
+          rightHeader: "用語 / コマンド（クリックでコピー）",
+          rows: [
+            ["キャッシュとメモリの転送単位", "x86 は 64 B・Apple M は 128 B", "キャッシュライン"],
+            ["近くを続けて使う", "配列を順に回す", "空間的局所性"],
+            ["同じものを何度も使う", "ループ内で再利用", "時間的局所性"],
+            ["入れられる場所を N 本に絞る", "L1〜L3 の主流", "N-way セット連想"],
+            ["一番長く使っていない物を追い出す", "置き換え方式", "LRU"],
+            ["仮想 → 物理アドレスの対応表", "OS が作り MMU が引く", "ページテーブル"],
+            ["変換結果のキャッシュ", "ミスでページウォーク", "TLB"],
+            ["対応の無いページに触った", "割り当て or SIGSEGV", "ページフォルト"],
+            ["macOS のキャッシュ情報", "sysctl", "sysctl hw.l1dcachesize hw.l2cachesize hw.cachelinesize"],
+            ["Linux のキャッシュ情報", "glibc getconf", "getconf -a | grep CACHE"],
+            ["ページサイズ", "共通", "getconf PAGESIZE"],
+            ["Linux のメモリ使用量", "available を見る", "free -h"],
+            ["プロセスのメモリ地図", "Linux", "cat /proc/<pid>/maps"],
+            ["スタックの上限", "Linux / macOS", "ulimit -s"]
+          ]
+        }
+      ]
+    }
+  ]
+};
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
