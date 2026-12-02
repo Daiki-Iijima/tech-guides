@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>tar・圧縮・rsync — まとめて運ぶ・同期する</title>
+  <meta name="description" content="tar と gzip・xz・zstd の役割、tar のオプション（ビルダー付き）、rsync の末尾スラッシュと --delete（全 8 通りの実行結果）、バックアップの考え方" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+
+    // ---- rsync の結果: Ubuntu 24.04 の rsync 3.2 で 8 通りすべて実際に実行した結果 ----
+    const RSYNC_REAL = {
+      "1||": {
+        "out": "sending incremental file list\n./\nREADME.md\nsrc/\nsrc/app.js\nsrc/new.js",
+        "result": [
+          "README.md",
+          "old.txt",
+          "src/app.js",
+          "src/new.js"
+        ]
+      },
+      "1||1": {
+        "out": "sending incremental file list\n./\nREADME.md\nsrc/\nsrc/app.js\nsrc/new.js\n\n（-n なので実際には何も変わらない）",
+        "result": [
+          "README.md",
+          "old.txt",
+          "src/app.js"
+        ]
+      },
+      "1|1|": {
+        "out": "sending incremental file list\ndeleting old.txt\n./\nREADME.md\nsrc/\nsrc/app.js\nsrc/new.js",
+        "result": [
+          "README.md",
+          "src/app.js",
+          "src/new.js"
+        ]
+      },
+      "1|1|1": {
+        "out": "sending incremental file list\ndeleting old.txt\n./\nREADME.md\nsrc/\nsrc/app.js\nsrc/new.js\n\n（-n なので実際には何も変わらない）",
+        "result": [
+          "README.md",
+          "old.txt",
+          "src/app.js"
+        ]
+      },
+      "||": {
+        "out": "sending incremental file list\nproject/\nproject/README.md\nproject/src/\nproject/src/app.js\nproject/src/new.js",
+        "result": [
+          "README.md",
+          "old.txt",
+          "project/README.md",
+          "project/src/app.js",
+          "project/src/new.js",
+          "src/app.js"
+        ]
+      },
+      "||1": {
+        "out": "sending incremental file list\nproject/\nproject/README.md\nproject/src/\nproject/src/app.js\nproject/src/new.js\n\n（-n なので実際には何も変わらない）",
+        "result": [
+          "README.md",
+          "old.txt",
+          "src/app.js"
+        ]
+      },
+      "|1|": {
+        "out": "sending incremental file list\nproject/\nproject/README.md\nproject/src/\nproject/src/app.js\nproject/src/new.js",
+        "result": [
+          "README.md",
+          "old.txt",
+          "project/README.md",
+          "project/src/app.js",
+          "project/src/new.js",
+          "src/app.js"
+        ]
+      },
+      "|1|1": {
+        "out": "sending incremental file list\nproject/\nproject/README.md\nproject/src/\nproject/src/app.js\nproject/src/new.js\n\n（-n なので実際には何も変わらない）",
+        "result": [
+          "README.md",
+          "old.txt",
+          "src/app.js"
+        ]
+      }
+    };
+    const rsyncSim = ({ slash, del, dry }) => RSYNC_REAL[`${slash ? "1" : ""}|${del ? "1" : ""}|${dry ? "1" : ""}`];
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "tar・圧縮・rsync — まとめて運ぶ・同期する",
+        badge: "Linux · Archive",
+        storageKey: "tg_linux_archive_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "ターミナルの出力は Ubuntu 24.04 で実際に実行した結果を元にしたサンプル出力です。rsync の 8 通りの結果は実際に実行した物です。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxga)"/>
+          <rect x="7" y="9" width="18" height="15" rx="2" stroke="#0b0d12" stroke-width="2.2"/>
+          <path d="M7 14h18M14 18h4" stroke="#0b0d12" stroke-width="2.2" stroke-linecap="round"/>
+          <defs><linearGradient id="lxga" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "tar と圧縮",
+          titleHtml: "tar は「まとめる」、gzip などは「縮める」",
+          leadHtml: "<code>tar</code> は多数のファイルを権限・所有者・日時ごと <strong>1 つのファイルにまとめる</strong> 道具で、それ自体は圧縮しません。圧縮は <code>gzip</code>・<code>xz</code>・<code>zstd</code> などが担当し、tar はオプション 1 つでそれらを呼び出せます。<code>.tar.gz</code>（<code>.tgz</code>）は「tar でまとめて gzip で縮めた物」です。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "圧縮形式の比較（相対的な目安）",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 3,
+              headers: ["項目", "gzip（.gz）", "xz（.xz）", "zstd（.zst）"],
+              rows: [
+                ["<strong>tar のオプション</strong>", "<code>-z</code>", "<code>-J</code>", "<code>--zstd</code>"],
+                ["<strong>圧縮率</strong>", "普通", "高い", "普通〜高い（レベルで調整）"],
+                ["<strong>速さ</strong>", "普通", "遅い（特に圧縮）", "速い（特に展開）"],
+                ["<strong>どこでも使えるか</strong>", "ほぼ必ず入っている", "多くのディストリに入っている", "新しめの環境（Ubuntu 24.04 では zstd パッケージ）"],
+                ["<strong>よく見る場所</strong>", "配布物・ログ", "ソースの配布物・カーネル", "パッケージ（Arch・Fedora の rpm の中身）・バックアップ"]
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "zip との違い",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "zip",
+              rightTitle: "tar.gz",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "zip", label: "使い分け",
+                  summary: "Linux 間でやり取りするなら tar、Windows の人に渡すなら zip",
+                  left: [
+                    { t: "zip -r project.zip project/", d: "" },
+                    { t: "unzip project.zip", d: "" },
+                    { t: "# Windows で標準で開ける。Unix の権限や所有者は基本的に残らない", d: "" }
+                  ],
+                  right: [
+                    { t: "tar czf project.tgz project/", d: "add" },
+                    { t: "tar xzf project.tgz", d: "add" },
+                    { t: "# 権限・シンボリックリンク・所有者（root で展開時）を保つ", d: "" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "tar ビルダー",
+          titleHtml: "tar のオプションを組み立てる",
+          leadHtml: "tar のオプションは <strong>操作（c 作る・x 取り出す・t 一覧）+ 圧縮 + f ファイル名</strong> の組み合わせです。<code>f</code> の直後にファイル名が来るので、<code>czvf</code> のように f を最後に書きます。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "tar ビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "op", label: "操作", options: [{ value: "c", label: "c: 作る" }, { value: "x", label: "x: 取り出す" }, { value: "t", label: "t: 中身の一覧" }] },
+                { id: "comp", label: "圧縮", options: [{ value: "z", label: "gzip (-z)" }, { value: "", label: "なし" }, { value: "J", label: "xz (-J)" }, { value: "zstd", label: "zstd (--zstd)" }] }
+              ],
+              flags: [
+                { id: "v", flag: "-v", desc: "処理したファイル名を表示", checked: true },
+                { id: "C", flag: "-C /tmp/out", desc: "（取り出す時）展開先のディレクトリ", checked: false },
+                { id: "ex", flag: "--exclude=node_modules", desc: "（作る時）除外", checked: false },
+                { id: "p", flag: "-p", desc: "（取り出す時）権限をそのまま（root なら既定）", checked: false }
+              ],
+              build: (st) => {
+                const ext = { z: ".tar.gz", "": ".tar", J: ".tar.xz", zstd: ".tar.zst" }[st.comp];
+                const letters = st.op + (st.comp && st.comp !== "zstd" ? st.comp : "") + (st.v ? "v" : "") + (st.op === "x" && st.p ? "p" : "") + "f";
+                const t = ["tar"];
+                if (st.comp === "zstd") t.push("--zstd");
+                t.push(letters, "project" + ext);
+                if (st.op === "c") { if (st.ex) t.push("--exclude=node_modules"); t.push("project/"); }
+                if (st.op === "x" && st.C) t.push("-C", "/tmp/out");
+                const what = st.op === "c" ? `project/ をまとめて${st.comp ? "圧縮し" : ""} project${ext} を作る${st.ex ? "（node_modules は入れない）" : ""}` : st.op === "x" ? `project${ext} を${st.C ? " /tmp/out の下に" : "今いる場所に"}取り出す` : `project${ext} の中身を一覧表示（取り出さない）`;
+                const notes = [];
+                if (st.op !== "c" && st.comp) notes.push("取り出す・一覧の時は、今の GNU tar なら圧縮の種類を自動で判別するので z / J は省略しても動く");
+                if (st.op === "c" && !st.comp) notes.push("圧縮しないので元の合計とほぼ同じ大きさになる");
+                if (st.op === "x") notes.push("取り出す前に t で中身を確認すると、今いる場所にばらまかれる事故を防げる");
+                if (st.op !== "c" && st.ex) notes.push("--exclude は作る時のオプション");
+                if (st.op === "c" && (st.C || st.p)) notes.push("-C / -p は主に取り出す時のオプション（-C は作る時にも「この場所から」の意味で使える）");
+                return { tokens: t, plain: t.join(" "), previewHtml: `<strong>${escH(what)}</strong>${notes.length ? "<br>" + notes.map(n => "・" + escH(n)).join("<br>") : ""}` };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "tar を使う",
+          titleHtml: "統合ターミナルで tar",
+          leadHtml: "作る・中身を見る・取り出すの 3 つを試します。※ 出力は Ubuntu 24.04 で実行した結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "work",
+              runtimeLabel: "サンプル出力 · GNU tar 1.35",
+              initialFiles: { "project/README.md": "hi\n", "project/src/app.js": "console.log(1)\n", "project/node_modules/x/i.js": "x\n" },
+              initialExpanded: ["project", "project/src"],
+              commands: [
+                { cmd: "tar czvf project.tgz --exclude=node_modules project", step: "STEP 1", stepLabel: "作る", desc: "node_modules を除いてまとめる", output: lines("project/\nproject/src/\nproject/src/app.js\nproject/README.md"), mutate: (files) => files.set("project.tgz", "（gzip 圧縮された tar。バイナリ）") },
+                { cmd: "tar tzvf project.tgz", step: "STEP 2", stepLabel: "一覧", desc: "中身・権限・所有者・日時", output: lines("drwxr-xr-x dev/dev           0 2026-12-02 12:14 project/\ndrwxr-xr-x dev/dev           0 2026-12-02 12:14 project/src/\n-rw-r--r-- dev/dev          15 2026-12-02 12:14 project/src/app.js\n-rw-r--r-- dev/dev           3 2026-12-02 12:14 project/README.md") },
+                { cmd: "mkdir out && tar xzvf project.tgz -C out", step: "STEP 3", stepLabel: "取り出す", desc: "out の下に取り出す", output: lines("project/\nproject/src/\nproject/src/app.js\nproject/README.md"), mutate: (files) => { files.set("out/project/README.md", "hi\n"); files.set("out/project/src/app.js", "console.log(1)\n"); } },
+                { cmd: "tar xzf project.tgz -C out project/README.md", desc: "1 つのファイルだけ取り出す（パスは一覧の通りに書く）", output: [] },
+                { cmd: "tar czf - project | ssh devbox 'tar xzf - -C /srv'", desc: "ファイルを作らずに、SSH の先へそのまま展開（- は標準入出力）", output: [] },
+                { cmd: "tar --zstd -cf project.tar.zst project", desc: "zstd で圧縮", output: [], mutate: (files) => files.set("project.tar.zst", "（zstd 圧縮された tar）") }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "rsync の末尾スラッシュ",
+          titleHtml: "rsync — 末尾の <code>/</code> で結果が変わる",
+          leadHtml: "<code>rsync</code> は差分だけを送る同期ツールです。一番の落とし穴は送り元の <strong>末尾スラッシュ</strong>：<code>project/</code> は「中身を」、<code>project</code> は「ディレクトリごと」送ります。<code>--delete</code> は送り元に無い物を受け側から消します。条件を変えて結果を確かめてください（8 通りすべて実際に実行した結果を表示）。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "rsync の結果（送り元 project/ に README.md・src/app.js・src/new.js、受け側 backup/ に古い README.md・old.txt・src/app.js がある状態から）",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "slash", label: "送り元", options: [{ value: "1", label: "project/（末尾スラッシュあり）" }, { value: "", label: "project（なし）" }] }
+              ],
+              flags: [
+                { id: "del", flag: "--delete", desc: "送り元に無い物を受け側から消す", checked: false },
+                { id: "dry", flag: "-n", desc: "予行演習（何が起きるかだけ表示）", checked: false }
+              ],
+              build: (st) => {
+                const slash = !!st.slash;
+                const r = rsyncSim({ slash, del: !!st.del, dry: !!st.dry });
+                const t = ["rsync", "-av"];
+                if (st.del) t.push("--delete");
+                if (st.dry) t.push("-n");
+                t.push(slash ? "project/" : "project", "backup/");
+                return {
+                  tokens: t,
+                  plain: t.join(" "),
+                  previewHtml: `<div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;"><pre style="margin:0; font-family:var(--mono); font-size:0.76rem;">${escH(r.out)}</pre><pre style="margin:0; font-family:var(--mono); font-size:0.76rem;">実行後の backup/\n${escH(r.result.map(f => "  " + f).join("\n"))}</pre></div>${!slash ? `<div style="font-size:0.8rem; color:#f87171; margin-top:6px;">⚠ スラッシュなしなので backup/project/ ができた（中身を揃えたいなら project/）</div>` : ""}${st.del && !st.dry ? `<div style="font-size:0.8rem; color:#f87171; margin-top:6px;">⚠ --delete は先に -n で確かめてから</div>` : ""}`
+                };
+              }
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "rsync を使う",
+          titleHtml: "統合ターミナルで rsync",
+          leadHtml: "<code>-a</code>（アーカイブ: 権限・時刻・リンクを保って再帰的に）と <code>-v</code>（表示）が基本です。リモートは <code>ホスト:パス</code> で書き、SSH の上で動きます。※ 出力は実行結果を元にしたサンプル出力です。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "work",
+              runtimeLabel: "サンプル出力 · rsync 3.2",
+              initialFiles: { "project/README.md": "hi\n", "project/src/app.js": "console.log(1)\n" },
+              initialExpanded: ["project"],
+              commands: [
+                {
+                  cmd: "rsync -av project/ backup/", step: "STEP 1", stepLabel: "初回", desc: "全部送る",
+                  output: lines("sending incremental file list\ncreated directory backup\n./\nREADME.md\nsrc/\nsrc/app.js\n\nsent 383 bytes  received 125 bytes  1,016.00 bytes/sec\ntotal size is 20  speedup is 0.04"),
+                  mutate: (files) => { files.set("backup/README.md", "hi\n"); files.set("backup/src/app.js", "console.log(1)\n"); }
+                },
+                { cmd: "rsync -av project/ backup/", step: "STEP 2", stepLabel: "2 回目", desc: "変更が無ければ何も送らない", output: lines("sending incremental file list\n\nsent 132 bytes  received 12 bytes  288.00 bytes/sec\ntotal size is 20  speedup is 0.14") },
+                {
+                  cmd: "echo y > project/src/new.js && rm project/README.md", step: "STEP 3", stepLabel: "変更", desc: "送り元で 1 つ足して 1 つ消す", output: [],
+                  mutate: (files) => { files.set("project/src/new.js", "y\n"); files.delete("project/README.md"); }
+                },
+                { cmd: "rsync -av --delete -n project/ backup/", step: "STEP 4", stepLabel: "-n", desc: "--delete の前に予行演習", output: lines("sending incremental file list\ndeleting README.md\nsrc/new.js\n\nsent 192 bytes  received 31 bytes  446.00 bytes/sec\ntotal size is 19  speedup is 0.09 (DRY RUN)") },
+                {
+                  cmd: "rsync -av --delete project/ backup/", step: "STEP 5", stepLabel: "--delete", desc: "本番", output: lines("sending incremental file list\ndeleting README.md\nsrc/new.js\n\nsent 238 bytes  received 51 bytes  578.00 bytes/sec\ntotal size is 19  speedup is 0.07"),
+                  mutate: (files) => { files.delete("backup/README.md"); files.set("backup/src/new.js", "y\n"); }
+                },
+                { cmd: "rsync -avz --progress project/ devbox:~/project/", desc: "SSH の先へ（-z で圧縮して転送）", output: lines("sending incremental file list\nsrc/new.js\n              2 100%    0.00kB/s    0:00:00 (xfr#1, to-chk=0/4)") }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "よく使うオプション",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["オプション", "意味"],
+              rows: [
+                ["<code>-a</code>", "再帰・権限・時刻・シンボリックリンクなどをそのまま（-rlptgoD の省略）"],
+                ["<code>-v</code> / <code>--progress</code>", "表示 / 進み具合"],
+                ["<code>-z</code>", "転送中だけ圧縮（遅い回線で効く）"],
+                ["<code>-n</code>（<code>--dry-run</code>）", "予行演習"],
+                ["<code>--delete</code>", "送り元に無い物を消す（ミラー）"],
+                ["<code>--exclude='node_modules'</code>", "除外"],
+                ["<code>-e 'ssh -p 2222'</code>", "SSH のオプションを指定（~/.ssh/config があれば不要）"],
+                ["<code>--partial</code>", "途中で切れても続きから"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "バックアップの考え方",
+          titleHtml: "バックアップ — 取るより「戻せる」が大事",
+          leadHtml: "tar と rsync があれば簡単なバックアップは組めますが、<strong>戻せることを確かめていないバックアップは無いのと同じ</strong> です。",
+          blocks: [
+            {
+              type: "checklist",
+              heading: "バックアップの基本",
+              cards: [
+                {
+                  title: "3-2-1 ルール",
+                  items: [
+                    "<strong>3</strong> つのコピー（元データ + バックアップ 2 つ）",
+                    "<strong>2</strong> 種類の媒体（別のディスク・別のサービス）",
+                    "<strong>1</strong> つは別の場所（別の拠点・クラウド）",
+                    "同じディスクの別ディレクトリはバックアップではない"
+                  ]
+                },
+                {
+                  title: "運用",
+                  items: [
+                    "cron / systemd timer で自動化し、結果をログに残す",
+                    "定期的に別の場所へ取り出して中身を確かめる（<code>tar tzf</code>・実際に展開）",
+                    "DB はファイルをコピーせず、<code>pg_dump</code> などの専用の方法で",
+                    "世代を残すなら restic・borg のような重複排除付きのツールも検討"
+                  ]
+                }
+              ]
+            },
+            {
+              type: "code-compare",
+              heading: "日付付きのバックアップを作る",
+              tag: { text: "例", kind: "diff" },
+              leftTitle: "毎回同じ名前（上書き）",
+              rightTitle: "日付付き + 古い物を消す",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "date", label: "スクリプト",
+                  summary: "壊れたデータで上書きすると戻せない",
+                  left: [
+                    { t: "tar czf /backup/home.tgz /home", d: "del" }
+                  ],
+                  right: [
+                    { t: "tar czf \"/backup/home-$(date +%F).tgz\" /home", d: "add" },
+                    { t: "find /backup -name 'home-*.tgz' -mtime +14 -delete   # 2 週間より古い物を削除", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; tar / rsync チートシート",
+          leadHtml: "まとめる・縮める・同期するを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "tar・rsync クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>tar czf a.tgz dir/</code> の z の意味は？",
+                  options: ["zip 形式", "gzip で圧縮", "ゼロ埋め", "Z 番目のファイル"],
+                  ans: 1,
+                  exp: "c が作る、z が gzip、f がファイル名です。"
+                },
+                {
+                  q: "Q2. .tar.gz を展開せずに中身だけ見るのは？",
+                  options: ["<code>tar xzf</code>", "<code>tar tzf</code>", "<code>tar czf</code>", "<code>gzip -d</code>"],
+                  ans: 1,
+                  exp: "t は一覧（list）です。"
+                },
+                {
+                  q: "Q3. <code>rsync -a project backup/</code>（末尾スラッシュなし）の結果は？",
+                  options: ["backup/ の直下に project の中身", "backup/project/ ができる", "エラー", "project が消える"],
+                  ans: 1,
+                  exp: "スラッシュなしは「ディレクトリごと」。中身を揃えたいなら project/。"
+                },
+                {
+                  q: "Q4. <code>--delete</code> を初めて使う時にすべきことは？",
+                  options: ["そのまま実行", "<code>-n</code> で予行演習して消える物を確認", "root で実行", "-z を付ける"],
+                  ans: 1,
+                  exp: "送り元と受け側を逆に書くと、大事な方を消してしまいます。"
+                },
+                {
+                  q: "Q5. バックアップで一番大事なことは？",
+                  options: ["圧縮率", "実際に戻せることを確かめておく", "毎回同じファイル名", "速さ"],
+                  ans: 1,
+                  exp: "取り出して中身を確認するまでは、使えるかどうか分かりません。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "tar / rsync チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["まとめて圧縮", "gzip", "tar czf project.tgz project/"],
+                ["除外して", "", "tar czf project.tgz --exclude=node_modules project/"],
+                ["中身を見る", "", "tar tzf project.tgz"],
+                ["取り出す", "", "tar xzf project.tgz"],
+                ["場所を指定して取り出す", "", "tar xzf project.tgz -C /tmp/out"],
+                ["zstd", "", "tar --zstd -cf project.tar.zst project/"],
+                ["xz", "", "tar cJf project.tar.xz project/"],
+                ["同期", "中身を", "rsync -av src/ dest/"],
+                ["ミラー（予行演習）", "", "rsync -av --delete -n src/ dest/"],
+                ["リモートへ", "", "rsync -avz --progress src/ host:~/dest/"],
+                ["除外", "", "rsync -av --exclude='node_modules' src/ dest/"],
+                ["日付付きの名前", "", "tar czf \"backup-$(date +%F).tgz\" dir/"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
