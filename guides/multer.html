@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multer 実践ガイド — Express でファイルアップロードを受け取る</title>
+  <meta name="description" content="multipart/form-data を解析して req.file / req.files に入れる Express の定番ミドルウェア Multer を、保存先・サイズ制限・種類チェック・エラーの実際の応答で学ぶ。" />
+  <meta name="guide-category" content="web-framework" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // ★ GUIDE_CONFIG — 新しい解説ページを作るときは、基本ここだけ編集すればOK！
+    // =========================================================================
+    // 利用可能なブロックタイプ (chapters[].blocks[]):
+    //   1. "comparison-table" : 他ツールとの比較表
+    //   2. "benchmark"        : タブ付きスピード比較バー
+    //   3. "pillars"          : 4カード構成の概要 + コマンド表示
+    //   4. "install"          : OS別インストールコマンド（コピー可）
+    //   5. "vsc-workbench"    : VS Code 風 Explorer + 差分表示エディタ + 統合ターミナル
+    //   6. "code-playground"  : 行番号・ハイライト付き編集可能エディタ + 実行コンソール
+    //   7. "api-tester"       : コードハイライト連動ライブ API テスター
+    //   8. "code-compare"     : 従来ツール vs 新ツールの左右コード差分比較
+    //   9. "flag-builder"     : CLI フラグ組み合わせビルダー + 出力プレビュー
+    //  10. "quiz"             : 理解度ミニクイズ（紙吹雪付き）
+    //  11. "checklist"        : 2カラム導入ステップ・注意点カード
+    //  12. "cheatsheet"       : 検索 & クリックコピー対応チートシート
+    // =========================================================================
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "Multer 実践ガイド",
+        badge: "Multer 2",
+        storageKey: "tg_multer_v1",
+        defaultTheme: "dark",
+        accent: "#f97316",
+        accentWarm: "#fbbf24",
+        sidebarNote: "応答は multer 2.5.0 + Express 5（Node.js 26）で実際に取得したものです。ファイル名のランダム部分は実行ごとに変わります。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#gmu)"/>
+          <path d="M16 22V9M10.5 14.5 16 9l5.5 5.5" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M9 23.5h14" stroke="#0b0d12" stroke-width="2.8" stroke-linecap="round"/>
+          <defs><linearGradient id="gmu" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#f97316"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // 1 ---------------------------------------------------------------
+        {
+          navTitle: "Multer とは",
+          titleHtml: "Multer とは — multipart/form-data の受け口",
+          leadHtml: "ブラウザのフォームでファイルを送ると、本文は <code>multipart/form-data</code> という形式になります。Express の <code>express.json()</code> や <code>express.urlencoded()</code> はこれを読めません。Multer はこの形式を解析して、<strong>ファイルを <code>req.file</code> / <code>req.files</code> に、文字の項目を <code>req.body</code> に</strong> 入れるミドルウェアです。2025 年 5 月に 2.0 が出ており、1.x には既知の脆弱性があるため 2.x を使います。",
+          blocks: [
+            {
+              type: "comparison-table",
+              heading: "本文の形式と Express のパーサー",
+              tag: { text: "比較", kind: "diff" },
+              highlightCol: 3,
+              headers: ["Content-Type", "例", "読むもの", "multer を通すと"],
+              rows: [
+                ["<code>application/json</code>", "API の JSON", "<code>express.json()</code>", "何もしない（素通り）"],
+                ["<code>application/x-www-form-urlencoded</code>", "文字だけのフォーム", "<code>express.urlencoded()</code>", "何もしない（素通り）"],
+                ["<code>multipart/form-data</code>", "ファイル付きフォーム", "—（Express 標準では読めない）", "<code>req.file(s)</code> と <code>req.body</code> ができる"]
+              ]
+            },
+            {
+              type: "pillars",
+              heading: "Multer の 4 つの部品",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "fields", title: "受け取り方", sub: "single / array / fields",
+                  detailTitle: "フィールド名ごとに受け取る", badge: "ルートごとに指定",
+                  descHtml: "<code>single(\"file\")</code> は 1 つ、<code>array(\"photos\", 2)</code> は同じ名前で最大 2 つ、<code>fields([...])</code> は複数の名前。指定外の名前のファイルは <strong>エラー</strong> になります。",
+                  lang: "js",
+                  code: `app.post("/upload", upload.single("file"), (req, res) => {\n  res.json({ file: req.file, body: req.body });\n});`
+                },
+                {
+                  id: "storage", title: "Storage", sub: "保存先",
+                  detailTitle: "ディスクかメモリか", badge: "dest / diskStorage / memoryStorage",
+                  descHtml: "<code>dest</code> だけ指定すると拡張子なしのランダム名で保存。<code>memoryStorage()</code> は <code>req.file.buffer</code> に入れるので、S3 などへそのまま送るときに使います。",
+                  lang: "js",
+                  code: `const upload = multer({ dest: "uploads/" });\nconst inMemory = multer({ storage: multer.memoryStorage() });`
+                },
+                {
+                  id: "limits", title: "limits", sub: "制限",
+                  detailTitle: "大きさと数を制限", badge: "LIMIT_FILE_SIZE など",
+                  descHtml: "<code>fileSize</code>（バイト）・<code>files</code>（数）などを超えると <code>MulterError</code> になります。",
+                  lang: "js",
+                  code: `multer({ limits: { fileSize: 1024 * 1024, files: 3 } })`
+                },
+                {
+                  id: "filter", title: "fileFilter", sub: "種類のチェック",
+                  detailTitle: "受け取るかどうかを決める", badge: "cb(null, true)",
+                  descHtml: "<code>cb(null, true)</code> で受け取り、<code>cb(null, false)</code> で黙って捨て、<code>cb(new Error(…))</code> でエラーにします。",
+                  lang: "js",
+                  code: `fileFilter: (req, file, cb) => {\n  if (!file.mimetype.startsWith("image/")) return cb(new Error("images only"));\n  cb(null, true);\n}`
+                }
+              ]
+            },
+            {
+              type: "install",
+              heading: "インストール",
+              tabs: [
+                { id: "npm", label: "npm", cmd: "npm install express multer" },
+                { id: "curl", label: "curl で送る", cmd: "curl -F title=旅行 -F file=@memo.txt http://localhost:3000/upload" }
+              ]
+            }
+          ]
+        },
+
+        // 2 ---------------------------------------------------------------
+        {
+          navTitle: "最初のアップロード",
+          titleHtml: "最初のアップロード",
+          leadHtml: "<code>dest: \"uploads/\"</code> だけの最小構成でファイルを受け取り、<code>req.file</code> の中身を見ます。<strong>保存されたファイル名は拡張子なしのランダムな 32 文字</strong> で、元の名前は <code>originalname</code> に入っています。出力は実際のものです。",
+          blocks: [
+            {
+              type: "vsc-workbench",
+              workspaceName: "upload-app",
+              runtimeLabel: "Express 5 + Multer 2",
+              welcomeCommand: "npm install express multer",
+              welcomeButtonLabel: "▶ インストール",
+              initialFiles: { "package.json": JSON.stringify({ name: "upload-app", type: "module" }, null, 2), "memo.txt": "hello world" },
+              commands: [
+                {
+                  cmd: "npm install express multer", step: "STEP 1", stepLabel: "install",
+                  desc: "Express と Multer を入れる",
+                  openFile: "package.json",
+                  output: [``, `added 73 packages in 647ms`],
+                  mutate: (files) => {
+                    const p = JSON.parse(files.get("package.json") || '{"name":"upload-app","type":"module"}');
+                    p.dependencies = { express: "^5.3.0", multer: "^2.5.0" };
+                    files.set("package.json", JSON.stringify(p, null, 2));
+                  }
+                },
+                {
+                  cmd: "code server.js", step: "STEP 2", stepLabel: "server.js",
+                  desc: "受け取るルートを書く（自動で書き込まれます）",
+                  openFile: "server.js",
+                  output: [`<span class="tok-com">server.js を作成しました</span>`],
+                  mutate: (files) => files.set("server.js", `import express from "express";\nimport multer from "multer";\n\nconst app = express();\nconst upload = multer({ dest: "uploads/" });   // フォルダは自動で作られる\n\napp.post("/upload", upload.single("file"), (req, res) => {\n  res.json({ file: req.file, body: req.body });\n});\n\napp.listen(3000);`)
+                },
+                {
+                  cmd: "node server.js &", step: "STEP 3", stepLabel: "起動",
+                  desc: "サーバーを裏で起動",
+                  output: [`<span class="tok-com">[1] 41237</span>`]
+                },
+                {
+                  cmd: "curl -F title=旅行 -F file=@memo.txt localhost:3000/upload", step: "STEP 4", stepLabel: "送信",
+                  desc: "文字の項目とファイルを送る",
+                  output: [
+                    `<span style="color:#34d399;">{"file":{"fieldname":"file","originalname":"memo.txt","encoding":"7bit","mimetype":"text/plain","path":"uploads/f6a6892c6bda030f8644a856ceea221b","destination":"uploads/","filename":"f6a6892c6bda030f8644a856ceea221b","size":11},"body":{"title":"旅行"}}</span>`
+                  ]
+                },
+                {
+                  cmd: "ls uploads", step: "STEP 5", stepLabel: "確認",
+                  desc: "保存されたファイル",
+                  output: [`f6a6892c6bda030f8644a856ceea221b`, `<span class="tok-com">→ 拡張子が無い。名前を決めたいときは diskStorage（第 5 章）</span>`]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 3 ---------------------------------------------------------------
+        {
+          navTitle: "制限とエラー",
+          titleHtml: "制限とエラーを確かめる",
+          leadHtml: "アバター画像用（メモリ保存・1MB まで・画像だけ）と、写真用（最大 2 枚）のルートに、いろいろなファイルを送ってみましょう。送るファイルは URL の <code>#</code> 以降に「フィールド名=ファイル名(種類, 大きさ)」で表しています（テスターからは本物のファイルを送れないため）。応答は実際のものです。",
+          blocks: (() => {
+            const J = "application/json; charset=utf-8";
+            const r = (routeId, label, status, body) => ({ routeId, routeLabel: label, status, contentType: J, body: JSON.stringify(body, null, 2), isJson: true });
+            return [
+              {
+                type: "api-tester",
+                filename: "server.js",
+                lang: "js",
+                initialPresetIndex: 0,
+                codeBlocks: [
+                  { id: "avatar", code: `const avatar = multer({\n  storage: multer.memoryStorage(),\n  limits: { fileSize: 1024 * 1024 },   // 1MB\n  fileFilter: (req, file, cb) => {\n    if (!file.mimetype.startsWith("image/")) return cb(new Error("images only"));\n    cb(null, true);\n  },\n});\napp.post("/avatar", avatar.single("avatar"), (req, res) => {\n  const { originalname, size, mimetype, buffer } = req.file;\n  res.json({ name: originalname, size, mimetype, isBuffer: Buffer.isBuffer(buffer) });\n});\n` },
+                  { id: "photos", code: `app.post("/photos", upload.array("photos", 2), (req, res) => {\n  res.json({ count: req.files.length, names: req.files.map((f) => f.originalname) });\n});\n` },
+                  { id: "nofile", code: `app.post("/nofile", upload.single("file"), (req, res) => {\n  res.json({ file: req.file ?? null, body: req.body });\n});\n` },
+                  { id: "err", code: `app.use((err, req, res, next) => {\n  if (err instanceof multer.MulterError) {\n    return res.status(400).json({ error: err.code, message: err.message, field: err.field });\n  }\n  res.status(400).json({ error: err.message });\n});` }
+                ],
+                presets: [
+                  { method: "POST", path: "/avatar#avatar=me.png(image/png, 2KB)", label: "アバター（OK）" },
+                  { method: "POST", path: "/avatar#avatar=big.png(image/png, 2MB)", label: "アバター 2MB" },
+                  { method: "POST", path: "/avatar#avatar=doc.pdf(application/pdf)", label: "アバターに PDF" },
+                  { method: "POST", path: "/photos#photos=a.jpg,b.jpg", label: "写真 2 枚" },
+                  { method: "POST", path: "/photos#photos=a.jpg,b.jpg,c.jpg", label: "写真 3 枚" },
+                  { method: "POST", path: "/photos#wrong=x.txt", label: "フィールド名違い" },
+                  { method: "POST", path: "/nofile#title=only text", label: "ファイルなし" },
+                  { method: "POST", path: '/nofile#JSON {"a":1}', label: "JSON を送る" }
+                ],
+                handleRequest: ({ method, path }) => {
+                  const [p, h = ""] = path.split("#");
+                  const hash = (() => { try { return decodeURIComponent(h); } catch { return h; } })();
+                  if (method !== "POST") return r("err", "POST だけ", 404, { error: "not found" });
+                  if (p === "/avatar") {
+                    const m = hash.match(/^(\w+)=([^(]+)\(([^,)]+)(?:,\s*([\d.]+)(KB|MB))?\)/);
+                    if (!m) return r("avatar", "形式: avatar=名前(種類, 大きさ)", 400, { error: "（例: avatar=me.png(image/png, 2KB)）" });
+                    if (m[1] !== "avatar") return r("err", "MulterError", 400, { error: "LIMIT_UNEXPECTED_FILE", message: "Unexpected file field", field: m[1] });
+                    const bytes = m[4] ? Math.round(Number(m[4]) * (m[5] === "MB" ? 1024 * 1024 : 1024)) : 4;
+                    if (!m[3].startsWith("image/")) return r("err", "fileFilter で Error → 400", 400, { error: "images only" });
+                    if (bytes > 1024 * 1024) return r("err", "MulterError（limits.fileSize）", 400, { error: "LIMIT_FILE_SIZE", message: "File too large", field: "avatar" });
+                    return r("avatar", "memoryStorage → req.file.buffer", 200, { name: m[2].trim(), size: bytes, mimetype: m[3].trim(), isBuffer: true });
+                  }
+                  if (p === "/photos") {
+                    const m = hash.match(/^(\w+)=(.*)$/);
+                    if (!m) return r("photos", "形式: photos=a.jpg,b.jpg", 400, { error: "（例: photos=a.jpg,b.jpg）" });
+                    const names = m[2].split(",").map(s => s.trim()).filter(Boolean);
+                    if (m[1] !== "photos") return r("err", "MulterError（指定外のフィールド名）", 400, { error: "LIMIT_UNEXPECTED_FILE", message: "Unexpected file field", field: m[1] });
+                    if (names.length > 2) return r("err", "MulterError（array の maxCount を超えた）", 400, { error: "LIMIT_UNEXPECTED_FILE", message: "Unexpected file field", field: "photos" });
+                    return r("photos", "upload.array(\"photos\", 2)", 200, { count: names.length, names });
+                  }
+                  if (p === "/nofile") {
+                    if (hash.startsWith("JSON")) return r("nofile", "multipart ではないので multer は素通り。req.body は undefined", 200, { file: null });
+                    const m = hash.match(/^(\w+)=(.*)$/);
+                    return r("nofile", "文字の項目だけ → req.file は undefined", 200, { file: null, body: m ? { [m[1]]: m[2] } : {} });
+                  }
+                  return r("err", "ルートなし", 404, { error: "not found" });
+                }
+              }
+            ];
+          })()
+        },
+
+        // 4 ---------------------------------------------------------------
+        {
+          navTitle: "受け取り方を選ぶ",
+          titleHtml: "受け取り方と制限を組み立てる",
+          leadHtml: "フォームの形に合わせて <code>single</code> / <code>array</code> / <code>fields</code> / <code>none</code> を選びます。下で選ぶと、ミドルウェアの書き方と <code>req.file</code> / <code>req.files</code> の形が表示されます。",
+          blocks: [
+            {
+              type: "flag-builder",
+              heading: "multer ミドルウェアビルダー",
+              tag: { text: "ライブ", kind: "live" },
+              selects: [
+                { id: "mode", label: "受け取り方", options: [{ value: "single", label: "single（1 つ）" }, { value: "array", label: "array（同じ名前で複数）" }, { value: "fields", label: "fields（複数の名前）" }, { value: "none", label: "none（文字だけ）" }] },
+                { id: "storage", label: "保存先", options: [{ value: "disk", label: "ディスク（diskStorage）" }, { value: "memory", label: "メモリ（memoryStorage）" }] }
+              ],
+              flags: [
+                { id: "size", flag: "limits.fileSize", desc: "5MB まで", checked: true },
+                { id: "files", flag: "limits.files", desc: "全体で 3 ファイルまで", checked: false },
+                { id: "filter", flag: "fileFilter", desc: "画像だけ", checked: false }
+              ],
+              build: (st) => {
+                const o = [st.storage === "disk" ? "storage" : "storage: multer.memoryStorage()"];
+                const lim = [];
+                if (st.size) lim.push("fileSize: 5 * 1024 * 1024");
+                if (st.files) lim.push("files: 3");
+                if (lim.length) o.push(`limits: { ${lim.join(", ")} }`);
+                if (st.filter) o.push('fileFilter: (req, file, cb) => cb(null, file.mimetype.startsWith("image/"))');
+                const mw = { single: 'upload.single("avatar")', array: 'upload.array("photos", 5)', fields: 'upload.fields([{ name: "cover", maxCount: 1 }, { name: "pages", maxCount: 3 }])', none: "upload.none()" }[st.mode];
+                const shape = {
+                  single: "req.file → { fieldname, originalname, mimetype, size, " + (st.storage === "disk" ? "path, filename" : "buffer") + " }",
+                  array: "req.files → [ {…}, {…} ]",
+                  fields: "req.files → { cover: [ {…} ], pages: [ {…}, {…} ] }",
+                  none: "req.file / req.files は無し。ファイルが来たら LIMIT_UNEXPECTED_FILE"
+                }[st.mode];
+                const pre = st.storage === "disk" ? `const storage = multer.diskStorage({\n  destination: "uploads/",\n  filename: (req, file, cb) => cb(null, crypto.randomUUID() + path.extname(file.originalname).toLowerCase()),\n});\n` : "";
+                const code = `${pre}const upload = multer({\n  ${o.join(",\n  ")},\n});\n\napp.post("/upload", ${mw}, handler);`;
+                const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+                return { tokens: [mw, ...o.map(x => x.split(":")[0])], plain: code, previewHtml: `<pre style="margin:0 0 8px; font-family:var(--mono); font-size:0.76rem; white-space:pre-wrap;">${esc(code)}</pre><strong>受け取った結果:</strong> <code>${esc(shape)}</code>${st.filter ? "<br>cb(null, false) なので、画像以外は <strong>エラーにならず黙って捨てられる</strong>（req.file が undefined）" : ""}${st.storage === "memory" && !st.size ? `<br><span style="color:var(--accent-warm);">⚠ メモリ保存で上限なしは、大きなファイルでメモリを使い切る危険</span>` : ""}` };
+              }
+            },
+            {
+              type: "comparison-table",
+              heading: "MulterError のコード（実際に確認したもの）",
+              tag: { text: "早見表", kind: "" },
+              headers: ["err.code", "err.message", "起きるとき"],
+              rows: [
+                ["<code>LIMIT_FILE_SIZE</code>", "File too large", "<code>limits.fileSize</code> を超えた"],
+                ["<code>LIMIT_FILE_COUNT</code>", "Too many files", "<code>limits.files</code> を超えた"],
+                ["<code>LIMIT_UNEXPECTED_FILE</code>", "Unexpected file field", "指定外のフィールド名 / <code>maxCount</code> を超えた"],
+                ["（MulterError ではない）", "fileFilter で渡した Error の message", "<code>cb(new Error(…))</code>"]
+              ]
+            }
+          ]
+        },
+
+        // 5 ---------------------------------------------------------------
+        {
+          navTitle: "安全に保存する",
+          titleHtml: "安全に保存する",
+          leadHtml: "アップロードは攻撃の入り口になりやすい機能です。元のファイル名や <code>mimetype</code> は <strong>送り手が自由に決められる</strong> ことを前提に設計します。",
+          blocks: [
+            {
+              type: "code-compare",
+              heading: "ファイル名の決め方",
+              tag: { text: "パターン", kind: "diff" },
+              leftTitle: "危ない",
+              rightTitle: "安全",
+              lang: "js",
+              tabs: [
+                {
+                  id: "name",
+                  label: "ファイル名",
+                  summary: "元の名前を使わない",
+                  left: [
+                    { t: "filename: (req, file, cb) => cb(null, file.originalname)", d: "del" },
+                    { t: "// 同名で上書きされる / 予測できる / 変な文字が入る", d: "" }
+                  ],
+                  right: [
+                    { t: "filename: (req, file, cb) =>", d: "add" },
+                    { t: "  cb(null, crypto.randomUUID() + path.extname(file.originalname).toLowerCase())", d: "add" },
+                    { t: '// 実際の結果: "Cover.PNG" → "dbe20dc1-c9a3-4302-a909-d2b0d45f7412.png"', d: "" }
+                  ]
+                },
+                {
+                  id: "type",
+                  label: "種類の確認",
+                  summary: "mimetype は申告にすぎない",
+                  left: [
+                    { t: 'if (file.mimetype === "image/png") ok();', d: "del" },
+                    { t: "// Content-Type は送り手が自由に書ける", d: "" }
+                  ],
+                  right: [
+                    { t: "// fileFilter で一次チェック + 保存後に中身（先頭のバイト）で判定", d: "add" },
+                    { t: "// 画像なら sharp などで読み込み直して再保存すると確実", d: "add" }
+                  ]
+                },
+                {
+                  id: "serve",
+                  label: "配信",
+                  summary: "アップロード先をそのまま公開しない",
+                  left: [
+                    { t: 'app.use("/uploads", express.static("uploads"));', d: "del" },
+                    { t: "// HTML や SVG を上げられると XSS の原因になる", d: "" }
+                  ],
+                  right: [
+                    { t: "// 別ドメイン / オブジェクトストレージから配信", d: "add" },
+                    { t: '// 返すときは Content-Disposition: attachment や X-Content-Type-Options: nosniff', d: "add" }
+                  ]
+                }
+              ]
+            },
+            {
+              type: "checklist",
+              heading: "本番チェックリスト",
+              cards: [
+                {
+                  title: "受け取り",
+                  items: [
+                    "<code>limits.fileSize</code> と <code>limits.files</code> を必ず設定",
+                    "multer は使うルートにだけ付ける（<code>app.use(upload.any())</code> にしない）",
+                    "MulterError をエラーハンドラで 400 / 413 に変換"
+                  ]
+                },
+                {
+                  title: "保存",
+                  items: [
+                    "ファイル名はサーバー側で生成（UUID など）",
+                    "クラウドに送るなら <code>memoryStorage</code> + 上限、または署名付き URL で直接アップロード",
+                    "失敗したリクエストの一時ファイルが残っていないか確認"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // 6 ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; チートシート",
+          leadHtml: "Multer の要点を確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "Multer 理解度クイズ",
+              questions: [
+                {
+                  q: "Q1. <code>multer({ dest: \"uploads/\" })</code> で保存されたファイルの名前は？",
+                  options: ["元のファイル名", "拡張子なしのランダムな文字列", "連番", "UUID + 拡張子"],
+                  ans: 1,
+                  exp: "32 文字のランダムな 16 進文字列で、拡張子は付きません。元の名前は <code>originalname</code> にあります。"
+                },
+                {
+                  q: "Q2. <code>upload.array(\"photos\", 2)</code> に 3 枚送ると？",
+                  options: ["2 枚だけ受け取る", "MulterError LIMIT_UNEXPECTED_FILE", "LIMIT_FILE_COUNT", "全部受け取る"],
+                  ans: 1,
+                  exp: "maxCount を超えた分は「予期しないファイル」として LIMIT_UNEXPECTED_FILE になります（実際に確認）。"
+                },
+                {
+                  q: "Q3. <code>memoryStorage()</code> のとき、ファイルの中身はどこ？",
+                  options: ["req.file.path", "req.file.buffer", "req.body.file", "/tmp"],
+                  ans: 1,
+                  exp: "Buffer として <code>req.file.buffer</code> に入ります。"
+                },
+                {
+                  q: "Q4. JSON の本文を multer 付きのルートに送ると？",
+                  options: ["400 エラー", "multer は素通りし、req.file は undefined", "JSON がファイルになる", "500 エラー"],
+                  ans: 1,
+                  exp: "multer は multipart/form-data 以外には何もしません。"
+                },
+                {
+                  q: "Q5. fileFilter で <code>cb(null, false)</code> を呼ぶと？",
+                  options: ["エラーになる", "そのファイルは黙って捨てられる", "保存される", "サーバーが止まる"],
+                  ans: 1,
+                  exp: "エラーにしたいなら <code>cb(new Error(…))</code> を渡します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "Multer チートシート",
+              leftHeader: "説明",
+              rightHeader: "コード（クリックでコピー）",
+              rows: [
+                ["最小構成", "", "const upload = multer({ dest: \"uploads/\" });"],
+                ["1 つ", "", "upload.single(\"file\")  // → req.file"],
+                ["同じ名前で複数", "", "upload.array(\"photos\", 5)  // → req.files"],
+                ["複数の名前", "", "upload.fields([{ name: \"cover\", maxCount: 1 }, { name: \"pages\", maxCount: 3 }])"],
+                ["文字だけ", "", "upload.none()"],
+                ["メモリに", "", "multer({ storage: multer.memoryStorage() })"],
+                ["名前を決める", "", "multer.diskStorage({ destination: \"uploads/\", filename: (req, file, cb) => cb(null, name) })"],
+                ["サイズ制限", "", "multer({ limits: { fileSize: 5 * 1024 * 1024 } })"],
+                ["種類で絞る", "", "fileFilter: (req, file, cb) => cb(null, file.mimetype.startsWith(\"image/\"))"],
+                ["エラー判定", "", "if (err instanceof multer.MulterError) { … err.code … }"],
+                ["curl で送る", "", "curl -F title=旅行 -F file=@memo.txt localhost:3000/upload"],
+                ["fetch で送る", "", "const fd = new FormData(); fd.append(\"file\", blob, \"memo.txt\"); await fetch(url, { method: \"POST\", body: fd });"]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
