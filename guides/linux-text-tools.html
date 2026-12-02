@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>テキスト処理 — grep / sed / awk / jq</title>
+  <meta name="description" content="行を選ぶ grep、書き換える sed、列で計算する awk、JSON を掘る jq。ブラウザ内で実際に動くデモで組み合わせ方を練習" />
+  <meta name="guide-category" content="linux" />
+  <link rel="stylesheet" href="../assets/guide.css" />
+</head>
+</head>
+<body>
+  <canvas id="confettiCanvas"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" id="brandLogo"></div>
+      <span class="brand-title" id="brandTitle">Interactive Guide</span>
+      <span class="brand-badge" id="brandBadge">Template</span>
+    </div>
+    <div class="topbar-right">
+      <div class="progress-pill">
+        <span id="progressText">0 / 0 完了</span>
+        <div class="progress-bar-wrap"><div class="progress-bar-fill" id="progressBar"></div></div>
+      </div>
+      <button class="icon-btn" id="themeToggle" aria-label="テーマ切替">☀️<span class="btn-label"> ライト</span></button>
+      <button class="icon-btn" id="resetBtn" aria-label="進捗リセット">↺<span class="btn-label"> リセット</span></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" aria-label="チャプター一覧">
+      <div class="sidebar-section-label">カリキュラム</div>
+      <div class="sidebar-nav" id="sidebarNav"></div>
+      <div class="sidebar-footer" id="sidebarFooter">各チャプターのライブデモを触ると完了マークが付きます。</div>
+    </aside>
+    <main class="main" id="mainRoot"></main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ===== 共通ヘルパー（Linux シリーズ） =====
+    const escH = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const lines = (s) => s.split("\n").map(escH);
+    const okL = (s) => `<span style="color:#34d399;">${escH(s)}</span>`;
+    const errL = (s) => `<span style="color:#f87171;">${escH(s)}</span>`;
+    const SAMPLE = "（サンプル出力: ブラウザでは実行していません。Ubuntu 24.04 で実行した場合の例です）\n\n";
+    const sampleRun = (cases, fallback) => (code) => {
+      for (const [key, out] of cases) if (code.includes(key)) return SAMPLE + out;
+      return SAMPLE + fallback;
+    };
+    // ===== ミニシェル: パイプ・リダイレクトと基本コマンドを JS で本当に処理する =====
+    // shortcut: 対応はよく使うオプションだけ。正規表現は JS の RegExp で近似（基本的な ^ $ . * [] は GNU と同じ結果）
+    function miniShell(src, fs, extra = {}) {
+      const out = [];
+      const tokenize = (line) => {
+        const toks = []; let cur = "", q = null, has = false;
+        for (const ch of line) {
+          if (q) { if (ch === q) q = null; else cur += ch; continue; }
+          if (ch === "'" || ch === '"') { q = ch; has = true; continue; }
+          if (ch === " " || ch === "\t") { if (cur || has) toks.push(cur); cur = ""; has = false; continue; }
+          if (ch === "|" || ch === ">" || ch === "<") { if (cur || has) toks.push(cur); cur = ""; has = false; toks.push({ op: ch }); continue; }
+          cur += ch;
+        }
+        if (cur || has) toks.push(cur);
+        // >> を 1 つの演算子に
+        const res = [];
+        for (const t of toks) {
+          if (t.op === ">" && res.length && res[res.length - 1].op === ">") res[res.length - 1] = { op: ">>" };
+          else res.push(t);
+        }
+        return res;
+      };
+      const splitLines = (s) => (s === "" ? [] : s.replace(/\n$/, "").split("\n"));
+      const join = (arr) => (arr.length ? arr.join("\n") + "\n" : "");
+      const pad7 = (n) => String(n).padStart(7, " ");
+      const parseFlags = (args, withValue = []) => {
+        const flags = {}, rest = [];
+        for (let i = 0; i < args.length; i++) {
+          const a = args[i];
+          if (a.startsWith("-") && a.length > 1 && !/^-\d/.test(a)) {
+            const k = a[1];
+            if (withValue.includes(k)) { flags[k] = a.length > 2 ? a.slice(2) : args[++i]; }
+            else for (const c of a.slice(1)) flags[c] = true;
+          } else if (/^-\d+$/.test(a)) flags.n = a.slice(1);
+          else rest.push(a);
+        }
+        return { flags, rest };
+      };
+      const readInput = (name, files, stdin, err) => {
+        if (!files.length) return stdin;
+        let s = "";
+        for (const f of files) {
+          if (!(f in fs)) { err.push(`${name}: ${f}: No such file or directory`); continue; }
+          s += fs[f];
+        }
+        return s;
+      };
+      const expandTr = (set) => set.replace(/(.)-(.)/g, (_, a, b) => {
+        let r = ""; for (let c = a.charCodeAt(0); c <= b.charCodeAt(0); c++) r += String.fromCharCode(c); return r;
+      }).replace(/\\n/g, "\n");
+      const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+      const numOf = (s) => { const m = s.match(/^\s*(-?\d+(\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+
+      // GNU の基本正規表現(BRE) → JS: ( ) { } + ? | は \ 付きの時だけ特別
+      function bre2js(p) {
+        let r = "";
+        for (let i = 0; i < p.length; i++) {
+          const c = p[i];
+          if (c === "\\" && i + 1 < p.length) { const n = p[++i]; r += "(){}+?|".includes(n) ? n : "\\" + n; }
+          else r += "(){}+?|".includes(c) ? "\\" + c : c;
+        }
+        return r;
+      }
+      const COMMANDS = {
+        echo: (args) => ({ out: args.join(" ") + "\n" }),
+        cat: (args, stdin) => { const err = []; const s = readInput("cat", args, stdin, err); return { out: s, err }; },
+        head: (args, stdin) => { const { flags, rest } = parseFlags(args, ["n"]); const err = []; const n = Number(flags.n ?? 10); return { out: join(splitLines(readInput("head", rest, stdin, err)).slice(0, n)), err }; },
+        tail: (args, stdin) => { const { flags, rest } = parseFlags(args, ["n"]); const err = []; const n = Number(flags.n ?? 10); const l = splitLines(readInput("tail", rest, stdin, err)); return { out: join(n ? l.slice(-n) : []), err }; },
+        wc: (args, stdin) => {
+          const { flags, rest } = parseFlags(args); const err = [];
+          const s = readInput("wc", rest, stdin, err);
+          const l = (s.match(/\n/g) || []).length, w = s.split(/\s+/).filter(Boolean).length, c = new TextEncoder().encode(s).length;
+          const vals = []; if (flags.l) vals.push(l); if (flags.w) vals.push(w); if (flags.c) vals.push(c);
+          const list = vals.length ? vals : [l, w, c];
+          const suffix = rest.length ? " " + rest[0] : "";
+          const width = list.length === 1 ? 0 : (rest.length ? Math.max(...list.map(v => String(v).length)) : 7);
+          return { out: list.map(v => String(v).padStart(width, " ")).join(" ") + suffix + "\n", err };
+        },
+        sort: (args, stdin) => {
+          const { flags, rest } = parseFlags(args, ["k", "t"]); const err = [];
+          let l = splitLines(readInput("sort", rest, stdin, err));
+          const key = (s) => {
+            if (!flags.k) return s;
+            const parts = flags.t ? s.split(flags.t) : s.trim().split(/\s+/);
+            return parts.slice(Number(flags.k) - 1).join(flags.t || " ");
+          };
+          l.sort((a, b) => {
+            let r = flags.n ? numOf(key(a)) - numOf(key(b)) : cmp(key(a), key(b));
+            if (r === 0) r = cmp(a, b);
+            return flags.r ? -r : r;
+          });
+          if (flags.u) l = l.filter((x, i) => i === 0 || (flags.n ? numOf(x) !== numOf(l[i - 1]) : x !== l[i - 1]));
+          return { out: join(l), err };
+        },
+        uniq: (args, stdin) => {
+          const { flags, rest } = parseFlags(args); const err = [];
+          const groups = [];
+          for (const x of splitLines(readInput("uniq", rest, stdin, err))) {
+            if (groups.length && groups[groups.length - 1][0] === x) groups[groups.length - 1][1]++;
+            else groups.push([x, 1]);
+          }
+          const sel = groups.filter(([, n]) => (flags.d ? n > 1 : flags.u ? n === 1 : true));
+          return { out: join(sel.map(([x, n]) => (flags.c ? `${pad7(n)} ${x}` : x))), err };
+        },
+        grep: (args, stdin) => {
+          const { flags, rest } = parseFlags(args, ["e"]);
+          const pat = flags.e ?? rest.shift();
+          if (pat === undefined) return { err: ["Usage: grep [OPTION]... PATTERNS [FILE]..."], code: 2 };
+          const err = [];
+          let src = flags.F ? pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : flags.E ? pat : bre2js(pat);
+          if (flags.w) src = "(?<![A-Za-z0-9_])(?:" + src + ")(?![A-Za-z0-9_])";
+          const re = new RegExp(src, flags.i ? "i" : "");
+          const l = splitLines(readInput("grep", rest, stdin, err));
+          const hits = [];
+          let lineHits = 0;
+          l.forEach((x, i) => {
+            if (re.test(x) === !!flags.v) return;
+            lineHits++;
+            if (flags.o && !flags.v) { for (const m of x.matchAll(new RegExp(re.source, re.flags + "g"))) if (m[0]) hits.push(flags.n ? `${i + 1}:${m[0]}` : m[0]); }
+            else hits.push(flags.n ? `${i + 1}:${x}` : x);
+          });
+          return { out: flags.c ? lineHits + "\n" : join(hits), err, code: lineHits ? 0 : 1 };
+        },
+        cut: (args, stdin) => {
+          const { flags, rest } = parseFlags(args, ["d", "f", "c"]); const err = [];
+          const d = flags.d ?? "\t";
+          const pick = (spec, n) => spec.split(",").flatMap(p => { const [a, b] = p.split("-"); const s = Number(a || 1), e = p.includes("-") ? Number(b || n) : s; return Array.from({ length: Math.max(0, e - s + 1) }, (_, i) => s + i); });
+          const l = splitLines(readInput("cut", rest, stdin, err)).map(x => {
+            if (flags.c) { const chars = [...x]; return pick(flags.c, chars.length).filter(i => i <= chars.length).map(i => chars[i - 1]).join(""); }
+            if (!x.includes(d)) return x;
+            const parts = x.split(d);
+            return pick(flags.f, parts.length).filter(i => i <= parts.length).map(i => parts[i - 1]).join(d);
+          });
+          return { out: join(l), err };
+        },
+        tr: (args, stdin) => {
+          if (args[0] === "-d") { const del = expandTr(args[1] || ""); return { out: [...stdin].filter(c => !del.includes(c)).join("") }; }
+          const a = expandTr(args[0] || ""), b = expandTr(args[1] || "");
+          return { out: [...stdin].map(c => { const i = a.indexOf(c); return i < 0 ? c : (b[Math.min(i, b.length - 1)] ?? c); }).join("") };
+        },
+        rev: (args, stdin) => ({ out: join(splitLines(stdin).map(x => [...x].reverse().join(""))) }),
+        seq: (args) => { const [a, b] = args.length > 1 ? args.map(Number) : [1, Number(args[0])]; const r = []; for (let i = a; i <= b; i++) r.push(i); return { out: join(r) }; },
+        ls: () => ({ out: join(Object.keys(fs).sort()) })
+      };
+
+      for (const raw of src.split("\n")) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const toks = tokenize(line);
+        const stages = [[]];
+        for (const t of toks) { if (t.op === "|") stages.push([]); else stages[stages.length - 1].push(t); }
+        let stdin = "", lastOut = "";
+        let redirect = null;
+        for (let si = 0; si < stages.length; si++) {
+          const st = stages[si]; const args = []; let inFile = null;
+          for (let i = 0; i < st.length; i++) {
+            const t = st[i];
+            if (t.op === ">" || t.op === ">>") redirect = { mode: t.op, file: st[++i] };
+            else if (t.op === "<") inFile = st[++i];
+            else args.push(t);
+          }
+          if (inFile !== null) {
+            if (!(inFile in fs)) { out.push(`bash: ${inFile}: No such file or directory`); stdin = ""; lastOut = ""; continue; }
+            stdin = fs[inFile];
+          }
+          const name = args.shift();
+          const fn = extra[name] || COMMANDS[name];
+          let r;
+          if (!fn) r = { err: [`bash: ${name}: command not found`] };
+          else r = fn(args, stdin, fs);
+          (r.err || []).forEach(e => out.push(e));
+          lastOut = r.out || "";
+          stdin = lastOut;
+        }
+        if (redirect && redirect.file) {
+          fs[redirect.file] = redirect.mode === ">>" ? (fs[redirect.file] || "") + lastOut : lastOut;
+        } else if (lastOut) out.push(lastOut.replace(/\n$/, ""));
+      }
+      return out.join("\n");
+    }
+
+    // ===== sed と awk の小さな実装（よく使う形だけ。Ubuntu 24.04 の GNU sed / mawk と出力を突き合わせ済み） =====
+    function breToJs(p) {
+      let r = "";
+      for (let i = 0; i < p.length; i++) {
+        const c = p[i];
+        if (c === "\\" && i + 1 < p.length) { const n = p[++i]; r += "(){}+?|".includes(n) ? n : "\\" + n; }
+        else r += "(){}+?|".includes(c) ? "\\" + c : c;
+      }
+      return r;
+    }
+
+    // shortcut: アドレスは 行番号・$・/正規表現/ と範囲、コマンドは s d p q だけ。必要になったら a/i/c/y を足す
+    function sedCmd(args, stdin, fs) {
+      let quiet = false, ere = false, inplace = false;
+      const scripts = [], files = [];
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "-e") scripts.push(args[++i]);
+        else if (a.startsWith("-") && a.length > 1) {
+          for (const c of a.slice(1)) { if (c === "n") quiet = true; else if (c === "E" || c === "r") ere = true; else if (c === "i") inplace = true; }
+        } else if (!scripts.length) scripts.push(a);
+        else files.push(a);
+      }
+      const script = scripts.join("\n");
+      const toRe = (src, fl = "") => new RegExp(ere ? src : breToJs(src), fl);
+      const cmds = [];
+      let i = 0;
+      const err = (msg) => { throw new Error(`sed: -e expression #1, char ${i + 1}: ${msg}`); };
+      const readDelim = (d) => {
+        let s = "";
+        while (i < script.length && script[i] !== d) {
+          if (script[i] === "\\" && script[i + 1] === d) { s += d; i += 2; continue; }
+          if (script[i] === "\\") { s += script[i] + (script[i + 1] ?? ""); i += 2; continue; }
+          s += script[i++];
+        }
+        if (script[i] !== d) err(`unterminated \`s' command`);
+        i++;
+        return s;
+      };
+      const readAddr = () => {
+        if (/\d/.test(script[i])) { let n = ""; while (/\d/.test(script[i])) n += script[i++]; return { line: Number(n) }; }
+        if (script[i] === "$") { i++; return { last: true }; }
+        if (script[i] === "/") { i++; return { re: toRe(readDelim("/")) }; }
+        return null;
+      };
+      while (i < script.length) {
+        while (/[\s;]/.test(script[i] || "")) i++;
+        if (i >= script.length) break;
+        const a1 = readAddr();
+        let a2 = null;
+        if (a1 && script[i] === ",") { i++; a2 = readAddr(); }
+        let neg = false;
+        while (script[i] === " ") i++;
+        if (script[i] === "!") { neg = true; i++; }
+        const c = script[i++];
+        const cmd = { a1, a2, neg, c, active: false };
+        if (c === "s") {
+          const d = script[i++];
+          const pat = readDelim(d), rep = readDelim(d);
+          let fl = "";
+          while (i < script.length && /[gipI0-9]/.test(script[i])) fl += script[i++];
+          cmd.re = toRe(pat, (fl.includes("g") ? "g" : "") + (/[iI]/.test(fl) ? "i" : ""));
+          cmd.print = fl.includes("p");
+          cmd.rep = rep.replace(/\$/g, "$$$$").replace(/\\(\d)/g, "$$$1").replace(/(^|[^\\])&/g, "$1$$&").replace(/\\&/g, "&").replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\\//g, "/");
+        } else if (!"dpq".includes(c)) err(`unknown command: \`${c}'`);
+        cmds.push(cmd);
+      }
+      const errs = [];
+      const process = (text) => {
+        const lines = text === "" ? [] : text.replace(/\n$/, "").split("\n");
+        const out = [];
+        const matchOne = (a, ps, n, isLast) => a.line !== undefined ? n === a.line : a.last ? isLast : a.re.test(ps);
+        for (let n = 1; n <= lines.length; n++) {
+          let ps = lines[n - 1], deleted = false, quit = false;
+          const isLast = n === lines.length;
+          for (const cmd of cmds) {
+            let hit;
+            if (!cmd.a1) hit = true;
+            else if (!cmd.a2) hit = matchOne(cmd.a1, ps, n, isLast);
+            else if (cmd.active) {
+              hit = true;
+              if (cmd.a2.line !== undefined ? n >= cmd.a2.line : matchOne(cmd.a2, ps, n, isLast)) cmd.active = false;
+            } else if (matchOne(cmd.a1, ps, n, isLast)) {
+              hit = true;
+              cmd.active = !(cmd.a2.line !== undefined && cmd.a2.line <= n);
+            } else hit = false;
+            if (cmd.neg) hit = !hit;
+            if (!hit) continue;
+            if (cmd.c === "s") {
+              cmd.re.lastIndex = 0;
+              if (cmd.re.test(ps)) { cmd.re.lastIndex = 0; ps = ps.replace(cmd.re, cmd.rep); if (cmd.print) out.push(ps); }
+            } else if (cmd.c === "p") out.push(ps);
+            else if (cmd.c === "d") { deleted = true; break; }
+            else if (cmd.c === "q") { quit = true; break; }
+          }
+          if (!deleted && !quiet) out.push(ps);
+          if (quit) break;
+        }
+        return out.length ? out.join("\n") + "\n" : "";
+      };
+      if (!files.length) return { out: process(stdin) };
+      let out = "";
+      for (const f of files) {
+        if (!(f in fs)) { errs.push(`sed: can't read ${f}: No such file or directory`); continue; }
+        const r = process(fs[f]);
+        if (inplace) fs[f] = r; else out += r;
+      }
+      return { out, err: errs, code: errs.length ? 2 : 0 };
+    }
+
+    // shortcut: awk は 1 行の小さなプログラム向け。関数定義・getline・出力リダイレクトは未対応。
+    // 「a b+1」のような連結と足し算の混在は優先順位が awk と違う（a b の後に +1）
+    function awkCmd(args, stdin, fs) {
+      let FS = null, prog = null; const files = [], preset = {};
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "-F") FS = args[++i];
+        else if (a.startsWith("-F")) FS = a.slice(2);
+        else if (a === "-v") { const [k, ...v] = args[++i].split("="); preset[k] = v.join("="); }
+        else if (prog === null) prog = a;
+        else files.push(a);
+      }
+      if (prog === null) return { err: ["usage: awk [-F value] [-v var=value] 'program' [file ...]"], code: 2 };
+      if (FS === "\\t" || FS === "t") FS = "\t";
+
+      // --- 字句解析 ---
+      const toks = []; let i = 0;
+      const isValEnd = (t) => t && (t.t === "num" || t.t === "str" || t.t === "id" || t.t === "field" || t.t === "re" || t.v === ")" || t.v === "]" || t.v === "++" || t.v === "--");
+      const KW = new Set(["if", "else", "while", "for", "do", "in", "print", "printf", "next", "exit", "BEGIN", "END", "delete", "return", "getline", "function"]);
+      while (i < prog.length) {
+        const c = prog[i];
+        if (c === "\n" || c === ";") { toks.push({ t: "term", v: c }); i++; continue; }
+        if (/\s/.test(c)) { i++; continue; }
+        if (c === "#") { while (i < prog.length && prog[i] !== "\n") i++; continue; }
+        if (c === '"') { let s = '"'; i++; while (i < prog.length && prog[i] !== '"') { if (prog[i] === "\\") s += prog[i++]; s += prog[i++]; } i++; toks.push({ t: "str", v: s + '"' }); continue; }
+        if (c === "/" && !isValEnd(toks[toks.length - 1])) { let s = ""; i++; while (i < prog.length && prog[i] !== "/") { if (prog[i] === "\\") s += prog[i++]; s += prog[i++]; } i++; toks.push({ t: "re", v: "/" + s + "/" }); continue; }
+        if (/\d/.test(c) || (c === "." && /\d/.test(prog[i + 1]))) { let s = ""; while (i < prog.length && /[\d.eE]/.test(prog[i])) s += prog[i++]; toks.push({ t: "num", v: s }); continue; }
+        if (/[A-Za-z_]/.test(c)) { let s = ""; while (i < prog.length && /\w/.test(prog[i])) s += prog[i++]; toks.push({ t: KW.has(s) ? "kw" : "id", v: s }); continue; }
+        if (c === "$") { toks.push({ t: "dollar", v: "$" }); i++; continue; }
+        const three = prog.slice(i, i + 2);
+        if (["==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "!~"].includes(three)) { toks.push({ t: "op", v: three }); i += 2; continue; }
+        toks.push({ t: c === "(" || c === ")" || c === "{" || c === "}" || c === "[" || c === "]" || c === "," ? c : "op", v: c }); i++;
+      }
+      const arrays = new Set();
+      toks.forEach((t, k) => {
+        if (t.t === "id" && toks[k + 1]?.v === "[") arrays.add(t.v);
+        if (t.t === "kw" && t.v === "in" && toks[k + 1]?.t === "id") arrays.add(toks[k + 1].v);
+        if (t.t === "id" && t.v === "split") {
+          let d = 0;
+          for (let j = k + 1; j < toks.length; j++) {
+            if (toks[j].v === "(") d++;
+            if (toks[j].v === ")" && --d === 0) break;
+            if (toks[j].v === "," && d === 1) { if (toks[j + 1]?.t === "id") arrays.add(toks[j + 1].v); break; }
+          }
+        }
+      });
+
+      // --- JS へ変換 ---
+      const compile = (ts) => {
+        let out = [];
+        const pending = []; // 文末で閉じる括弧
+        let depth = 0, primStart = -1;
+        const startsVal = (t) => t && (t.t === "num" || t.t === "str" || t.t === "id" || t.t === "dollar" || t.t === "re" || t.v === "(");
+        const closePending = () => { while (pending.length && pending[pending.length - 1].depth === depth) out.push(pending.pop().close); };
+        for (let k = 0; k < ts.length; k++) {
+          const t = ts[k], prev = ts[k - 1];
+          if (t.t === "term" || t.v === "}" ) { closePending(); out.push(t.v === "\n" ? ";\n" : t.v); if (t.v === "}") depth--; continue; }
+          if (t.v === "{") { out.push("{"); depth++; continue; }
+          // 連結: 値の後に値が続いたら文字列連結
+          if (isValEnd(prev) && startsVal(t) && !(prev.t === "id" && t.v === "(")) out.push(' + "" + ');
+          if (t.t === "dollar") {
+            primStart = out.length;
+            const n = ts[k + 1];
+            if (n.v === "(") { out.push("__f("); k++; let d = 1; const inner = []; while (d && ++k < ts.length) { if (ts[k].v === "(") d++; if (ts[k].v === ")") d--; if (d) inner.push(ts[k]); } out.push(compile(inner), ")"); }
+            else { out.push(`__f(${n.v})`); k++; }
+            ts[k] = { t: "field", v: ")" };
+            continue;
+          }
+          if (t.t === "kw") {
+            if (t.v === "print" || t.v === "printf") {
+              const fn = t.v === "print" ? "__print" : "__printf";
+              const n = ts[k + 1];
+              if (!n || n.t === "term" || n.v === "}") { out.push(`${fn}(__f(0))`); continue; }
+              out.push(`${fn}(`); pending.push({ depth, close: ")" });
+              if (n.v === "(") {
+                // print(a, b) の形: 外側の括弧を関数呼び出しの括弧として使う
+                let d = 0, j = k + 1; for (; j < ts.length; j++) { if (ts[j].v === "(") d++; if (ts[j].v === ")" && --d === 0) break; }
+                if (!ts[j + 1] || ts[j + 1].t === "term" || ts[j + 1].v === "}") { ts[k + 1] = { t: "skip" }; ts[j] = { t: "skip" }; }
+              }
+              continue;
+            }
+            if (t.v === "next") { out.push("__next()"); continue; }
+            if (t.v === "exit") { out.push("__exit()"); continue; }
+            if (t.v === "getline" || t.v === "function") throw new Error(`awk: このデモは ${t.v} に未対応です`);
+            out.push(" " + t.v + " "); continue;
+          }
+          if (t.t === "skip") continue;
+          if (t.t === "id") {
+            primStart = out.length;
+            if (t.v === "length" && ts[k + 1]?.v !== "(") { out.push("length(__f(0))"); continue; }
+            out.push(t.v); continue;
+          }
+          if (t.t === "re") {
+            if (prev && (prev.v === "~" || prev.v === "!~")) { out.push(t.v + ")"); continue; }
+            out.push(`__m(__f(0), ${t.v})`); continue;
+          }
+          if (t.v === "~" || t.v === "!~") {
+            const left = out.splice(primStart).join("");
+            out.push(`${t.v === "!~" ? "!" : ""}__m(${left}, `);
+            if (ts[k + 1]?.t !== "re") { const n = ts[++k]; out.push((n.t === "dollar" ? `__f(${ts[++k].v})` : n.v) + ")"); }
+            continue;
+          }
+          if (t.t === "op" && t.v === "+" && isValEnd(prev)) { out.push(" - -"); continue; }
+          if (t.t === "op" && t.v === "+=") { out.push(" -= -("); pending.push({ depth, close: ")" }); continue; }
+          if (t.v === "(") { depth++; out.push("("); continue; }
+          if (t.v === ")") { closePending(); depth--; out.push(")"); continue; }
+          if (t.t === "num" || t.t === "str") primStart = out.length;
+          out.push(t.v === "=" ? " = " : t.v === "==" ? " == " : t.v);
+        }
+        closePending();
+        return out.join("");
+      };
+
+      // --- ルールに分ける ---
+      const rules = []; let k = 0;
+      while (k < toks.length) {
+        while (toks[k]?.t === "term") k++;
+        if (k >= toks.length) break;
+        const pat = [];
+        while (k < toks.length && toks[k].v !== "{" && toks[k].t !== "term") pat.push(toks[k++]);
+        let act = null;
+        if (toks[k]?.v === "{") {
+          let d = 0; act = [];
+          for (; k < toks.length; k++) { if (toks[k].v === "{") d++; if (toks[k].v === "}") d--; act.push(toks[k]); if (d === 0) { k++; break; } }
+        }
+        const kind = pat.length === 1 && pat[0].v === "BEGIN" ? "BEGIN" : pat.length === 1 && pat[0].v === "END" ? "END" : "MAIN";
+        rules.push({ kind, pat: kind === "MAIN" && pat.length ? compile(pat) : null, act: act ? compile(act) : "__print(__f(0))" });
+      }
+
+      // --- 実行環境 ---
+      let buf = "";
+      const fmtNum = (v) => typeof v === "number" ? (Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(6)))) : String(v);
+      const sprintf = (fmt, ...vals) => {
+        let vi = 0;
+        return String(fmt).replace(/%([-0]*)(\d*)(?:\.(\d+))?([sdifxc%])/g, (m, fl, w, p, conv) => {
+          if (conv === "%") return "%";
+          const v = vals[vi++];
+          let s;
+          if (conv === "d" || conv === "i") s = String(Math.trunc(Number(v) || 0));
+          else if (conv === "f") s = (Number(v) || 0).toFixed(p === undefined ? 6 : Number(p));
+          else if (conv === "x") s = (Math.trunc(Number(v) || 0)).toString(16);
+          else if (conv === "c") s = typeof v === "number" ? String.fromCharCode(v) : String(v ?? "")[0] || "";
+          else { s = typeof v === "number" ? fmtNum(v) : String(v ?? ""); if (p !== undefined) s = s.slice(0, Number(p)); }
+          const width = Number(w || 0);
+          if (s.length < width) s = fl.includes("-") ? s.padEnd(width) : (fl.includes("0") && conv !== "s" ? s.padStart(width, "0") : s.padStart(width));
+          return s;
+        });
+      };
+      const NEXT = {}, EXIT = {};
+      const toVal = (s) => (/^\s*-?\d+(\.\d+)?\s*$/.test(s) && String(Number(s)) === s.trim() ? Number(s) : s);
+      const arrProxy = () => new Proxy({}, { get: (o, key) => (key in o ? o[key] : "") });
+      const store = { NR: 0, NF: 0, FNR: 0, FS: FS ?? " ", OFS: " ", ORS: "\n", FILENAME: "" };
+      for (const a of arrays) store[a] = arrProxy();
+      for (const [kk, v] of Object.entries(preset)) store[kk] = toVal(v);
+      Object.assign(store, {
+        length: (s) => String(s ?? "").length,
+        substr: (s, m, n) => { s = String(s); const st = Math.max(Math.round(m) - 1, 0); return n === undefined ? s.slice(st) : s.slice(st, Math.max(Math.round(m) - 1 + Math.round(n), 0)); },
+        index: (s, t) => String(s).indexOf(String(t)) + 1,
+        toupper: (s) => String(s).toUpperCase(),
+        tolower: (s) => String(s).toLowerCase(),
+        int: (x) => Math.trunc(Number(x) || 0),
+        sprintf,
+        split: (s, arr, sep) => { for (const kk of Object.keys(arr)) delete arr[kk]; const parts = String(s).split(sep === undefined ? (store.FS === " " ? /\s+/ : store.FS) : sep instanceof RegExp ? sep : sep === " " ? /\s+/ : sep).filter((x, j, a) => !(sep === undefined && store.FS === " " && x === "" && (j === 0 || j === a.length - 1))); parts.forEach((p, j) => (arr[j + 1] = toVal(p))); return parts.length; }
+      });
+      const vars = new Proxy(store, {
+        has: (o, key) => typeof key === "string" && !key.startsWith("__"),
+        get: (o, key) => (key === Symbol.unscopables ? undefined : key in o ? o[key] : "")
+      });
+      let fields = [""];
+      const setRecord = (line) => {
+        const sep = store.FS;
+        const parts = line === "" ? [] : sep === " " ? line.trim().split(/\s+/).filter(Boolean) : line.split(sep.length === 1 ? sep : new RegExp(sep));
+        fields = [line, ...parts];
+        store.NF = parts.length;
+      };
+      const __f = (n) => { n = Math.trunc(Number(n)); return n === 0 ? fields[0] : n < fields.length ? toVal(fields[n]) : ""; };
+      const __m = (s, re) => (re instanceof RegExp ? re : new RegExp(String(re))).test(String(s));
+      const __print = (...a) => { buf += a.map(fmtNum).join(store.OFS) + store.ORS; };
+      const __printf = (fmt, ...a) => { buf += sprintf(fmt, ...a); };
+      const __next = () => { throw NEXT; };
+      const __exit = () => { throw EXIT; };
+      const mk = (body) => new Function("__v", "__f", "__m", "__print", "__printf", "__next", "__exit", `with (__v) { ${body}\n }`);
+      const call = (fn) => fn(vars, __f, __m, __print, __printf, __next, __exit);
+      const run = (body) => call(mk(body));
+      const errs = [];
+      try {
+        try { for (const r of rules) if (r.kind === "BEGIN") run(r.act); } catch (e) { if (e !== EXIT) throw e; return { out: buf }; }
+        const inputs = files.length ? files.map(f => (f in fs ? [f, fs[f]] : (errs.push(`awk: cannot open "${f}" (No such file or directory)`), null))).filter(Boolean) : [["", stdin]];
+        const mains = rules.filter(r => r.kind === "MAIN").map(r => ({ pat: r.pat === null ? null : mk(`return (${r.pat});`), act: mk(r.act) }));
+        let exited = false;
+        outer: for (const [fname, text] of inputs) {
+          store.FILENAME = fname; store.FNR = 0;
+          for (const line of (text === "" ? [] : text.replace(/\n$/, "").split("\n"))) {
+            store.NR++; store.FNR++;
+            setRecord(line);
+            try {
+              for (const r of mains) {
+                if (r.pat === null || call(r.pat)) call(r.act);
+              }
+            } catch (e) { if (e === NEXT) continue; if (e === EXIT) { exited = true; break outer; } throw e; }
+          }
+        }
+        try { for (const r of rules) if (r.kind === "END") run(r.act); } catch (e) { if (e !== EXIT) throw e; }
+      } catch (e) {
+        if (e instanceof SyntaxError) return { err: [`awk: syntax error in program（このデモで解釈できない書き方です）`], code: 2 };
+        return { err: [String(e.message || e)], code: 2 };
+      }
+      return { out: buf, err: errs };
+    }
+    // jq の出力: Ubuntu 24.04 の jq 1.7 で実際に実行した結果
+    const JQ_OUT = {
+      "jq . app.json": "{\n  \"service\": \"api\",\n  \"version\": \"1.4.2\",\n  \"users\": [\n    {\n      \"id\": 1,\n      \"name\": \"Alice\",\n      \"dept\": \"dev\",\n      \"active\": true,\n      \"tags\": [\n        \"admin\",\n        \"oncall\"\n      ]\n    },\n    {\n      \"id\": 2,\n      \"name\": \"Bob\",\n      \"dept\": \"sales\",\n      \"active\": false,\n      \"tags\": []\n    },\n    {\n      \"id\": 3,\n      \"name\": \"Carol\",\n      \"dept\": \"dev\",\n      \"active\": true,\n      \"tags\": [\n        \"oncall\"\n      ]\n    }\n  ]\n}",
+      "jq -r '.version' app.json": "1.4.2",
+      "jq '.version' app.json": "\"1.4.2\"",
+      "jq -r '.users[].name' app.json": "Alice\nBob\nCarol",
+      "jq '.users | length' app.json": "3",
+      "jq -r '.users[] | select(.active) | .name' app.json": "Alice\nCarol",
+      "jq -c '.users[] | {name, dept}' app.json": "{\"name\":\"Alice\",\"dept\":\"dev\"}\n{\"name\":\"Bob\",\"dept\":\"sales\"}\n{\"name\":\"Carol\",\"dept\":\"dev\"}",
+      "jq '[.users[] | .id]' app.json": "[\n  1,\n  2,\n  3\n]",
+      "jq -c 'group_by(.dept)' app.json": "jq: error (at app.json:9): Cannot index string with string \"dept\"",
+      "jq -c '.users | group_by(.dept) | map({dept: .[0].dept, count: length})' app.json": "[{\"dept\":\"dev\",\"count\":2},{\"dept\":\"sales\",\"count\":1}]",
+      "jq -r '.users[] | [.id, .name, .dept] | @csv' app.json": "1,\"Alice\",\"dev\"\n2,\"Bob\",\"sales\"\n3,\"Carol\",\"dev\"",
+      "jq -r '.users[] | select(.tags | index(\"oncall\")) | .name' app.json": "Alice\nCarol",
+      "jq 'keys' app.json": "[\n  \"service\",\n  \"users\",\n  \"version\"\n]",
+      "jq '.users[] | .email' app.json": "null\nnull\nnull",
+      "jq -r '.users[] | \"\\(.name) (\\(.dept))\"' app.json": "Alice (dev)\nBob (sales)\nCarol (dev)",
+      "jq '.users[0].name' app.json": "\"Alice\"",
+      "jq '.users[0]' app.json": "{\n  \"id\": 1,\n  \"name\": \"Alice\",\n  \"dept\": \"dev\",\n  \"active\": true,\n  \"tags\": [\n    \"admin\",\n    \"oncall\"\n  ]\n}",
+      "jq '.missing.deep' app.json": "null",
+      "jq -r '.users[] | [.name, (.tags | join(\",\"))] | @tsv' app.json": "Alice\tadmin,oncall\nBob\t\nCarol\toncall"
+    };
+
+    const TX = { sed: sedCmd, awk: awkCmd };
+    const TEXT_FILES = {
+      "access.log": `192.168.0.10 GET /index.html 200
+192.168.0.11 GET /about.html 200
+192.168.0.10 POST /login 302
+10.0.0.5 GET /admin 403
+192.168.0.12 GET /index.html 200
+192.168.0.10 GET /missing 404
+10.0.0.5 GET /admin 403
+192.168.0.11 GET /index.html 200
+`,
+      "users.csv": "id,name,dept,salary\n1,Alice,dev,520\n2,Bob,sales,410\n3,Carol,dev,610\n4,Dave,ops,450\n5,Eve,dev,480\n",
+      "fruits.txt": "banana\napple\ncherry\napple\nbanana\napple\n"
+    };
+    const textRun = (code) => {
+      const fs = { ...TEXT_FILES };
+      const out = miniShell(code, fs, TX);
+      const changed = Object.keys(fs).filter(k => fs[k] !== TEXT_FILES[k]);
+      const note = changed.length ? `\n\n[書き換わったファイル]\n` + changed.map(k => `── ${k} ──\n${fs[k].replace(/\n$/, "")}`).join("\n") : "";
+      return (out || "(標準出力なし)") + note;
+    };
+    // ワークベンチでも同じシェルで本当に処理する
+    const wbRun = (cmd) => ({
+      output: (files) => { const o = miniShell(cmd, Object.fromEntries(files), TX); return o ? lines(o) : []; },
+      mutate: (files) => { const fs = Object.fromEntries(files); miniShell(cmd, fs, TX); for (const [k, v] of Object.entries(fs)) if (files.get(k) !== v) files.set(k, v); }
+    });
+    const jqRun = (code) => {
+      const res = [];
+      for (const raw of code.split("\n")) {
+        const line = raw.trim().replace(/\s+/g, " ");
+        if (!line || line.startsWith("#")) continue;
+        if (line in JQ_OUT) res.push(JQ_OUT[line]);
+        else res.push(`(このコマンドの出力例はありません。jq の部分はブラウザでは実行できないため、プリセットの形に戻してください)\n$ ${line}`);
+      }
+      return "（jq 1.7 で実際に実行した結果を表示しています）\n\n" + (res.join("\n") || "(出力なし)");
+    };
+
+    const GUIDE_CONFIG = {
+      meta: {
+        title: "テキスト処理 — grep / sed / awk / jq",
+        badge: "Linux 10",
+        storageKey: "tg_linux_text_tools_v1",
+        defaultTheme: "dark",
+        accent: "#facc15",
+        accentWarm: "#fb923c",
+        sidebarNote: "grep・sed・awk のデモはブラウザ内の小さな実装で本当に処理しています（Ubuntu 24.04 の GNU grep / GNU sed / mawk と出力を突き合わせ済み）。jq は実行結果を表示しています。",
+        logoSvg: `<svg width="26" height="26" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lxg10)"/>
+          <path d="M8 10h16M8 15h10M8 20h13M8 25h7" stroke="#0b0d12" stroke-width="2.4" stroke-linecap="round"/>
+          <defs><linearGradient id="lxg10" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#facc15"/><stop offset="1" stop-color="#fb923c"/></linearGradient></defs>
+        </svg>`
+      },
+
+      chapters: [
+        // ---------------------------------------------------------------
+        {
+          navTitle: "4 つの道具",
+          titleHtml: "テキストを「選ぶ・書き換える・集計する・JSON を掘る」",
+          leadHtml: "Linux の設定ファイルもログも、多くはただのテキストです。<strong>grep で行を選び、sed で書き換え、awk で列を集計し、jq で JSON を取り出す</strong> — この 4 つとパイプがあれば、ほとんどの「ちょっと調べたい」は 1 行で済みます。",
+          blocks: [
+            {
+              type: "pillars",
+              heading: "役割分担",
+              tag: { text: "構成", kind: "" },
+              items: [
+                {
+                  id: "grep", title: "grep", sub: "行を選ぶ",
+                  detailTitle: "パターンに合う行だけ通す", badge: "global regular expression print",
+                  descHtml: "ファイルや標準入力から、正規表現に合う行を取り出します。<code>-v</code> で逆、<code>-c</code> で件数、<code>-o</code> で合った部分だけ。",
+                  lang: "bash",
+                  code: `grep ' 404$' access.log\ngrep -c admin access.log`
+                },
+                {
+                  id: "sed", title: "sed", sub: "行を書き換える",
+                  detailTitle: "流れてくる行を編集するエディタ", badge: "stream editor",
+                  descHtml: "一番使うのは置換 <code>s/前/後/</code>。<code>-i</code> でファイルをその場で書き換えられるので、設定ファイルの自動編集に使われます。",
+                  lang: "bash",
+                  code: `sed 's/GET/FETCH/' access.log\nsed -i 's/^PORT=.*/PORT=8080/' .env`
+                },
+                {
+                  id: "awk", title: "awk", sub: "列で計算する",
+                  detailTitle: "行を列に分けて処理する小さな言語", badge: "パターン { 処理 }",
+                  descHtml: "各行を空白（または <code>-F</code> で指定した文字）で <code>$1</code> <code>$2</code>… に分けます。条件で絞る・合計する・並べ替える前の整形に。",
+                  lang: "bash",
+                  code: `awk '$4 >= 400 {print $1, $4}' access.log\nawk -F, '{sum += $4} END {print sum}' users.csv`
+                },
+                {
+                  id: "jq", title: "jq", sub: "JSON を掘る",
+                  detailTitle: "JSON 用の sed / awk", badge: "API の応答に",
+                  descHtml: "<code>.users[].name</code> のようなパスで値を取り出し、<code>select</code> で絞り、<code>-r</code> で引用符なしの文字列にできます。curl と組み合わせるのが定番です。",
+                  lang: "bash",
+                  code: `curl -s https://api.example.com/users | jq -r '.[].name'`
+                }
+              ]
+            },
+            {
+              type: "comparison-table",
+              heading: "この解説で使うファイル",
+              tag: { text: "データ", kind: "" },
+              headers: ["ファイル", "中身"],
+              rows: [
+                ["<code>access.log</code>", "<code>IP メソッド パス ステータス</code> が空白区切りで 8 行（Web サーバーのログを簡単にした物）"],
+                ["<code>users.csv</code>", "<code>id,name,dept,salary</code> の CSV（見出し + 5 行）"],
+                ["<code>fruits.txt</code>", "果物の名前が 6 行（重複あり）"],
+                ["<code>app.json</code>", "<code>service</code>・<code>version</code>・<code>users</code>（3 人）を持つ JSON"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "grep",
+          titleHtml: "grep — 行を選ぶ",
+          leadHtml: "下のエディタはブラウザ内の小さなシェルで <strong>本当に処理</strong> します。書き換えて実行してみてください（対応: grep sed awk sort uniq wc head tail cut tr cat echo）。正規表現は、<code>grep</code> の既定が <strong>基本正規表現（BRE）</strong>、<code>grep -E</code> が <strong>拡張正規表現（ERE）</strong> です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "grep.sh",
+              lang: "bash",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "basic", label: "基本", code: "# 404 で終わる行（$ は行末）\ngrep ' 404$' access.log\n# 件数だけ\ngrep -c ' 200$' access.log" },
+                { id: "v", label: "-v / -n", code: "# GET 以外の行を、行番号付きで\ngrep -vn GET access.log" },
+                { id: "ere", label: "-E と BRE", code: "# ERE: | や + がそのまま使える\ngrep -E '40[34]$' access.log\n# BRE では \\| と書く（GNU grep）\ngrep 'login\\|missing' access.log" },
+                { id: "o", label: "-o で抜き出す", code: "# 合った部分だけを取り出して集計\ngrep -oE '/[a-z]+\\.html' access.log | sort | uniq -c | sort -rn" },
+                { id: "i", label: "-i / -w", code: "grep -i APPLE fruits.txt | head -n 2\n# 単語として GET に合う行の数\ngrep -w GET access.log | wc -l" }
+              ],
+              run: textRun
+            },
+            {
+              type: "comparison-table",
+              heading: "grep のよく使うオプション",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["オプション", "意味"],
+              rows: [
+                ["<code>-i</code>", "大文字小文字を区別しない"],
+                ["<code>-v</code>", "合わない行"],
+                ["<code>-n</code> / <code>-c</code>", "行番号を付ける / 件数だけ"],
+                ["<code>-o</code>", "合った部分だけを 1 行ずつ"],
+                ["<code>-E</code> / <code>-F</code>", "拡張正規表現 / 正規表現を使わず文字列そのまま"],
+                ["<code>-r</code>", "ディレクトリを再帰的に（<code>grep -rn TODO src/</code>）"],
+                ["<code>-l</code>", "合ったファイル名だけ"],
+                ["<code>-A 2</code> / <code>-B 2</code> / <code>-C 2</code>", "合った行の後 / 前 / 前後 2 行も"],
+                ["<code>-w</code>", "単語として合う時だけ"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "sed",
+          titleHtml: "sed — 流れてくる行を書き換える",
+          leadHtml: "<code>sed 's/前/後/フラグ'</code> が 9 割です。<code>g</code> で行内のすべて、<code>&amp;</code> は合った文字列、<code>\\1</code> はかっこで囲んだ部分。<code>-n</code> と <code>p</code> を組み合わせると「指定した行だけ表示」になります。下のエディタは本当に処理します。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "sed.sh",
+              lang: "bash",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "s", label: "置換", code: "# 最初の 1 つだけ / g で全部\nsed 's/a/A/' fruits.txt | head -n 2\nsed 's/a/A/g' fruits.txt | head -n 2" },
+                { id: "amp", label: "& と \\1", code: "# & = 合った文字列\nsed 's/apple/& pie/' fruits.txt | head -n 3\n# -E で ( ) を使い、\\2 \\1 で入れ替え\nsed -E 's/^([0-9.]+) .* ([0-9]+)$/\\2 \\1/' access.log | head -n 3" },
+                { id: "np", label: "-n と p", code: "# 2〜4 行目だけ\nsed -n '2,4p' access.log\n# POST の行だけ（grep と同じ）\nsed -n '/POST/p' access.log" },
+                { id: "d", label: "削除 d", code: "# admin を含む行を消す\nsed '/admin/d' access.log\n# 最初と最後の行を消す\nsed '1d;$d' fruits.txt" },
+                { id: "i", label: "-i で上書き", code: "# ファイルそのものを書き換える（結果は下に表示）\nsed -i 's/banana/BANANA/' fruits.txt\ncat fruits.txt" }
+              ],
+              run: textRun
+            },
+            {
+              type: "vsc-workbench",
+              workspaceName: "myapp",
+              runtimeLabel: "ブラウザ内で実行 · sed",
+              initialFiles: {
+                ".env": "APP_NAME=myapp\nPORT=3000\n#LOG_LEVEL=debug\nDATABASE_URL=postgres://localhost/myapp\n",
+                "nginx.conf": "server {\n    listen 80;\n    server_name example.com;\n    location / {\n        proxy_pass http://127.0.0.1:3000;\n    }\n}\n"
+              },
+              commands: [
+                { cmd: "grep -n PORT .env", step: "STEP 1", stepLabel: "確認", desc: "まず変える場所を確認", ...wbRun("grep -n PORT .env") },
+                { cmd: "sed -i 's/^PORT=.*/PORT=8080/' .env", step: "STEP 2", stepLabel: "PORT", desc: "PORT= で始まる行を丸ごと置き換え（エディタに差分が出る）", openFile: ".env", ...wbRun("sed -i 's/^PORT=.*/PORT=8080/' .env") },
+                { cmd: "sed -i 's/^#\\(LOG_LEVEL\\)/\\1/' .env", step: "STEP 3", stepLabel: "コメント解除", desc: "先頭の # を外す（BRE なので \\( \\) でかっこ）", openFile: ".env", ...wbRun("sed -i 's/^#\\(LOG_LEVEL\\)/\\1/' .env") },
+                { cmd: "sed -i 's/3000/8080/g' nginx.conf", step: "STEP 4", stepLabel: "nginx", desc: "nginx の転送先も合わせる", openFile: "nginx.conf", ...wbRun("sed -i 's/3000/8080/g' nginx.conf") },
+                { cmd: "sed -n '/listen/p;/proxy_pass/p' nginx.conf", desc: "変更した行だけ表示して確認", ...wbRun("sed -n '/listen/p;/proxy_pass/p' nginx.conf") },
+                { cmd: "cat .env", desc: "結果を表示" }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "awk",
+          titleHtml: "awk — 行を列に分けて計算する",
+          leadHtml: "awk のプログラムは <code>パターン { 処理 }</code> の並びです。パターンを省くと全行、処理を省くと行をそのまま表示。<code>BEGIN</code> は最初に 1 回、<code>END</code> は最後に 1 回。<code>NR</code> は行番号、<code>NF</code> は列の数です。下のエディタは本当に処理します（よく使う書き方に対応した小さな awk です）。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "awk.sh",
+              lang: "bash",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "cols", label: "列を取り出す", code: "# 1 列目と 4 列目（, で区切ると間に空白が入る）\nawk '{print $1, $4}' access.log | head -n 3\n# 最後の列は $NF\nawk '{print $NF}' access.log | sort | uniq -c" },
+                { id: "cond", label: "条件で絞る", code: "# ステータスが 400 以上の行のパスとステータス\nawk '$4 >= 400 {print $3, $4}' access.log\n# 正規表現: 3 列目が /index で始まる行の数\nawk '$3 ~ /^\\/index/ {n++} END {print n}' access.log" },
+                { id: "sum", label: "合計・平均", code: "# -F, で CSV。NR > 1 で見出しを飛ばす\nawk -F, 'NR > 1 {sum += $4; n++} END {print \"total:\", sum, \"avg:\", sum / n}' users.csv" },
+                { id: "group", label: "グループ集計", code: "# 部署ごとの合計（配列。for-in の順番は決まっていないので sort する）\nawk -F, 'NR > 1 {s[$3] += $4} END {for (d in s) print d, s[d]}' users.csv | sort" },
+                { id: "printf", label: "printf で整形", code: "awk -F, 'NR > 1 {printf \"%-6s %5d\\n\", $2, $4 * 1.1}' users.csv" },
+                { id: "max", label: "最大値", code: "awk -F, 'NR > 1 && $4 > max {max = $4; who = $2} END {print who, max}' users.csv\n# -v で外から値を渡す\nawk -F, -v limit=500 'NR > 1 && $4 > limit {print $2}' users.csv" }
+              ],
+              run: textRun
+            },
+            {
+              type: "code-compare",
+              heading: "cut と awk",
+              tag: { text: "比較", kind: "diff" },
+              leftTitle: "cut（区切りが 1 文字で固定なら）",
+              rightTitle: "awk（空白の数がまちまちでも・計算も）",
+              lang: "bash",
+              tabs: [
+                {
+                  id: "space", label: "空白区切り",
+                  summary: "ps や ls の出力は空白の数が揃っていない",
+                  left: [
+                    { t: "ps aux | cut -d ' ' -f 2", d: "del" },
+                    { t: "# 空白が 2 つ続くと空の列ができて崩れる", d: "" }
+                  ],
+                  right: [
+                    { t: "ps aux | awk '{print $2}'", d: "add" },
+                    { t: "# 連続する空白を 1 つの区切りとして扱う", d: "" }
+                  ]
+                },
+                {
+                  id: "calc", label: "計算",
+                  summary: "cut は切るだけ",
+                  left: [
+                    { t: "cut -d, -f4 users.csv | tail -n +2 | paste -sd+ | bc", d: "del" }
+                  ],
+                  right: [
+                    { t: "awk -F, 'NR > 1 {s += $4} END {print s}' users.csv", d: "add" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "jq",
+          titleHtml: "jq — JSON から必要な所だけ取り出す",
+          leadHtml: "jq のフィルターは <strong><code>.</code>（今の値）から始まるパス</strong> を <code>|</code> でつないでいきます。<code>.users[]</code> は配列を 1 つずつ流し、<code>select(条件)</code> で絞り、<code>-r</code> で文字列の引用符を外します。プリセットは jq 1.7 での実行結果です。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "jq.sh",
+              lang: "bash",
+              runLabel: "▶ 実行（実行結果を表示）",
+              autoRunInitial: true,
+              presets: [
+                { id: "path", label: "パス", code: "jq '.version' app.json\njq -r '.version' app.json\njq '.users[0].name' app.json" },
+                { id: "iter", label: "配列を流す", code: "jq -r '.users[].name' app.json\njq '.users | length' app.json" },
+                { id: "select", label: "select", code: "jq -r '.users[] | select(.active) | .name' app.json\njq -r '.users[] | select(.tags | index(\"oncall\")) | .name' app.json" },
+                { id: "build", label: "形を作る", code: "jq -c '.users[] | {name, dept}' app.json\njq '[.users[] | .id]' app.json" },
+                { id: "group", label: "集計", code: "jq -c '.users | group_by(.dept) | map({dept: .[0].dept, count: length})' app.json" },
+                { id: "csv", label: "CSV / TSV / 文字列", code: "jq -r '.users[] | [.id, .name, .dept] | @csv' app.json\njq -r '.users[] | \"\\(.name) (\\(.dept))\"' app.json" },
+                { id: "err", label: "よくある間違い", code: "# 無いキーはエラーでなく null\njq '.users[] | .email' app.json\n# オブジェクトに配列用の関数を使うとエラー\njq -c 'group_by(.dept)' app.json" },
+                { id: "all", label: "全体を整形", code: "jq . app.json" }
+              ],
+              run: jqRun
+            },
+            {
+              type: "comparison-table",
+              heading: "jq の部品",
+              tag: { text: "一覧", kind: "" },
+              highlightCol: 0,
+              headers: ["書き方", "意味"],
+              rows: [
+                ["<code>.</code>", "入力そのもの（<code>jq .</code> は整形表示）"],
+                ["<code>.key</code> / <code>.a.b</code>", "キーの値 / 入れ子"],
+                ["<code>.[0]</code> / <code>.[]</code>", "配列の 0 番目 / 全要素を 1 つずつ流す"],
+                ["<code>|</code>", "左の結果を右に渡す"],
+                ["<code>select(条件)</code>", "条件が真の物だけ通す"],
+                ["<code>{name, dept}</code> / <code>[ … ]</code>", "オブジェクト / 配列を作る"],
+                ["<code>map(f)</code> / <code>length</code> / <code>keys</code>", "各要素に f / 長さ / キー一覧"],
+                ["<code>-r</code> / <code>-c</code>", "文字列を引用符なしで / 1 行に詰めて出力"],
+                ["<code>@csv</code> / <code>@tsv</code> / <code>\"\\(.x)\"</code>", "CSV / TSV / 文字列埋め込み"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "組み合わせ実践",
+          titleHtml: "組み合わせて 1 行で答える",
+          leadHtml: "「どの IP から 4xx が多い？」「部署ごとの平均は？」のような問いに、道具をつないで答えます。下のエディタは本当に処理します。自分でもつなぎ替えてみてください。",
+          blocks: [
+            {
+              type: "code-playground",
+              filename: "combo.sh",
+              lang: "bash",
+              runLabel: "▶ 実行",
+              autoRunInitial: true,
+              presets: [
+                { id: "ip4xx", label: "4xx の多い IP", code: "awk '$4 >= 400 {print $1}' access.log | sort | uniq -c | sort -rn" },
+                { id: "path", label: "パス別アクセス数", code: "awk '{print $3}' access.log | sort | uniq -c | sort -rn | head -n 3" },
+                { id: "avg", label: "部署別平均", code: "awk -F, 'NR > 1 {s[$3] += $4; n[$3]++} END {for (d in s) printf \"%-6s %6.1f\\n\", d, s[d] / n[d]}' users.csv | sort" },
+                { id: "devs", label: "dev の人を大文字で", code: "grep ',dev,' users.csv | cut -d, -f2 | tr a-z A-Z" },
+                { id: "mask", label: "IP を伏せる", code: "sed -E 's/^([0-9]+)\\.[0-9.]+/\\1.x.x.x/' access.log | head -n 3" }
+              ],
+              run: textRun
+            },
+            {
+              type: "comparison-table",
+              heading: "正規表現の方言",
+              tag: { text: "比較", kind: "diff" },
+              headers: ["書きたいもの", "BRE（grep / sed の既定）", "ERE（grep -E / sed -E / awk）", "PCRE（grep -P / rg）"],
+              rows: [
+                ["1 回以上", "<code>a\\+</code>（GNU 拡張）", "<code>a+</code>", "<code>a+</code>"],
+                ["どちらか", "<code>a\\|b</code>（GNU 拡張）", "<code>a|b</code>", "<code>a|b</code>"],
+                ["グループ", "<code>\\(ab\\)</code>", "<code>(ab)</code>", "<code>(ab)</code>"],
+                ["数字", "<code>[0-9]</code> / <code>[[:digit:]]</code>", "<code>[0-9]</code>", "<code>\\d</code>"],
+                ["単語の境界", "<code>\\b</code>（GNU）", "<code>\\b</code>（GNU）", "<code>\\b</code>"]
+              ]
+            }
+          ]
+        },
+
+        // ---------------------------------------------------------------
+        {
+          navTitle: "クイズ & チートシート",
+          titleHtml: "理解度クイズ &amp; テキスト処理チートシート",
+          leadHtml: "4 つの道具の使い分けを確認しましょう。",
+          blocks: [
+            {
+              type: "quiz",
+              title: "テキスト処理クイズ",
+              questions: [
+                {
+                  q: "Q1. ファイルの中の <code>localhost</code> をすべて <code>127.0.0.1</code> に置き換えて保存したい。",
+                  options: ["<code>grep -r localhost</code>", "<code>sed -i 's/localhost/127.0.0.1/g' file</code>", "<code>awk '{print localhost}'</code>", "<code>jq .localhost</code>"],
+                  ans: 1,
+                  exp: "<code>-i</code> でその場で書き換え、<code>g</code> で行内のすべてを置換します。"
+                },
+                {
+                  q: "Q2. <code>awk '{print $2}'</code> が <code>cut -d ' ' -f2</code> より ps の出力に向いている理由は？",
+                  options: ["速いから", "連続する空白を 1 つの区切りとして扱うから", "列番号が 0 始まりだから", "正規表現が使えるから"],
+                  ans: 1,
+                  exp: "awk の既定の区切りは「空白の並び」です。cut は 1 文字ずつ区切るので空の列ができます。"
+                },
+                {
+                  q: "Q3. <code>grep 'a|b'</code>（-E なし）は何に合う？",
+                  options: ["a か b", "文字列 a|b", "何にも合わない", "エラー"],
+                  ans: 1,
+                  exp: "BRE では <code>|</code> はただの文字です。「a か b」なら <code>grep -E 'a|b'</code> か <code>grep 'a\\|b'</code>。"
+                },
+                {
+                  q: "Q4. <code>jq '.name'</code> の出力 <code>\"Alice\"</code> から引用符を外すには？",
+                  options: ["<code>-c</code>", "<code>-r</code>", "<code>| tostring</code>", "<code>sed</code> が必須"],
+                  ans: 1,
+                  exp: "<code>-r</code>（raw output）で文字列をそのまま出力します。"
+                },
+                {
+                  q: "Q5. <code>awk -F, 'NR &gt; 1 {s += $4} END {print s}'</code> の NR &gt; 1 の役割は？",
+                  options: ["2 列目以降を使う", "見出しの 1 行目を飛ばす", "2 回実行する", "空行を飛ばす"],
+                  ans: 1,
+                  exp: "NR は今の行番号です。CSV の見出し行を合計に入れないようにしています。"
+                },
+                {
+                  q: "Q6. <code>sed -n '/error/p'</code> と同じ結果になるのは？",
+                  options: ["<code>grep error</code>", "<code>grep -v error</code>", "<code>sed '/error/d'</code>", "<code>awk '{print}'</code>"],
+                  ans: 0,
+                  exp: "<code>-n</code> で自動表示を止め、合った行だけ <code>p</code> で表示します。"
+                }
+              ]
+            },
+            {
+              type: "cheatsheet",
+              heading: "テキスト処理チートシート",
+              leftHeader: "説明",
+              rightHeader: "コマンド（クリックでコピー）",
+              rows: [
+                ["行を探す", "行番号付き", "grep -n 'pattern' file"],
+                ["再帰的に探す", "ディレクトリ全体", "grep -rn TODO src/"],
+                ["前後も見る", "前後 3 行", "grep -C 3 ERROR app.log"],
+                ["合った部分だけ", "", "grep -oE '[0-9]+\\.[0-9]+' file"],
+                ["置換して表示", "", "sed 's/old/new/g' file"],
+                ["置換して保存", "バックアップ付き", "sed -i.bak 's/old/new/g' file"],
+                ["範囲の行", "10〜20 行目", "sed -n '10,20p' file"],
+                ["行を消す", "コメント行", "sed '/^#/d' file"],
+                ["列を表示", "空白区切り", "awk '{print $1, $3}' file"],
+                ["CSV の列", "", "awk -F, '{print $2}' file.csv"],
+                ["条件で絞る", "", "awk '$3 > 100' file"],
+                ["合計", "", "awk '{s += $2} END {print s}' file"],
+                ["グループ集計", "", "awk '{c[$1]++} END {for (k in c) print k, c[k]}' file"],
+                ["JSON 整形", "", "jq . file.json"],
+                ["JSON の値", "引用符なし", "jq -r '.items[].name' file.json"],
+                ["JSON で絞る", "", "jq '.[] | select(.active)' file.json"],
+                ["API の応答", "", "curl -s URL | jq ."]
+              ]
+            }
+          ]
+        }
+      ]
+    };
+  </script>
+  <script src="../assets/guide-engine.js"></script>
+</body>
+</html>
