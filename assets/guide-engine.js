@@ -14,7 +14,7 @@
   document.getElementById("brandBadge").textContent = meta.badge || "";
   document.getElementById("brandLogo").innerHTML = meta.logoSvg || "";
   document.getElementById("sidebarFooter").textContent = meta.sidebarNote || "";
-  document.querySelector(".topbar")?.insertAdjacentHTML("afterbegin", `<a class="back-link" href="../index.html">← 一覧へ</a>`);
+  document.body.insertAdjacentHTML("afterbegin", `<div class="read-progress" id="readProgress" aria-hidden="true"></div>`);
 
   // Utilities
   // Also escapes quotes: the result is used inside attribute values (data-step-cmd, data-copy-text, …).
@@ -191,9 +191,67 @@
     hint: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
     warn: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
     ok: '<circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/>',
-    book: '<path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/>'
+    book: '<path d="M12 5v16"/><path d="M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+    moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    rotateCcw: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+    arrowLeft: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+    arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+    arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+    pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    checkSm: '<path d="M20 6 9 17l-5-5"/>',
+    xSm: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    trophy: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+    sparkles: '<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+    monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
+    server: '<rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
+    database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>',
+    cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
+    lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+    fileCode: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/>',
+    network: '<rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/>',
+    workflow: '<rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/>',
+    hammer: '<path d="m15 12-8.373 8.373a1 1 0 1 1-3-3L12 9"/><path d="m18 15 4-4"/><path d="m21.5 11.5-1.914-1.914A2 2 0 0 1 19 8.172V7l-2.26-2.26a6 6 0 0 0-4.202-1.756L9 2.96l.92.82A6.18 6.18 0 0 1 12 8.4V10l2 2h1.172a2 2 0 0 1 1.414.586L18.5 14.5"/>',
+    user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+    box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+    gitBranch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+    layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+    zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+    globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>'
   };
-  const uiIcon = (k, cls = "ui-ico") => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_ICONS[k]}</svg>`;
+  const uiIcon = (k, cls = "ui-ico") => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_ICONS[k] || UI_ICONS.sparkles}</svg>`;
+  // Pick a contextual Lucide icon from Japanese / English concept labels (used in diagrams and pillars)
+  function inferConceptIcon(text) {
+    const s = String(text || "").toLowerCase();
+    if (/エラー.*(?:ゼロ|なし|無く|防ぐ|防止)|安全/.test(s)) return "shield";
+    if (/エラー|例外|失敗|警告|404|500|バグ|panic|error/.test(s)) return "warn";
+    if (/認証|暗号|鍵|jwt|oauth|tls|ssl|ssh|署名|パスワード|ハッシュ|hash|secret|token|cookie/.test(s)) return "lock";
+    if (/権限|セキュリティ|ガード|検証|バリデ|validate|schema|guard|firewall|acl|cors/.test(s)) return "shield";
+    if (/db|sql|テーブル|データべ|データベ|永続|ストレージ|ディスク|model|orm|redis|キャッシュ|cache|sqlite|postgres|mongo|repo|リポジトリ/.test(s)) return "database";
+    if (/ブラウザ|画面|ui|dom|html|css|view|ビュー|コンポーネント|レンダ|クライアント|client|browser|app/.test(s)) return "monitor";
+    if (/サーバー|server|api|endpoint|エンドポイント|ハンドラ|handler|wsgi|asgi|controller|コントローラ|worker|ワーカー/.test(s)) return "server";
+    if (/http|dns|url|web|リクエスト|request|レスポンス|response|fetch|通信|tcp|udp|socket|grpc/.test(s)) return "globe";
+    if (/ネットワーク|パケット|ルーティング|ルート|route|router|proxy|プロキシ|分散|ノード|クラスタ|cluster/.test(s)) return "network";
+    if (/cpu|メモリ|memory|ram|スタック|ヒープ|レジスタ|カーネル|kernel|os|プロセス|スレッド|並列|並行|jit|vm|ランタイム/.test(s)) return "cpu";
+    if (/git|commit|コミット|ブランチ|branch|マージ|merge|tree|blob|差分|diff/.test(s)) return "gitBranch";
+    if (/コンテナ|docker|pod|image|パッケージ|package|モジュール|module|npm|cargo|pip|crate/.test(s)) return "box";
+    if (/ビルド|コンパイル|compile|build|バンドル|bundle|生成|generate|ast|構文|パーサ|parser|型|type/.test(s)) return "hammer";
+    if (/ターミナル|cli|コマンド|command|シェル|shell|bash|zsh|スクリプト/.test(s)) return "term";
+    if (/テスト|test|spec|lint|整形|format|チェック|check/.test(s)) return "check";
+    if (/ミドルウェア|middleware|層|レイヤ|layer|プラグイン|plugin|フック|hook|フィルター|filter|スタック/.test(s)) return "layers";
+    if (/イベント|event|キュー|queue|ストリーム|stream|シグナル|signal|状態|state|store|非同期|async|reactive|pub/.test(s)) return "zap";
+    if (/ユーザー|user|入力|input|フォーム|form|操作/.test(s)) return "user";
+    if (/設定|config|env|ini|toml|yaml|json|ファイル|file|ソース|コード|code|テンプレート/.test(s)) return "fileCode";
+    return "workflow";
+  }
+  document.querySelector(".topbar")?.insertAdjacentHTML("afterbegin", `<a class="back-link" href="../index.html">${uiIcon("arrowLeft")}<span>一覧へ</span></a>`);
+  const resetBtnEl = document.getElementById("resetBtn");
+  if (resetBtnEl) resetBtnEl.innerHTML = `${uiIcon("rotateCcw")}<span class="btn-label"> リセット</span>`;
   // block type -> [icon, label]; a chapter takes the kind of its most hands-on block (CHAPTER_KIND order)
   const BLOCK_KIND = {
     "comparison-table": ["table", "比較表"], benchmark: ["bench", "ベンチマーク"], pillars: ["grid", "概要"], install: ["install", "インストール"],
@@ -321,8 +379,8 @@
   function applyTheme() {
     document.documentElement.setAttribute("data-theme", state.theme);
     document.getElementById("themeToggle").innerHTML = state.theme === "dark"
-      ? `☀️<span class="btn-label"> ライト</span>`
-      : `🌙<span class="btn-label"> ダーク</span>`;
+      ? `${uiIcon("sun")}<span class="btn-label"> ライト</span>`
+      : `${uiIcon("moon")}<span class="btn-label"> ダーク</span>`;
   }
   document.getElementById("themeToggle").addEventListener("click", () => {
     state.theme = state.theme === "dark" ? "light" : "dark";
@@ -386,7 +444,13 @@
     if (i < 0 || i === state.chapter) return;
     state.chapter = i; saveState(); renderNav(); window.scrollTo({ top: 0 });
   });
-  function markDone(i) { if (!state.done[i]) { state.done[i] = true; saveState(); renderNav(); } }
+  function markDone(i) {
+    if (!state.done[i]) {
+      state.done[i] = true; saveState(); renderNav();
+      const btn = sidebarNav.querySelectorAll(".nav-item")[i];
+      if (btn) { btn.classList.remove("just-done"); void btn.offsetWidth; btn.classList.add("just-done"); }
+    }
+  }
 
   function makeHeading(block) {
     if (!block.heading) return null;
@@ -397,12 +461,22 @@
     return h2;
   }
 
-  // Copy button delegation
+  // Copy button delegation with inline icon/label feedback
   document.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-copy-text]");
     if (!btn) return;
-    navigator.clipboard?.writeText(btn.dataset.copyText).then(() => showToast("コピーしました")).catch(() => showToast("コピーに失敗しました"));
+    navigator.clipboard?.writeText(btn.dataset.copyText).then(() => {
+      showToast("コピーしました");
+      if (btn.classList.contains("copy-btn")) {
+        if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+        btn.classList.add("copied");
+        btn.innerHTML = `${uiIcon("checkSm")}<span>コピー済み</span>`;
+        clearTimeout(btn._copyT);
+        btn._copyT = setTimeout(() => { btn.classList.remove("copied"); btn.innerHTML = btn.dataset.origHtml; }, 1600);
+      }
+    }).catch(() => showToast("コピーに失敗しました"));
   });
+  const flashEl = (el) => { if (!el) return; el.classList.remove("is-updated"); void el.offsetWidth; el.classList.add("is-updated"); };
 
   // Block Renderers
   function renderBlock(block, chIdx) {
@@ -434,13 +508,107 @@
     else if (block.type === "diagram") {
       const fig = document.createElement("figure");
       fig.className = "diagram";
-      const node = (n) => `<div class="diagram-label">${n.label}</div>${n.sub ? `<div class="diagram-sub">${n.sub}</div>` : ""}`;
-      const box = (n) => `<div class="diagram-box">${node(n)}${n.children?.length ? `<div class="diagram-children">${n.children.map(box).join("")}</div>` : ""}</div>`;
-      const flow = (block.steps || []).map((s, i) =>
-        (i ? `<div class="diagram-arrow"><span>${block.arrows?.[i - 1] ?? ""}</span></div>` : "") + `<div class="diagram-node">${node(s)}</div>`
-      ).join("");
-      fig.innerHTML = (block.nested ? `<div class="diagram-nested">${box(block.nested)}</div>` : `<div class="diagram-flow">${flow}</div>`)
-        + (block.caption ? `<figcaption>${block.caption}</figcaption>` : "");
+      const isNested = Boolean(block.nested);
+      const steps = block.steps || [];
+      const arrowH = `<svg class="diagram-arrow-svg" viewBox="0 0 46 18" fill="none" aria-hidden="true"><line class="diagram-arrow-line" x1="2" y1="9" x2="38" y2="9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle class="diagram-arrow-orb" cx="4" cy="9" r="3"/><path d="M34 4.5 41 9l-7 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const arrowV = `<svg class="diagram-arrow-svg-v" viewBox="0 0 18 30" fill="none" aria-hidden="true"><line class="diagram-arrow-line" x1="9" y1="2" x2="9" y2="23" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle class="diagram-arrow-orb-v" cx="9" cy="4" r="3"/><path d="M4.5 19 9 26l4.5-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const depthLabel = (d, hasChildren) => d === 0 ? "外層" : hasChildren ? `層 ${d + 1}` : "中心";
+      const box = (n, depth = 0) => {
+        const ico = n.icon || inferConceptIcon(`${n.label} ${n.sub || ""}`);
+        const hasCh = Boolean(n.children?.length);
+        return `<div class="diagram-box" data-depth="${Math.min(depth, 3)}" tabindex="0">
+          <div class="diagram-box-head">
+            <span class="diagram-ico-wrap">${uiIcon(ico)}</span>
+            <span class="diagram-depth-badge">${depthLabel(depth, hasCh)}</span>
+            <div class="diagram-label">${n.label}</div>
+          </div>
+          ${n.sub ? `<div class="diagram-sub">${n.sub}</div>` : ""}
+          ${hasCh ? `<div class="diagram-children">${n.children.map(c => box(c, depth + 1)).join("")}</div>` : ""}
+        </div>`;
+      };
+      const flow = steps.map((s, i) => {
+        const ico = s.icon || inferConceptIcon(`${s.label} ${s.sub || ""}`);
+        const num = String(i + 1).padStart(2, "0");
+        const arrLabel = block.arrows?.[i - 1] ?? "";
+        const arrowHtml = i ? `<div class="diagram-arrow" data-arr="${i - 1}"><span class="diagram-arrow-text">${arrLabel}</span>${arrowH}${arrowV}</div>` : "";
+        return arrowHtml + `<div class="diagram-node" data-step="${i}" tabindex="0">
+          <div class="diagram-node-head"><span class="diagram-step-num">${num}</span><span class="diagram-ico-wrap">${uiIcon(ico)}</span></div>
+          <div class="diagram-label">${s.label}</div>
+          ${s.sub ? `<div class="diagram-sub">${s.sub}</div>` : ""}
+        </div>`;
+      }).join("");
+      const toolbar = !isNested && steps.length >= 2
+        ? `<div class="diagram-toolbar"><span class="diagram-toolbar-label">${uiIcon("diagram")}<span>${esc(block.title || "仕組みの流れ（クリックで各段階に注目）")}</span></span><button type="button" class="diagram-play-btn" data-diag-play>${uiIcon("play")}<span>流れを追う</span></button></div>`
+        : isNested
+        ? `<div class="diagram-toolbar"><span class="diagram-toolbar-label">${uiIcon("layers")}<span>${esc(block.title || "重なり・構造（クリックで各層に注目）")}</span></span></div>`
+        : "";
+      const liveBar = !isNested && steps.length >= 2
+        ? `<div class="diagram-live-bar" data-diag-bar><span class="diagram-live-step" data-diag-step></span><span class="diagram-live-text" data-diag-text></span><span class="diagram-live-nav"><button type="button" class="diagram-mini-btn" data-diag-prev aria-label="前の段階">${uiIcon("arrowLeft")}</button><button type="button" class="diagram-mini-btn" data-diag-next aria-label="次の段階">${uiIcon("arrowRight")}</button></span></div>`
+        : "";
+      fig.innerHTML = toolbar
+        + (isNested ? `<div class="diagram-nested">${box(block.nested, 0)}</div>` : `<div class="diagram-flow">${flow}</div>`)
+        + liveBar
+        + (block.caption ? `<figcaption>${uiIcon("info")}<span>${block.caption}</span></figcaption>` : "");
+
+      if (!isNested && steps.length >= 2) {
+        let timer = null, cur = -1;
+        const nodes = [...fig.querySelectorAll(".diagram-node")];
+        const arrows = [...fig.querySelectorAll(".diagram-arrow")];
+        const playBtn = fig.querySelector("[data-diag-play]");
+        const barEl = fig.querySelector("[data-diag-bar]");
+        const stepEl = fig.querySelector("[data-diag-step]");
+        const textEl = fig.querySelector("[data-diag-text]");
+        const setActive = (idx) => {
+          cur = idx;
+          nodes.forEach((n, i) => n.classList.toggle("is-active", i === idx));
+          arrows.forEach((a, i) => a.classList.toggle("is-active", i === idx || i === idx - 1));
+          if (barEl) {
+            if (idx >= 0 && steps[idx]) {
+              const s = steps[idx];
+              const nextArr = block.arrows?.[idx] ? ` →（${block.arrows[idx]}）` : "";
+              stepEl.textContent = `STEP ${idx + 1} / ${steps.length}`;
+              textEl.innerHTML = `<strong>${s.label}</strong>${s.sub ? `：${s.sub}` : ""}${nextArr}`;
+              barEl.classList.add("show");
+            } else {
+              barEl.classList.remove("show");
+            }
+          }
+        };
+        const stop = () => {
+          if (timer) { clearInterval(timer); timer = null; }
+          if (playBtn) { playBtn.classList.remove("playing"); playBtn.innerHTML = `${uiIcon("play")}<span>流れを追う</span>`; }
+        };
+        const start = () => {
+          stop();
+          if (playBtn) { playBtn.classList.add("playing"); playBtn.innerHTML = `${uiIcon("pause")}<span>停止</span>`; }
+          setActive(0);
+          timer = setInterval(() => {
+            const next = cur + 1;
+            if (next >= nodes.length) { stop(); setTimeout(() => setActive(-1), 900); }
+            else setActive(next);
+          }, 1350);
+        };
+        playBtn?.addEventListener("click", () => timer ? (stop(), setActive(-1)) : start());
+        fig.querySelector("[data-diag-prev]")?.addEventListener("click", () => { stop(); setActive(cur <= 0 ? steps.length - 1 : cur - 1); });
+        fig.querySelector("[data-diag-next]")?.addEventListener("click", () => { stop(); setActive(cur < 0 || cur >= steps.length - 1 ? 0 : cur + 1); });
+        fig.addEventListener("click", (e) => {
+          const n = e.target.closest(".diagram-node");
+          if (!n) return;
+          stop();
+          const idx = Number(n.dataset.step);
+          setActive(cur === idx ? -1 : idx);
+        });
+        resetHooks.push(() => { stop(); setActive(-1); });
+      } else if (isNested) {
+        fig.addEventListener("click", (e) => {
+          const b = e.target.closest(".diagram-box");
+          if (!b) return;
+          e.stopPropagation();
+          const was = b.classList.contains("is-active");
+          fig.querySelectorAll(".diagram-box").forEach(x => x.classList.remove("is-active"));
+          if (!was) b.classList.add("is-active");
+        });
+      }
       frag.appendChild(fig);
     }
 
@@ -464,7 +632,7 @@
           <div class="tabs" style="margin-bottom:0;">
             ${block.tabs.map((t, i) => `<button class="tab-btn ${i === 0 ? "active" : ""}" data-tab="${esc(t.id)}">${esc(t.label)}</button>`).join("")}
           </div>
-          <button class="btn btn-primary btn-sm" data-rerun>▶ 再計測</button>
+          <button class="btn btn-primary btn-sm" data-rerun>${uiIcon("play")}<span>再計測</span></button>
         </div>
         <p data-cap style="font-size:0.81rem; color:var(--text-muted); margin-bottom:12px;"></p>
         <div data-bars></div>
@@ -504,30 +672,33 @@
       grid.style.marginBottom = "12px";
       grid.innerHTML = block.items.map((it, i) => `
         <button class="pillar-card ${i === 0 ? "active" : ""}" data-pid="${esc(it.id)}">
+          <div class="pillar-head"><span class="pillar-ico">${uiIcon(it.icon || inferConceptIcon(`${it.title} ${it.sub}`))}</span><span class="pillar-num">${String(i + 1).padStart(2, "0")}</span></div>
           <div class="pillar-title">${esc(it.title)}</div>
           <div class="pillar-sub">${esc(it.sub)}</div>
         </button>
       `).join("");
       const detail = document.createElement("div");
       detail.className = "card";
-      const show = (id) => {
+      const show = (id, animate = false) => {
         const it = block.items.find(x => x.id === id) || block.items[0];
         detail.innerHTML = `
-          <div class="card-header" style="margin-bottom:8px;">
-            <span class="card-title">${esc(it.detailTitle)}</span>
-            ${it.badge ? `<span class="diff-badge diff-badge-add">${esc(it.badge)}</span>` : ""}
+          <div class="${animate ? "pillar-detail-anim" : ""}">
+            <div class="card-header" style="margin-bottom:8px;">
+              <span class="card-title">${uiIcon(it.icon || inferConceptIcon(`${it.title} ${it.sub}`))}${esc(it.detailTitle)}</span>
+              ${it.badge ? `<span class="diff-badge diff-badge-add">${esc(it.badge)}</span>` : ""}
+            </div>
+            <p style="font-size:0.86rem; color:var(--text-muted); margin-bottom:10px; line-height:1.7;">${it.descHtml}</p>
+            <div class="code-box"><button class="copy-btn" data-copy-text="${esc(it.code)}">${uiIcon("copy")}<span>コピー</span></button>${highlightCode(it.code, it.lang || "bash")}</div>
           </div>
-          <p style="font-size:0.85rem; color:var(--text-muted); margin-bottom:10px;">${it.descHtml}</p>
-          <div class="code-box">${highlightCode(it.code, it.lang || "bash")}</div>
         `;
       };
       grid.addEventListener("click", (e) => {
         const btn = e.target.closest("[data-pid]");
         if (!btn) return;
         grid.querySelectorAll(".pillar-card").forEach(c => c.classList.remove("active"));
-        btn.classList.add("active"); show(btn.dataset.pid);
+        btn.classList.add("active"); show(btn.dataset.pid, true);
       });
-      show(block.items[0].id);
+      show(block.items[0].id, false);
       frag.appendChild(grid);
       frag.appendChild(detail);
     }
@@ -537,7 +708,7 @@
       card.className = "card";
       card.innerHTML = `
         <div class="tabs">${block.tabs.map((t, i) => `<button class="tab-btn ${i === 0 ? "active" : ""}" data-it="${esc(t.id)}">${esc(t.label)}</button>`).join("")}</div>
-        <div class="code-box"><button class="copy-btn" data-copy-text="">コピー</button><span data-cmd></span></div>
+        <div class="code-box"><button class="copy-btn" data-copy-text="">${uiIcon("copy")}<span>コピー</span></button><span data-cmd></span></div>
       `;
       const setTab = (id) => {
         const t = block.tabs.find(x => x.id === id) || block.tabs[0];
@@ -584,7 +755,7 @@
               <div class="vsc-breadcrumb-path" data-crumb-path></div>
               <div class="vsc-breadcrumb-actions">
                 <span data-diff-badge></span>
-                <button class="copy-btn" style="position:static;" data-copy-text="">コピー</button>
+                <button class="copy-btn" style="position:static;" data-copy-text="">${uiIcon("copy")}<span>コピー</span></button>
               </div>
             </div>
             <div class="vsc-code-scroll" data-code></div>
@@ -903,8 +1074,8 @@
             ${block.presets.map((p, i) => `<button class="tab-btn ${i === 0 ? "active" : ""}" data-pre="${esc(p.id)}">${esc(p.label)}</button>`).join("")}
           </div>
           <div style="display:flex; gap:8px;">
-            <button class="btn btn-sm" data-clear>クリア</button>
-            <button class="btn btn-primary btn-sm" data-run>${esc(block.runLabel || "▶ 実行")}</button>
+            <button class="btn btn-sm" data-clear>${uiIcon("trash")}<span>クリア</span></button>
+            <button class="btn btn-primary btn-sm" data-run>${uiIcon("play")}<span>${esc((block.runLabel || "実行").replace(/^▶\s*/, ""))}</span></button>
           </div>
         </div>
         <div class="vsc-frame">
@@ -975,6 +1146,7 @@
           }
           outEl.style.color = "#cbd5e1";
           showOutput(output);
+          if (!silent) flashEl(outEl);
           timeEl.textContent = `完了 (${(performance.now() - t0).toFixed(2)} ms)`;
           if (!silent) markDone(chIdx);
         } catch (err) {
@@ -1061,7 +1233,7 @@
           <div class="http-bar">
             <select class="select" data-m>${["GET", "POST", "PUT", "PATCH", "DELETE"].map(m => `<option>${m}</option>`).join("")}</select>
             <input class="input" data-p value="${esc(block.presets[0]?.path || "/")}" style="flex:1; min-width:0;" />
-            <button class="btn btn-primary btn-sm" data-send>送信</button>
+            <button class="btn btn-primary btn-sm" data-send>${uiIcon("api")}<span>送信</span></button>
           </div>
           <div style="display:flex; justify-content:space-between; margin-bottom:6px; font-size:0.78rem; color:var(--text-muted);">
             <span>Response</span><span data-st class="status-badge status-2xx">待機中</span>
@@ -1093,9 +1265,11 @@
         stEl.className = "status-badge " + (res.status < 400 ? "status-2xx" : "status-4xx");
         grid.querySelector("[data-lat]").textContent = `${us} µs`;
         const bodyHtml = res.isJson ? highlightCode(res.body, "json") : `<span class="tok-str">${esc(res.body)}</span>`;
-        grid.querySelector("[data-res]").innerHTML =
+        const resEl = grid.querySelector("[data-res]");
+        resEl.innerHTML =
           `<span class="code-line"><span class="tok-kw">HTTP/1.1</span> <span class="tok-num">${res.status}</span></span>` +
           `<span class="code-line"><span class="tok-prop">Content-Type</span>: <span class="tok-str">${esc(res.contentType)}</span></span>\n${bodyHtml}`;
+        if (!silent) flashEl(resEl);
         const logEl = grid.querySelector("[data-log]");
         logEl.textContent += `\n[${new Date().toTimeString().slice(0, 8)}] ${method} ${path} -> ${res.status} (${us} µs)`;
         logEl.scrollTop = logEl.scrollHeight;
@@ -1133,7 +1307,7 @@
         <div class="grid-2" style="margin-bottom:12px;">
           ${block.flags.map(f => `<label class="flag-toggle"><input type="checkbox" data-ff="${esc(f.id)}" ${f.checked ? "checked" : ""} /><div><strong><code>${esc(f.flag)}</code></strong><div style="color:var(--text-muted); font-size:0.76rem;">${esc(f.desc)}</div></div></label>`).join("")}
         </div>
-        <div class="code-box" style="margin-bottom:12px;"><button class="copy-btn" data-copy-text="">コピー</button><span data-vis></span></div>
+        <div class="code-box" style="margin-bottom:12px;"><button class="copy-btn" data-copy-text="">${uiIcon("copy")}<span>コピー</span></button><span data-vis></span></div>
         <div data-prev style="padding:11px 13px; border-radius:9px; background:var(--bg-elevated); border:1px solid var(--border); font-size:0.83rem;"></div>
       `;
       const update = (showDiff = false) => {
@@ -1163,8 +1337,9 @@
       card.innerHTML = `
         <div class="card-header"><span class="card-title">${uiIcon("quiz")}${esc(block.title || "クイズ")}</span><span data-score style="font-weight:700; font-family:var(--mono); font-size:0.84rem; color:var(--accent);">0 / ${block.questions.length}</span></div>
         <div data-qs></div>
-        <div data-done style="display:none; padding:14px; border-radius:10px; background:rgba(52,211,153,0.12); border:1px solid var(--accent-green); text-align:center; margin-top:12px;"></div>
+        <div class="quiz-done-banner" data-done></div>
       `;
+      const LETTERS = ["A", "B", "C", "D", "E", "F"];
       const renderQs = () => {
         answered.clear();
         card.querySelector("[data-score]").textContent = `0 / ${block.questions.length}`;
@@ -1172,7 +1347,7 @@
         card.querySelector("[data-qs]").innerHTML = block.questions.map((item, qi) => `
           <div class="quiz-q" data-qi="${qi}">
             <div style="font-weight:700; font-size:0.9rem;">${item.q}</div>
-            <div class="quiz-options">${item.options.map((opt, oi) => `<button class="quiz-opt" data-q="${qi}" data-o="${oi}">${opt}</button>`).join("")}</div>
+            <div class="quiz-options">${item.options.map((opt, oi) => `<button class="quiz-opt" data-q="${qi}" data-o="${oi}"><span class="quiz-opt-key">${LETTERS[oi] || oi + 1}</span><span>${opt}</span></button>`).join("")}</div>
             <div class="quiz-exp" data-exp="${qi}">${item.exp}</div>
           </div>
         `).join("");
@@ -1185,8 +1360,9 @@
         const box = card.querySelector(`.quiz-q[data-qi="${qi}"]`);
         box.querySelectorAll(".quiz-opt").forEach((b, idx) => {
           b.disabled = true;
-          if (idx === item.ans) b.classList.add("correct");
-          else if (idx === oi) b.classList.add("wrong");
+          const k = b.querySelector(".quiz-opt-key");
+          if (idx === item.ans) { b.classList.add("correct"); if (k) k.innerHTML = uiIcon("checkSm"); }
+          else if (idx === oi) { b.classList.add("wrong"); if (k) k.innerHTML = uiIcon("xSm"); }
         });
         box.querySelector(`[data-exp="${qi}"]`).style.display = "block";
         answered.set(qi, oi === item.ans);
@@ -1195,7 +1371,7 @@
         if (answered.size === block.questions.length) {
           const banner = card.querySelector("[data-done]");
           banner.style.display = "block";
-          banner.innerHTML = `<div style="font-size:1.1rem; font-weight:800;">🎉 完了！ ${block.questions.length} 問中 ${score} 問正解</div>`;
+          banner.innerHTML = `<div class="quiz-done-title">${uiIcon("trophy")}<span>完了！ ${block.questions.length} 問中 ${score} 問正解</span></div>`;
           markDone(chIdx); launchConfetti();
         }
       });
@@ -1263,6 +1439,396 @@
     mainRoot.appendChild(strip);
   }
 
+  // Compute guide-level stats & domain art for the Chapter 1 hero banner
+  const CAT_TO_KIND = { "web-framework": "fw", language: "lang", computer: "computer", linux: "linux", tool: "tool" };
+  const inferredKind = guideMeta?.kind?.key || CAT_TO_KIND[document.querySelector('meta[name="guide-category"]')?.content] || "computer";
+  const DEMO_SET = new Set(["vsc-workbench", "code-playground", "api-tester", "flag-builder", "code-compare", "benchmark"]);
+  const allBlocks = cfg.chapters.flatMap(c => c.blocks || []);
+  const demoCount = allBlocks.filter(b => DEMO_SET.has(b.type)).length;
+  const diagramCount = allBlocks.filter(b => b.type === "diagram").length;
+  const hasQuiz = allBlocks.some(b => b.type === "quiz");
+
+  // 8 domain-specific 60fps video-style interactive motion explainer scenes
+  const MOTION_SCENES = {
+    ui: {
+      title: "アニメーションで見る：状態変化から画面更新まで",
+      loopBack: true,
+      steps: [
+        { icon: "user", label: "ユーザー操作", sub: "クリック・入力", badge: "EVENT", caption: "ボタン押下や入力などのイベントが発生し、状態（State）の更新が呼ばれます。" },
+        { icon: "zap", label: "状態・リアクティブ", sub: "依存関係を追跡", badge: "STATE +1", caption: "変更された状態に依存しているコンポーネントや式だけを特定します。" },
+        { icon: "layers", label: "差分計算", sub: "最小の変更を抽出", badge: "DIFF", caption: "画面全体を作り直さず、本当に変わった箇所だけを素早く計算します。" },
+        { icon: "monitor", label: "DOM 反映", sub: "なめらかに再描画", badge: "60fps ✓", caption: "必要な要素だけを更新するため、軽快な操作感を保ったまま画面が変わります。" }
+      ]
+    },
+    http: {
+      title: "アニメーションで見る：リクエストからレスポンスまで",
+      loopBack: true,
+      steps: [
+        { icon: "globe", label: "クライアント", sub: "HTTP リクエスト送信", badge: "GET /api", caption: "ブラウザやアプリが URL・メソッド・ヘッダーを添えてリクエストを送ります。" },
+        { icon: "network", label: "ルーター・層", sub: "URL 照合・検証", badge: "ROUTE ✓", caption: "URL パターンで担当ハンドラを見つけ、認証や入力チェックの層を通します。" },
+        { icon: "server", label: "処理・データ取得", sub: "ビジネスロジック", badge: "EXEC", caption: "必要なデータを DB やキャッシュから取り出し、返却する形へ組み立てます。" },
+        { icon: "monitor", label: "レスポンス返却", sub: "ステータス + JSON", badge: "200 OK", caption: "ステータスコードと本文（JSON / HTML）がクライアントへ届いて完了します。" }
+      ]
+    },
+    db: {
+      title: "アニメーションで見る：クエリ解析からデータ取得まで",
+      loopBack: true,
+      steps: [
+        { icon: "fileCode", label: "クエリ発行", sub: "SQL / ORM / Key", badge: "SELECT", caption: "アプリが条件を指定してデータベースやキャッシュへ問い合わせを送ります。" },
+        { icon: "hammer", label: "実行計画", sub: "最適な探索を選択", badge: "PLAN", caption: "条件に合うインデックスが使えるかを判断し、無駄のない探索経路を決めます。" },
+        { icon: "database", label: "インデックス探索", sub: "B-Tree / メモリ参照", badge: "INDEX HIT", caption: "全件スキャンを避けて目的のページへ一気に絞り込み、対象行を読み出します。" },
+        { icon: "server", label: "結果セット返却", sub: "型付きデータへ変換", badge: "ROWS ✓", caption: "取得したレコードをアプリのオブジェクトや JSON として返し、処理を続行します。" }
+      ]
+    },
+    sec: {
+      title: "アニメーションで見る：認証・暗号化と安全な検証",
+      loopBack: false,
+      steps: [
+        { icon: "user", label: "資格情報・平文", sub: "ID / パスワード / 原文", badge: "INPUT", caption: "ユーザーからの認証情報や保護したいデータを受け取ります。" },
+        { icon: "lock", label: "鍵・ハッシュ処理", sub: "暗号化・署名生成", badge: "SIGN / ENC", caption: "秘密鍵や安全なハッシュ関数を使い、改ざんや盗聴を防ぐ形式へ変換します。" },
+        { icon: "network", label: "安全な通信路", sub: "TLS / トークン送付", badge: "TLS 1.3", caption: "暗号化された経路または署名付きトークンで、ネットワーク越しに受け渡します。" },
+        { icon: "shield", label: "署名・権限検証", sub: "正当性を確認", badge: "VERIFIED ✓", caption: "改ざんが無いことと権限を確認できたリクエストだけを通し、安全を守ります。" }
+      ]
+    },
+    cpu: {
+      title: "アニメーションで見る：命令実行とメモリ階層",
+      loopBack: true,
+      steps: [
+        { icon: "fileCode", label: "命令フェッチ", sub: "プログラムから取得", badge: "FETCH", caption: "CPU はプログラムカウンタが指すアドレスから次の機械語命令を読み込みます。" },
+        { icon: "hammer", label: "デコード", sub: "操作と対象を解釈", badge: "DECODE", caption: "「どのレジスタ同士を足すか」「どこから読むか」を制御回路が解読します。" },
+        { icon: "cpu", label: "ALU 演算", sub: "クロックに同期実行", badge: "EXECUTE", caption: "演算器（ALU）が高速に計算を行い、結果をレジスタへ一時保持します。" },
+        { icon: "database", label: "キャッシュ・RAM", sub: "階層メモリへ保存", badge: "L1 HIT", caption: "よく使うデータは超高速なキャッシュに置き、主記憶（RAM）への待ちを減らします。" }
+      ]
+    },
+    linux: {
+      title: "アニメーションで見る：コマンドからカーネル・環境制御まで",
+      loopBack: false,
+      steps: [
+        { icon: "term", label: "シェル入力", sub: "コマンド・引数解析", badge: "$ CMD", caption: "端末から入力されたコマンドとオプションをシェルが解釈し、実行準備をします。" },
+        { icon: "cpu", label: "システムコール", sub: "カーネルへ依頼", badge: "SYSCALL", caption: "ファイル・プロセス・ネットワークの操作はすべて OS カーネルへ安全に橋渡しされます。" },
+        { icon: "box", label: "隔離・リソース制御", sub: "権限 / Namespace", badge: "ISOLATE", caption: "ユーザー権限や cgroups / コンテナ境界に従い、許された範囲で処理を進めます。" },
+        { icon: "server", label: "標準出力・反映", sub: "結果返却・ログ記録", badge: "EXIT 0", caption: "実行結果が標準出力やサービス状態に反映され、終了コード 0 で完了を伝えます。" }
+      ]
+    },
+    lang: {
+      title: "アニメーションで見る：ソースコードが実行されるまで",
+      loopBack: false,
+      steps: [
+        { icon: "fileCode", label: "ソースコード", sub: "人間が書く記述", badge: "SOURCE", caption: "意図をわかりやすく表現したコードから処理が始まります。" },
+        { icon: "layers", label: "構文解析 (AST)", sub: "構造木へ分解", badge: "PARSE", caption: "字句に分割し、式や関数の入れ子関係を表す抽象構文木（AST）を組み立てます。" },
+        { icon: "shield", label: "型・静的検査", sub: "実行前にバグ検出", badge: "TYPE OK", caption: "型の整合性や安全ルールを検証し、実行時エラーの原因を事前に防ぎます。" },
+        { icon: "zap", label: "変換・実行", sub: "最適化して動作", badge: "RUN ✓", caption: "バイトコードや機械語へ変換・最適化され、コンピュータ上で高速に動きます。" }
+      ]
+    },
+    tool: {
+      title: "アニメーションで見る：開発フローの自動化パイプライン",
+      loopBack: false,
+      steps: [
+        { icon: "gitBranch", label: "変更・入力", sub: "コード保存 / コミット", badge: "CHANGE", caption: "コードの変更やコマンド実行をきっかけに開発ツールの処理が走り出します。" },
+        { icon: "check", label: "検証・解析", sub: "Lint / テスト / 依存解決", badge: "CHECK", caption: "依存関係の解決や自動テスト・静的解析で品質と整合性を素早く確認します。" },
+        { icon: "hammer", label: "変換・ビルド", sub: "最適化・バンドル", badge: "BUILD", caption: "不要コードの削減や変換・パッケージ化を並列で行い、成果物を生成します。" },
+        { icon: "box", label: "出力・反映", sub: "即時プレビュー / 配布", badge: "READY ✓", caption: "再現性のある成果物ができあがり、手元の確認や本番配布へ安全につなげます。" }
+      ]
+    }
+  };
+
+  function pickMotionScene() {
+    const slug = (location.pathname.split("/").pop() || "").replace(/\.html$/, "").toLowerCase();
+    const topics = (guideMeta?.topics || []).join(" ");
+    const hay = `${slug} ${meta.title || ""} ${topics}`.toLowerCase();
+    if (/auth|jwt|oauth|crypto|tls|ssl|websec|helmet|security|permission|devise|pundit|sanctum|passport|better-auth|認証|暗号|セキュリティ/.test(hay)) return MOTION_SCENES.sec;
+    if (/sql|orm|prisma|drizzle|gorm|diesel|seaorm|ef-core|dapper|jooq|mybatis|redis|ioredis|database|mongo|sqlite|alembic|flyway|activerecord|eloquent|search|db/.test(hay)) return MOTION_SCENES.db;
+    if (/react|vue|svelte|solid|angular|qwik|preact|alpine|htmx|tailwind|css|sass|gsap|framer|three|pixi|d3|chart|zustand|redux|jotai|pinia|ui|フロント|アニメーション|状態管理/.test(hay)) return MOTION_SCENES.ui;
+    if (/cpu|memory|binary|logic|cache|storage|linker|compiler|boot|os-process|assembly|gpu|hardware|ハードウェア|メモリ/.test(hay)) return MOTION_SCENES.cpu;
+    if (inferredKind === "linux" || /docker|kubernetes|podman|ssh|nginx|apache|systemd|shell|bash|linux|wireguard|tmux/.test(hay)) return MOTION_SCENES.linux;
+    if (inferredKind === "fw" || /http|dns|api|rest|graphql|websocket|socket|grpc|proxy|express|fastify|hono|axum|gin|echo|flask|fastapi|django|rails|laravel|spring|ktor|net/.test(hay)) return MOTION_SCENES.http;
+    if (inferredKind === "lang") return MOTION_SCENES.lang;
+    return MOTION_SCENES.tool;
+  }
+
+  function createMotionExplainer(customDiagram = null) {
+    const stripTags = (s) => String(s || "").replace(/<[^>]+>/g, "").trim();
+    const trunc = (s, n) => { const arr = [...s]; return arr.length > n ? arr.slice(0, n - 1).join("") + "…" : s; };
+    let scene;
+    if (customDiagram && Array.isArray(customDiagram.steps) && customDiagram.steps.length >= 2 && customDiagram.steps.length <= 5) {
+      const ds = customDiagram.steps;
+      const arrows = customDiagram.arrows || [];
+      scene = {
+        title: stripTags(customDiagram.heading || customDiagram.title) || "アニメーションで見る：仕組みの流れ",
+        loopBack: false,
+        arrows: arrows.map(a => trunc(stripTags(a), 12)),
+        footerNote: stripTags(customDiagram.caption || ""),
+        steps: ds.map((s, i) => {
+          const lbl = stripTags(s.label);
+          const sub = stripTags(s.sub || "");
+          const nextArr = stripTags(arrows[i] || "");
+          const caption = `${lbl}${sub ? `（${sub}）` : ""}${nextArr ? ` →「${nextArr}」で次へ進みます。` : i === ds.length - 1 ? " で一連の流れが完了します。" : " へ処理を進めます。"}`;
+          return {
+            icon: s.icon || inferConceptIcon(`${lbl} ${sub}`),
+            label: trunc(lbl, 13),
+            sub: trunc(sub, 16),
+            badge: `STEP ${String(i + 1).padStart(2, "0")}`,
+            caption
+          };
+        })
+      };
+    } else {
+      scene = pickMotionScene();
+    }
+
+    const steps = scene.steps;
+    const N = steps.length;
+    const el = document.createElement("section");
+    el.className = "motion-player";
+    el.setAttribute("aria-label", scene.title);
+
+    // Compute balanced layout for 2..5 steps across viewBox width 840 (generous arrow-label room)
+    const W = 840;
+    const padX = N <= 3 ? 42 : 16;
+    const gap = N === 2 ? 140 : N === 3 ? 78 : N === 4 ? 58 : 34;
+    const cardW = Math.floor((W - padX * 2 - gap * (N - 1)) / N);
+    const cardH = 104, cardY = 48;
+    const cardX = steps.map((_, i) => padX + i * (cardW + gap));
+    const centers = cardX.map(x => x + cardW / 2);
+    const cy = cardY + cardH / 2;
+
+    const svgTracks = Array.from({ length: N - 1 }, (_, i) => {
+      const x1 = cardX[i] + cardW, x2 = cardX[i + 1], mx = (x1 + x2) / 2;
+      const arrText = scene.arrows?.[i] || "";
+      return `<g data-mp-track="${i}">
+        <line x1="${x1 + 3}" y1="${cy}" x2="${x2 - 8}" y2="${cy}" stroke="#27324b" stroke-width="2.5" stroke-linecap="round"/>
+        <line class="mp-track-lit" x1="${x1 + 3}" y1="${cy}" x2="${x2 - 8}" y2="${cy}" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="5 5" stroke-linecap="round" opacity="0.25"/>
+        <path d="M${x2 - 11} ${cy - 5} L${x2 - 3} ${cy} L${x2 - 11} ${cy + 5}" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="mp-track-head"/>
+        ${arrText ? `<text x="${mx}" y="${cy - 12}" text-anchor="middle" font-family="-apple-system,sans-serif" font-size="9.5" font-weight="700" fill="var(--accent)" opacity="0.95">${esc(arrText)}</text>` : ""}
+      </g>`;
+    }).join("");
+
+    const loopArc = scene.loopBack
+      ? `<path data-mp-return d="M ${centers[N - 1]} ${cardY + cardH + 2} C ${centers[N - 1]} 188, ${centers[0]} 188, ${centers[0]} ${cardY + cardH + 6}" fill="none" stroke="var(--accent-warm)" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.22"/>
+         <path data-mp-return-head d="M ${centers[0] - 5} ${cardY + cardH + 11} L ${centers[0]} ${cardY + cardH + 3} L ${centers[0] + 5} ${cardY + cardH + 11}" fill="none" stroke="var(--accent-warm)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.25"/>`
+      : "";
+
+    const badgeW = Math.min(88, cardW - 20);
+    const svgNodes = steps.map((s, i) => {
+      const x = cardX[i];
+      const icoPath = UI_ICONS[s.icon] || UI_ICONS.sparkles;
+      const lblSize = N >= 5 ? 11 : 12.2;
+      const subSize = N >= 5 ? 9.2 : 10;
+      return `<g data-mp-node="${i}" style="cursor:pointer;">
+        <rect class="mp-ripple" x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="12" fill="none" stroke="var(--accent)" stroke-width="2" opacity="0"/>
+        <rect class="mp-card" x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="12" fill="#131928" stroke="#28334d" stroke-width="1.5"/>
+        <rect class="mp-badge-bg" x="${x + (cardW - badgeW) / 2}" y="${cardY - 12}" width="${badgeW}" height="20" rx="10" fill="#182034" stroke="#313f60" stroke-width="1" opacity="0.55"/>
+        <text class="mp-badge-txt" x="${x + cardW / 2}" y="${cardY + 1.5}" text-anchor="middle" font-family="Menlo,monospace" font-size="9.5" font-weight="700" fill="#94a3b8">${esc(s.badge)}</text>
+        <rect class="mp-ico-bg" x="${x + cardW / 2 - 17}" y="${cardY + 17}" width="34" height="34" rx="9" fill="#1b2338" stroke="#2c3959" stroke-width="1"/>
+        <g class="mp-ico" transform="translate(${x + cardW / 2 - 10}, ${cardY + 24}) scale(0.833)" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${icoPath}</g>
+        <text class="mp-lbl" x="${x + cardW / 2}" y="${cardY + 70}" text-anchor="middle" font-family="-apple-system,sans-serif" font-size="${lblSize}" font-weight="700" fill="#e2e8f0">${esc(s.label)}</text>
+        <text class="mp-sub" x="${x + cardW / 2}" y="${cardY + 88}" text-anchor="middle" font-family="-apple-system,sans-serif" font-size="${subSize}" fill="#8c99b5">${esc(s.sub)}</text>
+      </g>`;
+    }).join("");
+
+    const totalSec = (N * 2.4).toFixed(1);
+    el.innerHTML = `
+      <div class="motion-head">
+        <div class="motion-head-left">
+          <span class="motion-live-pill"><span class="motion-live-dot"></span>MOTION</span>
+          <span class="motion-title">${esc(scene.title)}</span>
+        </div>
+        <div class="motion-controls">
+          <button type="button" class="motion-btn" data-mp-speed title="再生速度を変更">1x</button>
+          <button type="button" class="motion-btn" data-mp-replay aria-label="最初から再生">${uiIcon("rotateCcw")}</button>
+          <button type="button" class="motion-btn primary" data-mp-toggle>${uiIcon("pause")}<span>一時停止</span></button>
+        </div>
+      </div>
+      <div class="motion-stage">
+        <svg class="motion-svg" viewBox="0 0 840 194" role="img" aria-label="${esc(scene.title)}">
+          <defs>
+            <filter id="mpGlow" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation="4" result="b"/>
+              <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+            </filter>
+          </defs>
+          ${svgTracks}
+          ${loopArc}
+          ${svgNodes}
+          <g data-mp-packet opacity="0">
+            <circle data-mp-trail2 cx="0" cy="${cy}" r="3.5" fill="var(--accent)" opacity="0.28"/>
+            <circle data-mp-trail1 cx="0" cy="${cy}" r="5" fill="var(--accent)" opacity="0.52"/>
+            <circle data-mp-orb cx="0" cy="${cy}" r="7" fill="#fff" stroke="var(--accent)" stroke-width="3" filter="url(#mpGlow)"/>
+          </g>
+        </svg>
+      </div>
+      <div class="motion-subtitle">
+        <span class="motion-sub-badge" data-mp-step>01 / 0${N}</span>
+        <span class="motion-sub-text" data-mp-cap>${esc(steps[0].caption)}</span>
+      </div>
+      ${scene.footerNote ? `<div class="motion-subtitle" style="border-top:1px dashed #1e263a; background:#0c101b; min-height:auto; padding:7px 15px; font-size:0.78rem; color:#94a3b8;">${uiIcon("info")}<span style="margin-left:4px;">${esc(scene.footerNote)}</span></div>` : ""}
+      <div class="motion-timeline">
+        <div class="motion-steps-dots">${steps.map((_, i) => `<button type="button" class="motion-step-chip ${i === 0 ? "active" : ""}" data-mp-jump="${i}">0${i + 1}</button>`).join("")}</div>
+        <div class="motion-scrub" data-mp-scrub role="slider" aria-label="アニメーション再生位置" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="motion-scrub-fill" data-mp-fill></div>
+        </div>
+        <span class="motion-time" data-mp-time>0.0s / ${totalSec}s</span>
+      </div>
+    `;
+
+    const DURATION = N * 2400;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    let playing = !reduced;
+    let visible = false;
+    let speed = 1;
+    let elapsed = 0;
+    let lastTs = null;
+    let rafId = null;
+    let lastStep = -1;
+
+    const toggleBtn = el.querySelector("[data-mp-toggle]");
+    const speedBtn = el.querySelector("[data-mp-speed]");
+    const fillEl = el.querySelector("[data-mp-fill]");
+    const scrubEl = el.querySelector("[data-mp-scrub]");
+    const timeEl = el.querySelector("[data-mp-time]");
+    const stepBadge = el.querySelector("[data-mp-step]");
+    const capEl = el.querySelector("[data-mp-cap]");
+    const pkt = el.querySelector("[data-mp-packet]");
+    const orb = el.querySelector("[data-mp-orb]");
+    const tr1 = el.querySelector("[data-mp-trail1]");
+    const tr2 = el.querySelector("[data-mp-trail2]");
+    const nodeEls = [...el.querySelectorAll("[data-mp-node]")];
+    const trackEls = [...el.querySelectorAll("[data-mp-track]")];
+    const jumpBtns = [...el.querySelectorAll("[data-mp-jump]")];
+    const retArc = el.querySelector("[data-mp-return]");
+    const retHead = el.querySelector("[data-mp-return-head]");
+
+    const syncToggleUi = () => {
+      el.classList.toggle("is-paused", !playing);
+      toggleBtn.innerHTML = playing ? `${uiIcon("pause")}<span>一時停止</span>` : `${uiIcon("play")}<span>再生</span>`;
+    };
+
+    const renderFrame = (ms) => {
+      const p = (ms % DURATION) / DURATION;
+      const seg = p * N;
+      const idx = Math.min(N - 1, Math.floor(seg));
+      const local = seg - idx;
+
+      fillEl.style.width = `${(p * 100).toFixed(2)}%`;
+      scrubEl.setAttribute("aria-valuenow", String(Math.round(p * 100)));
+      timeEl.textContent = `${(ms / 1000).toFixed(1)}s / ${totalSec}s`;
+
+      if (idx !== lastStep) {
+        lastStep = idx;
+        stepBadge.textContent = `0${idx + 1} / 0${N}`;
+        capEl.textContent = steps[idx].caption;
+        jumpBtns.forEach((b, i) => b.classList.toggle("active", i === idx));
+      }
+
+      nodeEls.forEach((g, i) => {
+        const active = i === idx;
+        const done = i < idx;
+        const card = g.querySelector(".mp-card");
+        const icoBg = g.querySelector(".mp-ico-bg");
+        const ico = g.querySelector(".mp-ico");
+        const badgeBg = g.querySelector(".mp-badge-bg");
+        const badgeTxt = g.querySelector(".mp-badge-txt");
+        const ripple = g.querySelector(".mp-ripple");
+        card.setAttribute("stroke", active ? "var(--accent)" : done ? "#3b4c70" : "#28334d");
+        card.setAttribute("stroke-width", active ? "2.2" : "1.5");
+        card.setAttribute("fill", active ? "#1a2136" : "#131928");
+        icoBg.setAttribute("fill", active ? "var(--accent)" : "#1b2338");
+        ico.setAttribute("stroke", active ? "#ffffff" : done ? "#cbd5e1" : "#94a3b8");
+        badgeBg.setAttribute("opacity", active ? "1" : done ? "0.75" : "0.45");
+        badgeBg.setAttribute("stroke", active ? "var(--accent)" : "#313f60");
+        badgeTxt.setAttribute("fill", active ? "#ffffff" : "#94a3b8");
+        if (active && local < 0.55) {
+          const rt = local / 0.55;
+          const pad = rt * 10;
+          ripple.setAttribute("x", String(cardX[i] - pad));
+          ripple.setAttribute("y", String(cardY - pad));
+          ripple.setAttribute("width", String(cardW + pad * 2));
+          ripple.setAttribute("height", String(cardH + pad * 2));
+          ripple.setAttribute("opacity", String((1 - rt) * 0.7));
+        } else {
+          ripple.setAttribute("opacity", "0");
+        }
+      });
+
+      trackEls.forEach((t, i) => {
+        const lit = t.querySelector(".mp-track-lit");
+        const head = t.querySelector(".mp-track-head");
+        const on = i < idx || (i === idx && local > 0.55);
+        lit.setAttribute("opacity", on ? "0.95" : "0.22");
+        head.setAttribute("stroke", on ? "var(--accent)" : "#475569");
+      });
+
+      if (idx < N - 1 && local >= 0.55) {
+        const t = Math.min(1, (local - 0.55) / 0.43);
+        const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        const x1 = cardX[idx] + cardW, x2 = cardX[idx + 1];
+        const px = x1 + (x2 - x1) * ease;
+        pkt.setAttribute("opacity", "1");
+        orb.setAttribute("cx", String(px)); orb.setAttribute("cy", String(cy));
+        tr1.setAttribute("cx", String(Math.max(x1, px - 10))); tr1.setAttribute("cy", String(cy));
+        tr2.setAttribute("cx", String(Math.max(x1, px - 20))); tr2.setAttribute("cy", String(cy));
+      } else if (idx === N - 1 && scene.loopBack && local >= 0.55) {
+        const t = Math.min(1, (local - 0.55) / 0.43);
+        const u = 1 - t;
+        const p0x = centers[N - 1], p0y = cardY + cardH + 2;
+        const p1x = centers[N - 1], p1y = 188;
+        const p2x = centers[0], p2y = 188;
+        const p3x = centers[0], p3y = cardY + cardH + 6;
+        const bx = u*u*u*p0x + 3*u*u*t*p1x + 3*u*t*t*p2x + t*t*t*p3x;
+        const by = u*u*u*p0y + 3*u*u*t*p1y + 3*u*t*t*p2y + t*t*t*p3y;
+        pkt.setAttribute("opacity", "1");
+        orb.setAttribute("cx", String(bx)); orb.setAttribute("cy", String(by));
+        tr1.setAttribute("cx", String(bx)); tr1.setAttribute("cy", String(by));
+        tr2.setAttribute("cx", String(bx)); tr2.setAttribute("cy", String(by));
+        if (retArc) retArc.setAttribute("opacity", "0.85");
+        if (retHead) retHead.setAttribute("opacity", "0.95");
+      } else {
+        pkt.setAttribute("opacity", "0");
+        if (retArc) retArc.setAttribute("opacity", "0.22");
+        if (retHead) retHead.setAttribute("opacity", "0.25");
+      }
+    };
+
+    const tick = (ts) => {
+      if (!playing || !visible) { lastTs = null; rafId = null; return; }
+      if (lastTs !== null) elapsed = (elapsed + (ts - lastTs) * speed) % DURATION;
+      lastTs = ts;
+      renderFrame(elapsed);
+      rafId = requestAnimationFrame(tick);
+    };
+    const ensureLoop = () => { if (playing && visible && !rafId) { lastTs = null; rafId = requestAnimationFrame(tick); } };
+
+    toggleBtn.addEventListener("click", () => { playing = !playing; syncToggleUi(); if (playing) ensureLoop(); });
+    el.querySelector("[data-mp-replay]").addEventListener("click", () => { elapsed = 0; renderFrame(0); playing = true; syncToggleUi(); ensureLoop(); });
+    speedBtn.addEventListener("click", () => { speed = speed === 1 ? 0.5 : speed === 0.5 ? 1.5 : 1; speedBtn.textContent = speed === 0.5 ? "0.5x" : speed === 1.5 ? "1.5x" : "1x"; });
+    el.addEventListener("click", (e) => {
+      const jmp = e.target.closest("[data-mp-jump]");
+      if (jmp) { elapsed = Number(jmp.dataset.mpJump) * (DURATION / N) + 60; renderFrame(elapsed); return; }
+      const nd = e.target.closest("[data-mp-node]");
+      if (nd) { elapsed = Number(nd.dataset.mpNode) * (DURATION / N) + 60; renderFrame(elapsed); }
+    });
+    scrubEl.addEventListener("click", (e) => {
+      const r = scrubEl.getBoundingClientRect();
+      const ratio = Math.min(0.999, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
+      elapsed = ratio * DURATION;
+      renderFrame(elapsed);
+    });
+
+    if ("IntersectionObserver" in window) {
+      const io = new IntersectionObserver((entries) => {
+        visible = entries[0]?.isIntersecting ?? false;
+        if (visible) ensureLoop();
+      }, { threshold: 0.15 });
+      io.observe(el);
+    } else {
+      visible = true;
+      ensureLoop();
+    }
+    syncToggleUi();
+    renderFrame(0);
+    return el;
+  }
+
   // Mount all chapters
   cfg.chapters.forEach((ch, idx) => {
     const [kindIcon, kindLabel] = chapterKind(ch);
@@ -1277,22 +1843,48 @@
     sec.className = "chapter";
     // Long leads get a calmer measure and a rule on the left (text itself untouched)
     const longLead = String(ch.leadHtml || "").replace(/<[^>]+>/g, "").length > 140;
+    const ch1Banner = idx === 0 ? `
+      <div class="guide-banner">
+        <img class="guide-banner-art" src="../assets/img/kind-${esc(inferredKind)}.jpg" alt="" aria-hidden="true" loading="eager" />
+        <div class="guide-banner-content">
+          <div class="guide-banner-kicker">${uiIcon("sparkles")}<span>触って理解するインタラクティブ解説</span></div>
+          <div class="guide-banner-stats">
+            <span class="guide-stat-pill">${uiIcon("book")}<span>全 ${totalChapters} 章</span></span>
+            ${demoCount ? `<span class="guide-stat-pill">${uiIcon("term")}<span>体験デモ ${demoCount} 個</span></span>` : ""}
+            ${diagramCount ? `<span class="guide-stat-pill">${uiIcon("diagram")}<span>図解 ${diagramCount} 枚</span></span>` : ""}
+            ${hasQuiz ? `<span class="guide-stat-pill">${uiIcon("quiz")}<span>確認クイズ付き</span></span>` : ""}
+          </div>
+        </div>
+      </div>` : "";
     sec.innerHTML = `
+      ${ch1Banner}
       <div class="chapter-header">
         <div class="chapter-eyebrow">Chapter ${String(idx + 1).padStart(2, "0")} / ${String(totalChapters).padStart(2, "0")}<span class="chapter-kind">${uiIcon(kindIcon)}${kindLabel}</span></div>
         <h1>${ch.titleHtml}</h1>
         <p class="lead${longLead ? " lead-long" : ""}">${ch.leadHtml}</p>
       </div>
     `;
-    (ch.blocks || []).forEach(block => sec.appendChild(renderBlock(block, idx)));
+    const ch1FlowDiag = idx === 0
+      ? (ch.blocks || []).find(b => b.type === "diagram" && !b.nested && Array.isArray(b.steps) && b.steps.length >= 2 && b.steps.length <= 5)
+      : null;
+    if (idx === 0 && !ch1FlowDiag) sec.appendChild(createMotionExplainer());
+    (ch.blocks || []).forEach(block => {
+      if (block === ch1FlowDiag) {
+        const h2 = makeHeading(block);
+        if (h2) sec.appendChild(h2);
+        sec.appendChild(createMotionExplainer(block));
+      } else {
+        sec.appendChild(renderBlock(block, idx));
+      }
+    });
 
     const footer = document.createElement("div");
     footer.className = "chapter-footer";
     const isLast = idx === totalChapters - 1;
     const nextTitle = !isLast ? cfg.chapters[idx + 1].navTitle : "";
     footer.innerHTML = `
-      ${idx > 0 ? `<button class="btn" data-prev>← 戻る</button>` : `<span style="font-size:0.8rem; color:var(--text-muted);">操作または「次へ」で完了</span>`}
-      ${isLast ? `<button class="btn btn-success" data-finish>ガイド完了</button>` : `<button class="btn btn-primary" data-next>次へ：${esc(nextTitle)} →</button>`}
+      ${idx > 0 ? `<button class="btn" data-prev>${uiIcon("arrowLeft")}<span>戻る</span></button>` : `<span style="font-size:0.8rem; color:var(--text-muted);">デモを操作するか「次へ」で完了マークが付きます</span>`}
+      ${isLast ? `<button class="btn btn-success" data-finish>${uiIcon("trophy")}<span>ガイド完了</span></button>` : `<button class="btn btn-primary" data-next><span>次へ：${esc(nextTitle)}</span>${uiIcon("arrowRight")}</button>`}
     `;
     footer.querySelector("[data-prev]")?.addEventListener("click", () => goToChapter(idx - 1));
     footer.querySelector("[data-next]")?.addEventListener("click", () => { markDone(idx); goToChapter(idx + 1); });
@@ -1300,6 +1892,24 @@
     sec.appendChild(footer);
     mainRoot.appendChild(sec);
   });
+
+  // Reading scroll progress bar & floating scroll-to-top button
+  const readBar = document.getElementById("readProgress");
+  const topBtn = document.createElement("button");
+  topBtn.type = "button";
+  topBtn.className = "scroll-top-btn";
+  topBtn.setAttribute("aria-label", "ページ上部へ戻る");
+  topBtn.innerHTML = uiIcon("arrowUp");
+  topBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+  document.body.appendChild(topBtn);
+  const updateScrollUi = () => {
+    const doc = document.documentElement;
+    const max = Math.max(1, doc.scrollHeight - window.innerHeight);
+    if (readBar) readBar.style.width = `${Math.min(100, Math.max(0, (window.scrollY / max) * 100))}%`;
+    topBtn.classList.toggle("show", window.scrollY > 420);
+  };
+  window.addEventListener("scroll", updateScrollUi, { passive: true });
+  updateScrollUi();
 
   document.getElementById("resetBtn").addEventListener("click", () => {
     state = defaultState();

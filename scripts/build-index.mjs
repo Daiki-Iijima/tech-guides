@@ -54,7 +54,7 @@ function readGuide(file) {
   const html = readFileSync(join(ROOT, "guides", file), "utf8");
   const head = html.slice(0, html.search(/<\/head>/i) + 1 || undefined);
   const metas = {};
-  for (const [tag] of head.matchAll(/<meta\b[^>]*>/gi)) {
+  for (const [tag] of head.matchAll(/<meta\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi)) {
     const attrs = Object.fromEntries([...tag.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [m[1].toLowerCase(), m[2] ?? m[3]]));
     if (attrs.name) metas[attrs.name.toLowerCase()] = decode(attrs.content ?? "").trim();
   }
@@ -65,6 +65,7 @@ function readGuide(file) {
   if (!CATEGORY_LABEL[guide.category]) return warn(file, `guide-category "${guide.category}" は未知の値なので一覧から外しました（${Object.keys(CATEGORY_LABEL).join(" / ")}）`);
   guide.accent = (html.match(/\baccent"?\s*:\s*["'](#[\da-fA-F]{3,8})["']/) || html.match(/--accent:\s*(#[\da-fA-F]{3,8})/))?.[1] || "#f472b6";
   guide.storageKey = html.match(/\bstorageKey"?\s*:\s*["']([^"']+)["']/)?.[1] || "";
+  guide.chapterCount = (html.match(/\bnavTitle\s*:/g) || []).length;
   classify(guide);
   return guide;
 }
@@ -93,7 +94,7 @@ const card = (g) => `
         <article class="card" style="--c:${g.accent}" data-slug="${esc(g.slug)}" data-tags="${esc([`role:${g.role}`, `kind:${g.kind}`, ...g.langs.map((k) => `lang:${k}`), ...g.topics.map((t) => `topic:${t}`)].join(" "))}" data-search="${esc(`${g.title} ${g.description} ${g.slug} ${g.langs.map((k) => langs[k][0]).join(" ")} ${g.topics.join(" ")}`.toLowerCase())}">
           ${tile(g.icon, KINDS[g.kind][2])}
           <div class="card-body">
-            <div class="card-top"><span class="kind">${KINDS[g.kind][0]}</span>${progress(g)}</div>
+            <div class="card-top"><span class="kind">${KINDS[g.kind][0]}${g.chapterCount ? ` · 全${g.chapterCount}章` : ""}</span>${progress(g)}</div>
             <a class="card-link" href="guides/${esc(g.file)}" title="${esc(g.title)}">${esc(cardTitle(g))}</a>
             <p class="card-desc">${esc(g.description)}</p>
             <div class="tags">${g.langs.map(langTag).join("")}${g.topics.map(topicTag).join("")}</div>
@@ -120,15 +121,36 @@ const langChips = [...langCount].filter(([, n]) => n >= 2).sort((a, b) => b[1] -
 const topicChips = [...topicCount].filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).map(([t, n]) => chip(`topic:${t}`, t, n)).join("");
 const langGuides = Object.fromEntries(Object.entries(langs).filter(([, l]) => l[1] && bySlug.has(l[1])).map(([k, l]) => [k, l[1]]));
 
-const courses = COURSES.map(([title, lead, slugs]) => {
+const courses = COURSES.map(([title, lead, slugs, img, icon, color]) => {
   const steps = slugs.map((s) => bySlug.get(s) || warn(`${s}.html`, "COURSES の slug が一覧に無いので外しました")).filter(Boolean);
   return `
-      <li class="course">
-        <h3>${esc(title)}</h3>
-        <p>${esc(lead)}</p>
-        <ol>${steps.map((g) => `<li><a href="guides/${esc(g.file)}">${tile(g.icon, KINDS[g.kind][2], "thumb xs")}<span>${esc(shortTitle(g))}</span></a>${progress(g)}</li>`).join("")}</ol>
+      <li class="course" style="--course-c:${color || "#f472b6"}">
+        <div class="course-cover">
+          <img src="assets/img/${esc(img || "course-web.jpg")}" alt="" width="340" height="191" loading="lazy" />
+          ${icon ? tile(icon, color || "#f472b6", "thumb sm course-badge") : ""}
+        </div>
+        <div class="course-body">
+          <h3>${esc(title)}</h3>
+          <p>${esc(lead)}</p>
+          <ol>${steps.map((g) => `<li><a href="guides/${esc(g.file)}">${tile(g.icon, KINDS[g.kind][2], "thumb xs")}<span>${esc(shortTitle(g))}</span></a>${progress(g)}</li>`).join("")}</ol>
+        </div>
       </li>`;
 }).join("");
+
+// Inline Lucide icons for index UI chrome
+const idxSvg = (d) => `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICO = {
+  term: idxSvg('<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2"/>'),
+  book: idxSvg('<path d="M12 5v16"/><path d="M20 19a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2l-4 0a5 5 0 0 0-4 2 5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/>'),
+  play: idxSvg('<polygon points="6 3 20 12 6 21 6 3"/>'),
+  download: idxSvg('<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>'),
+  phone: idxSvg('<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/>'),
+  compass: idxSvg('<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>'),
+  clock: idxSvg('<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>'),
+  sliders: idxSvg('<path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>'),
+  arrowUp: idxSvg('<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>'),
+  sparkles: idxSvg('<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/>'),
+};
 
 const page = `<!DOCTYPE html>
 <html lang="ja">
@@ -150,16 +172,41 @@ const page = `<!DOCTYPE html>
       --sans: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Segoe UI", sans-serif;
     }
     * { box-sizing: border-box; }
+    html, body { overflow-x: clip; max-width: 100%; }
     body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.6; }
     body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1;
       background: radial-gradient(ellipse 70% 40% at 15% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent),
                   radial-gradient(ellipse 60% 40% at 90% 10%, color-mix(in srgb, var(--accent-warm) 10%, transparent), transparent); }
     .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
-    header.hero { padding: 56px 0 24px; }
-    .logo { font-family: var(--mono); font-size: 0.85rem; color: var(--accent); font-weight: 700; letter-spacing: 0.04em; }
-    h1 { margin: 6px 0 8px; font-size: clamp(1.8rem, 4vw, 2.6rem); letter-spacing: -0.03em; line-height: 1.2;
-      background: linear-gradient(90deg, var(--text), color-mix(in srgb, var(--accent) 70%, var(--text))); -webkit-background-clip: text; background-clip: text; color: transparent; }
-    .lead { color: var(--text-muted); margin: 0; max-width: 720px; }
+    .ui-ico { width: 1em; height: 1em; flex-shrink: 0; vertical-align: -0.15em; }
+    header.hero { padding: 44px 0 28px; }
+    .hero-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr); gap: 28px; align-items: center; }
+    .hero-grid > * { min-width: 0; }
+    .logo { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 0.8rem; color: var(--accent); font-weight: 700; letter-spacing: 0.04em;
+      background: color-mix(in srgb, var(--accent) 12%, var(--bg-card)); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+      padding: 3px 10px; border-radius: 999px; }
+    h1 { margin: 12px 0 10px; font-size: clamp(1.85rem, 3.8vw, 2.7rem); letter-spacing: -0.03em; line-height: 1.18;
+      background: linear-gradient(95deg, var(--text) 15%, color-mix(in srgb, var(--accent) 72%, var(--text)) 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .lead { color: var(--text-muted); margin: 0; max-width: 600px; font-size: 0.95rem; line-height: 1.75; }
+    .hero-stats { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+    .hero-stat { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 600; color: var(--text);
+      background: var(--bg-card); border: 1px solid var(--border); padding: 5px 11px; border-radius: 999px; }
+    .hero-stat .ui-ico { color: var(--accent); width: 14px; height: 14px; }
+    .hero-visual { position: relative; border-radius: 16px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+      background: #0d1018; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255,255,255,0.04) inset;
+      animation: heroFloat 7s ease-in-out infinite; }
+    .hero-visual img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; transition: transform 0.6s cubic-bezier(.16,1,.3,1); }
+    .hero-visual:hover img { transform: scale(1.03); }
+    .hero-motion-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .hero-pulse-path { fill: none; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 6 12; animation: heroDash 2.2s linear infinite; opacity: 0.75; }
+    .hero-pulse-ring { fill: none; stroke-width: 1.5; transform-box: fill-box; transform-origin: center; animation: heroRing 3s ease-out infinite; }
+    @keyframes heroDash { to { stroke-dashoffset: -36; } }
+    @keyframes heroRing { 0% { transform: scale(0.7); opacity: 0.85; } 100% { transform: scale(2.1); opacity: 0; } }
+    .hero-visual-badge { position: absolute; left: 12px; bottom: 12px; display: inline-flex; align-items: center; gap: 6px;
+      font-size: 0.73rem; font-weight: 700; color: #eef1f8; padding: 4px 10px; border-radius: 999px;
+      background: rgba(11, 13, 18, 0.78); backdrop-filter: blur(8px); border: 1px solid rgba(255, 255, 255, 0.14); }
+    .hero-visual-badge .ui-ico { color: var(--accent); width: 13px; height: 13px; }
+    @keyframes heroFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
     .toolbar { padding: 12px 0; backdrop-filter: blur(12px);
       background: color-mix(in srgb, var(--bg) 88%, transparent); border-bottom: 1px solid var(--border); }
     .toolbar .wrap { display: flex; flex-direction: column; gap: 8px; }
@@ -173,13 +220,14 @@ const page = `<!DOCTYPE html>
     .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .chips-label { font-size: 0.72rem; font-weight: 700; color: var(--text-subtle); margin-right: 2px; white-space: nowrap; }
     .chip { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; color: var(--text-muted); background: var(--bg-card);
-      border: 1px solid var(--border); border-radius: 999px; padding: 4px 11px; white-space: nowrap; }
+      border: 1px solid var(--border); border-radius: 999px; padding: 4px 11px; white-space: nowrap; transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease, transform 0.14s ease; }
     .chip img { width: 14px; height: 14px; }
-    .chip:hover { color: var(--text); }
+    .chip:hover { color: var(--text); border-color: var(--border-strong); transform: translateY(-1px); }
     .chip[aria-pressed="true"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent);
       background: color-mix(in srgb, var(--accent) 14%, transparent); }
     .chip:focus-visible, .tag:focus-visible, .card-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    details.more summary { cursor: pointer; font-size: 0.78rem; font-weight: 700; color: var(--text-muted); width: fit-content; }
+    details.more summary { cursor: pointer; font-size: 0.78rem; font-weight: 700; color: var(--text-muted); width: fit-content; display: inline-flex; align-items: center; gap: 6px; }
+    details.more summary .ui-ico { color: var(--accent); }
     details.more .chips { margin-top: 6px; }
     .count { color: var(--text-subtle); font-size: 0.8rem; font-family: var(--mono); }
     .clear { font: inherit; font-size: 0.78rem; color: var(--accent); background: none; border: 0; cursor: pointer; text-decoration: underline; padding: 0; }
@@ -189,15 +237,18 @@ const page = `<!DOCTYPE html>
     .cat-count { font-family: var(--mono); font-size: 0.75rem; color: var(--text-subtle); font-weight: 600; }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
     .thumb { --k: #64748b; display: grid; place-items: center; flex-shrink: 0; width: 52px; height: 52px; border-radius: 12px;
-      background: linear-gradient(140deg, var(--k), color-mix(in srgb, var(--k) 55%, #05060a)); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1); }
+      background: linear-gradient(140deg, var(--k), color-mix(in srgb, var(--k) 55%, #05060a)); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1);
+      transition: transform 0.2s cubic-bezier(.34,1.56,.64,1); }
+    .card:hover .thumb { transform: scale(1.06) rotate(-2deg); }
     .thumb img { width: 28px; height: 28px; display: block; }
     .thumb.sm { width: 30px; height: 30px; border-radius: 8px; } .thumb.sm img { width: 17px; height: 17px; }
     .thumb.xs { width: 18px; height: 18px; border-radius: 5px; margin-left: -5px; } .thumb.xs img { width: 11px; height: 11px; }
     .card { position: relative; display: flex; gap: 14px; align-items: flex-start; padding: 14px; color: inherit;
       background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
-      transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease; }
-    .card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--c); opacity: 0.85; }
-    .card:hover, .card:focus-within { transform: translateY(-2px); border-color: color-mix(in srgb, var(--c) 60%, transparent); background: var(--bg-hover); }
+      transition: transform 0.18s cubic-bezier(.16,1,.3,1), border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease; }
+    .card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--c); opacity: 0.8; transition: opacity 0.18s ease; }
+    .card:hover, .card:focus-within { transform: translateY(-3px); border-color: color-mix(in srgb, var(--c) 60%, transparent); background: var(--bg-hover); box-shadow: 0 10px 26px rgba(0,0,0,0.28); }
+    .card:hover::before { opacity: 1; }
     .card-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
     .card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; }
     .kind { font-size: 0.68rem; font-weight: 700; color: var(--text-subtle); letter-spacing: 0.04em; }
@@ -207,18 +258,49 @@ const page = `<!DOCTYPE html>
     .card-link::after { content: ""; position: absolute; inset: 0; }
     .card-desc { color: var(--text-muted); font-size: 0.84rem; margin: 0; line-height: 1.55;
       display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
-    .courses { list-style: none; margin: 24px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
-    .course { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
-    .course h3 { margin: 0; font-size: 0.95rem; }
-    .course > p { margin: 2px 0 10px; font-size: 0.78rem; color: var(--text-muted); }
-    .course ol { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 6px; }
+    .courses { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 14px; }
+    .course { background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column;
+      transition: transform 0.18s cubic-bezier(.16,1,.3,1), border-color 0.18s ease, box-shadow 0.18s ease; }
+    .course:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--course-c, var(--accent)) 55%, var(--border)); box-shadow: 0 12px 28px rgba(0,0,0,0.3); }
+    .course-cover { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #0d1018; border-bottom: 1px solid var(--border); }
+    .course-cover img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform 0.5s cubic-bezier(.16,1,.3,1); }
+    .course:hover .course-cover img { transform: scale(1.05); }
+    .course-cover::after { content: ""; position: absolute; inset: auto 0 0 0; height: 42%; background: linear-gradient(transparent, rgba(11,13,18,0.8)); pointer-events: none; }
+    .course-badge { position: absolute; left: 12px; bottom: 10px; z-index: 1; box-shadow: 0 4px 12px rgba(0,0,0,0.45), inset 0 0 0 1px rgba(255,255,255,0.18); }
+    .course-body { padding: 13px 15px 15px; display: flex; flex-direction: column; flex: 1; }
+    .course h3 { margin: 0; font-size: 0.96rem; line-height: 1.35; }
+    .course-body > p { margin: 4px 0 11px; font-size: 0.79rem; color: var(--text-muted); line-height: 1.5; }
+    .course ol { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 7px; }
     .course ol li { counter-increment: step; display: flex; align-items: center; gap: 8px; font-size: 0.84rem; }
     .course ol li::before { content: counter(step); font-family: var(--mono); font-size: 0.7rem; color: var(--text-subtle); width: 1ch; }
     .course a { display: inline-flex; align-items: center; gap: 8px; color: var(--text); text-decoration: none; min-width: 0; flex: 1; }
     .course a span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .course a:hover span:last-child { color: var(--accent); text-decoration: underline; }
     .course .thumb.xs { margin-left: 0; }
-    .section-title { font-size: 1.1rem; margin: 32px 0 0; display: flex; align-items: center; gap: 10px; }
+    .section-title { font-size: 1.1rem; margin: 30px 0 0; display: flex; align-items: center; gap: 9px; }
+    .section-title .ui-ico { width: 19px; height: 19px; color: var(--accent); }
+    .resume-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; margin-top: 12px; }
+    .resume-card { display: flex; align-items: center; gap: 11px; padding: 11px 13px; border-radius: 12px;
+      background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 8%, var(--bg-card)), var(--bg-card));
+      border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border)); text-decoration: none; color: inherit;
+      transition: transform 0.15s ease, border-color 0.15s ease; }
+    .resume-card:hover { transform: translateY(-2px); border-color: var(--accent); }
+    .resume-info { min-width: 0; flex: 1; }
+    .resume-title { font-weight: 700; font-size: 0.88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .resume-bar { height: 4px; background: var(--border); border-radius: 999px; overflow: hidden; margin-top: 6px; }
+    .resume-bar > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-warm)); }
+    .scroll-top { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: 40px; height: 40px; border-radius: 999px;
+      display: grid; place-items: center; cursor: pointer; background: var(--bg-card); border: 1px solid var(--border-strong); color: var(--text-muted);
+      box-shadow: 0 8px 22px rgba(0,0,0,0.35); opacity: 0; transform: translateY(10px); pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease, border-color 0.15s ease, color 0.15s ease; }
+    .scroll-top.show { opacity: 1; transform: translateY(0); pointer-events: auto; }
+    .scroll-top:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-2px); }
+    @media (max-width: 860px) {
+      .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+      .hero-visual { max-width: 540px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    }
     .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
     .tag { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 0.7rem; font-weight: 600; line-height: 1.5; cursor: pointer;
       color: var(--text-muted); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; }
@@ -246,15 +328,33 @@ const page = `<!DOCTYPE html>
 </head>
 <body>
   <header class="hero">
-    <div class="wrap">
-      <div class="logo">~/tech-guides</div>
-      <h1>触って分かる技術解説</h1>
-      <p class="lead">名前は聞いたことがあるけれど触ったことがない技術を、ブラウザの中で動かしながら学ぶ日本語のインタラクティブ解説集です。全 ${guides.length} 本。言語を選ぶと、その言語の解説と、その言語で使うフレームワーク・ライブラリ・ツールが種類別に並びます。</p>
-      <div class="offline" id="offline" hidden>
-        <button type="button" class="chip" id="saveAll">すべてオフライン保存</button>
-        <span class="count" id="saveStatus" aria-live="polite"></span>
-        <button type="button" class="chip" id="installBtn" hidden>アプリとしてインストール</button>
-        <p class="install-hint">スマホの Chrome では、右上のメニュー（⋮）→「ホーム画面に追加」または「アプリをインストール」で、アプリのように開けます。保存後はネットが無くても読めます。</p>
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <div class="logo">${ICO.term}<span>~/tech-guides</span></div>
+        <h1>触って分かる技術解説</h1>
+        <p class="lead">名前は聞いたことがあるけれど触ったことがない技術を、ブラウザの中で動かしながら学ぶ日本語のインタラクティブ解説集です。言語を選ぶと、その言語の解説からフレームワーク・ライブラリ・ツールまで種類別に整理されます。</p>
+        <div class="hero-stats">
+          <span class="hero-stat">${ICO.book}<span>全 ${guides.length} 本の解説</span></span>
+          <span class="hero-stat">${ICO.play}<span>ブラウザ内で体験デモ</span></span>
+          <span class="hero-stat">${ICO.sparkles}<span>モーション解説・図解・クイズ付き</span></span>
+        </div>
+        <div class="offline" id="offline" hidden>
+          <button type="button" class="chip" id="saveAll">${ICO.download}<span>すべてオフライン保存</span></button>
+          <span class="count" id="saveStatus" aria-live="polite"></span>
+          <button type="button" class="chip" id="installBtn" hidden>${ICO.phone}<span>アプリとしてインストール</span></button>
+          <p class="install-hint">スマホの Chrome では、右上のメニュー（⋮）→「ホーム画面に追加」または「アプリをインストール」でアプリのように開けます。保存後はネットが無くても読めます。</p>
+        </div>
+      </div>
+      <div class="hero-visual">
+        <img src="assets/img/hero-visual.jpg" alt="ブラウザ・ターミナル・サーバー・CPU をつなぐインタラクティブ技術解説のイメージ" width="960" height="540" />
+        <svg class="hero-motion-svg" viewBox="0 0 960 540" aria-hidden="true">
+          <path class="hero-pulse-path" d="M225 190 Q355 245 450 280 T710 195" stroke="#f472b6"/>
+          <path class="hero-pulse-path" d="M260 390 Q420 355 540 315 T740 380" stroke="#38bdf8" style="animation-delay:-0.9s"/>
+          <circle cx="225" cy="190" r="6" fill="#f472b6"/><circle class="hero-pulse-ring" cx="225" cy="190" r="10" stroke="#f472b6"/>
+          <circle cx="710" cy="195" r="6" fill="#38bdf8"/><circle class="hero-pulse-ring" cx="710" cy="195" r="10" stroke="#38bdf8" style="animation-delay:-1.2s"/>
+          <circle cx="260" cy="390" r="6" fill="#34d399"/><circle class="hero-pulse-ring" cx="260" cy="390" r="10" stroke="#34d399" style="animation-delay:-2.1s"/>
+        </svg>
+        <span class="hero-visual-badge">${ICO.sparkles}<span>アニメーションとデモで、読んで腹落ちする</span></span>
       </div>
     </div>
   </header>
@@ -267,17 +367,22 @@ const page = `<!DOCTYPE html>
       </div>
       <div class="chips" role="group" aria-label="役割で絞り込み"><span class="chips-label">役割</span><button type="button" class="chip" data-clear="role" aria-pressed="true">すべて</button>${roleChips}</div>
       <div class="chips" role="group" aria-label="言語で絞り込み"><span class="chips-label">言語</span>${langChips}</div>
-      <details class="more"><summary>種類・題材で絞り込む</summary><div class="chips" role="group" aria-label="種類で絞り込み">${kindChips}</div><div class="chips" role="group" aria-label="題材で絞り込み">${topicChips}</div></details>
+      <details class="more"><summary>${ICO.sliders}<span>種類・題材で絞り込む</span></summary><div class="chips" role="group" aria-label="種類で絞り込み">${kindChips}</div><div class="chips" role="group" aria-label="題材で絞り込み">${topicChips}</div></details>
     </div>
   </div>
   <main class="wrap">
+    <section id="resume" aria-labelledby="resume-h" hidden>
+      <h2 class="section-title" id="resume-h">${ICO.clock}<span>続きから読む</span></h2>
+      <div class="resume-grid" id="resumeGrid"></div>
+    </section>
     <section id="start" aria-labelledby="start-h">
-      <h2 class="section-title" id="start-h">まずはここから</h2>
+      <h2 class="section-title" id="start-h">${ICO.compass}<span>まずはここから</span></h2>
       <ol class="courses">${courses}
       </ol>
     </section>${sections}
     <p class="empty" id="empty">一致するガイドがありません。</p>
   </main>
+  <button type="button" class="scroll-top" id="scrollTop" aria-label="ページ上部へ戻る">${ICO.arrowUp}</button>
   <footer><div class="wrap">ソース: <a href="https://github.com/Daiki-Iijima/tech-guides">github.com/Daiki-Iijima/tech-guides</a> ・ ロゴ: <a href="https://simpleicons.org/">Simple Icons</a>（CC0）・ アイコン: <a href="https://lucide.dev/">Lucide</a>（ISC）</div></footer>
   <script>
     // 絞り込み: 役割・種類（それぞれ 1 つ）× 言語・題材のタグ（複数なら全部を含むもの）× 検索語。
@@ -326,6 +431,8 @@ const page = `<!DOCTYPE html>
       for (const b of document.querySelectorAll(".tags [data-f]")) b.setAttribute("aria-pressed", String(tags.has(b.dataset.f)));
       document.querySelector("[data-clear=role]").setAttribute("aria-pressed", String(![...tags].some((t) => t.startsWith("role:"))));
       document.getElementById("start").hidden = tags.size > 0 || words.length > 0;
+      const resSec = document.getElementById("resume");
+      if (resSec && resSec.dataset.hasItems === "1") resSec.hidden = tags.size > 0 || words.length > 0;
       countEl.textContent = shown + " 件";
       emptyEl.style.display = shown ? "none" : "block";
       clearBtn.hidden = !tags.size && !q.value;
@@ -354,18 +461,37 @@ const page = `<!DOCTYPE html>
     });
     readHash(); apply();
 
-    // 進み具合: 各ガイドが localStorage に保存した完了チャプター数を出す
+    // 進み具合: 各ガイドが localStorage に保存した完了チャプター数を出し、「続きから読む」欄も作る
+    const resumeItems = [];
     for (const el of document.querySelectorAll(".progress[data-key]")) {
       try {
-        const done = JSON.parse(localStorage.getItem(el.dataset.key))?.done;
+        const st = JSON.parse(localStorage.getItem(el.dataset.key));
+        const done = st?.done;
         if (!Array.isArray(done) || !done.length) continue;
         const n = done.filter(Boolean).length;
         if (!n) continue;
         el.textContent = n === done.length ? "✓ 完了" : n + "/" + done.length;
         el.title = "完了した章 " + n + " / " + done.length;
         el.classList.toggle("done", n === done.length);
+        const cardEl = el.closest(".card");
+        if (cardEl && n < done.length && !resumeItems.some((x) => x.slug === cardEl.dataset.slug)) {
+          const link = cardEl.querySelector(".card-link");
+          const thumb = cardEl.querySelector(".thumb")?.cloneNode(true);
+          if (thumb) thumb.className = "thumb sm";
+          resumeItems.push({ slug: cardEl.dataset.slug, title: link.textContent, href: link.getAttribute("href") + "#ch-" + ((st.chapter || 0) + 1), thumbHtml: thumb ? thumb.outerHTML : "", n, total: done.length });
+        }
       } catch {}
     }
+    if (resumeItems.length) {
+      const resSec = document.getElementById("resume");
+      const resGrid = document.getElementById("resumeGrid");
+      resGrid.innerHTML = resumeItems.slice(0, 4).map((r) => '<a class="resume-card" href="' + r.href + '">' + r.thumbHtml + '<div class="resume-info"><div class="resume-title">' + r.title + '</div><div class="progress">' + r.n + ' / ' + r.total + ' 章完了</div><div class="resume-bar"><span style="width:' + Math.round((r.n / r.total) * 100) + '%"></span></div></div></a>').join("");
+      resSec.dataset.hasItems = "1";
+      resSec.hidden = tags.size > 0 || q.value.trim().length > 0;
+    }
+    const scrollTopBtn = document.getElementById("scrollTop");
+    scrollTopBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+    addEventListener("scroll", () => scrollTopBtn.classList.toggle("show", window.scrollY > 480), { passive: true });
 
     // オフライン保存: service worker が全ガイドをキャッシュする。ここでは保存済みの本数を数えて表示するだけ
     if ("serviceWorker" in navigator && location.protocol !== "file:") {

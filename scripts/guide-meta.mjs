@@ -52,12 +52,12 @@ export function roleOf(slug, kind, topics) {
   return "back";
 }
 
-// 一覧の上の「まずはここから」: [題, 一言, slug の並び]
+// 一覧の上の「まずはここから」: [題, 一言, slug の並び, カバー画像, アイコン, アクセント色]
 export const COURSES = [
-  ["Web アプリの裏側", "ブラウザからサーバーまで、リクエストの旅をたどる", ["hw-http", "hw-dns", "linux-docker", "react"]],
-  ["低レイヤ入門", "0 と 1 から CPU とメモリまで", ["hw-binary", "hw-cpu", "hw-memory", "lang-c"]],
-  ["サーバーを触る", "端末からログインして Web サーバーを立てる", ["linux-intro", "linux-shell", "linux-ssh", "linux-nginx"]],
-  ["はじめてのプログラミング言語", "スクリプトから型のある言語へ", ["lang-python", "lang-javascript", "lang-typescript", "hw-types"]],
+  ["Web アプリの裏側", "ブラウザからサーバーまで、リクエストの旅をたどる", ["hw-http", "hw-dns", "linux-docker", "react"], "course-web.jpg", "globe", "#0369a1"],
+  ["低レイヤ入門", "0 と 1 から CPU とメモリまで", ["hw-binary", "hw-cpu", "hw-memory", "lang-c"], "course-lowlevel.jpg", "cpu", "#be185d"],
+  ["サーバーを触る", "端末からログインして Web サーバーを立てる", ["linux-intro", "linux-shell", "linux-ssh", "linux-nginx"], "course-server.jpg", "linux", "#a16207"],
+  ["はじめてのプログラミング言語", "スクリプトから型のある言語へ", ["lang-python", "lang-javascript", "lang-typescript", "hw-types"], "course-lang.jpg", "code-xml", "#7c3aed"],
 ];
 
 // 言語タグ: キー → [表示名, 言語ガイドの slug, アイコン]
