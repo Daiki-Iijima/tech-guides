@@ -222,7 +222,12 @@
     gitBranch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
     layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
     zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
-    globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>'
+    globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+    slides: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/><polygon points="10 7.5 15 10 10 12.5 10 7.5"/>',
+    maximize: '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
+    volume2: '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>',
+    volumeX: '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>',
+    video: '<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>'
   };
   const uiIcon = (k, cls = "ui-ico") => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${UI_ICONS[k] || UI_ICONS.sparkles}</svg>`;
   // Pick a contextual Lucide icon from Japanese / English concept labels (used in diagrams and pillars)
@@ -257,9 +262,9 @@
     "comparison-table": ["table", "比較表"], benchmark: ["bench", "ベンチマーク"], pillars: ["grid", "概要"], install: ["install", "インストール"],
     "vsc-workbench": ["term", "ターミナル"], "code-playground": ["code", "プレイグラウンド"], "code-compare": ["compare", "コード比較"],
     "api-tester": ["api", "API テスター"], "flag-builder": ["flags", "オプション組み立て"], quiz: ["quiz", "クイズ"],
-    checklist: ["check", "チェックリスト"], cheatsheet: ["sheet", "早見表"], diagram: ["diagram", "図解"]
+    checklist: ["check", "チェックリスト"], cheatsheet: ["sheet", "早見表"], diagram: ["diagram", "図解"], "slide-deck": ["slides", "スライド解説"]
   };
-  const CHAPTER_KIND = ["quiz", "vsc-workbench", "api-tester", "code-playground", "flag-builder", "benchmark", "code-compare", "cheatsheet", "diagram", "pillars", "comparison-table", "install", "checklist"];
+  const CHAPTER_KIND = ["quiz", "slide-deck", "vsc-workbench", "api-tester", "code-playground", "flag-builder", "benchmark", "code-compare", "cheatsheet", "diagram", "pillars", "comparison-table", "install", "checklist"];
   const chapterKind = (ch) => BLOCK_KIND[CHAPTER_KIND.find(t => (ch.blocks || []).some(b => b.type === t))] || ["book", "解説"];
   const WARN_TITLE = /注意|落とし穴|ハマ|危険|気をつけ|罠|やってはいけない|避け|アンチパターン|NG/;
   const HINT_TITLE = /コツ|ヒント|ポイント|ベストプラクティス|おすすめ|Tips/i;
@@ -497,7 +502,876 @@
       frag.appendChild(gs);
     }
 
-    if (block.type === "callout") {
+    if (block.type === "slide-deck") {
+      const slides = block.slides || [];
+      const deck = document.createElement("section");
+      deck.className = "slide-deck";
+      deck.setAttribute("tabindex", "0");
+      deck.setAttribute("aria-label", block.title || "スライド動画風解説");
+
+      const doodlesSvg = `<svg class="sd-doodles" viewBox="0 0 960 440" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M310 18 l9 14 16 4 -11 12 2 16 -15-7 -14 8 2-16 -12-11 16-4z" fill="#fde047" stroke="#94a3b8" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M565 24 q12 -14 24 0 t24 0 t24 0" fill="none" stroke="#f9a8d4" stroke-width="4" stroke-linecap="round"/>
+        <path d="M350 416 q11 -12 22 0 t22 0 t22 0" fill="none" stroke="#f9a8d4" stroke-width="4" stroke-linecap="round"/>
+        <path d="M28 158 l11 18 19 8 -19 8 -11 18 -8-18 -19-8 19-8z" fill="#fbcfe8" stroke="#94a3b8" stroke-width="2" stroke-linejoin="round"/>
+        <circle cx="34" cy="306" r="15" fill="#fef08a" stroke="#94a3b8" stroke-width="2"/>
+        <circle cx="928" cy="196" r="18" fill="none" stroke="#94a3b8" stroke-width="3"/><circle cx="928" cy="196" r="9" fill="none" stroke="#94a3b8" stroke-width="2.5"/>
+        <polygon points="920,305 944,335 908,342" fill="none" stroke="#cbd5e1" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M620 406 h14 v-14 h10 v14 h14 v10 h-14 v14 h-10 v-14 h-14z" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linejoin="round"/>
+      </svg>`;
+
+      const hasVideo = Boolean(block.videoSrc);
+      const canSpeak = "speechSynthesis" in window;
+      deck.innerHTML = `
+        <div class="sd-topbar">
+          <div class="sd-topbar-left">
+            <span class="sd-pill-live">${uiIcon(hasVideo ? "video" : "slides")}<span>${hasVideo ? "VIDEO & SLIDE" : "SLIDE SHOW"}</span></span>
+            <span class="sd-topbar-title">${esc(block.title || "スライドでわかる仕組み")}</span>
+          </div>
+          <div class="sd-topbar-actions">
+            ${hasVideo ? `<div class="sd-mode-switch" role="tablist">
+              <button type="button" class="sd-mode-btn active" data-sd-mode="video" role="tab" aria-selected="true">${uiIcon("video")}<span>解説動画（音声付き）</span></button>
+              <button type="button" class="sd-mode-btn" data-sd-mode="slides" role="tab" aria-selected="false">${uiIcon("slides")}<span>対話スライド</span></button>
+            </div>` : ""}
+            <span class="sd-slide-only-ctrls" style="display:${hasVideo ? "none" : "inline-flex"}; gap:6px; align-items:center;">
+              ${canSpeak ? `<button type="button" class="sd-ctrl-btn" data-sd-tts title="ブラウザ読み上げのオン/オフ">${uiIcon("volumeX")}<span>読み上げ OFF</span></button>` : ""}
+              <button type="button" class="sd-ctrl-btn" data-sd-fs title="全画面で表示">${uiIcon("maximize")}<span>全画面</span></button>
+              <button type="button" class="sd-ctrl-btn primary" data-sd-play>${uiIcon("play")}<span>自動再生</span></button>
+            </span>
+          </div>
+        </div>
+        ${hasVideo ? `<div data-sd-video-pane>
+          <div class="sd-video-wrap">
+            <div class="sd-video-frame">
+              <video class="sd-video-el" data-sd-video controls playsinline preload="metadata" src="${esc(block.videoSrc)}"></video>
+            </div>
+          </div>
+          <div class="sd-video-bar">
+            <span>ナレーション音声付きのスライド解説動画です。自分のペースで 1 コマずつ確認したいときは右上の「対話スライド」へ切り替えられます。</span>
+            <span class="sd-speed-group">
+              <span style="font-size:0.72rem; font-weight:700;">再生速度:</span>
+              <button type="button" class="sd-ctrl-btn active" data-sd-rate="1">1x</button>
+              <button type="button" class="sd-ctrl-btn" data-sd-rate="1.25">1.25x</button>
+              <button type="button" class="sd-ctrl-btn" data-sd-rate="1.5">1.5x</button>
+            </span>
+          </div>
+        </div>` : ""}
+        <div data-sd-slides-pane style="display:${hasVideo ? "none" : "block"};">
+          <div class="sd-stage-frame">
+            <div class="sd-board" data-sd-board title="クリックすると次のステップへ進みます">
+              ${doodlesSvg}
+              <div data-sd-canvas></div>
+              <div class="sd-slide-dots" data-sd-dots></div>
+            </div>
+          </div>
+          <div class="sd-narrator">
+            <div class="sd-nar-row">
+              <span class="sd-nar-badge" data-sd-badge>1 / ${slides.length}</span>
+              <div class="sd-nar-text" data-sd-nar></div>
+            </div>
+            <div class="sd-beat-bar"><div class="sd-beat-fill" data-sd-prog></div></div>
+            <div class="sd-footer">
+              <div class="sd-slide-tabs" data-sd-tabs></div>
+              <div class="sd-nav-group">
+                <button type="button" class="sd-ctrl-btn" data-sd-prev>${uiIcon("arrowLeft")}<span>前へ</span></button>
+                <button type="button" class="sd-ctrl-btn primary" data-sd-next><span>次へ</span>${uiIcon("arrowRight")}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      let sIdx = 0, bIdx = 0, playing = false, ttsOn = false, timer = null;
+      const canvas = deck.querySelector("[data-sd-canvas]");
+      const dotsEl = deck.querySelector("[data-sd-dots]");
+      const tabsEl = deck.querySelector("[data-sd-tabs]");
+      const badgeEl = deck.querySelector("[data-sd-badge]");
+      const narEl = deck.querySelector("[data-sd-nar]");
+      const progEl = deck.querySelector("[data-sd-prog]");
+      const playBtn = deck.querySelector("[data-sd-play]");
+      const ttsBtn = deck.querySelector("[data-sd-tts]");
+      const videoEl = deck.querySelector("[data-sd-video]");
+      const videoPane = deck.querySelector("[data-sd-video-pane]");
+      const slidesPane = deck.querySelector("[data-sd-slides-pane]");
+      const slideOnlyCtrls = deck.querySelector(".sd-slide-only-ctrls");
+      videoEl?.addEventListener("ended", () => markDone(chIdx));
+
+      const totalBeatsOf = (sl) => Math.max(1, (sl.beats || []).length);
+      const totalAllBeats = slides.reduce((sum, sl) => sum + totalBeatsOf(sl), 0);
+      const flatBeatIndex = () => slides.slice(0, sIdx).reduce((sum, sl) => sum + totalBeatsOf(sl), 0) + bIdx;
+
+      // ムーザルちゃんねる風の太線・デュオトーン図解イラストアイコン（スライド専用）
+      const SD_ICONS = {
+        fileCode: `<svg viewBox="0 0 40 40" fill="none"><path d="M9 5h15l8 8v22a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z" fill="#fff" stroke="#18181b" stroke-width="2.4" stroke-linejoin="round"/><path d="M24 5v8h8" fill="#fde047" stroke="#18181b" stroke-width="2.4" stroke-linejoin="round"/><rect x="11" y="10" width="9" height="4" rx="2" fill="#f45ca3"/><path d="M16 21l-4 4 4 4M24 21l4 4-4 4M21.5 19.5l-3 11" stroke="#18181b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+        hammer: `<svg viewBox="0 0 40 40" fill="none"><circle cx="20" cy="20" r="11" fill="#fde047" stroke="#18181b" stroke-width="2.4"/><path d="M20 4v5M20 31v5M4 20h5M31 20h5M8.7 8.7l3.5 3.5M27.8 27.8l3.5 3.5M31.3 8.7l-3.5 3.5M12.2 27.8l-3.5 3.5" stroke="#18181b" stroke-width="3" stroke-linecap="round"/><circle cx="20" cy="20" r="5" fill="#fff" stroke="#18181b" stroke-width="2.4"/><circle cx="20" cy="20" r="2" fill="#f45ca3"/></svg>`,
+        cpu: `<svg viewBox="0 0 40 40" fill="none"><path d="M14 4v5M20 4v5M26 4v5M14 31v5M20 31v5M26 31v5M4 14h5M4 20h5M4 26h5M31 14h5M31 20h5M31 26h5" stroke="#18181b" stroke-width="2.4" stroke-linecap="round"/><rect x="9" y="9" width="22" height="22" rx="4" fill="#fff" stroke="#18181b" stroke-width="2.4"/><rect x="14" y="14" width="12" height="12" rx="2.5" fill="#e8ff47" stroke="#18181b" stroke-width="2.2"/><circle cx="20" cy="20" r="2.2" fill="#18181b"/></svg>`,
+        zap: `<svg viewBox="0 0 40 40" fill="none"><path d="M22.5 4L8 22.5h10.5L16.5 36L32 17.5H21.5L22.5 4Z" fill="#fde047" stroke="#18181b" stroke-width="2.4" stroke-linejoin="round"/><circle cx="32" cy="8" r="2.6" fill="#f45ca3" stroke="#18181b" stroke-width="1.6"/></svg>`,
+        server: `<svg viewBox="0 0 40 40" fill="none"><rect x="6" y="5" width="28" height="9" rx="3" fill="#fff" stroke="#18181b" stroke-width="2.3"/><rect x="6" y="16" width="28" height="9" rx="3" fill="#fef9c3" stroke="#18181b" stroke-width="2.3"/><rect x="6" y="27" width="28" height="9" rx="3" fill="#fff" stroke="#18181b" stroke-width="2.3"/><circle cx="11.5" cy="9.5" r="2" fill="#f45ca3"/><circle cx="11.5" cy="20.5" r="2" fill="#16a34a"/><circle cx="11.5" cy="31.5" r="2" fill="#38bdf8"/><path d="M18 9.5h11M18 20.5h11M18 31.5h11" stroke="#18181b" stroke-width="2.2" stroke-linecap="round"/></svg>`,
+        shield: `<svg viewBox="0 0 40 40" fill="none"><path d="M20 4l13 5v10c0 8.5-5.5 14-13 17-7.5-3-13-8.5-13-17V9l13-5Z" fill="#e8ff47" stroke="#18181b" stroke-width="2.4" stroke-linejoin="round"/><path d="M14 20.5l4.2 4.2L27 16" stroke="#18181b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+        database: `<svg viewBox="0 0 40 40" fill="none"><ellipse cx="20" cy="10" rx="13" ry="5" fill="#fde047" stroke="#18181b" stroke-width="2.3"/><path d="M7 10v20c0 2.8 5.8 5 13 5s13-2.2 13-5V10" fill="#dbeafe" stroke="#18181b" stroke-width="2.3"/><path d="M7 17c0 2.8 5.8 5 13 5s13-2.2 13-5M7 24c0 2.8 5.8 5 13 5s13-2.2 13-5" stroke="#18181b" stroke-width="2.2"/><ellipse cx="20" cy="10" rx="13" ry="5" fill="#fde047" stroke="#18181b" stroke-width="2.3"/></svg>`,
+        layers: `<svg viewBox="0 0 40 40" fill="none"><path d="M20 26L6 19l14-7 14 7-14 7Z" transform="translate(0,7)" fill="#bfdbfe" stroke="#18181b" stroke-width="2.2" stroke-linejoin="round"/><path d="M20 26L6 19l14-7 14 7-14 7Z" transform="translate(0,0)" fill="#fde047" stroke="#18181b" stroke-width="2.2" stroke-linejoin="round"/><path d="M20 19L6 12l14-7 14 7-14 7Z" fill="#f45ca3" stroke="#18181b" stroke-width="2.2" stroke-linejoin="round"/></svg>`,
+        warn: `<svg viewBox="0 0 40 40" fill="none"><path d="M20 5L35 33H5L20 5Z" fill="#fde047" stroke="#18181b" stroke-width="2.5" stroke-linejoin="round"/><path d="M20 15v9" stroke="#18181b" stroke-width="3" stroke-linecap="round"/><circle cx="20" cy="28.5" r="1.9" fill="#18181b"/></svg>`,
+        token: `<svg viewBox="0 0 40 40" fill="none"><rect x="4" y="9" width="32" height="22" rx="5" fill="#fde047" stroke="#18181b" stroke-width="2.4"/><circle cx="13" cy="20" r="4" fill="#fff" stroke="#18181b" stroke-width="2"/><path d="M21 17h10M21 23h7" stroke="#18181b" stroke-width="2.4" stroke-linecap="round"/><circle cx="31" cy="25" r="5" fill="#86efac" stroke="#18181b" stroke-width="2"/><path d="M28.8 25l1.6 1.6 3-3" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+        box: `<svg viewBox="0 0 40 40" fill="none"><path d="M20 4.5L33.5 11.8L20 19.2L6.5 11.8Z" fill="#fef9c3" stroke="#18181b" stroke-width="2.2" stroke-linejoin="round"/><path d="M6.5 11.8L20 19.2V35L6.5 27.6Z" fill="#fde047" stroke="#18181b" stroke-width="2.2" stroke-linejoin="round"/><path d="M33.5 11.8L20 19.2V35L33.5 27.6Z" fill="#fb923c" stroke="#18181b" stroke-width="2.2" stroke-linejoin="round"/><path d="M13.2 8.2L26.8 15.5" stroke="#18181b" stroke-width="2" stroke-linecap="round"/></svg>`,
+        link: `<svg viewBox="0 0 40 40" fill="none"><circle cx="12" cy="20" r="6" fill="#fbcfe8" stroke="#18181b" stroke-width="2.4"/><circle cx="29" cy="20" r="6" fill="#f45ca3" stroke="#18181b" stroke-width="2.4"/><path d="M18 20h5M21 16.5L24.5 20 21 23.5" stroke="#18181b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+        gem: `<svg viewBox="0 0 40 40" fill="none"><path d="M11 8h18l6 9-15 18L5 17l6-9Z" fill="#86efac" stroke="#18181b" stroke-width="2.4" stroke-linejoin="round"/><path d="M5 17h30M11 8l4 9 5 18 5-18 4-9" stroke="#18181b" stroke-width="2" stroke-linejoin="round"/></svg>`,
+        check: `<svg viewBox="0 0 40 40" fill="none"><circle cx="20" cy="20" r="14" fill="#86efac" stroke="#18181b" stroke-width="2.4"/><path d="M13 20.5l4.8 4.8L27.5 15" stroke="#18181b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+        laptop: `<svg viewBox="0 0 40 40" fill="none"><rect x="7" y="8" width="26" height="17" rx="3" fill="#dbeafe" stroke="#18181b" stroke-width="2.3"/><path d="M14 14l-3 2.5 3 2.5M26 14l3 2.5-3 2.5M21.5 13l-3 7" stroke="#18181b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 27h32l-2.5 5H6.5L4 27Z" fill="#fde047" stroke="#18181b" stroke-width="2.3" stroke-linejoin="round"/></svg>`,
+        cloud: `<svg viewBox="0 0 40 40" fill="none"><path d="M11 30h19a7 7 0 0 0 1.4-13.8A9 9 0 0 0 14 13.5 6.5 6.5 0 0 0 11 30Z" fill="#fef08a" stroke="#18181b" stroke-width="2.4" stroke-linejoin="round"/><path d="M15 23h10M20 18v10" stroke="#f45ca3" stroke-width="2.5" stroke-linecap="round"/></svg>`
+      };
+      const sdIcon = (name) => `<span class="sd-emblem" aria-hidden="true">${SD_ICONS[name] || SD_ICONS.layers}</span>`;
+
+      function renderSlideBody(sl, beat) {
+        const beats = sl.beats || [];
+        const b = beats[beat] || {};
+        const showAll = Boolean(b.showAll);
+        const focus = b.focus; // index or array of indices
+        const isFocused = (i) => Array.isArray(focus) ? focus.includes(i) : focus === i;
+        const itemState = (i, revealedUpTo) => {
+          if (showAll) return "is-all";
+          if (isFocused(i)) return "is-focus";
+          if (typeof revealedUpTo === "number" && i > revealedUpTo) return "is-hidden";
+          return "is-dim";
+        };
+        const kickerHtml = sl.kicker ? `<div class="sd-kicker">${esc(sl.kicker)}</div>` : "";
+        const headingHtml = `<h3 class="sd-heading">${sl.title}</h3>`;
+        const conclusionHtml = sl.conclusion
+          ? `<div class="sd-conclusion ${b.showConclusion ? "shown" : ""}">
+               <span class="sd-conclusion-lead">${esc(sl.conclusion.lead)} ${uiIcon("arrowRight")}</span>
+               <span class="sd-conclusion-pill">${sl.conclusion.pill}</span>
+             </div>`
+          : "";
+        const footnoteHtml = sl.footnote ? `<div class="sd-footnote">${sl.footnote}</div>` : "";
+
+        if (sl.layout === "compare-rows") {
+          const rows = sl.rows || [];
+          const revealed = b.revealed ?? (showAll ? rows.length - 1 : (typeof focus === "number" ? focus : rows.length - 1));
+          return `<div class="sd-card">
+            ${kickerHtml}${headingHtml}
+            <div class="sd-cmp-head">
+              <div></div>
+              <div class="sd-col-title"><span class="sd-col-ico">${sdIcon(sl.leftIcon || "token")}</span><span>${esc(sl.leftHeader || "")}</span></div>
+              <div></div>
+              <div class="sd-col-title"><span class="sd-col-ico alt">${sdIcon(sl.rightIcon || "server")}</span><span>${esc(sl.rightHeader || "")}</span></div>
+            </div>
+            <div class="sd-cmp-rows">
+              ${rows.map((r, i) => {
+                const st = itemState(i, revealed);
+                const markShown = showAll || i <= revealed;
+                const leftCls = r.leftStyle === "pink" && (showAll || isFocused(i)) ? "pink" : r.leftStyle === "yellow" ? "yellow" : "";
+                const rightCls = r.rightStyle || "slate";
+                return `<div class="sd-cmp-row sd-step-item ${st}">
+                  <div class="sd-cmp-q"><span class="sd-num-circle">${i + 1}</span><span>${r.question}</span></div>
+                  <div class="sd-pill ${leftCls}">${r.left}</div>
+                  <div class="sd-conn"><span class="sd-mark ${r.bad ? "bad" : ""} ${markShown ? "shown" : ""}">${r.mark || "✓"}</span></div>
+                  <div class="sd-pill ${rightCls}">${r.right}</div>
+                </div>`;
+              }).join("")}
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        if (sl.layout === "gate-funnel") {
+          const gates = sl.gates || ["1", "2", "3"];
+          const cases = sl.cases || [];
+          const revealed = b.revealed ?? (showAll ? cases.length - 1 : (typeof focus === "number" ? focus : 0));
+          // Exact shared percentages for header pills, vertical barrier lines, and beam stops
+          const gatePos = [26, 56, 86];
+          const stopPct = { 1: gatePos[0], 2: gatePos[1], 3: gatePos[2], pass: 100 };
+          return `<div class="sd-card sd-card-open">
+            ${kickerHtml}${headingHtml}
+            <div class="sd-funnel-wrap">
+              <div class="sd-funnel-headers">
+                <div></div>
+                <div class="sd-funnel-axis">
+                  ${gates.map((g, idx) => `<span class="sd-gate-pill" style="left:${gatePos[idx] ?? 50}%">${esc(g)}</span>`).join("")}
+                </div>
+                <div></div>
+              </div>
+              <div class="sd-funnel-body">
+                <div class="sd-funnel-lines">
+                  <div></div>
+                  <div class="sd-funnel-axis">
+                    ${gatePos.map(pos => `<span class="sd-gate-line" style="left:${pos}%"></span>`).join("")}
+                  </div>
+                  <div></div>
+                </div>
+                ${cases.map((c, i) => {
+                  const st = itemState(i, revealed);
+                  const activeBeam = showAll || i <= revealed;
+                  const isPass = c.stopAt === "pass";
+                  const pct = stopPct[c.stopAt] ?? gatePos[0];
+                  const w = activeBeam ? `${pct}%` : "0%";
+                  const cleanBadge = String(c.badge || (isPass ? "✓ 通過" : "ここで停止")).replace(/^[✕✖]\s*/, "");
+                  return `<div class="sd-funnel-row sd-step-item ${st} ${isPass ? "is-pass" : ""}">
+                    <div class="sd-funnel-label">${c.label}</div>
+                    <div class="sd-funnel-track">
+                      <span class="sd-funnel-beam" style="width:${w}"></span>
+                      ${!isPass ? `<span class="sd-funnel-hit ${activeBeam ? "shown" : ""}" style="left:${pct}%">✕</span>` : ""}
+                      <span class="sd-funnel-stop ${isPass ? "ok" : ""} ${activeBeam ? "shown" : ""}" style="${isPass ? "right:6px" : `right:calc(${100 - pct}% + 15px)`}">${esc(cleanBadge)}</span>
+                    </div>
+                    <div class="sd-funnel-goal">${i === cases.length - 1 ? `<div class="sd-goal-box">${sdIcon(sl.goalIcon || "server")}</div><span>${esc(sl.goalLabel || "実行")}</span>` : ""}</div>
+                  </div>`;
+                }).join("")}
+              </div>
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        if (sl.layout === "memory-split") {
+          const cards = sl.cards || [];
+          const revealed = b.revealed ?? (showAll ? cards.length - 1 : (typeof focus === "number" ? focus : 0));
+          return `<div class="sd-card">
+            ${kickerHtml}${headingHtml}
+            <div class="sd-mem-grid">
+              ${cards.map((c, i) => {
+                const memIco = c.icon || (i === 0 ? "box" : i === 1 ? "link" : "gem");
+                return `
+                <div class="sd-mem-card sd-step-item ${itemState(i, revealed)}">
+                  <div class="sd-mem-head">
+                    <span class="sd-mem-head-l">${sdIcon(memIco)}<span class="sd-mem-tag ${c.tagStyle || ""}">${esc(c.tag)}</span></span>
+                    <span class="sd-mem-sub">${esc(c.sub)}</span>
+                  </div>
+                  <div class="sd-mem-boxes">
+                    ${(c.slots || []).map((slot, sI) => `<div class="sd-mem-slot ${slot.style || ""}" style="--slot-i:${sI}"><span>${slot.left}</span><span>${slot.right}</span></div>`).join("")}
+                  </div>
+                  <div class="sd-mem-note">${String(c.note || "").replace(/。(?=[^\s<])/g, "。<br>")}</div>
+                </div>`;
+              }).join("")}
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        if (sl.layout === "pipeline-flow") {
+          const steps = sl.steps || [];
+          const revealed = b.revealed ?? (showAll ? steps.length - 1 : (typeof focus === "number" ? focus : 0));
+          return `<div class="sd-card">
+            ${kickerHtml}${headingHtml}
+            <div class="sd-pipe-row">
+              ${steps.map((st, i) => {
+                const arrow = i ? `<div class="sd-pipe-arrow"><span>${esc(sl.arrows?.[i - 1] || "")}</span>${uiIcon("arrowRight")}</div>` : "";
+                return arrow + `<div class="sd-pipe-node sd-step-item ${itemState(i, revealed)}">
+                  <span class="sd-pipe-ico">${sdIcon(st.icon || inferConceptIcon(st.label))}</span>
+                  <div class="sd-pipe-lbl">${st.label}</div>
+                  <div class="sd-pipe-sub">${st.sub || ""}</div>
+                  ${st.chip ? `<span class="sd-pipe-chip">${esc(st.chip)}</span>` : ""}
+                </div>`;
+              }).join("")}
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        if (sl.layout === "timeline-lanes") {
+          const lanes = sl.lanes || [];
+          const revealed = b.revealed ?? (showAll ? lanes.length - 1 : (typeof focus === "number" ? focus : 0));
+          const ticks = sl.ticks || ["0ms", "100ms", "200ms", "300ms"];
+          const laneTotals = lanes.map(ln => (ln.segments || []).reduce((a, s) => a + (Number(s.flex) || 1), 0) || 1);
+          const maxLaneFlex = Math.max(1, ...laneTotals);
+          return `<div class="sd-card">
+            ${kickerHtml}${headingHtml}
+            <div class="sd-time-ruler">
+              <div class="sd-time-ticks">${ticks.map((t, ti) => {
+                const pct = ticks.length > 1 ? (ti / (ticks.length - 1)) * 100 : 0;
+                const align = ti === 0 ? "is-start" : ti === ticks.length - 1 ? "is-end" : "";
+                return `<span class="sd-time-tick ${align}" style="left:${pct.toFixed(2)}%">${esc(t)}</span>`;
+              }).join("")}</div>
+            </div>
+            <div class="sd-lanes">
+              ${lanes.map((ln, i) => {
+                const segs = ln.segments || [];
+                const totalFlex = laneTotals[i] || 1;
+                const activeFlex = segs.filter(s => (s.kind || "work") !== "saved").reduce((a, s) => a + (Number(s.flex) || 1), 0) || totalFlex;
+                const barWidthPct = Math.min(100, (totalFlex / maxLaneFlex) * 100);
+                const sweepEndPct = Math.min(100, (activeFlex / maxLaneFlex) * 100);
+                let accFlex = 0;
+                return `
+                <div class="sd-lane sd-step-item ${itemState(i, revealed)}" style="--sweep-end:${sweepEndPct.toFixed(1)}%">
+                  <div class="sd-lane-head">
+                    <span class="sd-lane-title">${sdIcon(ln.icon || "cpu")}<span>${esc(ln.title)}</span></span>
+                    <span class="sd-lane-badge ${ln.badgeStyle || ""}">${esc(ln.badge)}</span>
+                  </div>
+                  <div class="sd-lane-track">
+                    <span class="sd-playhead" aria-hidden="true"></span>
+                    <div class="sd-lane-bar" style="width:${barWidthPct.toFixed(1)}%">
+                      ${segs.map(seg => {
+                        const fl = Number(seg.flex) || 1;
+                        const kind = seg.kind || "work";
+                        const isSaved = kind === "saved";
+                        const delay = isSaved ? Math.min(0.6, (activeFlex / maxLaneFlex) * 1.15 + 0.12) : (accFlex / maxLaneFlex) * 1.15;
+                        const dur = isSaved ? 0.45 : Math.max(0.24, (fl / maxLaneFlex) * 1.15);
+                        accFlex += fl;
+                        const isWait = kind === "wait";
+                        return `<div class="sd-seg ${kind}" style="flex:${fl};--seg-delay:${delay.toFixed(2)}s;--seg-dur:${dur.toFixed(2)}s">
+                          <span class="sd-seg-txt">${esc(seg.label)}</span>
+                          ${isWait && seg.tag ? `<span class="sd-bottleneck-tag">${esc(seg.tag)}</span>` : ""}
+                        </div>`;
+                      }).join("")}
+                    </div>
+                  </div>
+                </div>`;
+              }).join("")}
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        if (sl.layout === "chapter-question") {
+          return `<div class="sd-card sd-card-dark">
+            ${sl.kicker ? `<div class="sd-dark-kicker">${esc(sl.kicker)}</div>` : ""}
+            <h3 class="sd-dark-q">${sl.title}</h3>
+            ${sl.sub ? `<p class="sd-dark-sub">${sl.sub}</p>` : ""}
+            <div class="sd-dark-bar"></div>
+          </div>`;
+        }
+
+        if (sl.layout === "vs-impact") {
+          const sides = [sl.left || {}, sl.right || {}];
+          const revealed = b.revealed ?? (showAll ? 1 : (typeof focus === "number" ? focus : 1));
+          const renderSide = (side, i) => `
+            <div class="sd-vs-box sd-step-item ${side.tone || ""} ${itemState(i, revealed)}">
+              ${side.label ? `<div class="sd-vs-label">${side.label}</div>` : ""}
+              ${side.value ? `<div class="sd-vs-value">${side.value}</div>` : ""}
+              ${Array.isArray(side.tags) && side.tags.length ? `<div class="sd-vs-tags">${side.tags.map(t => `<span class="sd-vs-tag ${t.hi ? "hi" : ""}">${esc(typeof t === "string" ? t : t.text)}</span>`).join("")}</div>` : ""}
+              ${side.sub ? `<div class="sd-vs-sub">${side.sub}</div>` : ""}
+            </div>`;
+          const punch = sl.punchline;
+          const punchHtml = punch
+            ? `<div class="sd-vs-punch ${b.showConclusion || showAll ? "shown" : ""}">
+                 ${punch.before ? `<span>${punch.before}</span>` : ""}
+                 <mark class="sd-hl sd-hl-xl">${punch.highlight}</mark>
+                 ${punch.after ? `<span>${punch.after}</span>` : ""}
+               </div>`
+            : "";
+          return `<div class="sd-card sd-card-open sd-vs-card">
+            ${sl.title ? `<h3 class="sd-heading sd-heading-center">${sl.title}</h3>` : ""}
+            <div class="sd-vs-row">
+              ${renderSide(sides[0], 0)}
+              ${sl.divider !== "" ? `<div class="sd-vs-mid">${esc(sl.divider || "VS")}</div>` : ""}
+              ${renderSide(sides[1], 1)}
+            </div>
+            ${punchHtml}
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        if (sl.layout === "packet-anatomy") {
+          if (sl.foundation) {
+            const children = sl.children || [];
+            const revealed = b.revealed ?? (showAll ? children.length : (typeof focus === "number" ? focus : children.length));
+            const foundOnTop = sl.foundationPos === "top";
+            const foundBox = `<div class="sd-found-top ${foundOnTop ? "" : "is-base"} sd-step-item ${itemState(0, revealed)}">
+              <div class="sd-found-title-row">${sdIcon(sl.foundation.icon || "server")}<div class="sd-found-title">${sl.foundation.title}</div></div>
+              ${sl.foundation.badge ? `<div class="sd-found-badge">${sl.foundation.badge}</div>` : ""}
+            </div>`;
+            const childGrid = `<div class="sd-found-grid" style="--cols:${Math.min(4, Math.max(2, children.length))}">
+              ${children.map((ch, i) => `
+                <div class="sd-found-child sd-step-item ${itemState(i + 1, revealed)}">
+                  <div class="sd-found-child-title">${ch.title}</div>
+                  ${ch.sub ? `<div class="sd-found-child-sub">${ch.sub}</div>` : ""}
+                </div>
+              `).join("")}
+            </div>`;
+            return `<div class="sd-card sd-card-open sd-anat-card">
+              ${sl.title ? `<h3 class="sd-heading sd-heading-center">${sl.title}</h3>` : ""}
+              ${foundOnTop ? foundBox + childGrid : childGrid + foundBox}
+              ${conclusionHtml}${footnoteHtml}
+            </div>`;
+          }
+          const rows = sl.rows || [];
+          const revealed = b.revealed ?? (showAll ? rows.length - 1 : (typeof focus === "number" ? focus : 0));
+          const hasResult = rows.some(r => r.result);
+          const hasPrefix = rows.some(r => r.prefix);
+          return `<div class="sd-card sd-card-open sd-anat-card">
+            ${sl.title ? `<h3 class="sd-heading sd-heading-center">${sl.title}</h3>` : ""}
+            ${(sl.leftHeader || sl.rightHeader) ? `<div class="sd-anat-head ${hasPrefix ? "has-pre" : ""} ${hasResult ? "has-res" : ""}">
+              ${hasPrefix ? `<div></div>` : ""}
+              <div class="sd-anat-col-h">${esc(sl.leftHeader || "")}</div>
+              ${hasResult ? `<div class="sd-anat-col-h">${esc(sl.rightHeader || "")}</div>` : ""}
+            </div>` : ""}
+            <div class="sd-anat-rows">
+              ${rows.map((r, i) => `
+                <div class="sd-anat-row sd-step-item ${hasPrefix ? "has-pre" : ""} ${hasResult ? "has-res" : ""} ${itemState(i, revealed)}">
+                  ${hasPrefix ? `<div class="sd-anat-prefix">${esc(r.prefix || "")}</div>` : ""}
+                  <div class="sd-anat-packet">
+                    ${(r.cells || []).map(c => `
+                      <div class="sd-anat-cell ${c.tone || ""}" style="flex:${c.flex || 1}">
+                        ${c.label ? `<div class="sd-anat-cell-lbl">${c.label}</div>` : ""}
+                        <div class="sd-anat-cell-val">${c.value}</div>
+                        ${c.sub ? `<div class="sd-anat-cell-sub">${c.sub}</div>` : ""}
+                      </div>
+                    `).join("")}
+                  </div>
+                  ${hasResult ? `<div class="sd-anat-result">${uiIcon("arrowRight")}<span>${r.result || ""}</span></div>` : ""}
+                </div>
+              `).join("")}
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        if (sl.layout === "summary-grid") {
+          const variant = sl.variant || "grid";
+          const items = sl.items || [];
+          const revealed = b.revealed ?? (showAll ? items.length - 1 : (typeof focus === "number" ? focus : Array.isArray(focus) ? Math.max(...focus) : items.length - 1));
+          if (variant === "oneline") {
+            const tags = sl.tags || items.map(it => it.answer || it.pill || "");
+            return `<div class="sd-card sd-card-open sd-sum-card sd-sum-oneline-card">
+              ${kickerHtml}${sl.title ? `<h3 class="sd-heading sd-heading-center">${sl.title}</h3>` : ""}
+              <div class="sd-sum-one-hero">
+                ${sl.lead ? `<div class="sd-sum-one-lead">${sl.lead}</div>` : ""}
+                <div class="sd-sum-one-main"><mark class="sd-hl sd-hl-xl">${sl.headline || items[0]?.answer || ""}</mark></div>
+                ${sl.sub ? `<div class="sd-sum-one-sub">${sl.sub}</div>` : ""}
+              </div>
+              ${tags.length ? `<div class="sd-sum-one-tags">${tags.map((t, i) => `<span class="sd-sum-one-tag sd-step-item ${itemState(i, revealed)}">${t}</span>`).join("")}</div>` : ""}
+              ${footnoteHtml}
+            </div>`;
+          }
+          if (variant === "pillars") {
+            return `<div class="sd-card sd-card-open sd-sum-card">
+              ${kickerHtml}${sl.title ? `<h3 class="sd-heading sd-heading-center">${sl.title}</h3>` : ""}
+              <div class="sd-sum-pillars" style="--pillar-cols:${Math.min(3, Math.max(2, items.length))}">
+                ${items.map((it, i) => `
+                  <div class="sd-sum-pillar sd-step-item ${itemState(i, revealed)}">
+                    <div class="sd-sum-pillar-top">
+                      <span class="sd-sum-pillar-num">${i + 1}</span>
+                      ${it.icon ? `<span class="sd-sum-pillar-ico">${sdIcon(it.icon)}</span>` : ""}
+                      <span class="sd-sum-pill">${esc(it.pill)}</span>
+                    </div>
+                    <div class="sd-sum-pillar-ans"><mark class="sd-hl">${it.answer}</mark></div>
+                    ${(it.lines || []).length ? `<div class="sd-sum-pillar-desc">${it.lines.map(l => `<div>${l}</div>`).join("")}</div>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+              ${conclusionHtml}${footnoteHtml}
+            </div>`;
+          }
+          if (variant === "checklist") {
+            return `<div class="sd-card sd-card-open sd-sum-card">
+              ${kickerHtml}${sl.title ? `<h3 class="sd-heading sd-heading-center">${sl.title}</h3>` : ""}
+              <div class="sd-sum-checklist">
+                ${items.map((it, i) => `
+                  <div class="sd-sum-chk-row sd-step-item ${itemState(i, revealed)}">
+                    <span class="sd-sum-chk-mark">✓</span>
+                    <div class="sd-sum-chk-body">
+                      <div class="sd-sum-chk-head">
+                        ${it.pill ? `<span class="sd-sum-pill">${esc(it.pill)}</span>` : ""}
+                        <span class="sd-sum-chk-ans"><mark class="sd-hl">${it.answer}</mark></span>
+                      </div>
+                      ${(it.lines || []).length ? `<div class="sd-sum-chk-desc">${it.lines.join(" ／ ")}</div>` : ""}
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+              ${conclusionHtml}${footnoteHtml}
+            </div>`;
+          }
+          const cols = items.length <= 4 ? 2 : 3;
+          return `<div class="sd-card sd-card-open sd-sum-card">
+            ${sl.title ? `<h3 class="sd-heading sd-heading-center">${sl.title}</h3>` : ""}
+            <div class="sd-sum-grid" style="--sum-cols:${cols}">
+              ${items.map((it, i) => `
+                <div class="sd-sum-item sd-step-item ${itemState(i, revealed)}">
+                  <div class="sd-sum-pill">${esc(it.pill)}</div>
+                  <div class="sd-sum-ans"><mark class="sd-hl">${it.answer}</mark></div>
+                  ${(it.lines || []).length ? `<div class="sd-sum-lines">${it.lines.map(l => `<div>${l}</div>`).join("")}</div>` : ""}
+                </div>
+              `).join("")}
+            </div>
+            ${footnoteHtml}
+          </div>`;
+        }
+
+        // Archetype 10: layer-stack (Vertical physical layer cake /地層スタック図)
+        if (sl.layout === "layer-stack") {
+          const layers = sl.layers || []; // bottom-to-top logical order (0 = base, N-1 = top)
+          const revealed = b.revealed ?? (showAll ? layers.length - 1 : (typeof focus === "number" ? focus : layers.length - 1));
+          // Render visually top-to-bottom (so index 0 sits at the bottom!)
+          const visualOrder = layers.map((ly, idx) => ({ ly, idx })).reverse();
+          return `<div class="sd-card sd-card-open sd-stack-card">
+            ${kickerHtml}${sl.title ? `<h3 class="sd-heading">${sl.title}</h3>` : ""}
+            <div class="sd-stack-wrap">
+              <div class="sd-stack-axis"><span>上（変化しやすい）</span><div class="sd-stack-axis-line"></div><span>下（変わりにくい）</span></div>
+              <div class="sd-stack-col">
+                ${visualOrder.map(({ ly, idx }) => `
+                  <div class="sd-stack-layer sd-step-item tone-${ly.tone || "base"} ${itemState(idx, revealed)}">
+                    <div class="sd-stack-no">第 ${idx + 1} 層</div>
+                    <div class="sd-stack-main">
+                      <span class="sd-stack-lbl">${ly.label}</span>
+                      ${ly.detail ? `<span class="sd-stack-det">${ly.detail}</span>` : ""}
+                    </div>
+                    ${ly.tag ? `<span class="sd-stack-tag tone-${ly.tone || "base"}">${esc(ly.tag)}</span>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        // Archetype 11: arch-compare (Side-by-side physical architecture stack comparison: e.g., VM vs Container)
+        if (sl.layout === "arch-compare") {
+          const sides = [sl.left || {}, sl.right || {}];
+          const revealed = b.revealed ?? (showAll ? 1 : (typeof focus === "number" ? focus : 1));
+          const punch = sl.punchline;
+          const punchHtml = punch
+            ? `<div class="sd-arch-punch ${b.showConclusion || showAll ? "shown" : ""}">
+                 ${punch.before ? `<span>${punch.before}</span>` : ""}
+                 <mark class="sd-hl sd-hl-xl">${punch.highlight}</mark>
+                 ${punch.after ? `<span>${punch.after}</span>` : ""}
+               </div>`
+            : "";
+          const renderSide = (sd, i) => `
+            <div class="sd-arch-panel sd-step-item ${sd.tone || ""} ${itemState(i, revealed)}">
+              <div class="sd-arch-head">
+                <span class="sd-arch-title">${esc(sd.title || "")}</span>
+                ${sd.badge ? `<span class="sd-arch-badge ${sd.badgeStyle || ""}">${esc(sd.badge)}</span>` : ""}
+              </div>
+              <div class="sd-arch-diagram">
+                <div class="sd-arch-cols" style="--acols:${Math.min(3, Math.max(1, (sd.columns || []).length))}">
+                  ${(sd.columns || []).map(col => `
+                    <div class="sd-arch-col">
+                      ${(col.blocks || []).map(blk => `<div class="sd-arch-blk ${blk.tone || "app"}">${blk.label}</div>`).join("")}
+                    </div>
+                  `).join("")}
+                </div>
+                <div class="sd-arch-bases">
+                  ${(sd.bases || []).map(bs => `<div class="sd-arch-base ${bs.tone || ""}">${bs.label}</div>`).join("")}
+                </div>
+              </div>
+            </div>`;
+          return `<div class="sd-card sd-card-open sd-arch-card">
+            ${sl.title ? `<h3 class="sd-heading sd-heading-center">${sl.title}</h3>` : ""}
+            <div class="sd-arch-grid">
+              ${renderSide(sides[0], 0)}
+              <div class="sd-arch-vs">${esc(sl.divider || "VS")}</div>
+              ${renderSide(sides[1], 1)}
+            </div>
+            ${punchHtml}${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        // Archetype 12: network-flow (Animated curved topology with crisp non-distorted moving payload emblems)
+        if (sl.layout === "network-flow") {
+          const src = sl.source || { icon: "laptop", label: "開発元" };
+          const hub = sl.hub || { icon: "cloud", label: "ハブ" };
+          const targets = (sl.targets || []).slice(0, 3);
+          const revealed = b.revealed ?? (showAll ? 2 : (typeof focus === "number" ? focus : 2));
+          const payloadKind = sl.payload || "box";
+          const payloadSvg = SD_ICONS[payloadKind] || SD_ICONS.box;
+          const tYs = targets.length === 1 ? [130] : targets.length === 2 ? [75, 185] : [48, 130, 212];
+          const pathInActive = showAll || revealed >= 1;
+          const pathOutActive = showAll || revealed >= 2;
+          return `<div class="sd-card sd-card-open sd-net-card">
+            ${kickerHtml}${sl.title ? `<h3 class="sd-heading">${sl.title}</h3>` : ""}
+            <div class="sd-net-stage">
+              <div class="sd-net-col sd-net-left">
+                <div class="sd-net-node sd-step-item ${itemState(0, revealed)}">
+                  <div class="sd-net-ico">${sdIcon(src.icon || "laptop")}</div>
+                  <div class="sd-net-lbl">${src.label}</div>
+                  ${src.sub ? `<div class="sd-net-sub">${src.sub}</div>` : ""}
+                </div>
+              </div>
+              <div class="sd-net-wire is-in">
+                <svg viewBox="0 0 160 260" preserveAspectRatio="none">
+                  <path class="sd-net-path ${pathInActive ? "is-live" : ""}" vector-effect="non-scaling-stroke" d="M6,130 L150,130" />
+                </svg>
+                <span class="sd-net-arrow-tip ${pathInActive ? "is-live" : ""}" style="top:50%" aria-hidden="true"></span>
+                ${pathInActive ? `<div class="sd-net-cargo is-in" style="--cdelay:0s" aria-hidden="true">${payloadSvg}</div><div class="sd-net-cargo is-in" style="--cdelay:-0.5s" aria-hidden="true">${payloadSvg}</div>` : ""}
+                ${sl.inLabel ? `<span class="sd-net-edge-lbl ${pathInActive ? "shown" : ""}">${esc(sl.inLabel)}</span>` : ""}
+              </div>
+              <div class="sd-net-col sd-net-mid">
+                <div class="sd-net-node is-hub sd-step-item ${itemState(1, revealed)}">
+                  <div class="sd-net-ico">${sdIcon(hub.icon || "cloud")}</div>
+                  <div class="sd-net-lbl">${hub.label}</div>
+                  ${hub.sub ? `<div class="sd-net-sub">${hub.sub}</div>` : ""}
+                </div>
+              </div>
+              <div class="sd-net-wire is-fan">
+                <svg viewBox="0 0 180 260" preserveAspectRatio="none">
+                  ${tYs.map(y => `<path class="sd-net-path out ${pathOutActive ? "is-live" : ""}" vector-effect="non-scaling-stroke" d="M6,130 C78,130 100,${y} 170,${y}" />`).join("")}
+                </svg>
+                ${tYs.map(y => `<span class="sd-net-arrow-tip out ${pathOutActive ? "is-live" : ""}" style="top:${((y / 260) * 100).toFixed(2)}%" aria-hidden="true"></span>`).join("")}
+                ${pathOutActive ? tYs.map((y, idx) => `<div class="sd-net-cargo is-out" style="--cy:${((y / 260) * 100).toFixed(2)}%;--cdelay:${(-idx * 0.33).toFixed(2)}s" aria-hidden="true">${payloadSvg}</div>`).join("") : ""}
+                ${sl.outLabel ? `<span class="sd-net-edge-lbl ${pathOutActive ? "shown" : ""}">${esc(sl.outLabel)}</span>` : ""}
+              </div>
+              <div class="sd-net-col sd-net-right">
+                ${targets.map(tg => `
+                  <div class="sd-net-node is-target sd-step-item ${itemState(2, revealed)}">
+                    <div class="sd-net-ico sm">${sdIcon(tg.icon || "server")}</div>
+                    <div class="sd-net-tmeta">
+                      <div class="sd-net-lbl">${tg.label}</div>
+                      ${tg.sub ? `<div class="sd-net-sub">${tg.sub}</div>` : ""}
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        // Archetype 14: sequence-diagram (Vertical actor lifelines + time ↓ arrows + bottleneck span)
+        if (sl.layout === "sequence-diagram") {
+          const actors = (sl.actors || []).slice(0, 4);
+          const events = (sl.events || []).slice(0, 6);
+          const revealed = b.revealed ?? (showAll ? events.length - 1 : (typeof focus === "number" ? focus : events.length - 1));
+          const n = Math.max(2, actors.length);
+          const colCenter = (idx) => ((idx + 0.5) / n) * 100;
+          return `<div class="sd-card sd-card-open sd-seq-card">
+            ${kickerHtml}${sl.title ? `<h3 class="sd-heading">${sl.title}</h3>` : ""}
+            <div class="sd-seq-wrap">
+              <div class="sd-seq-time-axis"><span>時間</span><div class="sd-seq-time-line"></div><span>↓</span></div>
+              <div class="sd-seq-main">
+                <div class="sd-seq-actors" style="--seq-n:${n}">
+                  ${actors.map(ac => `
+                    <div class="sd-seq-actor">
+                      <div class="sd-seq-actor-ico">${sdIcon(ac.icon || "server")}</div>
+                      <div class="sd-seq-actor-lbl">${ac.label}</div>
+                    </div>
+                  `).join("")}
+                </div>
+                <div class="sd-seq-body">
+                  <div class="sd-seq-lifelines" style="--seq-n:${n}">
+                    ${actors.map(() => `<div class="sd-seq-ll"></div>`).join("")}
+                  </div>
+                  <div class="sd-seq-events">
+                    ${events.map((ev, i) => {
+                      const st = itemState(i, revealed);
+                      if (ev.kind === "wait" || (ev.from !== undefined && ev.from === ev.to)) {
+                        const spanPair = Array.isArray(ev.span) && ev.span.length === 2 ? ev.span : null;
+                        let boxStyle;
+                        if (spanPair) {
+                          const x1 = colCenter(Math.min(spanPair[0], spanPair[1]));
+                          const x2 = colCenter(Math.max(spanPair[0], spanPair[1]));
+                          const pad = 8;
+                          const leftPct = Math.max(2, x1 - pad);
+                          const rightPct = Math.min(98, x2 + pad);
+                          boxStyle = `left:${leftPct.toFixed(1)}%;width:${(rightPct - leftPct).toFixed(1)}%;transform:translateY(-50%)`;
+                        } else {
+                          const cx = Math.min(68, Math.max(32, colCenter(ev.on ?? ev.from ?? 1)));
+                          boxStyle = `left:${cx.toFixed(1)}%;transform:translate(-50%,-50%)`;
+                        }
+                        return `<div class="sd-seq-ev is-span sd-step-item ${st}">
+                          <div class="sd-seq-wait-box" style="${boxStyle}">
+                            <span class="sd-seq-wait-tag">${esc(ev.tag || "⚠ ボトルネック")}</span>
+                            <span class="sd-seq-wait-lbl">${ev.label}</span>
+                          </div>
+                        </div>`;
+                      }
+                      const fromX = colCenter(ev.from ?? 0);
+                      const toX = colCenter(ev.to ?? 1);
+                      const leftX = Math.min(fromX, toX);
+                      const widthX = Math.max(8, Math.abs(toX - fromX));
+                      const dir = toX >= fromX ? "ltr" : "rtl";
+                      const tone = ev.tone || (ev.dashed ? "ret" : "req");
+                      return `<div class="sd-seq-ev sd-step-item ${st}">
+                        <div class="sd-seq-msg dir-${dir} tone-${tone} ${ev.dashed ? "is-dashed" : ""}" style="left:${leftX}%;width:${widthX}%">
+                          <div class="sd-seq-msg-lbl">${ev.label}</div>
+                          <div class="sd-seq-msg-track">
+                            <div class="sd-seq-msg-line"></div>
+                            <span class="sd-seq-msg-head" aria-hidden="true"></span>
+                          </div>
+                        </div>
+                      </div>`;
+                    }).join("")}
+                  </div>
+                </div>
+              </div>
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+
+        // Archetype 13: decision-tree (Origin node forking into distinct outcomes — ムーザル f_415 style)
+        if (sl.layout === "decision-tree") {
+          const origin = sl.origin || { icon: "box", label: "起点" };
+          const branches = (sl.branches || []).slice(0, 4);
+          const revealed = b.revealed ?? (showAll ? branches.length - 1 : (typeof focus === "number" ? focus : branches.length - 1));
+          const ys = branches.length === 2 ? [72, 188] : branches.length === 3 ? [46, 130, 214] : [36, 98, 162, 224];
+          return `<div class="sd-card sd-card-open sd-branch-card">
+            ${kickerHtml}${sl.title ? `<h3 class="sd-heading">${sl.title}</h3>` : ""}
+            <div class="sd-branch-stage">
+              <div class="sd-branch-origin">
+                <div class="sd-branch-orig-ico">${sdIcon(origin.icon || "box")}</div>
+                <div class="sd-branch-orig-lbl">${origin.label}</div>
+                ${origin.sub ? `<div class="sd-branch-orig-sub">${origin.sub}</div>` : ""}
+              </div>
+              <div class="sd-branch-svg">
+                <svg viewBox="0 0 130 260" preserveAspectRatio="none">
+                  ${branches.map((br, i) => {
+                    const y = ys[i] ?? 130;
+                    const active = showAll || i <= revealed;
+                    const isFail = br.status === "fail";
+                    return `<path class="sd-branch-path ${isFail ? "is-fail" : ""} ${active ? "is-live" : ""}" d="M4,130 C58,130 72,${y} 126,${y}" />`;
+                  }).join("")}
+                </svg>
+              </div>
+              <div class="sd-branch-list">
+                ${branches.map((br, i) => `
+                  <div class="sd-branch-item status-${br.status || "ok"} sd-step-item ${itemState(i, revealed)}">
+                    <div class="sd-branch-cond">${br.label}</div>
+                    <span class="sd-branch-arrow">→</span>
+                    <div class="sd-branch-res">${br.result}</div>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+            ${conclusionHtml}${footnoteHtml}
+          </div>`;
+        }
+        return "";
+      }
+
+      const cancelSpeech = () => { if (canSpeak) try { window.speechSynthesis.cancel(); } catch {} };
+      const pickJaVoice = () => {
+        const list = window.speechSynthesis.getVoices().filter(v => /^ja/i.test(v.lang));
+        return list.find(v => /Nanami|Kyoko|O-Ren|Google/i.test(v.name)) || list[0] || null;
+      };
+      const speakBeat = (beatObj, onDone) => {
+        cancelSpeech();
+        if (!ttsOn || !canSpeak) { onDone?.(); return; }
+        const txt = beatObj?.speak || String(beatObj?.text || "").replace(/<[^>]+>/g, "");
+        if (!txt.trim()) { onDone?.(); return; }
+        const u = new SpeechSynthesisUtterance(txt);
+        u.lang = "ja-JP";
+        u.rate = 1.06;
+        const v = pickJaVoice();
+        if (v) u.voice = v;
+        u.onend = () => onDone?.();
+        u.onerror = () => onDone?.();
+        window.speechSynthesis.speak(u);
+      };
+
+      const stopPlay = () => {
+        playing = false;
+        if (timer) { clearTimeout(timer); clearInterval(timer); timer = null; }
+        cancelSpeech();
+        playBtn.innerHTML = `${uiIcon("play")}<span>自動再生</span>`;
+      };
+
+      let prevSlideIdx = -1;
+      const render = (shouldSpeak = false) => {
+        const sl = slides[sIdx];
+        if (!sl) return;
+        const beats = sl.beats || [{ text: "" }];
+        const curBeat = beats[bIdx] || beats[0];
+        const sameSlide = prevSlideIdx === sIdx;
+        prevSlideIdx = sIdx;
+        canvas.innerHTML = renderSlideBody(sl, bIdx);
+        if (sameSlide) canvas.querySelector(".sd-card")?.style.setProperty("animation", "none");
+        const focusedBeams = [...canvas.querySelectorAll(".sd-funnel-row.is-focus .sd-funnel-beam")];
+        focusedBeams.forEach(el => { const target = el.style.width; el.style.width = "0%"; requestAnimationFrame(() => requestAnimationFrame(() => { el.style.width = target; })); });
+        const focusedMarks = [...canvas.querySelectorAll(".sd-step-item.is-focus .sd-mark.shown, .sd-conclusion.shown")];
+        focusedMarks.forEach(el => { el.classList.remove("shown"); requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("shown"))); });
+        const focusedMemSlots = [...canvas.querySelectorAll(".sd-mem-card.is-focus .sd-mem-slot")];
+        focusedMemSlots.forEach(el => { el.classList.remove("is-anim"); requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("is-anim"))); });
+        const focusedLanes = [...canvas.querySelectorAll(".sd-lane.is-focus")];
+        focusedLanes.forEach(el => { el.classList.remove("is-sweep"); requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("is-sweep"))); });
+        const focusedSeqs = [...canvas.querySelectorAll(".sd-seq-ev.is-focus")];
+        focusedSeqs.forEach(el => { el.classList.remove("is-draw"); requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("is-draw"))); });
+
+        badgeEl.textContent = `スライド ${sIdx + 1}/${slides.length} · ${bIdx + 1}/${beats.length}`;
+        narEl.innerHTML = curBeat.text || "";
+        progEl.style.width = `${(((flatBeatIndex() + 1) / Math.max(1, totalAllBeats)) * 100).toFixed(1)}%`;
+        dotsEl.innerHTML = slides.map((_, i) => `<button type="button" class="sd-slide-dot ${i === sIdx ? "active" : i < sIdx ? "done" : ""}" data-sd-goto="${i}" aria-label="スライド ${i + 1}"></button>`).join("");
+        tabsEl.innerHTML = slides.map((s, i) => `<button type="button" class="sd-slide-tab ${i === sIdx ? "active" : ""}" data-sd-goto="${i}">${i + 1}. ${esc(s.tabLabel || s.kicker || `スライド${i + 1}`)}</button>`).join("");
+        if (sIdx === slides.length - 1 && bIdx === beats.length - 1) markDone(chIdx);
+        if (shouldSpeak && ttsOn && !playing) speakBeat(curBeat);
+      };
+
+      const stepNext = (speakManual = true) => {
+        const beats = slides[sIdx]?.beats || [{}];
+        if (bIdx + 1 < beats.length) { bIdx++; }
+        else if (sIdx + 1 < slides.length) { sIdx++; bIdx = 0; }
+        else { sIdx = 0; bIdx = 0; stopPlay(); }
+        render(speakManual);
+      };
+      const stepPrev = () => {
+        if (bIdx > 0) { bIdx--; }
+        else if (sIdx > 0) { sIdx--; bIdx = Math.max(0, (slides[sIdx].beats || [{}]).length - 1); }
+        render(true);
+      };
+      const scheduleAutoNext = () => {
+        if (!playing) return;
+        const beats = slides[sIdx]?.beats || [{}];
+        const isEnd = sIdx === slides.length - 1 && bIdx === beats.length - 1;
+        const go = () => {
+          if (!playing) return;
+          if (isEnd) { stopPlay(); return; }
+          stepNext(false);
+          scheduleAutoNext();
+        };
+        if (ttsOn && canSpeak) {
+          speakBeat(beats[bIdx], () => { if (playing) timer = setTimeout(go, 420); });
+        } else {
+          timer = setTimeout(go, 4200);
+        }
+      };
+      const startPlay = () => {
+        stopPlay();
+        playing = true;
+        playBtn.innerHTML = `${uiIcon("pause")}<span>一時停止</span>`;
+        scheduleAutoNext();
+      };
+
+      deck.addEventListener("click", (e) => {
+        const modeBtn = e.target.closest("[data-sd-mode]");
+        if (modeBtn) {
+          const isVid = modeBtn.dataset.sdMode === "video";
+          deck.querySelectorAll("[data-sd-mode]").forEach(b => {
+            const on = b === modeBtn;
+            b.classList.toggle("active", on);
+            b.setAttribute("aria-selected", String(on));
+          });
+          if (videoPane) videoPane.style.display = isVid ? "block" : "none";
+          if (slidesPane) slidesPane.style.display = isVid ? "none" : "block";
+          if (slideOnlyCtrls) slideOnlyCtrls.style.display = isVid ? "none" : "inline-flex";
+          if (isVid) stopPlay(); else videoEl?.pause();
+          return;
+        }
+        const rateBtn = e.target.closest("[data-sd-rate]");
+        if (rateBtn && videoEl) {
+          videoEl.playbackRate = Number(rateBtn.dataset.sdRate) || 1;
+          deck.querySelectorAll("[data-sd-rate]").forEach(b => b.classList.toggle("active", b === rateBtn));
+          return;
+        }
+        if (e.target.closest("[data-sd-tts]")) {
+          ttsOn = !ttsOn;
+          if (ttsBtn) {
+            ttsBtn.classList.toggle("active", ttsOn);
+            ttsBtn.innerHTML = ttsOn ? `${uiIcon("volume2")}<span>読み上げ ON</span>` : `${uiIcon("volumeX")}<span>読み上げ OFF</span>`;
+          }
+          if (!ttsOn) cancelSpeech();
+          else if (!playing) speakBeat((slides[sIdx]?.beats || [])[bIdx]);
+          return;
+        }
+        const g = e.target.closest("[data-sd-goto]");
+        if (g) { stopPlay(); sIdx = Number(g.dataset.sdGoto); bIdx = 0; render(true); return; }
+        if (e.target.closest("[data-sd-next]")) { stopPlay(); stepNext(true); return; }
+        if (e.target.closest("[data-sd-prev]")) { stopPlay(); stepPrev(); return; }
+        if (e.target.closest("[data-sd-play]")) { playing ? stopPlay() : startPlay(); return; }
+        if (e.target.closest("[data-sd-fs]")) {
+          if (document.fullscreenElement === deck) document.exitFullscreen?.();
+          else deck.requestFullscreen?.();
+          return;
+        }
+        if (e.target.closest("[data-sd-board]")) { stopPlay(); stepNext(true); }
+      });
+      deck.addEventListener("keydown", (e) => {
+        if (slidesPane && slidesPane.style.display === "none") return;
+        if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); stopPlay(); stepNext(true); }
+        else if (e.key === "ArrowLeft") { e.preventDefault(); stopPlay(); stepPrev(); }
+      });
+      resetHooks.push(() => { stopPlay(); videoEl?.pause(); sIdx = 0; bIdx = 0; render(false); });
+      render(false);
+      frag.appendChild(deck);
+    }
+
+    else if (block.type === "callout") {
       const variant = ["tldr", "tip", "warn"].includes(block.variant) ? block.variant : "tip";
       const el = document.createElement("aside");
       el.className = `callout callout-${variant}`;
@@ -1864,10 +2738,11 @@
         <p class="lead${longLead ? " lead-long" : ""}">${ch.leadHtml}</p>
       </div>
     `;
-    const ch1FlowDiag = idx === 0
+    const hasSlideDeck = (ch.blocks || []).some(b => b.type === "slide-deck");
+    const ch1FlowDiag = idx === 0 && !hasSlideDeck
       ? (ch.blocks || []).find(b => b.type === "diagram" && !b.nested && Array.isArray(b.steps) && b.steps.length >= 2 && b.steps.length <= 5)
       : null;
-    if (idx === 0 && !ch1FlowDiag) sec.appendChild(createMotionExplainer());
+    if (idx === 0 && !ch1FlowDiag && !hasSlideDeck) sec.appendChild(createMotionExplainer());
     (ch.blocks || []).forEach(block => {
       if (block === ch1FlowDiag) {
         const h2 = makeHeading(block);

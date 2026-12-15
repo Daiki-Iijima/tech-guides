@@ -557,7 +557,7 @@ if (OUT !== ROOT) {
   }
   // 中身が変わればビルド番号も変わり、service worker が更新されて古いキャッシュが消える
   const assetDir = join(OUT, "assets");
-  const assets = readdirSync(assetDir, { recursive: true }).filter((f) => statSync(join(assetDir, f)).isFile()).sort().map((f) => `assets/${f.split("\\").join("/")}`);
+  const assets = readdirSync(assetDir, { recursive: true }).filter((f) => statSync(join(assetDir, f)).isFile() && !/\.(?:mp4|webm)$/i.test(f)).sort().map((f) => `assets/${f.split("\\").join("/")}`);
   const files = ["./", "index.html", "manifest.webmanifest", ...assets, ...guideFiles.map((f) => `guides/${f}`)];
   const hash = createHash("sha256");
   for (const f of files.slice(1)) hash.update(f).update(readFileSync(join(OUT, f)));
